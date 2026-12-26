@@ -1127,6 +1127,13 @@ const wiring = createWiring({ session: () => token, ended: () => connection.ende
 let workbenchModules = { available: false, moduleEpoch: 0, modules: [] }
 async function refreshWorkbenchModules() {
   if (isDetachedWindow || connection.ended) return workbenchModules
+  if (!homeApp()) {
+    if (workbenchModules.available || workbenchModules.modules.length) {
+      workbenchModules = { available: false, moduleEpoch: 0, modules: [] }
+      settingsPage?.sync({ reason: 'state' })
+    }
+    return workbenchModules
+  }
   try {
     const next = await api('workbench/modules')
     if (next && Array.isArray(next.modules)) workbenchModules = next
@@ -1396,7 +1403,7 @@ const settingsPage=createSettingsPage({
   onOpenChange:(open,tab)=>{
     if (open) {
       hideRailTooltip()
-      refreshWorkbenchModules().catch(()=>{})
+      if (tab !== 'help') refreshWorkbenchModules().catch(()=>{})
     }
     el('openSettings').setAttribute('aria-expanded',String(open && tab!=='appearance' && tab!=='usage'))
     el('arrange').setAttribute('aria-expanded',String(open && tab==='appearance'))
