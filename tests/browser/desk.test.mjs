@@ -304,7 +304,20 @@ test('S-52 / A-97 five desk styles stay readable by day and night at every width
   assert.equal(await notes.locator(':root').evaluate(el => el.dataset.theme),'dark')
   await body.fill('13800138000')
   await status.filter({ hasText:'有修改未保存' }).waitFor()
-  await button(notes,'保存').click()
+  const save = button(notes,'保存')
+  // Chrome can render a newly mounted frame before the compositor routes pointer input to it.
+  // Check real hit testing, then click once. A missing write and a lost receipt are separate failures.
+  for (let attempt=0;;attempt++) {
+    await save.hover({ position:{ x:10+attempt%2, y:10 } })
+    if (await save.evaluate(el=>el.matches(':hover'))) break
+    assert.ok(attempt<20,'Save never received the pointer in the mounted frame')
+  }
+  const [receipt]=await Promise.all([
+    page.waitForResponse(r=>new URL(r.url()).pathname==='/api/call' &&
+      r.request().postDataJSON()?.operation==='data.write'),
+    save.click()
+  ])
+  assert.equal(receipt.status(),200,'Host declined the note save')
   await status.filter({ hasText:/^已保存$/ }).waitFor()
   assert.equal(await body.inputValue(),'13800138000')
   await tile(page,'随记').getByText('13800138000',{ exact:true }).waitFor()
