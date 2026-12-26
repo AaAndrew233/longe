@@ -145,6 +145,20 @@ test('S-70..S-72 / A-118 A-120: personal remote access UI defaults OFF, shows re
   // Default OFF: remote badge hidden
   assert.equal(await page.locator('#remoteBadge').isHidden(), true)
 
+  // Open the real shortcut twice. Each window must exchange its own ticket.
+  // Disabled remote access should not require a focus listener for changes
+  // made in another visible window to take effect.
+  assert.equal(run('./desktop/Longe.command').origin, origin)
+  const observer = await context.newPage()
+  const observerUrl = readFileSync(ticket, 'utf8')
+  unlinkSync(ticket)
+  assert.ok(observerUrl !== url, 'Each window needs a distinct ticket')
+  await observer.goto(observerUrl)
+  await observer.locator('#layout:not([hidden])').waitFor()
+  const peerBadge = observer.locator('#remoteBadge')
+  assert.equal(await peerBadge.isHidden(), true)
+  await page.bringToFront()
+
   // Open Settings -> 应用管理
   await page.locator('#openSettings').click()
   await page.locator('#settingsPage').waitFor({ state: 'visible' })
@@ -170,6 +184,8 @@ test('S-70..S-72 / A-118 A-120: personal remote access UI defaults OFF, shows re
   await page.locator('#settingsRemoteBadge').waitFor({ state: 'visible' })
   assert.equal(await page.locator('#settingsRemoteBadge').textContent(), '远端连接 · 受限能力')
   assert.equal(await sw.getAttribute('aria-checked'), 'true')
+  await peerBadge.waitFor({ state: 'visible', timeout: 5000 })
+  assert.equal(await peerBadge.textContent(), '远端连接 · 受限能力')
 
   const address = await loopback(t)
   // Generate high-entropy #pair= fragment
@@ -274,6 +290,8 @@ test('S-70..S-72 / A-118 A-120: personal remote access UI defaults OFF, shows re
     await page.locator('#settingsRemoteBadge').waitFor({ state: 'hidden', timeout: 4000 })
   } finally { releaseReply() }
   assert.equal((await ticketCancelled)?.ok(), true)
+  await peerBadge.waitFor({ state: 'hidden', timeout: 5000 })
+  assert.equal(await observer.locator('#remotePairingFragment').count(), 0)
   assert.equal(await page.locator('#remotePairingFragment').count(), 0)
   await page.locator('#settingsRemoteBadge').waitFor({ state: 'hidden' })
   assert.equal(await page.locator('#remoteBadge').isHidden(), true)

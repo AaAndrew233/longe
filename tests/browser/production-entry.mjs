@@ -27,18 +27,25 @@ try {
   page.on('pageerror', () => failures.push('script error'))
   page.on('response', res => {
     const path = new URL(res.url()).pathname
-    if (!res.ok()) failures.push([path, res.status()])
+    if (!res.ok()) {
+      const route = /^\/(?:api\/[a-z/]+|[a-z-]+\.[a-z]+)$/.test(path) ? path : 'other'
+      failures.push(route + ' ' + res.status())
+    }
     else if (path.startsWith('/api/')) reads.add(path)
   })
-  await page.goto(origin + '/apps#ticket=' + ticket)
+  const shelf = page.waitForResponse(r => r.url() === origin + '/api/shelf', {timeout:15000})
+  const [items] = await Promise.all([shelf, page.goto(origin + '/apps#ticket=' + ticket)])
+  assert.equal(items.status(), 200)
+  assert.deepEqual(await items.json(), [])
   await page.getByRole('status').filter({hasText:'还没有本机档案'}).waitFor({timeout:15000})
   assert.equal(page.url(), origin + '/apps')
   assert.equal(await page.getByRole('heading', {name:'应用管理', exact:true}).count(), 1)
   assert.equal(await page.locator('button:visible, a:visible').count(), 0)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-  for (const key of ['session','state','preferences','rail/groups','remote']) assert.ok(reads.has('/api/' + key), key)
+  for (const key of ['session','state','preferences','rail/groups','remote','shelf']) assert.ok(reads.has('/api/' + key), key)
   mkdirSync('artifacts/verification', {recursive:true})
   await page.screenshot({path:'artifacts/verification/production-empty-390.png'})
+  if (failures.length) console.error('Probe ' + failures.join(', '))
   assert.deepEqual(failures, [])
   console.log('A-106 OK')
 } finally { await browser.close() }

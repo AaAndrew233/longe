@@ -6,7 +6,7 @@ import { node } from './controls.js'
 
 const BANNER = '远端连接 · 受限能力'
 
-export function createRemoteController({ api, modal, close, notice, report, onState }) {
+export function createRemoteController({ api, modal, close, notice, report, onState, onChange }) {
   let state = { enabled: false, relayUrl: null, banner: BANNER, accessMode: 'ask', devices: [], activeSessions: [] }
   let pairing = null
 
@@ -24,7 +24,12 @@ export function createRemoteController({ api, modal, close, notice, report, onSt
     onState?.(state)
   }
 
-  window.addEventListener('focus', () => { if (!busy) refresh().catch(report) })
+  // Focus also moves between the sandbox editor and local help. Such a move
+  // must not initiate a remote-state request. A returning tab reads the Host,
+  // and other open windows receive a content-free invalidation on mutations.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !busy) refresh().catch(report)
+  })
   function schedule() {
     clearTimeout(timer)
     if (!state.enabled) return
@@ -81,6 +86,8 @@ export function createRemoteController({ api, modal, close, notice, report, onSt
     } finally {
       if (current === request) {
         busy = ''
+        // A lost HTTP receipt does not imply that the Host rejected the change.
+        onChange?.()
         await refresh().catch(report)
       }
     }

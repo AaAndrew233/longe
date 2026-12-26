@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from stage_worker import stage_worker
 from production_probe import HELPERS, PR0, direct, measure_list, process, template_profile
 
 
@@ -77,6 +78,7 @@ def audit(work: Path, runs: int) -> dict:
                                    f"-p:ServerGarbageCollection={str(server).lower()}"])
         if rc:
             raise RuntimeError(f"Cannot publish {name}: {log[-1200:]}")
+        stage_worker(PR0, folder, work / ("worker-" + name), ready_to_run=r2r)
         if not (folder / "libe_sqlite3.dylib").is_file():
             raise RuntimeError(f"No M11 SQLite runtime in {name}")
         config = json.loads((folder / "Longe.Host.runtimeconfig.json").read_text())
@@ -126,6 +128,20 @@ def audit(work: Path, runs: int) -> dict:
     if result.returncode or not ran or int(ran[1]) < 7 or "skipped=" in result.stderr:
         raise RuntimeError("R2R entry regression: " + result.stderr[-1100:])
     report["r2rPipeTests"] = int(ran[1])
+    # Repeat the authenticated --apps UI entry against the published host,
+    # after measurements, so browser startup cannot bias the timed sample.
+    result = subprocess.run([sys.executable, "-B", "tests/browser/production_entry.py"],
+                            cwd=ROOT, env=dict(os.environ, LONGE_HOST_BIN=str(work / selected / "Longe.Host")),
+                            capture_output=True, text=True, timeout=120)
+    if result.returncode or "A-106 authenticated empty management window, no profile written" not in result.stdout:
+        raise RuntimeError("R2R empty management regression (rerun tests/browser/production_entry.py)")
+    report["r2rEmptyManagement"] = True
+    layout = subprocess.run([sys.executable, "-B", "tests/browser/production_layout.py"],
+                            cwd=ROOT, env=dict(os.environ, LONGE_HOST_BIN=str(work / selected / "Longe.Host")),
+                            capture_output=True, text=True, timeout=210)
+    if layout.returncode or "A-108 independent stores" not in layout.stdout:
+        raise RuntimeError("R2R layout regression (rerun tests/browser/production_layout.py)")
+    report["r2rLayoutRecovery"] = True
     return report
 
 

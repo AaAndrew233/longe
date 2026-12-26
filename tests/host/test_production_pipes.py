@@ -7,10 +7,12 @@ LONGE_HOST_BIN=<path/to/Longe.Host>.
 from __future__ import annotations
 
 from http.client import HTTPConnection
+import base64
 import json
 import os
 from pathlib import Path
 import queue
+import shlex
 import stat
 import subprocess
 import sys
@@ -52,6 +54,41 @@ def profile_path(fake_home: Path) -> Path:
     return fake_home / ".local" / "share" / "longe"
 
 
+def pipe_identity(fd):
+    item = os.fstat(fd)
+    if not stat.S_ISFIFO(item.st_mode):
+        raise ValueError("Expected an anonymous pipe")
+    return item.st_dev, item.st_ino
+
+
+# The helper never reads or writes any inherited descriptor. Only its own
+# temporary report is opened. A separate positive control covers both directions.
+FD_PROBE = """
+import errno, json, os, stat, sys
+from pathlib import Path
+pipes = {}
+examined = []
+for name in os.listdir('/dev/fd'):
+    fd = int(name)
+    try:
+        item = os.fstat(fd)
+    except OSError as exc:
+        if exc.errno == errno.EBADF:  # the directory descriptor closed after listdir
+            continue
+        raise
+    examined.append(fd)
+    if stat.S_ISFIFO(item.st_mode):
+        pipes[name] = [item.st_dev, item.st_ino]
+if not {0,1,2}.issubset(examined):
+    raise RuntimeError('Incomplete descriptor snapshot')
+output = Path(sys.argv[1])
+temp = output.with_suffix('.writing')
+with temp.open('x') as stream:
+    json.dump({'pipes':pipes,'count':len(examined)},stream)
+temp.replace(output)
+"""
+
+
 class PipeSession:
     """Spawns longe-host --production --shell-pipe with two inherited anonymous pipes only."""
 
@@ -60,11 +97,9 @@ class PipeSession:
                  conserve: bool = False):
         self.h2s_r, self.h2s_w = os.pipe()
         self.s2h_r, self.s2h_w = os.pipe()
-        # Keep parent ends non-inheritable.
-        os.set_inheritable(self.h2s_r, False)
-        os.set_inheritable(self.s2h_w, False)
-        os.set_inheritable(self.h2s_w, True)
-        os.set_inheritable(self.s2h_r, True)
+        # Compare the ends actually transferred, not their peers. Only Popen's
+        # child may make them inheritable, never an unrelated concurrent launch.
+        self.control_pipes = {pipe_identity(fd) for fd in (self.h2s_w, self.s2h_r)}
 
         cmd = (command or default_host_cmd()) + [
             "--production", "--shell-pipe",
@@ -280,10 +315,11 @@ class ProductionPipeTests(unittest.TestCase):
                 self.assertEqual(state["home"]["action"], "management")
                 self.assertEqual(state["diagnostic"], "READ_ONLY")
                 self.assertEqual(state["bundled"], [])
+                self.assertEqual(http_json(port, "GET", "/api/shelf", headers=headers), (200, []))
                 self.assertFalse(http_json(port, "GET", "/api/remote", headers=headers)[1]["enabled"])
                 for path in ("rail", "rail/groups", "preferences", "developer", "catalogue", "storage"):
                     self.assertEqual(http_json(port, "GET", "/api/" + path, headers=headers)[0], 200)
-                for path in ("preferences", "actions", "storage/recheck", "service", "rail/groups", "team/join", "remote/enabled"):
+                for path in ("preferences", "actions", "storage/recheck", "service", "rail/groups", "team/join", "remote/enabled", "shelf"):
                     code, body = http_json(port, "POST", "/api/" + path, {}, headers=headers)
                     self.assertEqual((code, body["code"]), (403, "READ_ONLY"))
 
@@ -523,7 +559,6 @@ class ProductionPipeTests(unittest.TestCase):
             _, body = http_json(port, "POST", "/api/session", {"ticket": handoff["ticket"]},
                                 headers={"X-Longe-Client": "ui", "Origin": origin})
             ui_headers = {"X-Longe-Client": "ui", "Origin": origin, "Authorization": "Bearer " + body["session"]}
-            probe_file = fake_home / "fd-probe.txt"
             client_id, close_follow = open_terminal_follower(port, ui_headers)
             self.addCleanup(close_follow)
             status, term = http_json(port, "POST", "/api/terminal/open",
@@ -531,40 +566,39 @@ class ProductionPipeTests(unittest.TestCase):
                                       "folder": str(fake_home), "cols": 80, "rows": 24},
                                      headers=ui_headers)
             self.assertEqual(status, 200, term)
-            # Check specifically whether the parent's exact pipe inode numbers leaked into the PTY child.
-            check_cmd = (
-                'ls -l /dev/fd 2>/dev/null | grep -i pipe > ' + str(probe_file) + ' || : > ' + str(probe_file) + '\r'
-            )
-            http_json(port, "POST", "/api/terminal/input",
-                      {"client": client_id, "id": term["id"], "data": __import__("base64").b64encode(check_cmd.encode()).decode()},
-                      headers=ui_headers)
-            deadline = time.time() + 10.0
-            while not probe_file.exists() and time.time() < deadline:
-                time.sleep(0.1)
-            self.assertTrue(probe_file.exists(), "PTY command did not execute")
-            time.sleep(0.2)
+            script = fake_home / "fd probe.py"
+            script.write_text(FD_PROBE)
+            command = [sys.executable, "-I", "-B", str(script)]
+            a, b = os.pipe()
+            c, d = os.pipe()
+            positive = fake_home / "positive.json"
+            try:
+                subprocess.run([*command, str(positive)], pass_fds=(a, d), timeout=10, check=True,
+                               env=clean_env(fake_home))
+                inherited = json.loads(positive.read_bytes())["pipes"]
+                for fd in (a, d):
+                    self.assertEqual(tuple(inherited[str(fd)]), pipe_identity(fd))
+                for fd in (b, c):
+                    self.assertNotIn(str(fd), inherited)
+            finally:
+                for fd in (a, b, c, d):
+                    os.close(fd)
+            # A fixed program and quoted argv also exercise spaces in local paths.
+            report = fake_home / "terminal result.json"
+            line = shlex.join([*command, str(report)]) + "\r"
+            status, _ = http_json(port, "POST", "/api/terminal/input",
+                                  {"client": client_id, "id": term["id"],
+                                   "data": base64.b64encode(line.encode()).decode()}, headers=ui_headers)
+            self.assertEqual(status, 200)
+            deadline = time.monotonic() + 10
+            while not report.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(report.is_file(), "PTY descriptor check did not finish")
+            child = json.loads(report.read_bytes())
+            self.assertGreaterEqual(child["count"], 3)
             self.assertTrue(session.request("alive-1", "tasks.status")["ok"])
-            out_inode = os.fstat(session.h2s_r).st_ino
-            in_inode = os.fstat(session.s2h_w).st_ino
-            ino_probe = fake_home / "ino-probe.txt"
-            ino_cmd = (
-                f'python3 -c "import os; res=[]\n'
-                f'for d in os.listdir(\'/dev/fd\'):\n'
-                f'  try: res.append(os.fstat(int(d)).st_ino)\n'
-                f'  except Exception: pass\n'
-                f'open({str(ino_probe)!r},\'w\').write(\',\'.join(map(str,res)))"\r'
-            )
-            http_json(port, "POST", "/api/terminal/input",
-                      {"client": client_id, "id": term["id"],
-                       "data": __import__("base64").b64encode(ino_cmd.encode()).decode()},
-                      headers=ui_headers)
-            deadline = time.time() + 10.0
-            while not ino_probe.exists() and time.time() < deadline:
-                time.sleep(0.1)
-            self.assertTrue(ino_probe.exists(), "PTY inode probe did not execute")
-            inodes = {int(x) for x in ino_probe.read_text().split(",") if x.strip().isdigit()}
-            self.assertNotIn(out_inode, inodes, "Child shell inherited Host->Shell control pipe!")
-            self.assertNotIn(in_inode, inodes, "Child shell inherited Shell->Host control pipe!")
+            for identity in child["pipes"].values():
+                self.assertNotIn(tuple(identity), session.control_pipes, "Terminal inherited a control pipe")
             session.close_parent_pipe()
             self.assertEqual(session.proc.wait(timeout=15), 0)
 

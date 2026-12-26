@@ -126,11 +126,12 @@ def unit():
         raise ValueError(f"Missing background program cases: {sorted(set(range(80, 91)) - set(programs))}, {len(programs)}")
     # Host F-13, R-44 and R-45. What came with Longe, on real installations: A-91 to A-94.
     bundled = [int(found[1]) for name in names if (found := re.search(r"\.CenterScenarios\.A(9[1-4])_", name))]
-    if set(bundled) != set(range(91, 95)) or len(bundled) < 21:
+    if set(bundled) != set(range(91, 95)) or len(bundled) < 23:
         raise ValueError(f"Missing bundled application cases: {sorted(set(range(91, 95)) - set(bundled))}, {len(bundled)}")
     if sum(".RearviewTests.R5" in row.attrib["testName"] for row in records) < 9:
         raise ValueError("Missing Rearview receipt, storage or freeze tests")
-    required = {"D27_PreviousMainIsRetiredButTheCurrentWorkbenchIsLive",
+    required = {"A91_ThisBuildBringsTheWorkbenchAndAWorkingSkillLibrary",
+                "D27_PreviousMainIsRetiredButTheCurrentWorkbenchIsLive",
                 "S21_CatalogueSignatureBindsTheExactPackage",
                 "S21_OtherApplicationDoesNotInheritTheWorkbenchSkills",
                 "T16_UpgradeAndReinstallKeepWorkButNeverCarryAuthorityAcrossLeases",
@@ -219,19 +220,32 @@ def workbench():
                          "maxEstimatedInput": max(x["bound"] for x in hops)}}
 
 
+def check_host_replay(rows, cases):
+    # Preserve the 459 existing Host cases and require each bundled companion decision.
+    beside = {(home, state, trusted) for home in ("prepare", "open", "management")
+              for state in ("fresh", "active", "disabled", "removed", "repair", "unreadable")
+              for trusted in (False, True)}
+    choices = [v for v in rows if v["op"] == "beside"]
+    if (len(rows) != 459 + len(beside) or len(choices) != len(beside) or
+            {(v["home"], v["state"], v["trusted"]) for v in choices} != beside):
+        raise ValueError("Incomplete Longe vector coverage")
+    prefix = "Formal.Replay.Tests.HostFormalVectorTests.MatchesLean"
+    expected = {f'{prefix}(op: "{v["op"]}", name: "{v["name"]}")' for v in rows}
+    runs = [r.attrib["testName"] for r in cases if r.attrib["testName"].startswith(prefix + "(")]
+    if len(expected) != len(rows) or len(runs) != len(rows) or set(runs) != expected:
+        raise ValueError("Expected one real replay per distinct Host vector")
+
+
 def formal():
     env = dict(os.environ, LONGE_FORMAL_REPORT=str(OUT / "model.trx"))
     env.pop("FORMAL_VECTORS_DIR", None)
     env.pop("FORMAL_GATE_REPLAY_TESTS", None)
     run(["bash","formal/gate/formal-gate.sh"], env=env)
     vectors = (ROOT / "formal/vectors/host-vectors.json").read_bytes()
-    count = len(json.loads(vectors)["vectors"])
-    if count != 459:
-        raise ValueError("Incomplete Longe vector coverage")
+    host_rows = json.loads(vectors)["vectors"]
+    count = len(host_rows)
     cases = ET.parse(output("model.trx")).findall(".//{*}UnitTestResult")
-    replayed = [r for r in cases if ".HostFormalVectorTests.MatchesLean" in r.attrib["testName"]]
-    if len(replayed) != count:
-        raise ValueError(f"Expected one real replay per vector, ran {len(replayed)}")
+    check_host_replay(host_rows, cases)
     workbench = (ROOT / "formal/vectors/workbench-vectors.json").read_bytes()
     inputs = json.loads(workbench)["vectors"]
     runs = [r.attrib["testName"] for r in cases if "WorkbenchFormalVectorTests.MatchesLean" in r.attrib["testName"]]
@@ -451,6 +465,7 @@ def browser():
     run(["npm","ci","--prefer-offline","--ignore-scripts","--no-audit","--no-fund"],
         cwd=ROOT/"tests/browser")
     run(["python3", "-B", "tests/browser/production_entry.py"])
+    run(["python3", "-B", "tests/browser/production_layout.py"])
     # #146: the main browser suite combines entry, connection and workbench tests (57+ cases)
     # and exceeds 900s under concurrent load; give this call 1800s and record its elapsed time.
     main_suite_start = time.monotonic()
@@ -893,8 +908,11 @@ def nativeaot_parity():
         report_path = folder / "route-parity.json"
         options = ["host/Longe.Host/Longe.Host.csproj", "-c", "Release", "--nologo", "-m:1",
                    "-p:TreatWarningsAsErrors=true", "-p:PublishReadyToRun=false"]
-        run(["dotnet", "publish", *options, "-r", rid, "-p:LongePublishAot=true", "-o", str(aot_dir)], timeout=900)
+        run(["dotnet", "publish", *options, "-r", rid, "--self-contained", "true", "-p:LongePublishAot=true", "-warnaserror", "-o", str(aot_dir)], timeout=900)
         run(["dotnet", "build", *options, "-o", str(jit_dir)], timeout=300)
+        if sys.platform == "darwin":
+            import apple_link_map
+            symbols = apple_link_map.verify(ROOT, aot_dir, rid)
         library = "libe_sqlite3.dylib" if sys.platform == "darwin" else "libe_sqlite3.so"
         if not (aot_dir / library).is_file() or (aot_dir / library).is_symlink():
             raise ValueError(f"Missing M11 SQLite asset {library}")
@@ -909,6 +927,8 @@ def nativeaot_parity():
             any(len(evidence.get("metrics", {}).get(key, {}).get("productionHandoffMs", [])) != 3
                 for key in ("jit", "aot"))):
         raise ValueError("Incomplete or failing JIT vs NativeAOT route parity")
+    if sys.platform == "darwin":
+        evidence["localLinkMap"] = symbols
     return evidence
 
 

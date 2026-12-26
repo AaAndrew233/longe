@@ -1,5 +1,6 @@
 """A-106. Open the actual production --apps entry without an existing profile."""
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -21,7 +22,9 @@ def check_entry() -> None:
                                    input=json.dumps({k: handoff[k] for k in ("port", "ticket")}),
                                    capture_output=True, text=True, timeout=65, check=False)
             if reply.returncode or reply.stdout.strip() != "A-106 OK":
-                raise RuntimeError("A-106 production management page failed (check browser, first reads and read-only UI)")
+                diagnostic = next((line for line in reply.stderr.splitlines()
+                                   if re.fullmatch(r"Probe [a-z0-9., /-]{1,160}", line)), "browser, first reads or UI")
+                raise RuntimeError(f"A-106 production management page failed ({diagnostic})")
             if not apps.request("end-empty", "host.shutdown")["ok"] or apps.proc.wait(timeout=10):
                 raise RuntimeError("Empty Host did not shut down")
         finally:
