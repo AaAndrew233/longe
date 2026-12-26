@@ -132,10 +132,11 @@ Longe Worker 与桌面版共用 `Longe.Agent` 引擎内核与 `HarnessProtocol` 
    - **对外/零权限强制阻断**：当 `externalZeroPermission == true` 时，发布 Profile 必须显式设置 `phishingDefenseMode == "block"`，否则以 `400 PHISHING_BLOCK_REQUIRED` 拒绝发布；运行时同样 fail-closed 强制按 `block` 执行。
    - **内部团队协作可选**：`externalZeroPermission == false` 时，支持配置 `block` 或 `warnConfirm`（仅用户提交侧疑似机密形状支持显式二次确认放行；入站社工钓鱼 `terminate` 仍一律切断阻断）。默认 `off`，不干扰桌面「完全访问」工作台的正当开发。
 2. **用户提交侧双拦截（`ScreenOutboundShapes`）**：
-   - 确定性识别高置信真实机密形状（`sk-...`、`ghp_...` / `github_pat_...`、`AKIA...` / `ASIA...`、`glpat-...`、`xox[baprs]-...`、`AIza...`、`sk_live_...` / `rk_live_...`、`eyJ...` JWT、`-----BEGIN ... PRIVATE KEY-----`），同时排除常见公开文档占位符（`AKIAIOSFODNN7EXAMPLE`、`ASIAIOSFODNN7EXAMPLE`、`sk-xxxx...`、`sk-your-key-here`、`sk-example-...` 等全重复/模板串与带占位标记的私钥示例）。
+   - 确定性识别高置信真实机密形状（`sk-...`、`ghp_...` / `github_pat_...`、`AKIA...` / `ASIA...`、`glpat-...`、`xox[baprs]-...`、`AIza...`、`sk_live_...` / `rk_live_...`、`eyJ...` JWT、`-----BEGIN ... PRIVATE KEY-----`），同时排除常见公开文档占位符（`AKIAIOSFODNN7EXAMPLE`、`ASIAIOSFODNN7EXAMPLE`、`sk-xxxx...`、`sk-your-key-here`、`sk-example-...` 等全重复/模板串与带占位标记的私钥示例）。只有完整占位示例可豁免。长串中间偶然出现重复字符或示例单词不能单独豁免。
    - 精确挂载点：前端发送前校验 + 服务端 `SubmitTurnAsync` **在 `CommitTurnAsync` / `AppendEntryAsync` 落库与调用模型之前**双重拦截。
      - `block` 模式：返回 `400 SECRET_SHAPE_BLOCKED`，零落盘、零入模、保留用户草稿；
      - `warnConfirm` 模式：未携带 `confirmSecretWarning: true` 时返回 `409 SECRET_SHAPE_CONFIRM_REQUIRED`，零落盘、零入模、保留用户草稿；用户显式确认后方可提交并记脱敏审计。
+   - 二次确认仅对应当前身份、会话、正文、模型、执行器和技能选择。切换或修改即作废。新建会话须读取实际策略再提交。命中时仅在用户输入框保留可编辑的内容，不得覆盖服务端已有的安全草稿。启用防护的会话标题、服务端草稿、手工摘要、访谈回答等没有二次确认入口的写入一律拒绝疑似真实机密。
    - 审计日志仅记规则 ID、类别、匹配计数与处置结果，**严禁记录密钥原文或用户正文**。
 3. **社工钓鱼侧筛查与 SSE 流式截断一致性（`ScreenInbound`）**：
    - 精确挂载点：① 外部企业/个人 MCP 与工具返回文本（个人 MCP 须对未转义的原始返回正文筛查，避免 JSON `\uXXXX` 转义漏检中文）；② 模型助手回复文本（含 SSE `turn.delta` 跨分片滑动窗口检测，窗口保留最近至少 1024 字符并在结束时再对完整回复复检一次）。
@@ -144,6 +145,7 @@ Longe Worker 与桌面版共用 `Longe.Agent` 引擎内核与 `HarnessProtocol` 
      - 高危管道执行/删根诱导（`curl ... | sh`、`wget ... | sh`、`rm -rf /` 等）；
      - 诱导关闭安全防护（防火墙、Gatekeeper、SIP、杀毒软件、`spctl --master-disable`、`csrutil disable` 等）。
      - 流式中途命中 `terminate` 时：立即取消当前模型步骤并**切断 SSE 流**，不向客户端推送触发阻断的 `turn.delta` 分片，下发 `turn.phishingBlocked`；落库时用安全阻断提示替代原钓鱼文本，刷新重拉绝不重现钓鱼指令。
+     - 对用户可见的结构化访谈问题和选项同样筛查。回合中收紧的策略适用于后续分片、最终输出和实际返回的工具结果。阻断后不再重放该任务先前的增量，界面丢弃临时回复，仅展示阻断说明。主动结束的流正常续订，不提示网络故障。
      - 工具返回命中 `terminate` 时：在落库 `tool_result` 与回传模型之前替换为安全阻断提示，并下发非终态 `turn.phishingBlocked`（`source: "tool"`），会话可继续安全答复。
    - **`warn`（显著安全横幅提醒，不切断）**：
      - 诱导下载不明安装包/脚本、引导执行未豁免终端命令、诱导授予管理员/完全访问权限。

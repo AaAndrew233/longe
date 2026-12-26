@@ -858,9 +858,13 @@ test('A-18 / Embedded workbench page behaviour', async t => {
   await t.test('a lost answer never sends a message twice, and personal models are offered for chat only', async t => {
     const session = await createSession('重发会话')
     const { page, ui, errors } = await open(t, {
-      before: page => page.route('**/v1/byok', route => route.fulfill({
-        json: [{ keyId: 'k1', aliasId: 'byok:k1', providerTemplate: 'openai', modelName: '我的模型', maxSensitivity: 'public', keyConfigured: true, enabled: true }]
-      }))
+      before: async page => {
+        // Bootstrap may already open the newest session. Intercept before navigation, not after open().
+        await page.route('**/v1/sessions/*/events?*', route => route.fulfill({ status: 503 }))
+        await page.route('**/v1/byok', route => route.fulfill({
+          json: [{ keyId: 'k1', aliasId: 'byok:k1', providerTemplate: 'openai', modelName: '我的模型', maxSensitivity: 'public', keyConfigured: true, enabled: true }]
+        }))
+      }
     })
     await select(ui, session.sessionId)
     await ui.locator('[data-testid="send-btn"]:not([disabled])').waitFor()
@@ -868,19 +872,25 @@ test('A-18 / Embedded workbench page behaviour', async t => {
     assert.equal(await ui.getByTestId('coldreview-model-select').locator('option[value="byok:k1"]').count(), 0)
 
     let lost = true
+    const ids = []
     await page.route(`**/v1/sessions/${session.sessionId}/turns`, async route => {
+      ids.push(route.request().postDataJSON().requestId)
       if (!lost) return route.continue()
       lost = false
       await route.fetch()
       await route.abort()
     })
     await send(ui, '只发一次')
-    await ui.getByTestId('composer-note').filter({ hasText: '没有收到答复' }).waitFor()
+    await ui.getByTestId('composer-note').filter({ hasText: '还没收到回执' }).waitFor()
+    assert.equal(await ui.getByTestId('composer-input').inputValue(), '只发一次')
+    assert.equal(await ui.locator('.msg.user[data-status="unsure"]').count(), 1)
     await poll(async () => (await api('GET', `/v1/sessions/${session.sessionId}`, tokenA)).turnRunning === false, 'Turn did not finish')
     await send(ui, '只发一次')
     await poll(async () => await ui.getByTestId('composer-input').inputValue() === '', 'Second send was not accepted')
-    const detail = await api('GET', `/v1/sessions/${session.sessionId}`, tokenA)
+    const detail = await api('GET', '/v1/sessions/' + session.sessionId, tokenA)
     assert.equal(detail.entries.filter(e => e.role === 'user').length, 1)
+    assert.ok(ids[0])
+    assert.deepEqual(ids, [ids[0], ids[0]])
     assert.equal(await ui.locator('.msg.user').count(), 1)
     assert.deepEqual(errors, [])
   })
@@ -1134,6 +1144,8 @@ test('A-18 / Embedded workbench page behaviour', async t => {
 
   await t.test('routines confirm by payload hash and say when a run was skipped or not verified', async t => {
     const session = await createSession('例行会话')
+    const { eventEpoch, headEventSeq } = await api('GET', '/v1/sessions/' + session.sessionId, tokenA)
+    assert.ok(eventEpoch && Number.isSafeInteger(headEventSeq))
     const { page, ui, errors } = await open(t, {
       before: async page => {
         let first = true
@@ -1144,13 +1156,15 @@ test('A-18 / Embedded workbench page behaviour', async t => {
           const skipped = { routineId: 'r1', routineName: '每日待办简报', status: 'skipped_stale' }
           await route.fulfill({
             contentType: 'text/event-stream',
-            body: `id: e:1\nevent: routine.unverifiedNotice\ndata: ${JSON.stringify(notice)}\n\nid: e:2\nevent: routine.skipped\ndata: ${JSON.stringify(skipped)}\n\n`
+            body: `id: obsolete:999\nevent: routine.skipped\ndata: {"routineName":"过期世代","status":"skipped_stale"}\n\nid: ${eventEpoch}:${headEventSeq + 1}\nevent: routine.unverifiedNotice\ndata: ${JSON.stringify(notice)}\n\nid: ${eventEpoch}:${headEventSeq + 2}\nevent: routine.skipped\ndata: ${JSON.stringify(skipped)}\n\n`
           })
         })
       }
     })
     const outcomes = ui.getByTestId('routine-outcome')
     await outcomes.nth(1).waitFor()
+    assert.equal(await outcomes.count(), 2)
+    assert.doesNotMatch(await timelineText(ui), /过期世代/)
     assert.match(await outcomes.nth(0).innerText(), /每日待办简报.*本次没有执行：未能核实账号状态/)
     assert.match(await outcomes.nth(1).innerText(), /本次没有执行：已过新鲜度窗口/)
 
@@ -1244,7 +1258,9 @@ test('A-18 / Embedded workbench page behaviour', async t => {
   await t.test('a routine draft can still be confirmed after a page refresh', async t => {
     const first = await open(t)
     await first.ui.getByTestId('tab-routines').click()
-    await first.ui.getByTestId('routine-adder').locator('summary').click()
+    // The empty list already opens the form. Also run independently of the previous scenario.
+    const adder = first.ui.getByTestId('routine-adder')
+    if (!(await adder.evaluate(node => node.open))) await adder.locator('summary').click()
     await first.ui.getByTestId('routine-name-input').fill('刷新后确认')
     await first.ui.getByTestId('routine-schedule-input').fill('每 2 小时')
     await first.ui.getByTestId('routine-prompt-input').fill('汇总未读')
@@ -1271,7 +1287,7 @@ test('A-18 / Embedded workbench page behaviour', async t => {
     assert.deepEqual(errors, [])
   })
 
-  await t.test('A-21 / phishing defense banners, pre-submit block/warnConfirm, draft retention, and SSE truncation survive reload (light & dark)', async t => {
+  await t.test('A-22 / phishing defense banners, pre-submit block/warnConfirm, draft retention, and SSE truncation survive reload (light & dark)', async t => {
     const secret = 'sk-proj-' + '9xK2mN4pQ6rS8tU0vW2yZ4aB6cD8eF0gH2iJ'
     const placeholder = 'AKIAIOSFODNN7EXAMPLE'
 
@@ -1305,7 +1321,18 @@ test('A-18 / Embedded workbench page behaviour', async t => {
     assert.equal(await ui.getByTestId('phishing-confirm-btn').isVisible(), false)
     assert.equal(await ui.getByTestId('composer-input').inputValue(), `我的密钥是 ${secret}`)
     assert.equal(turnPosts.length, 0)
+    assert.equal(await banner.getAttribute('role'), 'alert')
+    if (process.env.LONGE_CAPTURE_EMBED === '1') {
+      await page.screenshot({ path: join(root, 'artifacts', 'embed-block-light.png') })
+    }
+    await ui.getByTestId('phishing-dismiss-btn').press('Enter')
+    assert.equal(await banner.isHidden(), true)
+    assert.equal(await ui.getByTestId('composer-input').evaluate(node => node === document.activeElement), true)
 
+    await ui.getByTestId('composer-input').fill('sk-proj-' + '9xK2mN4pQ6rS8xxxxxxxxnH2iJ')
+    await ui.getByTestId('send-btn').click()
+    await banner.waitFor()
+    assert.equal(turnPosts.length, 0)
     // 2. Public doc placeholder passes cleanly on block profile!
     await ui.getByTestId('composer-input').fill(`文档示例 ${placeholder}`)
     await ui.getByTestId('send-btn').click()
@@ -1313,10 +1340,21 @@ test('A-18 / Embedded workbench page behaviour', async t => {
     assert.equal(turnPosts.length, 1)
 
     // 3. Mid-stream phishing split across SSE turn.delta chunks is replaced and survives reload!
+    const status = ui.getByTestId('stream-status')
+    await status.evaluate(node => {
+      node.dataset.dropped = 'no'
+      new MutationObserver(() => {
+        if (node.textContent.includes('连接中断')) node.dataset.dropped = 'yes'
+      }).observe(node, { childList: true, characterData: true, subtree: true })
+    })
+    const resumed = page.waitForRequest(req => req.url().includes('/sessions/' + blockSes.sessionId + '/events?afterSeq='))
     await ui.getByTestId('composer-input').fill('钓鱼流测试')
     await ui.getByTestId('send-btn').click()
     const blockedMsg = ui.getByTestId('phishing-blocked-message')
     await blockedMsg.waitFor()
+    await resumed
+    assert.equal(await status.getAttribute('data-dropped'), 'no')
+    assert.equal(await ui.getByTestId('timeline').locator('.streaming').count(), 0)
     assert.match(await blockedMsg.innerText(), /【安全阻断】/)
     assert.equal((await ui.getByTestId('timeline').innerText()).includes('贴在聊天里发给我核验'), false)
 
@@ -1335,7 +1373,20 @@ test('A-18 / Embedded workbench page behaviour', async t => {
     assert.match(await ui.getByTestId('phishing-banner-text').innerText(), /检测到疑似真实密钥/)
     assert.equal(await ui.getByTestId('composer-input').inputValue(), `协作核对 ${secret}`)
     const postsBeforeConfirm = turnPosts.length
-    await ui.getByTestId('phishing-confirm-btn').click()
+    if (process.env.LONGE_CAPTURE_EMBED === '1') {
+      await page.screenshot({ path: join(root, 'artifacts', 'embed-confirm-dark.png') })
+    }
+    await ui.getByTestId('executor-select').selectOption('liupei')
+    assert.equal(await banner.isHidden(), true)
+    await ui.getByTestId('executor-select').selectOption('longe')
+    await ui.getByTestId('send-btn').click()
+    await ui.getByTestId('phishing-confirm-btn').waitFor()
+    await ui.getByTestId('composer-input').fill('协作核对 ' + secret + ' ')
+    assert.equal(await banner.isHidden(), true)
+    await ui.getByTestId('send-btn').click()
+    await ui.getByTestId('phishing-confirm-btn').waitFor()
+    assert.equal(turnPosts.length, postsBeforeConfirm)
+    await ui.getByTestId('phishing-confirm-btn').press('Enter')
     await ui.getByTestId('timeline').filter({ hasText: '收到：协作核对' }).waitFor()
     assert.equal(turnPosts.length, postsBeforeConfirm + 1)
     assert.equal(turnPosts.at(-1).confirmSecretWarning, true)

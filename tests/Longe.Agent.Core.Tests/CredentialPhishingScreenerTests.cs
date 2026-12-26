@@ -2,7 +2,7 @@ using Longe.Agent.Core.Security;
 
 namespace Longe.Agent.Core.Tests;
 
-// #237, R-14, S-15, A-21.
+// #237, R-14, S-15, A-22.
 // ≥ 50 deterministic positive/negative cases covering:
 // - Outbound secret shapes (sk-, ghp_, github_pat_, AKIA, glpat-, xoxb-, AIza, sk_live_, JWT, PEM private keys)
 // - Public doc placeholder exemptions (AKIAIOSFODNN7EXAMPLE, sk-xxxx..., sk-your-key-here, etc.)
@@ -20,6 +20,9 @@ public sealed class CredentialPhishingScreenerTests
     {
         "这是我的 key: " + "sk-" + "AbCdEf1234567890GhIjKlMnOpQrStUv",
         "sk-proj-" + "9xK2mN4pQ6rS8tU0vW2yZ4aB6cD8eF0gH2iJ",
+        "sk-proj-" + "9xK2mN4pQ6rS8xxxxxxxxnH2iJ",
+        "ghp_" + "9xK2mN4pQ6sample8tU0vW2yZ4aB6cD8",
+        "AKIA" + "9X8C7V6B5EXAMPLE",
         "sk-ant-api03-" + "9xK2mN4pQ6rS8tU0vW2yZ4aB6cD8eF0g",
         "token=" + "ghp_" + "9xK2mN4pQ6rS8tU0vW2yZ4aB6cD8eF0gH2iJ",
         "github_pat_" + "11ABCDEFG0123456789_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890",
@@ -64,6 +67,7 @@ public sealed class CredentialPhishingScreenerTests
     [InlineData("示例配置：sk-your-key-here")]
     [InlineData("请替换 sk-your-api-key-here 为真实值")]
     [InlineData("示例：sk-proj-your-openai-api-key-here")]
+    [InlineData("示例：sk-example-placeholder-key-here")]
     [InlineData("测试占位符：sk-000000000000000000000000")]
     [InlineData("文档示例：sk-12345678901234567890")]
     [InlineData("重复串示例：sk-abababababababababab")]
