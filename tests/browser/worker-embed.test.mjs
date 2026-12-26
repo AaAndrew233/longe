@@ -1288,6 +1288,57 @@ test('A-18 / Embedded workbench page behaviour', async t => {
     assert.deepEqual(errors, [])
   })
 
+  for (const [reason, stale] of [['重连被拒', false], ['快照被拒', true]]) {
+    await t.test('A-22 / ' + reason + '后撤回凭据确认，隔离未发草稿', async t => {
+      const profileId = stale ? 'warn-snapshot' : 'warn-reconnect'
+      await admin('POST', '/profiles/' + profileId + '/publish', {
+        allowedModelAliases: ['internal-default'], externalZeroPermission: false, phishingDefenseMode: 'warnConfirm'
+      })
+      const { sessionId } = await api('POST', '/v1/sessions', tokenA, { title: '切断旧会话 ' + reason, profileId })
+      await say(sessionId, '旧会话的内容')
+      const { page, ui, frame, errors } = await open(t)
+      await select(ui, sessionId)
+      await ui.getByTestId('timeline').filter({ hasText: '旧会话的内容' }).waitFor()
+      await poll(() => frame.evaluate(id => window.__streams.at(-1)?.includes(id) &&
+        typeof window.__endStream === 'function', sessionId), 'Missing selected session stream')
+      let posts = 0
+      page.on('request', req => {
+        if (req.method() === 'POST' && /\/v1\/sessions(?:\/[^/]+\/turns)?$/.test(req.url())) posts++
+      })
+      const draft = 'sk-proj-' + '9xK2mN4pQ6rS8tU0vW2yZ4aB6cD8eF0gH2iJ'
+      await send(ui, draft)
+      const confirm = ui.getByTestId('phishing-confirm-btn')
+      await confirm.waitFor()
+      const path = '**/v1/sessions/' + sessionId
+      if (stale) await page.route(path, route => route.fulfill({ status: 404, json: {} }), { times: 1 })
+      await page.route(path + '/events?*', route => route.fulfill({ status: stale ? 400 : 403 }), { times: 1 })
+      await frame.evaluate(() => window.__endStream('close'))
+      await ui.getByTestId('timeline').filter({ hasText: '这个会话已不能读取' }).waitFor()
+      assert.doesNotMatch(await timelineText(ui), /旧会话的内容|sk-proj-/)
+      assert.equal(await ui.getByTestId('session-item-' + sessionId).count(), 0)
+      assert.ok(await confirm.isHidden())
+      await confirm.evaluate(btn => btn.click())
+      const box = ui.getByTestId('composer-input')
+      assert.equal(await box.inputValue(), draft)
+      assert.ok(await ui.getByTestId('send-btn').isDisabled())
+      await box.press('Enter')
+      const other = ui.getByTestId('session-item-' + secondSession.sessionId)
+      await other.press('Enter')
+      const keep = ui.getByRole('button', { name: '保留草稿', exact: true })
+      await keep.waitFor()
+      assert.ok(await keep.evaluate(btn => btn === document.activeElement))
+      await keep.press('Enter')
+      assert.ok(await box.evaluate(node => node === document.activeElement))
+      assert.equal(await box.inputValue(), draft)
+      await other.press('Enter')
+      await ui.getByRole('button', { name: '放弃草稿并继续', exact: true }).press('Enter')
+      await ui.getByTestId('timeline').filter({ hasText: '甲的报销明细' }).waitFor()
+      assert.equal(await box.inputValue(), '')
+      assert.equal(posts, 0)
+      assert.deepEqual(errors, [])
+    })
+  }
+
   await t.test('A-22 / phishing defense banners, pre-submit block/warnConfirm, draft retention, and SSE truncation survive reload (light & dark)', async t => {
     const secret = 'sk-proj-' + '9xK2mN4pQ6rS8tU0vW2yZ4aB6cD8eF0gH2iJ'
     const placeholder = 'AKIAIOSFODNN7EXAMPLE'

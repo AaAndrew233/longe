@@ -621,7 +621,7 @@ export function createSettingsPage(ctx) {
       prefMessageBad = false
       if (queuedPatch) ctx.optimisticPreferences?.(queuedPatch)
     } catch {
-      prefMessage = '设置可能已变化，已重新核对，请再试一次。'
+      prefMessage = '设置保存未确认，请核对后重试。'
       prefMessageBad = true
       await ctx.reloadPreferences?.()
     } finally {
@@ -636,7 +636,9 @@ export function createSettingsPage(ctx) {
         queuedPatch = null
         queuedNote = ''
         queuedResolvers = []
-        flushPref(nextPatch, nextNote, nextResolvers)
+        // All queued choices were made against the same, now unconfirmed base.
+        if (ok) flushPref(nextPatch, nextNote, nextResolvers)
+        else for (const resolve of nextResolvers) resolve(false)
       }
     }
     return ok
@@ -2562,13 +2564,14 @@ export function createSettingsPage(ctx) {
       runtimeRows.push(row({ title: '正在读取宿主运行状态…' }))
     }
 
+    const mounted = contentEl.querySelector(':scope > [data-setting-id="rearview"]')
     const blocks = [
       pageHeader('运行状态与关于', '查看 Longe Host 版本信息、实时运行作用域与宿主服务。', [refreshBtn]),
       section('关于 Longe', aboutCard),
       section('运行概览', card(...runtimeRows)),
       storageSection(),
       storageCleanupSection(),
-      rearviewSection()
+      mounted || rearviewSection()
     ]
 
     if (r?.services?.length) {
@@ -2584,7 +2587,18 @@ export function createSettingsPage(ctx) {
       blocks.push(section('宿主服务', card(...svcRows), { desc: '以下宿主服务随本机进程就绪并隔离提供。' }))
     }
 
-    contentEl.replaceChildren(...blocks)
+    if (!mounted) {
+      contentEl.replaceChildren(...blocks)
+      return
+    }
+    // Health checks, a bundled worker starting and a manual runtime refresh can
+    // all finish while the owner is reviewing a frozen snapshot. Detaching it
+    // even briefly would lose keyboard focus, selection and the text scroll.
+    const index = blocks.indexOf(mounted)
+    for (const child of [...contentEl.children]) if (child !== mounted) child.remove()
+    mounted.before(...blocks.slice(0, index))
+    mounted.after(...blocks.slice(index + 1))
+    updateRearview(mounted)
   }
 
   function renderActiveTab(opts = {}) {

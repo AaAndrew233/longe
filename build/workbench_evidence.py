@@ -100,8 +100,10 @@ def labels(host, agent, browser):
     groups = {"host": count(host, pattern), "agent": count(agent, pattern),
               "browser": count(browser, r'(?<!\w)S-(\d{1,2})(?!\d)')}
     required = set(range(1, 20)) - {18}
-    if set().union(*groups.values()) != required:
-        raise ValueError("Incomplete T01–T19 offline evidence or physical claim in automated runs")
+    found = set().union(*groups.values())
+    if found != required:
+        raise ValueError("Incomplete T01–T19 offline evidence or physical claim in automated runs: "
+                         f"missing {sorted(required - found)}, unexpected {sorted(found - required)}")
     if not {1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 16, 17, 19} <= set(groups["browser"]):
         raise ValueError("Missing mandatory workbench entry scenario")
     return {f"T{i:02d}": {key: tally[i] for key, tally in groups.items()} for i in sorted(required)}

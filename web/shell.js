@@ -71,7 +71,7 @@ let companion, choosing = false, sideRequest = 0
 const isDetachedWindow = new URLSearchParams(location.search).has('view')
 if (isDetachedWindow) el('layout').classList.add('detachedWindow')
 let onUnauthorized = null
-const workspace = createLayout(toggleSide,renderPages)
+const workspace = createLayout(toggleSide,renderPages,saveLayout)
 let navigationId = 0, detailView
 const connection = observeConnection({
   read: () => api('state'), accept: acceptState, report,
@@ -467,10 +467,15 @@ function renderConnection() {
 // D-27, D-67. Keep page selection and the user's preferences on the authenticated
 // MessageChannel. Never put titles, folder names or model settings into browser storage.
 let preferences={revision:-1,showTutorial:false,themeMode:null,showLandscape:true,showSolarTermName:true,chatWidth:'standard',sendShortcut:'enter',terminalFontSize:13,userInstructionsDir:null,
+  layoutNav:'left',layoutSide:'right',layoutNavWidth:null,layoutSideWidth:360,layoutSideHeight:330,layoutRail:true,layoutTabs:true,rightPanelWidth:0,
   deskStyle:'lacquer',deskOpen:true,deskHints:true,deskPassed:[],steward:'longe'}
+// R-63. Paint immediately, but only a Host acknowledgement can replace this fallback.
+let confirmedPreferences = preferences
 // The host path of the user instructions folder stays in the trusted shell; sandboxed pages never get it (D-83).
-// Neither do the marks of reminders the owner turned down (R-50).
-const sandboxPreferences=()=>{const {userInstructionsDir:_hostOnly,deskPassed:_marks,...rest}=preferences;return rest}
+// Neither do the marks of reminders the owner turned down (R-50) or host window geometry (R-63).
+const sandboxPreferences=()=>{const {userInstructionsDir:_hostOnly,deskPassed:_marks,
+  layoutNav:_ln,layoutSide:_ls,layoutNavWidth:_lnw,layoutSideWidth:_lsw,layoutSideHeight:_lsh,layoutRail:_lr,layoutTabs:_lt,rightPanelWidth:_rpw,
+  ...rest}=preferences;return rest}
 const homePage=()=>[...pages].find(p=>p.key===snapshot?.home?.key && !p.expired)
 const homeApp=()=>snapshot?.applications.find(a=>a.key===snapshot.home?.key && activeEntry(a))
 const projectRail=sessionNavigation({button,node,icon,mark,select:selection=>{
@@ -632,14 +637,19 @@ function renderNavigation() {
 const root=el('layout')
 const season=createSeason(root), transitions=createTransitions(root)
 const systemDarkMedia=matchMedia('(prefers-color-scheme: dark)')
+// R-63, T-77. Read the boot theme marker injected by the native shell (or <html data-boot-theme>)
+// instead of localStorage so WKWebsiteDataStore.nonPersistent() avoids any dark-mode cold flash.
 let themeMode='light'
-try {
-  const savedMode=localStorage.getItem('longe:theme')
-  if (['light','dark','system'].includes(savedMode)) themeMode=savedMode
-  else if (localStorage.getItem('longe:dark')==='true') themeMode='dark'
-} catch { /* Window only. */ }
+{
+  const boot=document.documentElement.dataset.bootTheme || globalThis.__LONGE_BOOT_THEME__
+  if (['light','dark','system'].includes(boot)) themeMode=boot
+}
+const startupThemeMode = themeMode
 const resolveDark=()=>themeMode==='dark' || (themeMode==='system' && systemDarkMedia.matches)
 let dark=resolveDark()
+function notifyShellTheme(mode) {
+  try { window.dispatchEvent(new CustomEvent('longe:shell-theme',{detail:{themeMode:mode,dark:resolveDark()}})) } catch {}
+}
 function syncWorkbenchChrome(){
   const mode=dark?'dark':'light'
   const page=homePage()
@@ -676,10 +686,8 @@ function syncChrome(){
 function setThemeMode(mode){
   themeMode=['light','dark','system'].includes(mode)?mode:'light'
   dark=resolveDark()
-  try {
-    localStorage.setItem('longe:theme',themeMode)
-    localStorage.setItem('longe:dark',String(dark))
-  } catch { /* Window only. */ }
+  document.documentElement.dataset.bootTheme=themeMode
+  notifyShellTheme(themeMode)
   syncChrome()
 }
 systemDarkMedia.addEventListener('change',()=>{ if (themeMode==='system') syncChrome() })
@@ -839,7 +847,8 @@ const rightPanel=createRightPanel({
     }
     homePage()?.port?.postMessage({selection:{action:'panelAction',...action}})
   },
-  onLayoutChange() { syncWorkbenchChrome() }
+  onLayoutChange() { syncWorkbenchChrome() },
+  onPersistWidth(next) { saveLayout({rightPanelWidth:next}) }
 })
 const terminals=createTerminals({
   container:rightPanel.terminalContainer,
@@ -867,9 +876,20 @@ function applyPreferences(value) {
     deskOpen:value.deskOpen!==false,
     deskHints:value.deskHints!==false,
     deskPassed:Array.isArray(value.deskPassed)?value.deskPassed:[],
-    steward:value.steward || 'longe'
+    steward:value.steward || 'longe',
+    layoutNav:value.layoutNav==='right'?'right':'left',
+    layoutSide:value.layoutSide==='left'?'left':'right',
+    layoutNavWidth:Number.isInteger(value.layoutNavWidth)?value.layoutNavWidth:null,
+    layoutSideWidth:Number.isInteger(value.layoutSideWidth)?value.layoutSideWidth:360,
+    layoutSideHeight:Number.isInteger(value.layoutSideHeight)?value.layoutSideHeight:330,
+    layoutRail:value.layoutRail!==false,
+    layoutTabs:value.layoutTabs!==false,
+    rightPanelWidth:Number.isInteger(value.rightPanelWidth)?value.rightPanelWidth:0
   }
-  if (preferences.themeMode && preferences.themeMode!==themeMode) setThemeMode(preferences.themeMode)
+  workspace.applyPreferences(preferences)
+  rightPanel.setWidth(preferences.rightPanelWidth)
+  const chosenTheme = preferences.themeMode || (isDetachedWindow ? themeMode : startupThemeMode)
+  if (chosenTheme !== themeMode) setThemeMode(chosenTheme)
   season.setVisible(preferences.showLandscape)
   season.setAlmanacVisible(preferences.showSolarTermName)
   if (!isDetachedWindow) deskband.apply(preferences)
@@ -883,13 +903,28 @@ function applyPreferences(value) {
   }
   settingsPage?.sync({reason:'preferences'})
 }
+function confirmPreferences(value) {
+  if (value.revision >= confirmedPreferences.revision) confirmedPreferences = value
+}
 async function readPreferences() {
   try {
-    applyPreferences(await api('preferences'))
-  } catch { /* Settings page reports save/read failures inline when open. */ }
+    confirmPreferences(await api('preferences'))
+    // A newer revision read from another window is evidence for recovery,
+    // never authority to submit an older pending edit with that revision.
+    if (!pendingPrefWrites) applyPreferences(confirmedPreferences)
+  } catch { /* A failed read cannot erase the last confirmed layout. */ }
+}
+const layoutWarning = '布局保存未确认，请核对后重试。'
+function saveLayout(patch) {
+  savePreferences(patch).then(() => {
+    if (el('note').textContent === layoutWarning) notice()
+  }, () => {
+    if (!connection.ended) notice(layoutWarning, true)
+  })
 }
 function optimisticPreferences(patch) {
   const next = { ...preferences, ...patch, revision: preferences.revision }
+  if (patch.clearLayoutNavWidth) next.layoutNavWidth = null
   if (patch.deskPass && !preferences.deskPassed.includes(patch.deskPass))
     next.deskPassed = [...preferences.deskPassed.slice(-59), patch.deskPass]
   applyPreferences(next)
@@ -905,7 +940,12 @@ async function readDeveloper() {
 let remoteSettingsRef = null
 const remote = createRemoteController({
   api, modal, close, notice, report,
-  onState: () => remoteSettingsRef?.sync({ reason: 'state' })
+  onState: () => {
+    if (remoteSettingsRef?.openState && remoteSettingsRef.activeTab === 'apps') {
+      remoteSettingsRef.sync({ reason: 'state' })
+    }
+  },
+  onChange: () => changes.postMessage('remote')
 })
 function applyDeveloper(view) {
   if (typeof view?.enabled !== 'boolean') return
@@ -1109,20 +1149,36 @@ function addApplication() {
   deskband.addApp().catch(report)
 }
 let prefQueue = Promise.resolve()
+let pendingPrefWrites = 0
+let prefFailure = null
 function savePreferences(patch) {
+  pendingPrefWrites++
+  if (preferences.revision >= 0 && !prefFailure) optimisticPreferences(patch)
   const run = async () => {
-    if (preferences.revision<0) await readPreferences()
-    const baseRevision=preferences.revision
-    // Optimistically reflect UI controls immediately while preserving server revision for the write.
-    optimisticPreferences(patch)
     try {
-      const next=await api('preferences',{revision:baseRevision,...patch})
-      applyPreferences(next)
+      if (prefFailure) throw prefFailure
+      if (preferences.revision < 0) {
+        confirmPreferences(await api('preferences'))
+        applyPreferences(confirmedPreferences)
+        optimisticPreferences(patch)
+      }
+      const next = await api('preferences', {...patch, revision: preferences.revision})
+      confirmPreferences(next)
+      // Only this queue's own receipt may advance the next edit's base.
+      preferences = {...preferences, revision: next.revision}
       changes.postMessage('preferences')
       return next
     } catch (error) {
-      await readPreferences()
+      if (!prefFailure) {
+        prefFailure = error
+        await readPreferences()
+      }
       throw error
+    } finally {
+      if (--pendingPrefWrites === 0) {
+        prefFailure = null
+        applyPreferences(confirmedPreferences)
+      }
     }
   }
   const result = prefQueue.then(run, run)
@@ -2920,11 +2976,9 @@ async function start() {
       setDark(next) {
         dark = !!next
         themeMode = dark ? 'dark' : 'light'
-        try {
-          localStorage.setItem('longe:dark', String(dark))
-          localStorage.setItem('longe:theme', themeMode)
-        } catch { /* Window only. */ }
-        // D-67. The theme lives in the owner's profile, so the main window keeps this choice.
+        document.documentElement.dataset.bootTheme = themeMode
+        notifyShellTheme(themeMode)
+        // D-67, R-63. The theme lives in the owner's profile, so the main window keeps this choice.
         api('preferences')
           .then(current => api('preferences', { revision: current.revision, themeMode }))
           .then(() => changes.postMessage('preferences'))
@@ -2968,6 +3022,14 @@ async function openWindow(home) {
   try {
     const [state] = await Promise.all([api('state'),readPreferences(),readRail(),readRailGroups(),readDeveloper(),remote.refresh()])
     if (connection.ended) return
+    // R-61. This isolated Host has never held a profile lease. A damaged
+    // existing profile has view=diagnostics and retains the recovery UI.
+    if (state.view === 'management' && state.diagnostic === 'READ_ONLY' && !state.applications.length) {
+      windowPhase = 'ready'
+      pageTitle('应用管理')
+      showGate('应用管理', '还没有本机档案。请先打开 Longe，再重新打开应用管理。')
+      return
+    }
     // Preparing the home app can take longer than the read. Retire the
     // recovery action before the first launch or it could start a second one.
     if (!retry.hidden) showGate('正在打开 Longe…','')
@@ -3103,6 +3165,7 @@ if (!isDetachedWindow) {
     if (event.data==='developer') { readDeveloper().catch(report);return }
     if (event.data==='rail') { readRail();return }
     if (event.data==='railGroups') { readRailGroups();return }
+    if (event.data==='remote') { remote.refresh().catch(report);return }
     if (event.data==='sessions') { homePage()?.port?.postMessage({selection:{action:'refresh',reason:'sync'}});return }
     pollUsageBadges()
     autoRefresh(true)

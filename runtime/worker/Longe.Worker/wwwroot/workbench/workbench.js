@@ -92,6 +92,7 @@
   let viewSerial = 0;
   let viewAbort = new AbortController();
   let decisions = new Map();
+  let detachedDraft = false;
   let drafts = new Map();
   let models = [];
   let skillCatalog = emptySkillCatalog();
@@ -400,6 +401,7 @@
     sessionsSerial++;
     bootstrapped = false;
     sessions = [];
+    detachedDraft = false;
     drafts = new Map();
     cursorBySession = new Map();
     unsettledBySession.clear();
@@ -745,7 +747,7 @@
     el.composerInput.disabled = !currentPrincipal || readOnly;
     el.executorSelect.disabled = !signedIn || readOnly;
     el.modelSelect.disabled = !signedIn || readOnly;
-    el.sendBtn.disabled = !writable || sending;
+    el.sendBtn.disabled = !writable || sending || detachedDraft;
     el.phishingConfirmBtn.disabled = el.sendBtn.disabled;
     el.forkBtn.disabled = !writable || !activeSessionId;
     el.runColdReviewBtn.disabled = !writable || !activeSessionId;
@@ -1003,7 +1005,8 @@
       if (meta.childElementCount) btn.appendChild(meta);
       btn.addEventListener('click', () => {
         if (overlay) closeOverlay({ restoreFocus: true });
-        if (s.sessionId !== activeSessionId || !activeSessionDetail) selectSession(s.sessionId);
+        if (s.sessionId !== activeSessionId || !activeSessionDetail)
+          leaveDetachedDraft(() => selectSession(s.sessionId));
       });
       return btn;
     }));
@@ -1060,9 +1063,46 @@
     }
   }
 
+  // R-1/R-2. A revoked conversation's unsent text belongs to the writer.
+  // Never forward it implicitly, even when Enter would normally create a session.
+  function explainDetachedDraft() {
+    setNote(el.composerNote, '这个会话已不能读取。草稿留在输入框，不会发送。', 'error');
+  }
+
+  function leaveDetachedDraft(next) {
+    if (!detachedDraft) return next();
+    explainDetachedDraft();
+    const actions = make('span', 'row-actions');
+    const epoch = principalEpoch, serial = viewSerial;
+    const valid = () => detachedDraft && actions.isConnected && epoch === principalEpoch &&
+      serial === viewSerial && isSignedIn();
+    const keep = makeButton('outline', '保留草稿', () => {
+      if (!valid()) return;
+      explainDetachedDraft();
+      el.composerInput.focus();
+    });
+    const discard = makeButton('outline', '放弃草稿并继续', () => {
+      if (!valid()) return;
+      el.composerInput.value = '';
+      detachedDraft = false;
+      updateSlashSkills();
+      setNote(el.composerNote, '');
+      applyControls();
+      next();
+    });
+    keep.dataset.needsAuth = discard.dataset.needsAuth = '';
+    actions.append(keep, discard);
+    el.composerNote.appendChild(actions);
+    keep.focus();
+  }
+
   async function selectSession(sessionId) {
+    if (detachedDraft) return;
     const keepComposer = !activeSessionId;
-    if (activeSessionId) drafts.set(activeSessionId, el.composerInput.value);
+    if (activeSessionId) {
+      drafts.set(activeSessionId, el.composerInput.value);
+      if (activeSessionId !== sessionId) selectSkill(null);
+    }
     leaveSession();
     activeSessionId = sessionId;
     if (!keepComposer) {
@@ -1095,6 +1135,10 @@
       connectSse(sessionId);
     } catch (err) {
       if (isDropped(err) || serial !== viewSerial) return;
+      if (err.status === 403 || err.status === 404) {
+        detachUnreadableSession(sessionId);
+        return;
+      }
       renderPlaceholder(`会话载入失败：${describeError(err)}`, () => selectSession(sessionId));
     }
   }
@@ -1626,6 +1670,24 @@
     streamConnection = 'idle';
   }
 
+  function detachUnreadableSession(sessionId) {
+    if (!sessionId || activeSessionId !== sessionId) return;
+    sessionsSerial++;
+    cursorBySession.delete(sessionId);
+    unsettledBySession.delete(sessionId);
+    drafts.delete(sessionId);
+    sessions = sessions.filter(s => s.sessionId !== sessionId);
+    leaveSession();
+    renderSessionList();
+    renderPlaceholder('这个会话已不能读取');
+    selectSkill(null);
+    detachedDraft = el.composerInput.value.length > 0;
+    updateSlashSkills();
+    if (detachedDraft) explainDetachedDraft();
+    else setNote(el.composerNote, '这个会话已不能读取', 'error');
+    applyControls();
+  }
+
   async function connectSse(sessionId) {
     disconnectSse();
     const controller = new AbortController();
@@ -1650,13 +1712,8 @@
           if (signal.aborted || sessionId !== activeSessionId || fresh?.session?.sessionId !== sessionId) return;
           showSnapshot(fresh);
         } else if (resp.status === 403 || resp.status === 404) {
-          sseController = null;
-          streamConnection = 'idle';
-          unsettledBySession.delete(sessionId);
-          drafts.delete(sessionId);
-          el.composerInput.value = '';
-          leaveSession();
-          setNote(el.composerNote, '这个会话已不能读取', 'error');
+          resp.body?.cancel().catch(() => {});
+          detachUnreadableSession(sessionId);
           return;
         } else if (resp.ok && resp.body) {
           streamConnection = 'live';
@@ -1675,6 +1732,11 @@
         }
       } catch (err) {
         if (signal.aborted || isDropped(err)) return;
+        // A rejected snapshot after a stale cursor is as final as a rejected stream.
+        if (err.status === 403 || err.status === 404) {
+          detachUnreadableSession(sessionId);
+          return;
+        }
         if (err.message === 'SIGNED_OUT') {
           // adoptTicket reconnects after the person logs in again.
           if (sseController === controller) sseController = null;
@@ -1946,6 +2008,7 @@
   // --- Composer actions ---
 
   async function createNewSession() {
+    if (detachedDraft || !isSignedIn()) return null;
     const serial = viewSerial;
     const created = await apiJson('/v1/sessions', {
       json: { title: `新对话 ${sessions.length + 1}`, incognito: el.incognitoToggle.checked }
@@ -2091,7 +2154,7 @@
   }
 
   function updateSlashSkills() {
-    const show = el.composerInput.value.startsWith('/') && skillCatalog.manualSkills.length > 0;
+    const show = !detachedDraft && el.composerInput.value.startsWith('/') && skillCatalog.manualSkills.length > 0;
     el.slashSkillsBar.hidden = !show;
     if (!show) return;
     el.slashSkillsBar.replaceChildren(...skillCatalog.manualSkills.map(skill => {
@@ -2776,11 +2839,12 @@
       await adoptTicket(ticket, window.location.origin);
     });
 
-    el.newSessionBtn.addEventListener('click', () => runAction(el.sessionNote, el.newSessionBtn, async () => {
-      await createNewSession();
-      if (overlay) closeOverlay();
-      el.composerInput.focus();
-    }));
+    el.newSessionBtn.addEventListener('click', () => leaveDetachedDraft(() =>
+      runAction(el.sessionNote, el.newSessionBtn, async () => {
+        if (!await createNewSession()) return;
+        if (overlay) closeOverlay();
+        el.composerInput.focus();
+      })));
 
     el.sessionSearchInput.addEventListener('input', () => {
       clearTimeout(sessionSearchTimer);
@@ -2788,6 +2852,14 @@
     });
 
     el.composerInput.addEventListener('input', () => {
+      if (detachedDraft) {
+        if (el.composerInput.value) explainDetachedDraft();
+        else {
+          detachedDraft = false;
+          setNote(el.composerNote, '');
+          applyControls();
+        }
+      }
       updateSlashSkills();
       invalidateConfirmation();
     });
