@@ -63,7 +63,7 @@ public sealed partial class CenterScenarios
     // D-78, T-55. What this build really brings, started by the product's own composition root. The program is the
     // signed one in the repository, so a package that no longer fits it or this Host fails here, not at a first click.
     [Fact]
-    public async Task T55_ThisBuildBringsTheWorkbenchAndAWorkingSkillLibrary()
+    public async Task A91_ThisBuildBringsTheWorkbenchAndAWorkingSkillLibrary()
     {
         const string library = "ai.longe.skills";
         var services = new BuiltinServices(home);

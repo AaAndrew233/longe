@@ -60,6 +60,12 @@ class ScopeTests(unittest.TestCase):
             m2, _ = browser_scopes([self.entry[0].replace("S-17", ""), "S-20 S-21 / lookup"])
             labels(self.host, self.agent, m2)
 
+    def test_host_glossary_does_not_add_workbench_scenarios(self):
+        with self.assertRaisesRegex(ValueError, r"unexpected \[55\]"):
+            labels(self.host + ["CenterScenarios.T55_Bundled"], self.agent, self.entry)
+        self.assertEqual(labels(self.host, self.agent, self.entry),
+                         labels(self.host + ["CenterScenarios.A91_Bundled"], self.agent, self.entry))
+
     def test_missing_and_physical_cases_must_not_pass(self):
         with self.assertRaises(ValueError):
             labels(self.host, self.agent[:-1], self.entry)
