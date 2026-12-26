@@ -56,7 +56,8 @@ class PipeSession:
     """Spawns longe-host --production --shell-pipe with two inherited anonymous pipes only."""
 
     def __init__(self, fake_home: Path, *, entry: str = "home", extra_args: list[str] | None = None,
-                 inject_dirty: bool = False):
+                 inject_dirty: bool = False, command: list[str] | None = None,
+                 conserve: bool = False):
         self.h2s_r, self.h2s_w = os.pipe()
         self.s2h_r, self.s2h_w = os.pipe()
         # Keep parent ends non-inheritable.
@@ -65,7 +66,7 @@ class PipeSession:
         os.set_inheritable(self.h2s_w, True)
         os.set_inheritable(self.s2h_r, True)
 
-        cmd = default_host_cmd() + [
+        cmd = (command or default_host_cmd()) + [
             "--production", "--shell-pipe",
             "--pipe-out", str(self.h2s_w),
             "--pipe-in", str(self.s2h_r),
@@ -73,9 +74,11 @@ class PipeSession:
             *(extra_args or []),
         ]
         (fake_home / "tmp").mkdir(parents=True, exist_ok=True)
+        env = clean_env(fake_home, inject_dirty=inject_dirty)
+        if conserve:
+            env["DOTNET_GCConserveMemory"] = "9"
         self.proc = subprocess.Popen(
-            cmd,
-            env=clean_env(fake_home, inject_dirty=inject_dirty),
+            cmd, env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,

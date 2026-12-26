@@ -585,6 +585,9 @@ def browser():
     for name, expected_count in (("entry.test.mjs",8), ("workbench.test.mjs",33), ("connection.test.mjs",3)):
         if sum(case.get("file","").endswith(name) for case in cases) < expected_count:
             raise ValueError("Missing browser suite: " + name)
+    if sum(case.get("file","").endswith("entry.test.mjs") and case.get("name","").startswith("A-108 /")
+           for case in cases) != 1:
+        raise ValueError("Missing initial desktop appearance evidence")
     for prefix, count in (("#226 /", 1), ("S-26 / #225 ", 1), ("D-27 /", 2), ("D-28 /", 2), ("D-29 /", 2), ("D-33 /", 1), ("S-44 S-38 /", 1), ("D-35 S-37 /", 1), ("S-40 S-41 S-43 /", 1), ("S-40 /", 1), ("S-37 /", 1), ("S-45 S-46 S-49 /", 1), ("S-47 S-48 S-49 /", 1), ("S-50 S-51 /", 1), ("S-51 S-52 S-53 /", 1), ("S-54 S-55 S-56 S-57 /", 1), ("S-58 S-59 S-60 S-61 S-62 /", 1), ("S-63 S-64 S-65 /", 1), ("S-66 S-72 S-76 /", 1), ("S-20 S-21 /", 1), ("S-21 /", 1)):
         if sum(case.get("file","").endswith("workbench.test.mjs") and case.get("name","").startswith(prefix)
                for case in cases) < count:

@@ -2,13 +2,15 @@
 """M12 P0 publish configuration audit:
 - Baseline (JIT + Server GC/DATAS) vs R2R + Server GC/DATAS vs R2R + Workstation GC vs R2R + Workstation GC + ConserveMemory=9
 - PublishTrimmed warning inventory (without modifying repo TreatWarningsAsErrors)
-- Real T0->T2 handoff latency and macOS phys_footprint (/usr/bin/footprint)
+- Real T0->T2 handoff latency and macOS phys_footprint (proc_pid_rusage, RUSAGE_INFO_V0)
 - Re-runs tests/host/test_production_pipes.py against the R2R published binary.
 """
 from __future__ import annotations
 
 from collections import Counter
-from http.client import HTTPConnection
+import argparse
+import platform
+import statistics
 import json
 import os
 from pathlib import Path
@@ -17,7 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
+from production_probe import HELPERS, PR0, direct, measure_list, process, template_profile
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,201 +34,120 @@ def dir_size_bytes(path: Path) -> int:
     return total
 
 
-def footprint_mb(pid: int) -> float | None:
-    if sys.platform != "darwin":
-        return None
-    proc = subprocess.run(["/usr/bin/footprint", "-p", str(pid)], capture_output=True, text=True, timeout=15)
-    if proc.returncode != 0:
-        return None
-    m = re.search(r"phys_footprint:\s*([\d.]+)\s*([KMG]?B)", proc.stdout, re.IGNORECASE)
-    if not m:
-        return None
-    val = float(m.group(1))
-    unit = m.group(2).upper()
-    if unit == "KB":
-        return round(val / 1024.0, 2)
-    if unit == "GB":
-        return round(val * 1024.0, 2)
-    if unit == "B":
-        return round(val / (1024.0 * 1024.0), 2)
-    return round(val, 2)
-
-
-def measure_binary(binary: Path, runs: int = 5, runtime_env: dict[str, str] | None = None) -> dict:
-    t2_ms: list[float] = []
-    fp_t2: list[float] = []
-    fp_after_api: list[float] = []
-
-    for i in range(runs):
-        with tempfile.TemporaryDirectory(prefix="longe-p0-bench-") as td:
-            fake_home = Path(td)
-            (fake_home / "tmp").mkdir()
-            h2s_r, h2s_w = os.pipe()
-            s2h_r, s2h_w = os.pipe()
-            os.set_inheritable(h2s_r, False)
-            os.set_inheritable(s2h_w, False)
-            os.set_inheritable(h2s_w, True)
-            os.set_inheritable(s2h_r, True)
-
-            env = {
-                "HOME": str(fake_home),
-                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                "TMPDIR": str(fake_home / "tmp"),
-                "LANG": "C.UTF-8",
-                **(runtime_env or {}),
-            }
-            t0 = time.monotonic()
-            proc = subprocess.Popen(
-                [str(binary), "--production", "--shell-pipe", "--pipe-out", str(h2s_w), "--pipe-in", str(s2h_r), "--entry", "home"],
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                pass_fds=(h2s_w, s2h_r),
-                close_fds=True,
-            )
-            os.close(h2s_w)
-            os.close(s2h_r)
-            try:
-                with os.fdopen(h2s_r, "rb", buffering=0) as rf:
-                    line = rf.readline()
-                    t2 = (time.monotonic() - t0) * 1000.0
-                    handoff = json.loads(line.decode("utf-8"))
-                    t2_ms.append(round(t2, 2))
-                    fp = footprint_mb(proc.pid)
-                    if fp is not None:
-                        fp_t2.append(fp)
-
-                    # Exchange session and hit /api/state to measure post-boot footprint.
-                    port = handoff["port"]
-                    origin = f"http://127.0.0.1:{port}"
-                    conn = HTTPConnection("127.0.0.1", port, timeout=15)
-                    conn.request("POST", "/api/session",
-                                 body=json.dumps({"ticket": handoff["ticket"]}).encode(),
-                                 headers={"Content-Type": "application/json", "X-Longe-Client": "ui", "Origin": origin})
-                    sess = json.loads(conn.getresponse().read().decode())["session"]
-                    conn.request("GET", "/api/state",
-                                 headers={"X-Longe-Client": "ui", "Origin": origin, "Authorization": "Bearer " + sess})
-                    conn.getresponse().read()
-                    conn.close()
-                    fp2 = footprint_mb(proc.pid)
-                    if fp2 is not None:
-                        fp_after_api.append(fp2)
-            finally:
-                os.close(s2h_w)
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=5)
-                if proc.stderr:
-                    proc.stderr.close()
-
-    def stats(xs: list[float]) -> dict:
-        if not xs:
-            return {"min": None, "p50": None, "max": None}
-        s = sorted(xs)
-        return {"min": s[0], "p50": s[len(s) // 2], "max": s[-1]}
-
-    return {"runs": runs, "t0ToT2Ms": stats(t2_ms), "footprintT2Mb": stats(fp_t2), "footprintAfterStateMb": stats(fp_after_api)}
-
-
 def publish(out_dir: Path, props: list[str]) -> tuple[int, str]:
     cmd = [
         "dotnet", "publish", str(CSPROJ),
         "-c", "Release", "-r", "osx-arm64", "--self-contained", "true",
-        "--nologo", "-o", str(out_dir),
+        "--nologo", "-m:1", "-p:TreatWarningsAsErrors=true", "-o", str(out_dir),
         *props,
     ]
     proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=600)
     return proc.returncode, proc.stdout + "\n" + proc.stderr
 
 
-def main():
-    work = Path(tempfile.mkdtemp(prefix="longe-p0-publish-"))
-    print(f"Audit workspace: {work}", flush=True)
-    report: dict = {"configs": {}, "trimAudit": {}, "r2rPipeTests": {}}
 
-    configs = [
-        ("jit-server-datas", ["-p:PublishReadyToRun=false", "-p:ServerGarbageCollection=true"], None),
-        ("r2r-server-datas", ["-p:PublishReadyToRun=true", "-p:ServerGarbageCollection=true"], None),
-        ("r2r-workstation", ["-p:PublishReadyToRun=true", "-p:ServerGarbageCollection=false"], None),
-        ("r2r-workstation-conserve9", ["-p:PublishReadyToRun=true", "-p:ServerGarbageCollection=false"],
-         {"DOTNET_GCConserveMemory": "9"}),
-    ]
+def stats(samples: list[float]) -> dict:
+    return {"first": samples[0], "repeat": samples[1:], "maximum": max(samples),
+            "median": statistics.median(samples), "repeatMedian": statistics.median(samples[1:])}
 
-    r2r_binary: Path | None = None
-    for name, props, runtime_env in configs:
-        out_dir = work / name
-        if name == "r2r-workstation-conserve9":
-            # Reuse r2r-workstation build with DOTNET_GCConserveMemory=9.
-            out_dir = work / "r2r-workstation"
-        else:
-            print(f"Publishing {name} ...", flush=True)
-            rc, log = publish(out_dir, props)
-            if rc != 0:
-                report["configs"][name] = {"ok": False, "error": log[-2000:]}
-                print(f"FAILED {name}: rc={rc}", flush=True)
-                continue
-        binary = out_dir / "Longe.Host"
-        if name == "r2r-workstation":
-            r2r_binary = binary
-        print(f"Measuring {name} ...", flush=True)
-        size_mb = round(dir_size_bytes(out_dir) / (1024 * 1024), 2)
-        metrics = measure_binary(binary, runs=5, runtime_env=runtime_env)
-        report["configs"][name] = {"ok": True, "sizeMb": size_mb, **metrics}
-        print(f"  {name}: size={size_mb}MB T2 p50={metrics['t0ToT2Ms']['p50']}ms fp={metrics['footprintT2Mb']['p50']}MB->{metrics['footprintAfterStateMb']['p50']}MB", flush=True)
 
-    # Trim warning inventory (do NOT change repo TreatWarningsAsErrors).
-    print("Auditing PublishTrimmed warnings ...", flush=True)
-    trim_dir = work / "trimmed"
-    rc, trim_log = publish(trim_dir, [
-        "-p:PublishTrimmed=true",
-        "-p:TrimMode=partial",
-        "-p:TreatWarningsAsErrors=false",
-        "-p:PublishReadyToRun=false",
-    ])
-    codes = Counter(re.findall(r"\b(IL\d{4})\b", trim_log))
-    assemblies: Counter[str] = Counter()
-    sample_lines: list[str] = []
-    for line in trim_log.splitlines():
-        if re.search(r"warning IL\d{4}", line):
-            if len(sample_lines) < 25:
-                sample_lines.append(line.strip())
-            m = re.search(r"\[(.+?\.csproj)\]", line)
-            if m:
-                assemblies[Path(m.group(1)).name] += 1
-            else:
-                m2 = re.match(r"^\s*([A-Za-z0-9_.]+)\s*:", line)
-                if m2:
-                    assemblies[m2.group(1)] += 1
-    report["trimAudit"] = {
-        "exitCode": rc,
-        "totalWarnings": sum(codes.values()),
-        "byCode": dict(codes.most_common(20)),
-        "bySource": dict(assemblies.most_common(20)),
-        "samples": sample_lines,
+def audit(work: Path, runs: int) -> dict:
+    bootstrap = work / "bootstrap"
+    PR0.run(["dotnet", "build", str(CSPROJ), "-c", "Release", "-o", str(bootstrap),
+             "-p:TreatWarningsAsErrors=true", "-m:1"])
+    PR0.run(["dotnet", "build", "tools/perf/Longe.PerfHarness/Longe.PerfHarness.csproj",
+             "-c", "Release", "--nologo", "-m:1"])
+    fixture = work / "fixture"
+    PR0.run(["dotnet", "tools/perf/Longe.PerfHarness/bin/Release/net10.0/Longe.PerfHarness.dll",
+             "generate", "--out", str(fixture), "--sessions", "2048", "--events-per-session", "12",
+             "--memories", "2048", "--apps", "6", "--wirings", "12", "--seed", "42", "--repo-root", str(ROOT)])
+    profile, key, metadata = template_profile(fixture, work / "template", ["dotnet", str(bootstrap / "Longe.Host.dll")])
+    print("Synthetic production profile", metadata, flush=True)
+    report = {"fixture": metadata, "revision": subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(), "configs": {}}
+    configs = {
+        "jit-server-datas": (False, True),
+        "r2r-server-datas": (True, True),
+        "r2r-workstation": (True, False),
     }
-    print(f"  trim exit={rc}, total IL warnings={sum(codes.values())}, top={codes.most_common(8)}", flush=True)
+    for name, (r2r, server) in configs.items():
+        folder = work / name
+        rc, log = publish(folder, [f"-p:PublishReadyToRun={str(r2r).lower()}",
+                                   f"-p:ServerGarbageCollection={str(server).lower()}"])
+        if rc:
+            raise RuntimeError(f"Cannot publish {name}: {log[-1200:]}")
+        if not (folder / "libe_sqlite3.dylib").is_file():
+            raise RuntimeError(f"No M11 SQLite runtime in {name}")
+        config = json.loads((folder / "Longe.Host.runtimeconfig.json").read_text())
+        if config["runtimeOptions"]["configProperties"].get("System.GC.Server", False) is not server:
+            raise RuntimeError(f"GC mode mismatch in {name}")
+    selected = "r2r-workstation"
+    modes = [*configs, selected + "-conserve9"]
+    for index in range(runs):
+        # Rotate the first mode and retain every observation, including first-run system checks.
+        rotate = index % len(modes)
+        for name in modes[rotate:] + modes[:rotate]:
+            conserve = name.endswith("-conserve9")
+            folder = work / (selected if conserve else name)
+            item = report["configs"].setdefault(name, {"publishBytes": dir_size_bytes(folder), "samples": []})
+            with tempfile.TemporaryDirectory(dir=work, prefix="production-") as td:
+                fake = Path(td)
+                shutil.copytree(profile, HELPERS["profile_path"](fake))
+                def pipe(home):
+                    return HELPERS["PipeSession"](home, command=[str(folder / "Longe.Host")], conserve=conserve)
+                with direct(fake, pipe) as (child, first, start, handoff, initial):
+                    sample = {"handoffMs": handoff, "handoffBytes": initial, **measure_list(first, key, start)}
+                    sample["afterListBytes"] = process(child.proc.pid)[1]
+                    item["samples"].append(sample)
+                    print(name, index + 1, sample, flush=True)
+    for item in report["configs"].values():
+        item["summary"] = {field: stats([sample[field] for sample in item["samples"]])
+                           for field in ("handoffMs", "handoffBytes", "listReturnedMs", "listDurationMs", "afterListBytes")}
 
-    # Re-run production pipe + guard + _ suggest suite against the R2R published binary.
-    if r2r_binary and r2r_binary.is_file():
-        print(f"Running test_production_pipes.py against R2R binary {r2r_binary} ...", flush=True)
-        env = dict(os.environ, LONGE_HOST_BIN=str(r2r_binary))
-        test_proc = subprocess.run(
-            [sys.executable, "-B", "-m", "unittest", "tests.host.test_production_pipes", "-v"],
-            cwd=ROOT, env=env, capture_output=True, text=True, timeout=180
-        )
-        report["r2rPipeTests"] = {
-            "exitCode": test_proc.returncode,
-            "summary": (test_proc.stderr or test_proc.stdout)[-2000:],
-        }
-        print(f"  R2R pipe tests exit={test_proc.returncode}", flush=True)
+    # Trimming is an audit, not the shipping configuration. Preserve the strict failure
+    # and its diagnostics. Never ship a trimmed output just because both sides warned.
+    rc, log = publish(work / "trim-audit", ["-p:PublishTrimmed=true", "-p:TrimMode=partial",
+                                           "-p:PublishReadyToRun=false"])
+    diagnostics = set()
+    for line in log.splitlines():
+        match = re.search(r"\b(IL\d{4})\b", line)
+        if match:
+            diagnostics.add((match[1], line.strip()))
+    if rc and not diagnostics:
+        raise RuntimeError(f"Unexpected trim failure: {log[-1200:]}")
+    report["trimAudit"] = {"exitCode": rc, "canShip": rc == 0 and not diagnostics,
+                           "distinctDiagnostics": dict(Counter(code for code, _ in diagnostics))}
+    print("Strict trimming audit", report["trimAudit"], flush=True)
+    result = subprocess.run([sys.executable, "-B", "-m", "unittest", "tests.host.test_production_pipes", "-v"],
+                            cwd=ROOT, env=dict(os.environ, LONGE_HOST_BIN=str(work / selected / "Longe.Host")),
+                            capture_output=True, text=True, timeout=240)
+    ran = re.search(r"Ran (\d+) tests?", result.stderr)
+    if result.returncode or not ran or int(ran[1]) < 7 or "skipped=" in result.stderr:
+        raise RuntimeError("R2R entry regression: " + result.stderr[-1100:])
+    report["r2rPipeTests"] = int(ran[1])
+    return report
 
-    out_json = Path("/tmp/p0-publish-audit.json")
-    out_json.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"Saved report to {out_json}", flush=True)
-    shutil.rmtree(work, ignore_errors=True)
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out-json", type=Path)
+    parser.add_argument("--runs", type=int, default=5)
+    args = parser.parse_args()
+    if sys.platform != "darwin" or platform.machine() != "arm64" or args.runs < 2:
+        parser.error("requires macOS arm64 and at least two runs")
+    if args.out_json:
+        if args.out_json.exists() or args.out_json.is_symlink():
+            parser.error("--out-json must be a new file")
+        destination = PR0.ensure_safe_workdir(args.out_json)
+    else:
+        destination = PR0.new_run_directory(None) / "p0-publish-audit.json"
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="longe-p0-publish-") as directory:
+        report = audit(Path(directory), args.runs)
+    with destination.open("x") as out:
+        json.dump(report, out, ensure_ascii=False, indent=2, allow_nan=False)
+        out.write("\n")
+    print(f"Saved report to {destination}", flush=True)
 
 
 if __name__ == "__main__":

@@ -1432,6 +1432,77 @@ test('S-1 / prepared launchers preserve disabled content across a cold start',{t
   writeFileSync(join(report,'prepared.json'),JSON.stringify(evidence,null,2)+'\n')
 })
 
+test('A-108 / shell appearance before modules and profile preferences arrive', {timeout:90000}, async t => {
+  assert.ok(chrome)
+  const dir = mkdtempSync(join(tmpdir(),'longe-first-paint-'))
+  const {run,take} = launcher(dir)
+  const browser = await chromium.launch({executablePath:chrome,headless:true,args:['--disable-background-networking']})
+  let running = false
+  t.after(async () => {
+    try { await browser.close() }
+    finally {
+      if (running) run('bash','build/local.sh','down')
+      rmSync(dir,{recursive:true,force:true})
+    }
+  })
+  for (const [marker,scheme] of [['dark','light'],['system','dark']]) {
+    const {origin} = run('./desktop/应用管理.command')
+    running = true
+    const context = await browser.newContext({colorScheme:scheme,locale:'zh-CN'})
+    const page = await context.newPage()
+    page.setDefaultTimeout(10000)
+    // This is just the native marker. Use a real ticket, CSS, settings endpoint and profile.
+    await page.addInitScript(value=>{
+      if (window.top!==window) return
+      window.__LONGE_BOOT_THEME__=value
+      const mark = ()=>{ document.documentElement.dataset.bootTheme=value }
+      if (document.documentElement) mark()
+      else {
+        const observer=new MutationObserver(()=>{
+          if (!document.documentElement) return
+          observer.disconnect()
+          mark()
+        })
+        observer.observe(document,{childList:true})
+      }
+    },marker)
+    const script = Promise.withResolvers(), settings = Promise.withResolvers()
+    await page.route('**/*',async route=>{
+      const url = new URL(route.request().url())
+      if (url.origin!==origin) return route.abort()
+      if (url.pathname==='/shell.js') await script.promise
+      if (url.pathname==='/api/preferences') {
+        await settings.promise
+      }
+      return route.continue()
+    })
+    async function checkPaint(){
+      assert.deepEqual(await page.evaluate(()=>{
+        const root = document.documentElement
+        return [root,document.body].map(el=>getComputedStyle(el).backgroundColor)
+      }),['rgb(10, 15, 19)','rgb(10, 15, 19)'])
+    }
+    try {
+      await page.goto(take(),{waitUntil:'commit'})
+      await page.waitForFunction(()=>document.querySelector('#opening') &&
+        [...document.styleSheets].some(sheet=>sheet.href?.endsWith('/shell.css')))
+      await checkPaint()
+      const request = page.waitForRequest(req=>new URL(req.url()).pathname==='/api/preferences')
+      script.resolve()
+      await request
+      await checkPaint()
+      settings.resolve()
+      await page.locator('#first').waitFor()
+      assert.equal(await page.locator('#layout').evaluate(el=>el.classList.contains('dark')),true)
+      assert.equal(await page.evaluate(()=>localStorage.length),0)
+    } finally {
+      script.resolve()
+      settings.resolve()
+      await context.close()
+    }
+  }
+})
+
 test('A-34..36 / multiple pages retain drafts, resize and stop independently', {timeout:120000}, async t => {
   assert.ok(chrome)
   mkdirSync(report,{recursive:true})
