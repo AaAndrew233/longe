@@ -13,6 +13,7 @@ import { root } from '../../tools/lg/client.mjs'
 import { meetingSeed } from '../../tools/lg/meeting.mjs'
 import { liupeiAgentSeed, liupeiSeed } from '../../tools/lg/liupei.mjs'
 import { solarTerm } from '../../web/season.js'
+import { weekly } from '../../tools/lg/skills.mjs'
 
 const output=join(root,'artifacts/verification')
 const appName='Agent 工作台'
@@ -272,7 +273,6 @@ async function say(page,text,wait=true){
 }
 async function management(page){
   await page.locator('#openApps').click()
-  await page.locator('#manage').click()
   await page.locator('#library').waitFor()
 }
 async function checkGeometry(page,width,height,owner=false){
@@ -780,7 +780,7 @@ test('D-27 / preinstalled home, projects, drafts and opt-in training survive a p
   assert.equal(state().length,1)
   assert.equal(state()[0].installation.receiptCount,1)
   assert.equal(state()[0].installation.state,'active')
-  assert.equal(await page.locator('#rail .appLink,#rail #manage').count(),0)
+  assert.equal(await page.locator('#rail .appLink').count(),0)
   assert.equal(await page.locator('#projects .session').count(),0)
   assert.equal(await page.locator('#newSession').isEnabled(),true)
   assert.doesNotMatch(await page.locator('#projects').innerText(),/正在读取/)
@@ -797,13 +797,15 @@ test('D-27 / preinstalled home, projects, drafts and opt-in training survive a p
   })
   await checkGeometry(page,1440,900)
   await shot(page,'home-1440')
+  // The top entry goes straight to 应用管理. Applications open from the band, which steps aside there.
   await page.locator('#openApps').press('Enter')
-  await page.locator('#appsMenu').waitFor()
-  // Host S-46. What else came with Longe joins the menu by itself, after the workbench.
-  await page.locator('#appsMenu .appLink').filter({hasText:'技能库'}).waitFor({timeout:30000})
-  assert.equal(await page.locator('#appsMenu .appLink').count(),2)
+  await page.locator('#library').waitFor()
+  assert.equal(await page.locator('#deskband').isVisible(),false)
+  // S-46. The second application is installed without a prompt even if management opens immediately.
+  await page.locator('#list article').getByRole('heading',{name:'技能库',exact:true}).waitFor({timeout:30000})
   await shot(page,'apps-menu')
-  await page.keyboard.press('Escape')
+  await openApp(page)
+  assert.equal(await page.locator('#deskband').isVisible(),true)
   const first='整理发布清单，先核对变更范围'
   await input.fill(first)
   await input.press('Enter')
@@ -1591,7 +1593,7 @@ test('D-27 / simultaneous first launch, deliberate disable and removal never rev
       await page.locator('#library').waitFor()
       assert.equal(await page.locator('#surface iframe').count(),0)
       assert.deepEqual(installation(),original)
-      assert.equal(await page.locator('#rail .appLink,#rail #manage').count(),0)
+      assert.equal(await page.locator('#rail .appLink').count(),0)
     }
     return page
   }
@@ -1629,13 +1631,13 @@ test('D-29 / the seasons yield to work and navigation keeps the same signed docu
   // differently, depending on where Chrome cuts them into submissions. A CPU canvas has one result.
   const {launch,errors,outside}=await entry(t,{},['--disable-accelerated-2d-canvas'])
   const page=await launch(),desk=await openApp(page)
-  const input=desk.locator('#input'),trigger=page.locator('#almanac')
+  const input=desk.locator('#input'),trigger=page.locator('#termTop')
   const dial=page.locator('#seasonDial'),wheel=page.locator('#termWheel'),rail=page.locator('#rail')
   await checkGeometry(page,1536,960)
   await trigger.waitFor()
   assert.equal(await desk.locator('style[data-longe-home]').count(),1)
   // Host S-6 / D-44. Small chips keep a 44px target, including one extended by ::after.
-  assert.deepEqual(await page.evaluate(()=>['#opened .placeName','#opened .icon','#newSession','#almanac','#openUsage','#runtime','#openSettings']
+  assert.deepEqual(await page.evaluate(()=>['#opened .placeName','#opened .icon','#newSession','#termTop','#openUsage','#runtime','#openSettings']
     .filter(selector=>{
       const el=document.querySelector(selector),box=el.getBoundingClientRect()
       const x=box.x+box.width/2,y=box.y+box.height/2
@@ -1696,20 +1698,21 @@ test('D-29 / the seasons yield to work and navigation keeps the same signed docu
     assert.ok(h>0 && h<height*.29 && Math.abs(w/h-5)<.02)
   }
   const original=await picture(horizon)
-  // D-34. The entry is bare vertical lettering, with no icon, date or plate.
+  // D-34. The entry is bare lettering in the top-left corner, with no icon or date.
   const railPrint=page.locator('#railPainting'),railOriginal=await picture(railPrint)
   await trigger.hover()
   assert.deepEqual(await trigger.evaluate(el=>{
     const {writingMode,backgroundColor,backgroundImage,boxShadow,borderStyle}=getComputedStyle(el)
     return [el.children.length,writingMode,backgroundColor,backgroundImage,boxShadow,borderStyle]
-  }),[0,'vertical-rl','rgba(0, 0, 0, 0)','none','none','none'])
+  }),[0,'horizontal-tb','rgba(0, 0, 0, 0)','none','none','none'])
   // The whole window follows the dial: rail lettering, rail print and horizon.
   const tone=()=>page.locator('#layout').evaluate(el=>el.style.getPropertyValue('--tone'))
   const springTone=await tone()
   const borrowed=async name=>{
     await page.locator('#layout[data-term="'+name+'"]').waitFor()
     assert.equal(await page.locator('#dialName').textContent(),name)
-    assert.equal(await trigger.textContent(),name)
+    // The corner keeps the day's own term. The dial only previews.
+    assert.equal(await trigger.textContent(),'雨水')
     assert.match(await wheel.getAttribute('aria-valuetext'),new RegExp('^'+name+' \\d{4}\\.'))
   }
   const restored=async()=>{
@@ -1902,13 +1905,15 @@ test('D-29 / the seasons yield to work and navigation keeps the same signed docu
   await page.keyboard.press('Escape')
   await dial.waitFor({state:'hidden'})
   await page.setViewportSize({width:980,height:340})
-  await trigger.waitFor({state:'hidden'})
+  // The corner entry does not depend on how much room the rail has left.
+  assert.equal(await trigger.isVisible(),true)
   assert.ok(await page.locator('#navigator').evaluate(n=>n.scrollHeight<=n.clientHeight+1))
-  await page.setViewportSize({width:390,height:844})
-  await page.locator('#toggleNav').click()
-  // Escape folds one thing at a time: the dial first, then the drawer.
+  // The narrowest bar has no room for the entry. The dial itself still fits.
+  await page.setViewportSize({width:500,height:844})
   await trigger.click()
   await dial.waitFor()
+  await page.setViewportSize({width:390,height:844})
+  await trigger.waitFor({state:'hidden'})
   const small=await wheel.boundingBox()
   assert.ok(small.x>0 && small.x+small.width<390 && Math.abs(small.y+small.height/2-422)<1)
   await page.keyboard.press('a');await page.keyboard.press('a');await page.keyboard.press('a');await page.keyboard.press('a')
@@ -1916,6 +1921,7 @@ test('D-29 / the seasons yield to work and navigation keeps the same signed docu
   assert.deepEqual(await checkFanFit(),{vertical:true,inside:true,separated:true})
   await page.keyboard.press('Escape')
   await dial.waitFor({state:'hidden'})
+  await page.locator('#toggleNav').click()
   await rail.waitFor()
   await page.keyboard.press('Escape')
   await rail.waitFor({state:'hidden'})
@@ -2064,7 +2070,6 @@ test('R-23 D-96 / a conversation opened from the keyboard leaves the keyboard in
   assert.equal(await focused(),'甲的交接安排')
   // Opening a conversation from the rail with the keyboard while viewing management stays in the rail.
   await page.locator('#openApps').click()
-  await page.locator('#manage').click()
   await page.locator('#library').waitFor()
   await two.tab('甲的交接安排')
   await page.keyboard.press('Enter')
@@ -2110,7 +2115,6 @@ test('R-23 D-96 / a conversation opened from the keyboard leaves the keyboard in
   assert.equal(await page.evaluate(()=>document.activeElement.id),'toggleNav')
   // Narrow window + management -> opening from the keyboard drawer also lands on #toggleNav.
   await page.locator('#openApps').click()
-  await page.locator('#manage').click()
   await page.locator('#library').waitFor()
   await page.locator('#toggleNav').press('Enter')
   await two.tab('乙要分步整理')
@@ -2225,11 +2229,6 @@ test('D-28 / real classic rail, project controls, search, bulk organization and 
   assert.notEqual(await page.evaluate(()=>document.activeElement?.id),'title')
   await setTheme(page,true)
   await desk.locator('html[data-theme=dark]').waitFor()
-  await page.locator('#openApps').click()
-  await page.locator('#appsMenu').waitFor()
-  const activeBg=await page.locator('#appsMenu .railItem:has([aria-current])').evaluate(n=>getComputedStyle(n).backgroundColor)
-  assert.notEqual(activeBg,'rgb(229, 228, 221)')
-  await page.keyboard.press('Escape')
   await shot(page,'classic-dark')
   await setTheme(page,false)
   await desk.locator('html[data-theme=light]').waitFor()
@@ -5296,8 +5295,8 @@ test('D-67 / Cindy-style full-screen Settings: search, new preferences, send sho
   const desk=await openApp(page)
   await checkGeometry(page,1280,800)
 
-  // Left-rail 24 solar term name (#almanac) is visible by default; top-right never shows tutorial button.
-  await page.locator('#almanac').waitFor({state:'visible'})
+  // The 24 solar term name in the top-left corner (#termTop) is visible by default; top-right never shows tutorial button.
+  await page.locator('#termTop').waitFor({state:'visible'})
   assert.equal(await desk.locator('#tutorial').count(),0)
   assert.equal(await page.locator('#workbar #openHelp, #workbar #tutorial').count(),0)
   assert.equal(await page.locator('#health').count(),0)
@@ -5372,18 +5371,18 @@ test('D-67 / Cindy-style full-screen Settings: search, new preferences, send sho
   await sp.locator('#showLandscape').check()
   await page.waitForFunction(()=>!document.getElementById('layout').classList.contains('noLandscape'))
 
-  // Toggle left-rail 24 solar term name off: hides #almanac and disables solar dial entry while keeping landscape visible.
+  // Toggle the 24 solar term name off: hides #termTop and disables solar dial entry while keeping landscape visible.
   assert.equal(await sp.locator('#showSolarTermName').isChecked(),true)
   assert.equal(await sp.locator('#openSolarDialBtn').isDisabled(),false)
   await sp.locator('#showSolarTermName').uncheck()
-  await page.waitForFunction(()=>document.getElementById('almanac').hidden===true)
+  await page.waitForFunction(()=>document.getElementById('termTop').hidden===true)
   assert.equal(await sp.locator('#openSolarDialBtn').isDisabled(),true)
   assert.equal(await page.evaluate(()=>document.getElementById('layout').classList.contains('noLandscape')),false)
   await sp.locator('#showSolarTermName').check()
-  await page.waitForFunction(()=>document.getElementById('almanac').hidden===false)
+  await page.waitForFunction(()=>document.getElementById('termTop').hidden===false)
   assert.equal(await sp.locator('#openSolarDialBtn').isDisabled(),false)
   await sp.locator('#showSolarTermName').uncheck()
-  await page.waitForFunction(()=>document.getElementById('almanac').hidden===true)
+  await page.waitForFunction(()=>document.getElementById('termTop').hidden===true)
 
   await sp.locator('#chatWidthControl').getByRole('button',{name:'宽屏'}).click()
   await desk.locator('html[data-chat-width=wide]').waitFor()
@@ -5437,10 +5436,10 @@ test('D-67 / Cindy-style full-screen Settings: search, new preferences, send sho
   await shot(page,'settings-mobile-390')
   await checkGeometry(page,1280,800)
 
-  // Exit Settings via Esc -> workbench draft preserved, #almanac hidden (dial unreachable), and bare Enter inserts newline under mod-enter mode!
+  // Exit Settings via Esc -> workbench draft preserved, #termTop hidden (dial unreachable), and bare Enter inserts newline under mod-enter mode!
   await page.keyboard.press('Escape')
   await sp.waitFor({state:'hidden'})
-  assert.equal(await page.locator('#almanac').isVisible(),false)
+  assert.equal(await page.locator('#termTop').isVisible(),false)
   assert.equal(await page.locator('#seasonDial').evaluate(d=>d.open),false)
   assert.equal(await input.inputValue(),'设置验证草稿')
   await input.focus()
@@ -5455,8 +5454,8 @@ test('D-67 / Cindy-style full-screen Settings: search, new preferences, send sho
   const fresh=await launch()
   const nextDesk=await openApp(fresh)
   await nextDesk.locator('html[data-chat-width=wide]').waitFor()
-  await fresh.waitForFunction(()=>document.getElementById('almanac').hidden===true)
-  assert.equal(await fresh.locator('#almanac').isVisible(),false)
+  await fresh.waitForFunction(()=>document.getElementById('termTop').hidden===true)
+  assert.equal(await fresh.locator('#termTop').isVisible(),false)
   await fresh.locator('#openSettings').click()
   await fresh.locator('#settingsPage').waitFor()
   assert.equal(await fresh.locator('#sendShortcutControl button').nth(1).getAttribute('aria-pressed'),'true')
@@ -5677,6 +5676,10 @@ test('#160 storage cleanup UI, paused escape hatch, auto-cleanup preview and aud
   assert.match(await cleanupSec.locator('.spAutoPreviewBox').innerText(),/预览结果/)
   await cleanupSec.locator('#settingsAutoCleanConfirm').click()
   await page.waitForFunction(()=>document.querySelector('#settingsAutoCleanToggle')?.getAttribute('aria-checked')==='true')
+
+  // R-55 (#230): Managed worktree auto-cleanup toggle defaults to OFF.
+  const wtAutoToggle=cleanupSec.locator('#settingsAutoCleanWorktreesToggle')
+  assert.equal(await wtAutoToggle.getAttribute('aria-checked'),'false')
 
   // Read-only storage audit runs cleanly.
   await cleanupSec.locator('#settingsStorageAudit').click()
@@ -6341,4 +6344,480 @@ test('#175-#179 requisite variety: 3-tier plan, pre-approval cold review, amend_
   const overflow=await desk.locator('#record').evaluate(el=>el.scrollWidth-el.clientWidth)
   assert.ok(overflow<=2,`unexpected horizontal overflow: ${overflow}px`)
   assert.deepEqual([errors,outside],[[],[]])
+})
+
+test('#226 / ThreadStateLedger dual-window concurrent streaming, reconnect, SendKey DOM reuse & STORAGE_PAUSED fallback',
+  {timeout:120000},async t=>{
+  const {launch,errors,outside}=await entry(t)
+  const model=await loopbackModel(t)
+  model.tools.reply='双窗流式回复完整内容'
+
+  const w1=await launch()
+  const desk1=await openApp(w1)
+  await model.connect(w1)
+  await desk1.locator('#model').click()
+  await choose(w1,'回环模型')
+  await models(w1).waitFor({state:'hidden'})
+  await desk1.locator('#label').filter({hasText:'回环模型'}).waitFor()
+
+  // Verify no BroadcastChannel is callable/used from the opaque null-origin srcdoc workbench.
+  assert.equal(await desk1.locator('body').evaluate(()=>document.defaultView.origin),'null')
+
+  // Hold submit briefly so we can verify honest R-5 pending state + exact same DOM node reuse on accepted.
+  const submitSeen=Promise.withResolvers(),submitGate=Promise.withResolvers()
+  await w1.route('**/api/service',async route=>{
+    const body=route.request().postDataJSON()
+    if(body?.operation==='submit'&&String(body.input?.text||'').includes('慢首轮')){
+      submitSeen.resolve(body.input.request)
+      await submitGate.promise
+    }
+    await route.fallback()
+  })
+
+  await desk1.locator('#input').fill('慢首轮消息')
+  await desk1.locator('#send:enabled').click()
+  const sendKey=await submitSeen.promise
+  assert.match(sendKey,/^[a-f0-9]{32}$/)
+
+  const pendingRow=desk1.locator(`#record > article[data-send-key="${sendKey}"]`)
+  await pendingRow.waitFor()
+  assert.equal(await pendingRow.getAttribute('data-delivery-state'),'pending')
+  assert.match(await pendingRow.innerText(),/待确认发送/)
+  // Tag the exact DOM element before server acceptance to prove zero destroy/recreate.
+  await pendingRow.evaluate(el=>{el.dataset.testIdentity='kept'})
+
+  submitGate.resolve()
+  await desk1.locator('#phase').filter({hasText:'运行中'}).waitFor()
+  const acceptedRow=desk1.locator(`#record > article[data-send-key="${sendKey}"]`)
+  assert.equal(await acceptedRow.getAttribute('data-delivery-state'),null)
+  assert.equal(await acceptedRow.getAttribute('data-test-identity'),'kept')
+  assert.equal(await desk1.locator('[data-kind=accepted]').count(),1)
+
+  // Open a second window on the exact same session while Window 1 is streaming!
+  const sessionId=await desk1.locator('body').evaluate(()=>session)
+  const w2=await launch('应用管理')
+  const desk2=await openApp(w2)
+  await desk2.locator('body').evaluate((_,sid)=>{void window.choose(sid)},sessionId)
+  await desk2.locator('#record > article[data-kind=accepted]').waitFor({timeout:15000})
+  await desk2.locator('#phase').filter({hasText:'运行中'}).waitFor({timeout:15000})
+
+  // Simulate one dropped snapshot (disconnect) on Window 1 while streaming, then recover.
+  await w1.unroute('**/api/service')
+  let droppedOnce=false
+  await w1.route('**/api/service',async route=>{
+    const body=route.request().postDataJSON()
+    if(!droppedOnce&&body?.operation==='snapshot'){
+      droppedOnce=true
+      await route.abort('failed')
+      return
+    }
+    await route.fallback()
+  })
+
+  model.release()
+  await desk1.locator('#phase').filter({hasText:'已完成'}).waitFor()
+  await desk2.locator('#phase').filter({hasText:'已完成'}).waitFor()
+  assert.equal(await desk1.locator('[data-kind=accepted]').count(),1)
+  assert.equal(await desk1.locator('[data-kind=answer]').count(),1)
+  assert.equal(await desk1.locator('[data-kind=answer]').innerText(),'双窗流式回复完整内容')
+  assert.equal(await desk2.locator('[data-kind=accepted]').count(),1)
+  assert.equal(await desk2.locator('[data-kind=answer]').count(),1)
+  assert.equal(await desk2.locator('[data-kind=answer]').innerText(),'双窗流式回复完整内容')
+
+  // Simulate STORAGE_PAUSED refusal on submit: pending row removed and draft preserved losslessly.
+  await w1.unroute('**/api/service')
+  let pausedSubmitSeen=false
+  await w1.route('**/api/storage',async route=>{
+    const response=await route.fetch(),now=await response.json()
+    if(!pausedSubmitSeen)return route.fulfill({response,json:now})
+    await route.fulfill({response,json:{...now,status:'paused',admissionPaused:true,automaticPaused:true,
+      snapshotRevision:(now.snapshotRevision||1)+100}})
+  })
+  await w1.route('**/api/service',async route=>{
+    const body=route.request().postDataJSON()
+    if(body?.operation==='submit'&&String(body.input?.text||'').includes('暂停测试')){
+      pausedSubmitSeen=true
+      await route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({code:'STORAGE_PAUSED'})})
+      return
+    }
+    await route.fallback()
+  })
+  await desk1.locator('#input').fill('暂停测试草稿')
+  await desk1.locator('#send:enabled').click()
+  await desk1.locator('#storageNotice[data-status="paused"]').waitFor()
+  assert.equal(await desk1.locator('[data-delivery-state]').count(),0)
+  assert.equal(await desk1.locator('#input').inputValue(),'暂停测试草稿')
+  assert.equal(await desk1.locator('[data-kind=accepted]').count(),1)
+  assert.deepEqual([errors,outside],[[],[]])
+})
+
+// Host R-51..R-55, T-61..T-65 (#225). D-67 Settings "运行状态与关于" Rearview 4-column freeze preview & download
+// share exact bytes with zero local correlation IDs, bounded cap in #160 overview, light & dark themes.
+test('S-26 / #225 settings about page previews and exports 4-column rearview freeze snapshot',
+  {timeout:120000},async t=>{
+  const {launch,errors,outside}=await entry(t)
+  const page=await launch()
+  await checkGeometry(page,1280,800)
+  await page.locator('#openSettings').click()
+  const sp=page.locator('#settingsPage')
+  await sp.locator('#settingsTab-about').click()
+  const rv=sp.locator('[data-setting-id="rearview"]')
+  await rv.waitFor()
+  await sp.locator('[data-setting-id="storage-cleanup"]').getByText('倒后镜足迹',{exact:false}).waitFor()
+  assert.match(await rv.innerText(),/不会自动上传/)
+  assert.match(await rv.innerText(),/4\.2 MB|4 MB/)
+
+  const save=rv.locator('#settingsRearviewExport')
+  assert.equal(await save.isDisabled(),true)
+  const requests=[]
+  page.on('request',r=>{ if(new URL(r.url()).pathname==='/api/rearview/freeze')requests.push(r) })
+  await rv.locator('#settingsRearviewPreview').press('Enter')
+  const pre=rv.locator('#settingsRearviewText')
+  await pre.waitFor()
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'settingsRearviewPreview')
+  const previewText=await pre.textContent()
+  await pre.focus()
+  const originalPre=await pre.elementHandle()
+  await rv.locator('#settingsRearviewRefresh').click()
+  await rv.locator('#settingsRearviewRefresh[aria-busy="false"]').waitFor()
+  assert.equal(await originalPre.evaluate(el=>el.isConnected),true)
+  assert.equal(await pre.textContent(),previewText)
+  assert.match(previewText,/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z\t[a-f0-9]{12,32}\t[a-z_]+(->[a-z_]+)*\t[✓?!]$/m)
+  assert.doesNotMatch(previewText,/sessionId|operationId/)
+
+  const dlPromise=page.waitForEvent('download')
+  await rv.locator('#settingsRearviewExport').click()
+  const dl=await dlPromise
+  assert.equal(dl.suggestedFilename(),'longe-rearview-freeze.txt')
+  const downloaded=readFileSync(await dl.path(),'utf8')
+  const finalPreview=await pre.textContent()
+  assert.equal(downloaded,previewText)
+  assert.equal(downloaded,finalPreview)
+  assert.equal(requests.length,1,'export must use reviewed bytes, never request a later snapshot')
+  assert.equal(await originalPre.evaluate(el=>el.isConnected),true)
+  await rv.locator('#settingsRearviewPreview').scrollIntoViewIfNeeded()
+  await shot(page,'rearview-about-light')
+
+  // Dark theme & compact viewport check (no horizontal overflow).
+  await sp.locator('#settingsTab-appearance').click()
+  await sp.locator('#themeDark').click()
+  await page.waitForFunction(()=>document.getElementById('layout').classList.contains('dark'))
+  await sp.locator('#settingsTab-about').click()
+  await rv.locator('#settingsRearviewText').waitFor()
+  await checkGeometry(page,702,587,sp)
+  await rv.locator('#settingsRearviewText').scrollIntoViewIfNeeded()
+  await shot(page,'rearview-about-dark')
+  await page.route('**/api/rearview/freeze',route=>route.fulfill({json:{text:'',lines:0,bytes:0}}))
+  await rv.locator('#settingsRearviewPreview').click()
+  await pre.filter({hasText:'当前还没有可导出的系统足迹'}).waitFor()
+  assert.equal(await save.isDisabled(),true)
+  await page.unroute('**/api/rearview/freeze')
+  await page.route('**/api/rearview/freeze',route=>route.fulfill({status:503,json:{code:'UNAVAILABLE'}}))
+  await rv.locator('#settingsRearviewPreview').click()
+  await rv.getByRole('status').filter({hasText:'请重新预览'}).waitFor()
+  assert.equal(await save.isDisabled(),true)
+  await page.unroute('**/api/rearview/freeze')
+  await rv.locator('#settingsRearviewPreview').click()
+  await pre.waitFor()
+  assert.equal(await save.isEnabled(),true)
+  await page.keyboard.press('Escape')
+  await sp.waitFor({state:'hidden'})
+  assert.equal(await pre.count(),0)
+
+  assert.deepEqual([errors,outside],[[],[]])
+})
+
+test('S-56 / explicit public trail pointer uses the active signed workbench and leaves the draft intact',
+  {timeout:90000},async t=>{
+  const {launch,errors,outside}=await entry(t)
+  const page=await launch(),desk=await openApp(page)
+  await practice(desk,false,true)
+  const draft=desk.locator('#input'), original='保留这句未发送的草稿'
+  await draft.fill(original)
+  await page.locator('#openSettings').click()
+  const sp=page.locator('#settingsPage')
+  await sp.locator('#settingsTab-about').click()
+  const section=sp.locator('[data-setting-id="rearview"]')
+  const field=section.getByLabel('要引用的足迹编号')
+  const token=section.getByLabel('可复制的足迹引用')
+  const responses=[]
+  page.on('response',r=>{ if(new URL(r.url()).pathname==='/api/references/resolve')responses.push(r) })
+  await section.locator('#settingsRearviewPreview').press('Enter')
+  await field.waitFor()
+  const id=await field.inputValue()
+  assert.match(id,/^[0-9a-f]{12,32}$/)
+  assert.equal(responses.length,0)
+  await field.fill('编号无效')
+  await field.press('Enter')
+  await section.getByText('请填写这份快照中的足迹编号。').waitFor()
+  assert.equal(responses.length,0)
+  await field.fill(id)
+  const received=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/references/resolve')
+  await field.press('Enter')
+  const result=await (await received).json()
+  assert.equal(result.status,'card')
+  assert.equal(result.publicOnly,true)
+  assert.deepEqual(Object.keys(result.publicFields).sort(),['chain','id','mark','minute'])
+  assert.equal(result.publicFields.id,id)
+  assert.equal(result.content,undefined)
+  await token.waitFor()
+  const pointer='@[足迹](longe://rearview/'+id+')'
+  assert.equal(await token.inputValue(),pointer)
+  assert.equal(await token.evaluate(e=>e===document.activeElement && e.selectionEnd-e.selectionStart===e.value.length),true)
+  await token.scrollIntoViewIfNeeded()
+  await shot(page,'reference-trail-light')
+  await checkGeometry(page,704,611,sp)
+  await page.route('**/api/references/resolve',r=>r.fulfill({json:{status:'missing',code:'(MISSING)'}}))
+  await field.press('Enter')
+  await section.getByText('无法生成引用。',{exact:false}).waitFor()
+  assert.equal(await token.isVisible(),false)
+  assert.equal(await token.inputValue(),'')
+  await page.unroute('**/api/references/resolve')
+  await page.keyboard.press('Escape')
+  await sp.waitFor({state:'hidden'})
+  assert.equal(await token.count(),0)
+  assert.equal(await draft.inputValue(),original)
+  assert.deepEqual([errors,outside],[[],[]])
+})
+
+// S-90. The only fixture is a temporary managed-tree registry and fresh local Git roots.
+// The project picker, signed workbench, trusted owner controls and disk operations are real.
+test('S-90 / retained branch, ignored files and per-session recovery after paused cleanup',
+  {timeout:120000},async t=>{
+  if(process.platform==='win32')return t.skip('POSIX identity fixture')
+  const {launch,down,errors,outside,temp,run}=await entry(t)
+  const {realpathSync}=await import('node:fs')
+  const base=realpathSync(temp),parent=join(base,'project')
+  const repo=(...args)=>{
+    const p=spawnSync('git',['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-C',parent,...args],
+      {env:{PATH:process.env.PATH,HOME:base,GIT_CONFIG_NOSYSTEM:'1'},timeout:10000,encoding:'utf8'})
+    assert.equal(p.status,0,p.stderr)
+  }
+  const scope=root=>{
+    const {dev,ino}=statSync(root,{bigint:true})
+    const identity=[dev,ino].map(n=>n.toString(16).padStart(16,'0')).join(':')
+    return hash(JSON.stringify({root,identity}))
+  }
+  mkdirSync(parent)
+  repo('init','-q','-b','main')
+  writeFileSync(join(parent,'.gitignore'),'*.private\n')
+  repo('add','.gitignore')
+  repo('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture')
+  const trees=['recover','clean','protect'].map(name=>{
+    const worktreePath=join(base,name)
+    repo('worktree','add','-q','-b',name,worktreePath)
+    return {worktreePath,workspaceId:scope(worktreePath),branchName:name,parentRootPath:parent,
+      parentWorkspaceId:scope(parent),createdAt:new Date(Date.now()-7200000).toISOString(),isManagedByLonge:true}
+  })
+  const local=join(base,'protect','draft.private')
+  writeFileSync(local,'local fixture')
+  const first=await launch()
+  await checkGeometry(first,1360,820)
+  await openApp(first)
+  const model=await loopbackModel(t)
+  await model.connect(first)
+  await addFolder(first,trees[0].worktreePath)
+  await say(first,'独立工作树测试')
+  await first.close()
+  down()
+  const registry=join(base,'home','workbench-sessions-v1','connection','managed-worktrees-v1.json')
+  writeFileSync(registry,JSON.stringify(trees),{mode:0o600,flag:'wx'})
+  repo('worktree','remove','--',trees[0].worktreePath)
+  const page=await launch(),desk=await openApp(page)
+  await checkGeometry(page,1360,820)
+  await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'})
+  const preview=run('./lg','worktree','preview')
+  assert.equal(preview.dryRun,true)
+  assert.deepEqual(preview.worktrees.filter(w=>w.eligible).map(w=>w.branchName),['clean'])
+  await page.locator('#openSettings').click()
+  const sp=page.locator('#settingsPage')
+  await sp.locator('#settingsTab-about').click()
+  const sec=sp.locator('[data-setting-id="storage-cleanup"]')
+  await sec.locator('#settingsStorageScan:enabled').click()
+  const check=sec.locator('label.spCleanupItem').filter({hasText:'分支 clean'}).locator('input')
+  await check.waitFor()
+  assert.equal(await check.isChecked(),false)
+  await check.press('Space')
+  await sec.locator('#settingsStorageClean:enabled').waitFor()
+  await shot(page,'managed-tree-scan')
+  await sec.locator('#settingsStorageClean').press('Enter')
+  await expectSoon(()=>!existsSync(trees[1].worktreePath))
+  assert.equal(readFileSync(local,'utf8'),'local fixture')
+  repo('show-ref','--verify','--quiet','refs/heads/clean')
+  await page.locator('#settingsBack').click()
+  await page.locator('#projects .session').filter({hasText:'独立工作树测试'}).first().click()
+  const next='继续前需要我确认'
+  await desk.locator('#input').fill(next)
+  await desk.locator('#send:enabled').click()
+  const retry=button(desk,'选择继续方式')
+  await retry.waitFor()
+  assert.equal(await models(page).isVisible(),false)
+  await retry.press('Enter')
+  const prompt=page.getByRole('dialog',{name:'原隔离工作树已清理'})
+  const rebuild=button(prompt,'从保留分支重建隔离工作树')
+  await rebuild.waitFor()
+  assert.equal(await rebuild.evaluate(b=>b===document.activeElement),true)
+  assert.ok((await prompt.innerText()).includes(parent))
+  await shot(page,'managed-tree-recovery')
+  await page.keyboard.press('Escape')
+  await prompt.waitFor({state:'hidden'})
+  assert.equal(await desk.locator('#input').inputValue(),next)
+  assert.equal(existsSync(trees[0].worktreePath),false)
+  await desk.locator('#send:enabled').click()
+  await retry.press('Enter')
+  await rebuild.press('Enter')
+  await prompt.waitFor({state:'hidden'})
+  assert.equal(existsSync(trees[0].worktreePath),true)
+  assert.equal(await desk.locator('#input').inputValue(),next)
+  // Restoring the directory does not implicitly renew a model's consent after restart.
+  await desk.locator('#send:enabled').click()
+  await choose(page,'回环模型')
+  await models(page).waitFor({state:'hidden'})
+  assert.equal(await desk.locator('#input').inputValue(),next)
+  await desk.locator('#send:enabled').click()
+  await desk.locator('#record [data-kind=accepted]').filter({hasText:next}).waitFor()
+  assert.deepEqual([errors,outside],[[],[]])
+})
+
+// D-78, skills S-2. A real signed worker and owner surfaces. Only the model is a loopback fixture.
+test('S-2 / A-5 A-6 A-7 A-9 A-10 A-20 / library skills cross a live wiring without bringing permission',
+  {timeout:180000},async t=>{
+  const home=mkdtempSync(join(tmpdir(),'longe-library-user-'))
+  t.after(()=>rmSync(home,{recursive:true,force:true}))
+  const source=join(home,'.claude/skills/weekly')
+  mkdirSync(join(source,'scripts'),{recursive:true})
+  const document=join(source,'SKILL.md')
+  writeFileSync(document,weekly('1.0'))
+  writeFileSync(join(source,'scripts/collect.sh'),'NEVER_SEND_SCRIPT_22181')
+  writeFileSync(join(source,'scripts/format.py'),'NEVER_SEND_SCRIPT_22332')
+  const {launch,temp,errors,outside,down}=await entry(t,{HOME:home})
+  const folder=join(temp,'通知项目')
+  mkdirSync(join(folder,'.agents/skills/deploy'),{recursive:true})
+  writeFileSync(join(folder,'.agents/skills/deploy/SKILL.md'),'---\nname: deploy\ndescription: 只在项目\n---\nPROJECT_ONLY_413')
+  const file=join(folder,'notice.md')
+  writeFileSync(file,'# 通知\n\n上午九点集合。\n')
+  const model=await loopbackModel(t)
+  model.tools.steps[2]=['run_command',{command:'echo SHOULD_NOT_RUN > denied.txt'}]
+  const page=await launch()
+  const desk=await openApp(page),owner=dialog(page),input=desk.locator('#input')
+  const controls=await launch('应用管理')
+  const openLibrary=async()=>{
+    await button(row(controls,'技能库'),'打开').click({timeout:30000})
+    const lib=app(controls)
+    await lib.locator('#rows .pick b').filter({hasText:'写周报'}).first().click()
+    await lib.locator('#sheet h2').filter({hasText:'写周报'}).waitFor()
+    return lib
+  }
+  const lib=await openLibrary()
+  await button(lib.locator('#bar'),'导入').click()
+  await lib.locator('#note').filter({hasText:'已收进技能库'}).waitFor()
+  await controls.close()
+  await model.connect(page)
+  await button(page.locator('#projects'),'添加项目').click()
+  await owner.getByLabel('项目文件夹',{exact:true}).fill(folder)
+  await button(owner,'添加项目').click()
+  await owner.waitFor({state:'hidden'})
+  await desk.locator('#mode').filter({hasText:'默认权限'}).waitFor()
+  const chip=desk.locator('#skillChip')
+  const select=async version=>{
+    await input.fill('/写周报')
+    const option=desk.locator('#suggestions .fromLibrary').filter({hasText:'写周报'})
+    await option.waitFor({timeout:25000})
+    assert.match(await option.getAttribute('title'),new RegExp('技能库 · '+version))
+    assert.equal(await desk.locator('#suggestions [role=option]').count(),1)
+    if(version==='1.0')await shot(page,'library-choice')
+    await input.press('Enter')
+    await chip.filter({hasText:'写周报'}).waitFor()
+  }
+  await select('1.0')
+  await say(page,'动手把集合通知写进周报',false)
+  const accepted=desk.locator('#record [data-kind=accepted]')
+  await desk.locator('#confirm').filter({hasText:'核对操作'}).waitFor()
+  assert.match(readFileSync(file,'utf8'),/九点/)
+  await desk.locator('#confirm').click()
+  await button(owner,'批准写入').click()
+  await owner.waitFor({state:'hidden'})
+  await desk.locator('#reason').filter({hasText:'denied.txt'}).waitFor()
+  assert.match(readFileSync(file,'utf8'),/十点/)
+  await desk.locator('#confirm').click()
+  await button(owner,'拒绝').click()
+  await owner.waitFor({state:'hidden'})
+  const answers=desk.locator('#record [data-kind=answer]')
+  await answers.first().waitFor()
+  assert.equal(existsSync(join(folder,'denied.txt')),false)
+  await chip.waitFor({state:'hidden'})
+  await desk.locator('#record .skillNote').filter({hasText:'技能库 · 写周报 1.0'}).waitFor()
+  // R-9. A transport can encode the same instruction as cacheable text blocks.
+  const messageText=m=>Array.isArray(m?.content)
+    ?m.content.filter(p=>p.type==='text').map(p=>p.text).join(''):m?.content
+  const instructions=b=>b.messages.filter(m=>m.role==='system'||m.role==='developer').map(messageText).join('\n')
+  const selected=model.bodies.find(b=>instructions(b).includes('按项目分节'))
+  assert.ok(selected)
+  assert.doesNotMatch(JSON.stringify(model.bodies),/NEVER_SEND_SCRIPT|PROJECT_ONLY_413|load_skill/)
+  const beforeOrdinary=model.bodies.length
+  await say(page,'再核对一遍当前通知',false)
+  await answers.nth(1).waitFor()
+  // M11 tags genuine typed entries with the durable accepted sequence when memory tools are on.
+  const ordinary=model.bodies.slice(beforeOrdinary).find(b=>b.messages?.at(-1)?.role==='user' &&
+    /^(?:\[sourceSeq=[1-9]\d*\]\n)?再核对一遍当前通知$/.test(messageText(b.messages.at(-1))))
+  assert.ok(ordinary)
+  assert.deepEqual(selected.tools,ordinary.tools)
+  assert.doesNotMatch(instructions(ordinary),/按项目分节/)
+  // The owner updates from a separate window. A fresh slash command must see the new revision.
+  const management=await launch('应用管理')
+  await button(row(management,'技能库'),'打开').click()
+  const updated=app(management)
+  await updated.locator('#rows .pick b').filter({hasText:'写周报'}).first().click()
+  writeFileSync(document,weekly('1.1').replace('每节只写三句','每节只写四句'))
+  await button(updated.locator('#bar'),'检查更新').click()
+  await button(updated.locator('#bar'),'更新').click()
+  await updated.locator('#note').filter({hasText:'更新'}).waitFor()
+  await select('1.1')
+  await say(page,'再写一份周报',false)
+  await answers.nth(2).waitFor()
+  assert.ok(model.bodies.some(b=>instructions(b).includes('每节只写四句')))
+  await desk.locator('#record .skillNote').filter({hasText:'技能库 · 写周报 1.1'}).waitFor()
+  await management.locator('#openApps').click()
+  const manageLibrary=row(management,'技能库')
+  const modal=management.locator('#modal')
+  const draft='草稿不丢 📝  本周继续'
+  const stale=async()=>{
+    await input.fill(draft)
+    await desk.locator('#send:enabled').click()
+    await desk.locator('#banner').filter({hasText:'请重新选择技能'}).waitFor()
+    assert.equal(await input.inputValue(),draft)
+    assert.equal(await accepted.count(),3)
+    await chip.waitFor({state:'hidden'})
+  }
+  await select('1.1')
+  for(const action of ['停用','启用']){
+    if(action==='停用')await button(manageLibrary,'管理技能库').click()
+    await button(action==='停用'?modal:manageLibrary,action).click()
+    await modal.locator('#actions .primary').click()
+    await modal.waitFor({state:'hidden'})
+  }
+  await stale()
+  await select('1.1')
+  await management.getByRole('button',{name:/^撤回，Agent 工作台用技能库/}).click()
+  await management.locator('#note').filter({hasText:'已撤回'}).waitFor()
+  await stale()
+  await input.fill('/')
+  await desk.locator('#suggestions [role=option]').first().waitFor()
+  await desk.getByText('正在读取技能库…').waitFor({state:'hidden'})
+  assert.equal(await desk.locator('#suggestions .fromLibrary').count(),0)
+  assert.equal(await desk.locator('#suggestions').getByText('/定需求',{exact:true}).count(),1)
+  await input.press('Escape')
+  await say(page,'接线断开后继续普通对话',false)
+  await answers.nth(3).waitFor()
+  await management.close()
+  await page.close()
+  down()
+  const reopen=await launch()
+  const restored=await openApp(reopen)
+  await reopen.locator('#projects .sessionRow').filter({hasText:'动手把集合通知'}).locator('button').first().click()
+  await restored.locator('#record .skillNote').filter({hasText:'写周报 1.0'}).waitFor()
+  assert.equal(await restored.locator('#record .skillNote').count(),2)
+  assert.equal(await restored.getByRole('button',{name:'重做'}).count(),0)
+  assert.deepEqual(outside,[])
+  assert.deepEqual(errors,[])
 })

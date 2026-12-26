@@ -52,7 +52,7 @@ public sealed record AppCall(string Key, long Generation, string Token, string O
 // S-1..S-9. One process lease, independent application journals. The directory is a projection,
 // not a second database. A slow trial or unreadable slot must not block any other identity.
 public sealed partial class ApplicationCenter(string home, HostRuntime runtime, IApplicationServices? extensions = null,
-    StorageHealth? storage = null) : IAsyncDisposable
+    StorageHealth? storage = null, RearviewLedger? rearview = null) : IAsyncDisposable
 {
     private enum CenterPhase { Created, Starting, Running, Disposing, Disposed }
 
@@ -295,6 +295,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
                     _ => "generation_changed"
                 };
                 views.RevokeApp(key, null, reason);
+                OnPackageStopped?.Invoke(slot.Label.Identity.Split('@')[0]);
                 return;
             }
             try
@@ -302,6 +303,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
                 var handle = await runtime.MountAsync(key,current.Generation!.Value,slot.Service.Active());
                 slot.Runtime = new SlotRuntime.Mounted(handle,null);
                 views.RevokeApp(key, current.Generation!.Value, "generation_changed");
+                OnPackageGenerationChanged?.Invoke(slot.Label.Identity, current.Generation!.Value);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
@@ -344,6 +346,19 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
             lease.Info.Key == key && lease.Info.Generation == state.Generation ?
             lease : null;
     }
+
+    /// <summary>R-50, R-52. Notified when an application stops running (disabled, removed, repair, or pending) so
+    /// the bundled workbench can cancel any in-flight local-agent turn tied to that shell.</summary>
+    public Action<string>? OnPackageStopped { get; set; }
+    /// <summary>M6 #136, R-5. Notified when an application mounts a new generation so stale resource grants expire.</summary>
+    public Action<string, long>? OnPackageGenerationChanged { get; set; }
+
+    /// <summary>Workbench R-50. Package ids of the applications running now. Takes no application's Gate, so a
+    /// service may ask while its own application is being served.</summary>
+    public string[] RunningPackages() => IsUnavailable ? [] : slots.Where(p =>
+            p.Value.Runtime is SlotRuntime.Mounted { Handle.IsActive:true } &&
+            runtime.Lookup(p.Key) is { Stopping.IsCancellationRequested:false })
+        .Select(p => p.Value.Label.Identity.Split('@')[0]).ToArray();
 
     public CenterView State()
     {

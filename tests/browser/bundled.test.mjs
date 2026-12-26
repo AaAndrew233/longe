@@ -36,9 +36,8 @@ test('S-46, A-91 / what else came with Longe follows the workbench once, without
   assert.deepEqual(records(own),{ [desk]:['active',first,1,1],[library]:['active',second,1,1],[name]:['active','1.0.0',1,1] })
   assert.deepEqual(own.posts.filter(path => path === '/api/actions').length,3)
   for (page of pages) {
-    await page.locator('#openApps').click()
-    await page.locator('#pinned').getByRole('button',{ name,exact:true }).waitFor()
-    await page.keyboard.press('Escape')
+    // D-101. Bundled applications join the desk without navigating to management.
+    await page.locator('#deskband .deskTile').filter({hasText:name}).waitFor({state:'attached'})
     assert.deepEqual(await page.evaluate(() => window.asked),[])
     assert.equal(await page.locator('#title').innerText(),desk)
     assert.equal(await page.locator('#note').isVisible(),false)

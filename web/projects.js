@@ -1,3 +1,4 @@
+import { agentMark } from './deskart.js'
 const byId=id=>document.getElementById(id)
 const clamp=(n,min,max)=>Math.max(min,Math.min(max,n))
 
@@ -329,7 +330,7 @@ export function sessionNavigation({button,node,icon,mark,select,keep,onViewChang
     const box=node('div',null,'sessionRow')
     const b=button(null,e=>{
       if(!isMulti()){
-        if(query){pendingOpen=row.session;reveal(row.workspace)}
+        if(query){pendingOpen=row.session;reveal(row.archived&&row.parentWorkspace||row.workspace)}
         if(query||railMode==='searching'||!searchBox.hidden)toggleSearch(false,false)
         // Opening can redraw the row between the two clicks of a double click.
         const now=performance.now(),twice=e?.detail>0&&pressed?.session===row.session&&now-pressed.at<420
@@ -353,6 +354,8 @@ export function sessionNavigation({button,node,icon,mark,select,keep,onViewChang
     if(badge)b.append(node('span',badge,'unread'))
     if(row.pinned&&!row.archived)b.append(icon('pin'))
     b.append(node('span',name,'truncate'))
+    // Workbench R-50. A conversation of another agent carries its mark.
+    if(row.agent&&!['longe','liupei'].includes(row.agent))b.append(agentMark(row.agent))
     const state=node('small',labelOf(row),row.pending?'waiting':row.busy?'active':null)
     if(row.updated)b.title=[name,row.workspace&&(projectName||row.project),badge,labelOf(row),'更新于 '+new Date(row.updated).toLocaleString()]
       .filter(Boolean).join('\n')
@@ -458,11 +461,15 @@ export function sessionNavigation({button,node,icon,mark,select,keep,onViewChang
     if(pendingOpen&&(here===pendingOpen||(focus!==pendingOpen&&focus!=='more-'+pendingOpen&&!(restoreMenu&&anchor?.dataset.ref==='more-'+pendingOpen))))pendingOpen=null
     const placeholder=!query&&!multi&&view.archive!=='only'&&(here===null||!!unsent)
     const placed=new Set()
-    const groupOf=row=>view.grouping==='single'||!row.workspace||meta.get(row.workspace)?.removed?'':row.workspace
+    // R-55. Only the archive's display group changes. No parent id is used as a task's binding.
+    const groupKey=row=>row.archived&&row.parentWorkspace?row.parentWorkspace:row.workspace
+    for(const row of rows)if(row.archived&&row.parentWorkspace&&!meta.has(row.parentWorkspace))
+      meta.set(row.parentWorkspace,{name:row.parentProject||'父项目'})
+    const groupOf=row=>view.grouping==='single'||!groupKey(row)||meta.get(groupKey(row))?.removed?'':groupKey(row)
     const listed=sorted(rows),filtered=listed.filter(row=>{
       if(row.blank)return false
       if(view.archive==='only'&&!row.archived || view.archive==='hide'&&row.archived)return false
-      return !query||matches.has(row.session)||meta.get(row.workspace)?.name.toLowerCase().includes(query.toLowerCase())
+      return !query||matches.has(row.session)||meta.get(groupKey(row))?.name.toLowerCase().includes(query.toLowerCase())
     })
     const groups=new Map(),sources=new Map(),hereIn=unsent?groupOf(unsent):''
     // A project stays in place even when nothing has been sent in it yet.
@@ -529,7 +536,7 @@ export function sessionNavigation({button,node,icon,mark,select,keep,onViewChang
       const surplus=group.filter(r=>!pinnedOpen(r)).length
       for(const row of group){
         if(!pinnedOpen(row)&&++idle>limit)continue
-        const box=entry(row,group,matches.get(row.session),meta.get(row.workspace)?.removed,meta.get(row.workspace)?.name)
+        const box=entry(row,group,matches.get(row.session),meta.get(groupKey(row))?.removed,meta.get(groupKey(row))?.name)
         box.style.paddingInlineStart=indent
         entries.append(box)
       }

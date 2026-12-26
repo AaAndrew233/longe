@@ -14,23 +14,52 @@ try
     var port = DevelopmentProfile.Port(home);
     var access = new LocalAccess(home, TimeProvider.System);
     await using var health = new StorageHealth(home);
+    using var rearview = new RearviewLedger(home, health);
+    var bootTrail = rearview.Begin(RearviewWaypoint.HostBoot);
+    try
+    {
     await using var runtime = new HostRuntime();
     await runtime.StartAsync();
     var settings=new ShellSettings(home);
-    var services = BuiltinServices.ForProduction(home,health,() => settings.Read().UserInstructionsDir);
-    await using var center = new ApplicationCenter(home,runtime,services,health);
+    var services = BuiltinServices.ForProduction(home,health,() => settings.Read().UserInstructionsDir,rearview);
+    services.Steward=()=>
+    {
+        try { return settings.Read().Steward; }
+        catch (Exception ex) when (ex is HostError or IOException or System.Text.Json.JsonException or UnauthorizedAccessException) { return null; }
+    };
+    await using var center = new ApplicationCenter(home,runtime,services,health,rearview);
+    services.RunningApps=center.RunningPackages;
+    services.LibrarySource=(key,generation)=>new HostLibrarySource(center,key,generation);
+    services.ResourceBridge=(userKey,userGeneration)=>new HostResourceBridge(center,userKey,userGeneration);
+    center.OnPackageStopped=packageId=>
+    {
+        var (desk,deskLease)=services.BorrowWorkbenchDesk();
+        using (deskLease) desk?.PackageStopped(packageId);
+    };
+    center.OnPackageGenerationChanged=(appIdentity,generation)=>
+    {
+        var (desk,deskLease)=services.BorrowWorkbenchDesk();
+        using (deskLease) desk?.ResourceGenerationChanged(appIdentity,generation);
+    };
     access.BindViewLiveness(center.IsViewLive);
     await center.StartAsync();
-    await using var cleaner=new StorageCleaner(home,health,settings,
-        ()=>services.WorkbenchStore,()=>services.ActiveWorkbenchDesk,()=>services.WorkbenchOwners,
-        borrowDesk:services.BorrowWorkbenchDesk);
+    rearview.Mark(bootTrail, RearviewWaypoint.HostBoot,
+        center.State().View == "diagnostics" ? RearviewSlotEvent.ObserveUnknown : RearviewSlotEvent.ObserveOk);
+    rearview.Finish(bootTrail);
+    bootTrail = null;
     await using var terminals = new TerminalHub([Environment.ProcessPath!,
         ..Path.GetFileNameWithoutExtension(Environment.ProcessPath)=="dotnet" ? new[]{typeof(LocalServer).Assembly.Location} : []]);
+    await using var cleaner=new StorageCleaner(home,health,settings,
+        ()=>services.WorkbenchStore,()=>services.ActiveWorkbenchDesk,()=>services.WorkbenchOwners,
+        borrowDesk:services.BorrowWorkbenchDesk,
+        getActiveTerminalFolders:terminals.ActiveFolders);
     await using var app = LocalServer.Create(access,port,health);
     TerminalRoutes.Map(app,access,center,terminals,home,health);
     UsageRoutes.Map(app,center);
     WiringRoutes.Map(app,access,center);
     AppWorkerRoutes.Map(app,center);
+    ReferenceRoutes.Map(app,center);
+    DeskRoutes.Map(app,center);
 
     // R-6/R-9. Startup only reconciles already accepted installations. GET cannot install.
     app.MapGet("/api/state", () => Results.Json(center.State()));
@@ -58,6 +87,21 @@ try
         if (request.Headers["X-Longe-Client"]!="ui") throw new HostError("DENIED",403);
         return Results.Json(cleaner.Audit());
     });
+    // R-55 (#230). Read-only dry-run preview of Longe-managed worktrees (for ./lg worktree preview).
+    app.MapGet("/api/storage/worktrees/preview", () => Results.Json(new { worktrees=cleaner.PreviewWorktrees(), dryRun=true }));
+    // R-54, R-55 (#225). Read-only Rearview summary and 4-column freeze snapshot (allowed during STORAGE_PAUSED).
+    app.MapGet("/api/rearview/summary", (HttpRequest request) =>
+    {
+        if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED",403);
+        return Results.Json(rearview.Summary());
+    });
+    app.MapGet("/api/rearview/freeze", (HttpRequest request) =>
+    {
+        if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED",403);
+        var text = rearview.ExportFreeze();
+        var lines = text.Length == 0 ? 0 : text.Count(c => c == '\n');
+        return Results.Json(new { text, lines, bytes = System.Text.Encoding.UTF8.GetByteCount(text) });
+    });
     app.MapGet("/api/preferences", () => Results.Json(settings.Read()));
     app.MapPost("/api/preferences", (ShellPreferencesPatch input,HttpRequest request) =>
     {
@@ -80,9 +124,10 @@ try
     app.MapGet("/api/history/{key}", async (string key) =>
         Results.Json(new { text=await center.ExportSessionsAsync(key) ?? throw new HostError("NO_DATA") }));
     app.MapPost("/api/service",async (ServiceRequest call) => Results.Json(await center.InvokeAsync(call)));
-    app.MapPost("/api/authority",async (ServiceRequest call,HttpRequest request) =>
+    app.MapPost("/api/authority",async (ServiceRequest call,HttpRequest request,CancellationToken token) =>
     {
         if (request.Headers["X-Longe-Client"]!="ui" || call.Operation is "picker" or "usage") throw new HostError("DENIED",403);
+        if (call.Operation=="resourceContainers") return Results.Json(await center.ResourceContainersAsync(call,token));
         return Results.Json(await center.DecideAsync(call));
     });
     app.MapPost("/api/picker", (ServiceRequest call,HttpRequest request,CancellationToken token) =>
@@ -155,6 +200,16 @@ try
 
     await LocalServer.RunAsync(app,access,endpoint);
     return 0;
+    }
+    catch
+    {
+        if (bootTrail != null)
+        {
+            rearview.Mark(bootTrail, RearviewWaypoint.HostBoot, RearviewSlotEvent.ObserveFail);
+            rearview.Finish(bootTrail);
+        }
+        throw;
+    }
 }
 catch (Exception ex)
 {

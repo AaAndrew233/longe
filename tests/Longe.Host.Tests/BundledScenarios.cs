@@ -22,7 +22,7 @@ public sealed partial class CenterScenarios
         "ai.longe.workbench","工作台",version,"bundle","index.html",">=1.0.0 <2.0.0",["data.read","data.write"],
         Consumes:[Wants(Box,scope:["list","put"])]),DevelopmentProfile.Json),"index.html",key);
 
-    private Edition Ships(ECDsa desk, Shelf box, string version = "1.0.0", byte[]? program = null, params string[] earlier)
+    private Edition Ships(ECDsa desk, WorkerShelf box, string version = "1.0.0", byte[]? program = null, params string[] earlier)
     {
         var bundle = Ship(box,version,program);
         return new(Desk(desk),desk,bundle,box.Publisher,box.Items[^1].Program,earlier);

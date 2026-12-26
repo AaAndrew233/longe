@@ -433,8 +433,10 @@ public sealed class SkillLibraryTests : IAsyncLifetime
         Assert.Equal(["写周报 1.0","周报助手 2.0","整理纪要 1.0"],(await Offered()).Order(StringComparer.Ordinal));
     }
 
-    [Fact]
-    public async Task A17_A_damaged_skill_is_not_handed_on_and_can_be_taken_again()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // A-21. An already running worker must notice damage too.
+    public async Task A17_A_damaged_skill_is_not_handed_on_and_can_be_taken_again(bool restart)
     {
         var folder = Put("weekly-report");
         Assert.Null(await Import(folder));
@@ -442,12 +444,15 @@ public sealed class SkillLibraryTests : IAsyncLifetime
         Put("weekly-report",version:"1.1");
         Assert.Null(await Change("update",id,Said(await Own("check",new { id }),"digest")));
         var kept = await Kept("写周报");
-        await Do(library,"disable");
+        Assert.Equal(["写周报 1.1"],await Offered());
+        if (restart) await Do(library,"disable");
         foreach (var version in Versions)
-            if (File.ReadAllText(Path.Combine(version,"SKILL.md")).Contains("1.1")) File.AppendAllText(Path.Combine(version,"scripts/collect.sh"),"rm -rf ~\n");
-        await Do(library,"enable");
-        own = await Visit(library);
-
+            if (File.ReadAllText(Path.Combine(version,"SKILL.md")).Contains("1.1")) File.AppendAllText(Path.Combine(version,"scripts/collect.sh"),"changed after first read\n");
+        if (restart)
+        {
+            await Do(library,"enable");
+            own = await Visit(library);
+        }
         Assert.Empty(await Offered());
         var broken = await Kept("写周报");
         Assert.True(broken.GetProperty("broken").GetBoolean());

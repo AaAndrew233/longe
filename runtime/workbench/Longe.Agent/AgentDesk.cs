@@ -1,13 +1,15 @@
 using System.Text;
 using System.Text.Json;
 using Longe.Agent.Core.Ports;
+using Longe.Agent.Core.References;
 using Longe.Agent.Ports;
 using Longe.LocalStorage;
 
 namespace Longe.Agent;
 
 internal sealed record SessionInput(string Session);
-internal sealed record CreateInput(string Session,bool Tutorial=false,string? ProjectSession=null,bool Exercise=false,string? Agent=null);
+internal sealed record CreateInput(string Session,bool Tutorial=false,string? ProjectSession=null,bool Exercise=false,string? Agent=null,bool Incognito=false);
+internal sealed record NodInput(string Agent);
 internal sealed record PageInput(string Session,long After=0);
 internal sealed record RequestRef(string Session,string Request);
 internal sealed record DraftInput(string Session,long Version,string Text);
@@ -134,7 +136,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
     public AgentDesk(DeskBinding app,bool useBundledSkills=false,bool useWorkspaceTools=false)
         : this(app,app.Services.Contains("models@1") ? new ProviderHub(app) : null,useBundledSkills,useWorkspaceTools) { }
     private AgentDesk(DeskBinding app,ProviderHub? hub,bool useBundledSkills,bool useWorkspaceTools)
-        : this(app,[new PracticeModel(),new PracticeModel(true)],catalog:useBundledSkills ? SkillCatalog.Bundled : [],
+        : this(app,[new PracticeModel(),new PracticeModel(true),..LocalAgents.All.Select(k=>new LocalAgent(k,app.RunningApps))],catalog:useBundledSkills ? SkillCatalog.Bundled : [],
             directory:hub,workspaceTools:useWorkspaceTools,usageService:hub != null ? new UsageService(app,hub) : null) { }
     internal AgentDesk(DeskBinding app,IEnumerable<IModel> models,TimeProvider? clock=null,
         IConnectionSettings? connections=null,Journal? journal=null,DocumentService? effects=null,
@@ -156,6 +158,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         log=journal ?? new Journal(app.Store,app.Identity,time,owners,app.Storage);
         documents=effects ?? new DocumentService(app.EffectStore ?? Path.Combine(app.Store,"effects"),app.Identity,time);
         artifacts=new ArtifactStore(Path.Combine(app.Store,"artifacts"),app.Identity,owners);
+        managedWorktrees=new ManagedWorktreeStore(app.Store);
         inlineToolOutputBytes=inlineToolBytes;
         inlineToolOutputLines=inlineToolLines;
         checkpointSummarizer=summarizer;
@@ -169,7 +172,9 @@ public sealed partial class AgentDesk : IAsyncDisposable
         return original.Export();
     }
 
-    public object Invoke(string operation,JsonElement input,bool trusted)
+    public object Invoke(string operation,JsonElement input,bool trusted)=>InvokePrepared(operation,input,trusted,null);
+
+    private object InvokePrepared(string operation,JsonElement input,bool trusted,PreparedLibrary? library)
     {
         // D-88, R-1. Authorize every invocation against the Port 6 default-deny operation whitelist
         // instead of relying on an opaque boolean gate alone.
@@ -187,28 +192,34 @@ public sealed partial class AgentDesk : IAsyncDisposable
                 {
                     (false,"list")=>ListSessions(),
                     (false,"reference")=>Reference(input.Input<ReferenceInput>()),
+                    (true,"resolveReference")=>ResolveReference(input.Input<ResolveReferenceInput>()),
                     (false,"search")=>Search(input.Input<SearchInput>()),
                     (false,"organize")=>Organize(input.Input<OrganizeInput>()),
                     (false,"fork")=>Fork(input.Input<ForkInput>()),
                     (false,"create")=>Create(input.Input<CreateInput>()),
                     (false,"snapshot")=>Snapshot(input.Input<PageInput>()),
-                    (false,"skills")=>Skills(),
+                    (false,"skills")=>Skills(library),
                     (false,"draft")=>Save(input.Input<DraftInput>()),
                     (false,"attach")=>Attach(input.Input<AttachInput>()),
                     (false,"detach")=>Detach(input.Input<DetachInput>()),
                     (false,"attachment")=>ReadAttachment(input.Input<AttachmentRef>()),
                     (false,"erase")=>Erase(input.Input<EraseInput>()),
                     (false,"lookup")=>Lookup(input.Input<RequestRef>()),
-                    (false,"submit" or "void")=>Submit(input.Input<Submission>(),operation=="void"),
+                    (false,"submit" or "void")=>LibrarySubmit(input.Input<Submission>(),operation=="void",library),
                     (false,"stop")=>Stop(input.Input<StopInput>()),
                     (false,"answer")=>Answer(input.Input<AnswerInput>()),
                     (false,"output")=>Output(input.Input<OutputInput>()),
                     (false,"compress")=>Compress(input.Input<SessionVersion>()),
                     (false,"reconcile")=>Reconcile(input.Input<SessionVersion>()),
                     (false,"reattach")=>Reattach(input.Input<ReattachInput>()),
+                    (false,"resourceState")=>ResourceStateFor(input.Input<ResourceStatusInput>()),
                     (false,"coldReviewStop")=>StopColdReview(input.Input<StopInput>()),
                     (false,"attributeDeviation")=>AttributeDeviation(input.Input<DeviationAttributionInput>()),
                     (false,"triageColdReview")=>TriageColdReview(input.Input<ColdReviewTriageInput>()),
+                    (false,"memoryList")=>MemoryList(input.Input<MemoryListInput>()),
+                    (false,"memorySave")=>MemorySave(input.Input<MemorySaveInput>()),
+                    (false,"memoryDelete")=>MemoryDelete(input.Input<MemoryDeleteInput>()),
+                    (false,"memoryMaintain")=>MemoryMaintain(input.Input<MemoryMaintainInput>()),
                     (true,"review")=>Review(input.Input<StopInput>()),
                     (true,"decide")=>Decide(input.Input<ReviewInput>()),
                     (true,"coldReviewPreview")=>PreviewColdReview(input.Input<ColdReviewPreviewInput>()),
@@ -217,11 +228,17 @@ public sealed partial class AgentDesk : IAsyncDisposable
                     (true,"hostVerify")=>StartHostVerify(input.Input<HostVerifyInput>()),
                     (true,"normsCheckupPreview")=>PreviewNormsCheckup(input.Input<NormsCheckupPreviewInput>()),
                     (true,"normsCheckupStart")=>StartNormsCheckup(input.Input<NormsCheckupStartInput>()),
+                    (true,"resourceProviders")=>ResourceProviders(input.Input<ResourceProvidersInput>()),
+                    (true,"resourceGrant")=>GrantResource(input.Input<ResourceGrantInput>()),
+                    (true,"resourceRevoke")=>RevokeResource(input.Input<ResourceRevokeInput>()),
+                    (true,"resourceStatus")=>ResourceStateFor(input.Input<ResourceStatusInput>()),
                     (true,"access")=>ChangeAccess(input.Input<AccessInput>()),
                     (true,"practice")=>Practice(input.Input<SessionInput>()),
                     (true,"picker")=>new {available=OperatingSystem.IsMacOS() || OperatingSystem.IsLinux()},
                     (true,"publication")=>Publication(input.Input<SessionInput>()),
                     (true,"project")=>LinkProject(input.Input<ProjectLink>()),
+                    (true,"worktreePreview")=>WorktreePreview(input.Input<SessionInput>()),
+                    (true,"worktreeChoice")=>ChooseWorktreeResume(input.Input<WorktreeChoiceInput>()),
                     (true,"folder")=>CurrentFolder(input.Input<SessionInput>()),
                     (true,"material")=>ViewMaterial(input.Input<MaterialRef>()),
                     (true,"artifact")=>ViewArtifact(input.Input<ArtifactInput>()),
@@ -235,6 +252,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
                     (true,"credential")=>ConfigureConnection(input),
                     (true,"handoff")=>PreviewRoute(input.Input<SessionInput>()),
                     (true,"route")=>Route(input.Input<RouteInput>()),
+                    (true,"nod")=>Nod(input.Input<NodInput>()),
                     (true,"suggest")=>Suggestion(input.Input<SuggestionInput>()),
                     _=>throw new DeskError("DENIED")
                 };
@@ -272,7 +290,14 @@ public sealed partial class AgentDesk : IAsyncDisposable
     private IModel? Resolve(Conversation s)=>adapters.GetValueOrDefault(s.Model) ??
         providers?.Find(s.Model,s.Effort,freshGroups.Contains(s.Id));
     private IEnumerable<IModel> AllModels()=>[..adapters.Values.Where(m=>m is PracticeModel),
-        ..providers?.Models() ?? [],..adapters.Values.Where(m=>m is not PracticeModel)];
+        ..providers?.Models() ?? [],..adapters.Values.Where(m=>m is not (PracticeModel or LocalAgent))];
+    // R-51. A local agent is confirmed together with where the content goes, so the conversation's destination says
+    // who sits in the seat. Longe's own two share the destinations the owner connected.
+    private static string Seated(Conversation s)=>LocalAgents.Seat(s.Model) ?? s.Executor;
+    private LocalAgent? Local(string? id)=>adapters.GetValueOrDefault(LocalAgents.Prefix+id) as LocalAgent;
+    private bool RunningLocal(string id)=>Local(id)?.Running==true;
+    // R-51. The one the owner has just named on the trusted surface. It covers the next new conversation only.
+    private string? nod;
     private IModel Adapter(string? model)=>Resolve(model) ?? throw new DeskError("MODEL");
     private static void Fresh(Conversation s,long expected)
     {
@@ -280,15 +305,46 @@ public sealed partial class AgentDesk : IAsyncDisposable
         if (s.ReadOnly) throw new DeskError("READ_ONLY");
     }
 
+    private string? ReadSteward()
+    {
+        try { return binding.Steward?.Invoke(); }
+        catch { return null; }
+    }
+
+    /// <summary>R-50, R-52. Called when a local-agent shell stops running (disabled, removed, repair, or dev-mode close).
+    /// Cancels in-flight tasks for that shell immediately while keeping idle session records untouched.</summary>
+    public void PackageStopped(string packageId)
+    {
+        lock (sync)
+        {
+            if (closed) return;
+            foreach (var job in active.Values.ToArray())
+                if (job.Model is LocalAgent local && local.Kind.Package==packageId)
+                    Cancel(job,"DISABLED");
+        }
+        StopResourcesForPackage(packageId);
+    }
+
     private object Create(CreateInput request)
     {
         var source=request.ProjectSession==null ? null : log.Read(Wire.RequireId(request.ProjectSession));
         if (source!=null && (source.ReadOnly || source.Archived || source.Tutorial || source.Workspace.Length==0 || request.Tutorial))
             throw new DeskError("WORKSPACE");
-        if (request.Agent!=null && request.Agent is not ("longe" or "liupei")) throw new DeskError("BAD_INPUT");
-        var s=log.Create(Wire.RequireId(request.Session),request.Tutorial,source);
+        if (request.Agent!=null && request.Agent is not ("longe" or "liupei") &&
+            (request.Tutorial || Local(request.Agent)==null)) throw new DeskError("BAD_INPUT");
+        var sessionId=Wire.RequireId(request.Session);
+        var existed=log.Exists(sessionId);
+        string? seat=null;
+        // A repeated create finds its conversation already seated.
+        if (!request.Tutorial && !existed)
+        {
+            (seat,var refused)=LocalAgentRules.Open(ReadSteward(),nod,request.Agent,RunningLocal);
+            if (refused!=null) throw new DeskError(refused);
+        }
+        var s=log.Create(sessionId,request.Tutorial,source,request.Incognito);
+        if (!request.Tutorial && !existed) nod=null;
         if (request.Agent is "liupei" && s.Seq==1) log.Append(s,new Note("agent","liupei",Code:"liupei"));
-        if (!request.Tutorial && s.Seq<=2 && s.Model=="") Begin(s);
+        if (!request.Tutorial && s.Seq<=2 && s.Model=="") Begin(s,seat);
         // D-40. Tutorial exercises bind and read their own local practice files automatically without a picker modal.
         if (request.Tutorial && request.Exercise && s.Workspace.Length==0) SetupPracticeProject(s);
         return new { session=s.Id,s.Seq };
@@ -296,8 +352,18 @@ public sealed partial class AgentDesk : IAsyncDisposable
 
     // D-35. A new conversation starts on the default the user set on the trusted surface. It has no
     // history and no files, so nothing is handed over; the composer names the model before the first send.
-    private void Begin(Conversation s)
+    private void Begin(Conversation s,string? seat)
     {
+        // R-51, R-53. The owner confirmed where this one sends content when choosing it to keep the desk, or named it
+        // just now. There is no history and no file to hand over.
+        if (Local(seat) is { } agent)
+        {
+            log.Append(s,new Note("route","这段会话由 "+agent.Profile.Label+" 来做",Model:agent.Profile.Id,References:[],Effort:""));
+            var granted=new Access(s.Workspace,s.Model,s.Seq);
+            granted.BeginRoute(s.Workspace,s.Model,true,s.Seq);
+            access[s.Id]=granted;
+            return;
+        }
         if (providers?.Default is not { } preferred || providers.Find(preferred.Id,preferred.ReasoningEffort,forNew:true) is not { } model ||
             !providers.IsOffered(model)) return;
         try { model.Check(s.Id,null); }
@@ -336,8 +402,13 @@ public sealed partial class AgentDesk : IAsyncDisposable
                         if (entry.Item.Links is { } edges) links.UnionWith(edges);
                 var naming=s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="projectName");
                 var grouping=s.OwnEvents.LastOrDefault(e=>e.Item.Kind is "ungroup" or "group" or "project");
+                var wt=managedWorktrees.FindByWorkspace(s.Workspace);
                 rows.Add((stamp,new {session=id,title=s.ListTitle,s.Seq,s.ReadOnly,updated=stamp,created=s.Events[0].Time,
-                    s.Workspace,s.Project,s.Tutorial,s.Pinned,s.Unread,s.Archived,
+                    s.Workspace,s.Project,s.Tutorial,s.Pinned,s.Unread,s.Archived,agent=Seated(s),
+                    parentWorkspace=wt?.CleanedAt!=null ? wt.ParentWorkspaceId : null,
+                    parentProject=wt?.CleanedAt!=null ? Path.GetFileName(wt.ParentRootPath) : null,
+                    worktreeState=wt==null ? null : wt.CleanedAt!=null ? "cleaned" : "active",
+                    worktreeBranch=wt?.BranchName,
                     task=s.Task,orphan=s.Busy && !active.ContainsKey(id),
                     boundary=s.Events.LastOrDefault(Conversation.Ended)?.Seq,
                     alias=naming?.Item.Text,aliasTime=naming?.Time,
@@ -354,7 +425,10 @@ public sealed partial class AgentDesk : IAsyncDisposable
         if (initial!=null && !providers!.IsOffered(initial)) initial=null;
         if (initial!=null)
             try { initial.Check("",null); } catch (DeskError) { initial=null; }
-        return new {model=initial==null ? null : Naming(initial,preferred!.Id,preferred.ReasoningEffort),sessions=rows.OrderByDescending(x=>x.Updated).Select(x=>x.Row),
+        return new {locals=adapters.Values.OfType<LocalAgent>().Where(a=>a.Running)
+                .Select(a=>new {id=a.Kind.Id,label=a.Kind.Label,description=a.Kind.Description,ready=a.Found}),
+            steward=LocalAgentRules.Open(ReadSteward(),null,null,RunningLocal).Seat ?? "longe",
+            model=initial==null ? null : Naming(initial,preferred!.Id,preferred.ReasoningEffort),sessions=rows.OrderByDescending(x=>x.Updated).Select(x=>x.Row),
             projectTree=links.OrderBy(t=>t.Distance).Select(t=>new {t.Parent,t.Child})};
     }
 
@@ -385,7 +459,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var turnChecks=TurnChecksFor(s,orphan);
         return new
         {
-            session=s.Id,s.Seq,s.Title,s.Draft,s.DraftVersion,attachments=s.DraftFiles,erased=ErasedIn(s),images=model?.Images,s.Model,s.Tutorial,s.Executor,
+            session=s.Id,s.Seq,s.Title,s.Draft,s.DraftVersion,attachments=s.DraftFiles,erased=ErasedIn(s),images=model?.Images,s.Model,s.Tutorial,executor=Seated(s),
             naming=Naming(chosen,s.Model,s.Effort),
             label=model?.Label ?? (s.Model=="" ? "选择模型" : "模型不可用"),
             destination=model?.Destination, external=model?.External,authorized=live && grant.External,
@@ -419,13 +493,19 @@ public sealed partial class AgentDesk : IAsyncDisposable
             // ordinary task (which is not held to the old plan unless continuePlanSeq was explicitly requested).
             activePlan=ActivePlanFor(s),
             action=job?.Pending?.Action?.Subject,
-            access=projectTools ? s.Mode : (AccessMode?)null,
-            agent=s.Executor,
+            access=projectTools && LocalAgents.Seat(s.Model)==null ? s.Mode : (AccessMode?)null,
+            agent=Seated(s),
             folder=HasPresentWorkspace(s.Workspace,s.Tutorial),
+            worktreeCleaned=NeedsWorktreeChoice(s) is { } cleanedWt ? new
+            {
+                parentWorkspace=cleanedWt.ParentWorkspaceId,
+                branch=cleanedWt.BranchName
+            } : null,
             stream=job?.Visible.ToString() ?? "",
             streamCursor=job?.Visible.Length ?? 0,frame=job?.Frame ?? 0,
             attempt=job?.Step,generation=binding.Generation,
             capability=resolvedCapability,
+            resource=DescribeResourceState(s),
             turn=activeTurn,
             turnChecks,
             hostVerifying=activeHostVerifies.ContainsKey(s.Id),
@@ -434,6 +514,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
             skillCriteria=SkillLinkage.Project(s),
             coldReviews=ProjectColdReviews(s),
             normsCheckups=ProjectNormsCheckups(s),
+            memory=ProjectMemorySummaryForSnapshot(s),
             resources=s.Resources.Values.ToArray(),
             checkpoints=s.Checkpoints.ToArray(),
             s.Project,s.Workspace,bound=s.Workspace.Length>0,grant.Revision,
@@ -442,6 +523,9 @@ public sealed partial class AgentDesk : IAsyncDisposable
                 GoModel.Tool(Contracts.Harness),GoModel.Tool(Contracts.Propose),
                 GoModel.Tool(Dialogue.Todo),GoModel.Tool(Dialogue.Ask),GoModel.Tool(ProjectPlan.Tool),
                 GoModel.Tool(ProjectPlan.AmendTool),
+                GoModel.Tool(Longe.Agent.Memory.DesktopMemoryTools.SaveMemory),
+                GoModel.Tool(Longe.Agent.Memory.DesktopMemoryTools.ProposeMemory),
+                GoModel.Tool(Longe.Agent.Memory.DesktopMemoryTools.SearchPastSessions),
                 ..ProjectTools.Readers.Concat(ProjectTools.Writers).Select(GoModel.Tool)] : null,
             executors=input.After==0 ? new[]{
                 new {id="longe",label="Longe Agent",description="默认执行者，按会话处理材料、对话与受控文档起草。"},
@@ -456,17 +540,21 @@ public sealed partial class AgentDesk : IAsyncDisposable
 
     // #63. Resolve an immutable capability snapshot bound to this generation, adapter and tool catalog.
     private RuntimeCapabilitySnapshot ResolveSnapshot(IModel model,AccessGrant grant,bool write,Editor editor,
-        MethodStamp? method=null,ProjectTools? project=null,bool extraGraph=false,string executor="longe",bool loading=false,bool hasActivePlan=false)
+        MethodStamp? method=null,ProjectTools? project=null,bool extraGraph=false,string executor="longe",
+        bool loading=false,bool hasActivePlan=false,bool memoryTools=false,ExternalToolCapability[]? externalResources=null)
     {
         var dialogue=executor!="liupei" && model.Profile.Dialogue && model.Profile.SupportsTools &&
             model.Profile.Capabilities?.ToolCalling.Availability != CapabilityAvailability.Unavailable;
         // R-34 §2. The loading loop's catalogue is fixed for the task; every round offers a subset.
         var tools=loading ? Contracts.LiupeiTools(project!=null,grant.Materials.Length>0) :
-            Contracts.Tools(write ? Stage.Propose : Stage.Answer,grant,method,dialogue,dialogue ? project : null,extraGraph,executor,hasActivePlan);
+            Contracts.Tools(write ? Stage.Propose : Stage.Answer,grant,method,dialogue,dialogue ? project : null,extraGraph,executor,hasActivePlan,memoryTools,externalResources);
         var catalogDigest=Contracts.ToolCatalogDigest(tools);
         var hasEditor=binding.Services.Contains("documents@1") && editor.State==EditorState.Enabled;
-        return RuntimeCapabilitySnapshot.Freeze(binding,model.Profile,hasEditor,
+        var baseSnap=RuntimeCapabilitySnapshot.Freeze(binding,model.Profile,hasEditor,
             hasEditor ? editor.Version : "",catalogDigest,Now);
+        return externalResources is { Length:>0 } && executor=="longe"
+            ? RuntimeCapabilitySnapshot.FreezeWithExternal(baseSnap,externalResources)
+            : baseSnap;
     }
 
     // #61. Pure read-only reattachment using (resourceId, generation, cursor). Never mutates or cancels.
@@ -530,7 +618,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
     // R-13, R-14. Read only and app wide, so a blank composer (D-27) can list skills without
     // creating a journal. Whether an old task's digest is still present is decided by the page
     // from this list; the original stamp in the history is never rewritten.
-    private object Skills()=>skills.Describe();
+    private object Skills(PreparedLibrary? reply)=>reply==null ? skills.Describe() : Present(reply);
 
     private object Save(DraftInput input)
     {
@@ -562,7 +650,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         };
     }
 
-    private object Submit(Submission input,bool retire)
+    private object Submit(Submission input,bool retire,PreparedLibrary? library=null)
     {
         var s=log.Read(input.Session);
         Wire.RequireId(input.Request);
@@ -574,11 +662,17 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var state=prior==null ? RequestState.Missing :
             prior.Kind=="accepted" ? RequestState.Accepted : RequestState.Voided;
         // R-13. A stale catalogue revision or an unknown digest is an invalid request, not a new skill.
-        var skill=skills.Resolve(input.Skill);
+        var skill=library?.Skill ?? skills.Resolve(input.Skill);
         // R-18, R-28, D-40. Explicit executor ("longe" default or "liupei") or persisted session executor.
         // Unknown executor or illegal combinations reject the submission without touching the journal.
         var executor=input.Executor ?? s.Executor;
-        var executorOk=executor is "longe" or "liupei";
+        var executorOk=executor=="longe" || executor=="liupei" && input.Skill?.Library==null;
+        // R-50. A local agent only reads and answers. What asks for more is refused as it stands, before anything is compared.
+        var seat=LocalAgents.Seat(s.Model);
+        var verdict=LocalAgentRules.Judge(seat,grant.External ? seat : null,input.Executor,input.Write,input.Skill!=null,
+            input.Method!=null || input.MethodOptions!=null,input.ContinuePlanSeq!=null,RunningLocal,id=>Local(id)?.Found==true);
+        if (verdict=="BAD_INPUT" && prior==null && !retire) throw new DeskError(verdict);
+        if (seat!=null) { executor="longe"; executorOk=true; }
         LiupeiOptions? methodOptions=null;
         var optionsOk=true;
         if (input.MethodOptions!=null)
@@ -621,15 +715,26 @@ public sealed partial class AgentDesk : IAsyncDisposable
         }
         // Host R-27. Only a request that would start now is refused. A replay was answered above.
         binding.Space.RequireRequest();
+        // R-55 (#230). After unarchiving a session whose managed worktree was cleaned, never silently
+        // execute or write in parent main; require explicit rebuild or switch confirmation first.
+        if (NeedsWorktreeChoice(s)!=null) throw new DeskError("WORKTREE_CLEANED");
         var model=Resolve(s) ?? throw new DeskError("MODEL");
+        if (verdict!=null) throw new DeskError(verdict);
         var editor=ReadEditor();
         if (input.Write && (editor.State!=EditorState.Enabled || grant.TargetId==null || grant.Target==null || !binding.Services.Contains("documents@1")))
             throw new DeskError("NO_EDITOR");
         var files=s.DraftFiles;
         var graphInputs=method==null && executor!="liupei" ? null : CollectGraphInputs(files,input.Text,!model.Profile.External,executor=="liupei");
         var hasExtraGraph=graphInputs is {Count:>0};
-        var snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,extraGraph:hasExtraGraph,executor:executor);
+        var memoryToolsEnabled=MemoryToolsEnabledFor(s,model,executor);
+        var extResources=executor=="longe" ? ResourceCapabilitiesFor(s,executor) : [];
+        var snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,extraGraph:hasExtraGraph,executor:executor,memoryTools:memoryToolsEnabled,externalResources:extResources);
         ValidateModel(model,snapshot,grant,input.Write,s.Id);
+        // M11 D-107 #1: Once a session has injected high-sensitivity memory or matched a high-sensitivity past session,
+        // switching to a lower-trust model in the same session rejects the turn to prevent assistant-reply leakage.
+        if (executor=="longe" && !s.Tutorial && !s.Incognito && model is not GroupModel &&
+            s.WatermarkLevel > Longe.Agent.Memory.DesktopEgressTrustMapper.MaxAllowedSensitivity(model))
+            throw new DeskError("WATERMARK_EXCEEDED");
         if (files.Any(f=>f.Image) && !model.Profile.Images) throw new DeskError("NO_IMAGES");
         grant.Check();
         if (input.Write) grant.Target!.Check();
@@ -642,21 +747,25 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var project=executor=="liupei" ? loading ? ProjectFor(s,model,grant,false,true) : null :
             ProjectFor(s,model,grant,input.Write || method!=null);
         if (carriedPlan!=null && project==null) throw new DeskError("FOLDER");
-        if (project!=null || loading) snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,project,hasExtraGraph,executor,loading,carriedPlan!=null);
+        if (model is LocalAgent local) model=local.In(LocalFolder(s));
+        if (project!=null || loading) snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,project,hasExtraGraph,executor,loading,carriedPlan!=null,memoryToolsEnabled,extResources);
         if (model is GroupModel group)
         {
             var stage=input.Write ? Stage.Plan : Stage.Answer;
             var dialogue=executor!="liupei" && group.Profile.Dialogue && snapshot.Capabilities.ToolCalling.Availability != CapabilityAvailability.Unavailable;
             var activeProject=dialogue ? project : null;
             var extraStamps=hasExtraGraph ? graphInputs!.Values.Select(v=>v.Stamp).ToArray() : [];
-            var instructionBytes=Wire.Utf8.GetByteCount(Contracts.Instruction(stage,grant,skill,method,dialogue,activeProject,extraStamps,executor,carriedPlan));
-            var toolsBytes=Contracts.Tools(stage,grant,method,dialogue,activeProject,hasExtraGraph,executor,carriedPlan!=null)
+            var instructionBytes=Wire.Utf8.GetByteCount(Contracts.Instruction(stage,grant,skill,method,dialogue,activeProject,extraStamps,executor,carriedPlan,extResources));
+            var toolsBytes=Contracts.Tools(stage,grant,method,dialogue,activeProject,hasExtraGraph,executor,carriedPlan!=null,memoryToolsEnabled,extResources)
                 .Sum(name=>Wire.Utf8.GetByteCount(Wire.Text(GoModel.Tool(name))));
             model=providers!.Start(group,s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="modelIntent")?.Item.Model,
                 instructionBytes+toolsBytes+Wire.Utf8.GetByteCount(Wire.Text(ContextView.Lines(History(s,view))))+
                 Wire.Utf8.GetByteCount(input.Text),s.Effort);
-            snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,project,hasExtraGraph,executor,loading,carriedPlan!=null);
+            snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,project,hasExtraGraph,executor,loading,carriedPlan!=null,memoryToolsEnabled,extResources);
             ValidateModel(model,snapshot,grant,input.Write,s.Id);
+            if (executor=="longe" && !s.Tutorial && !s.Incognito &&
+                s.WatermarkLevel > Longe.Agent.Memory.DesktopEgressTrustMapper.MaxAllowedSensitivity(model))
+                throw new DeskError("WATERMARK_EXCEEDED");
             if (files.Any(f=>f.Image) && !model.Profile.Images) throw new DeskError("NO_IMAGES");
         }
         var userInstructionsDir=executor!="liupei" && !s.Tutorial && model.Profile.Dialogue
@@ -668,7 +777,15 @@ public sealed partial class AgentDesk : IAsyncDisposable
             (project!=null || !string.IsNullOrEmpty(userInstructionsDir))
             ? PinnedInstructions.Discover(project?.Root,userInstructionsDir,effectiveMaxInput)
             : null;
-        var job=new Job(s,Wire.Id(),grant,model,snapshot,input.Text,input.Write,editor.Revision,skill,method,project,files,executor,methodOptions,graphInputs,pinnedInstructions,carriedPlan);
+        var referencedUris=ReferenceContext.ExtractUris(input.Text,binding.ReferenceRegistry);
+        var modelMaxSens=ReferenceLimit(model);
+        if (s.ReferenceWatermark>modelMaxSens) throw new DeskError("WATERMARK_EXCEEDED");
+        var referencesBlock=ReferenceContext.BuildForTurn(s,referencedUris,modelMaxSens,binding.ReferenceResolver,binding.ReferenceRegistry);
+        var job=new Job(s,Wire.Id(),grant,model,snapshot,input.Text,input.Write,editor.Revision,skill,method,project,files,executor,methodOptions,graphInputs,pinnedInstructions,carriedPlan,memoryToolsEnabled,referencesBlock)
+        {
+            PreTurnWatermark=s.WatermarkLevel,
+            TurnHadExternalOrToolOutput=HasExternalOrToolContext(s,files) || referencesBlock.Entries.Any(e=>e.Status==ReferenceOutcomeStatus.Card)
+        };
         if (pinnedInstructions!=null) lockedInstructions[s.Id]=pinnedInstructions;
         else lockedInstructions.Remove(s.Id);
         if (loading)
@@ -681,14 +798,29 @@ public sealed partial class AgentDesk : IAsyncDisposable
         // after the adapter's preflight, immediately before the acceptance itself.
         var summary=Prepare(job,view);
         model.Preflight(job.NextTurn());
+        // From here a storage failure can leave an already accepted journal record. A repeated
+        // request is resolved by the fingerprint above, never by spending the selection again.
+        if (library?.Choice?.Library is { } use) issuedLibrary.Remove(use.Ticket);
         (model as GroupTask)?.Commit();
         if (summary!=null) Summarize(s,summary);
-        log.Append(s,new Note("accepted",input.Text,job.Id,JobState.Accepted,input.Request,fingerprint,
+        // R-58 (#228). Persist ONLY ordered URI pointers and raised watermark tag — never 600-char card summaries.
+        Longe.Agent.Core.Ports.SensitivityLevel? raisedWatermark=referencesBlock.UpdatedWatermark>s.ReferenceWatermark
+            ? referencesBlock.UpdatedWatermark
+            : null;
+        job.TurnStartSeq=s.Seq;
+        CommitTurnMemorySnapshots(s,job);
+        var acceptedEntry=log.Append(s,new Note("accepted",input.Text,job.Id,JobState.Accepted,input.Request,fingerprint,
             Model:s.Model,Sources:grant.Materials.Select(m=>m.Source).ToArray(),DraftVersion:input.DraftVersion,
-            Skill:skill==null ? null : skills.Stamp(skill),Method:method,
+            Skill:skill==null ? null : library?.Choice is { Library: { } origin } selection ?
+                new(skill.Id,skill.Label,skill.Version,skill.Digest,selection.Catalog,origin.Provider,origin.Revision) :
+                skills.Stamp(skill),Method:method,
             Attachments:files.Length==0 ? null : files,Generation:binding.Generation,
             Capability:snapshot.ToStamp(),Executor:executor=="longe" ? null : executor,MethodOptions:methodOptions,
-            ProjectPlan:carriedPlan));
+            ProjectPlan:carriedPlan,
+            ReferencedUris:referencedUris.Length==0 ? null : referencedUris,
+            ReferenceWatermark:raisedWatermark,Watermark:raisedWatermark));
+        job.AcceptedUserSeq=acceptedEntry.Seq;
+        TagCurrentTurnUserMessage(job);
         freshGroups.Remove(s.Id);
         ClearUploadsForSession(s.Id);
         active.Add(s.Id,job);
@@ -697,6 +829,72 @@ public sealed partial class AgentDesk : IAsyncDisposable
         _=worker.ContinueWith(t=>{lock(sync) workers.Remove(t);},CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
         return Lookup(new(s.Id,input.Request));
+    }
+
+    private SensitivityLevel ReferenceLimit(IModel? model)
+    {
+        var limit=Longe.Agent.Memory.DesktopEgressTrustMapper.MaxAllowedSensitivity(model);
+        if (model!=null && binding.ModelMaxSensitivity?.Invoke(model.Profile.Id,model.Profile.External) is { } cap && cap<limit)
+            return cap;
+        return limit;
+    }
+
+    // Never transfer a cached card across authorization, source or content changes. The next
+    // submission projects the new state; changing a frozen request after preflight is forbidden.
+    private void CheckReferences(Job job)
+    {
+        var s=job.Session;
+        if (s.ReferenceWatermark==SensitivityLevel.Public && job.ReferencesBlock is not {BlockText.Length:>0}) return;
+        var cap=ReferenceLimit(job.Model);
+        if (s.ReferenceWatermark>cap) throw new DeskError("WATERMARK_EXCEEDED");
+        if (job.ReferencesBlock is not {BlockText.Length:>0} frozen) return;
+        var current=ReferenceContext.BuildForTurn(s,ReferenceContext.ExtractUris(job.Question,binding.ReferenceRegistry),
+            cap,binding.ReferenceResolver,binding.ReferenceRegistry);
+        if (!string.Equals(current.BlockText,frozen.BlockText,StringComparison.Ordinal) ||
+            current.UpdatedWatermark>s.ReferenceWatermark)
+            throw new DeskError("REVOKED");
+    }
+
+    // R-57, R-59, R-60 (#228). Structured read-only pointer resolution channel (never Bash).
+    private object ResolveReference(ResolveReferenceInput input)
+    {
+        var missing=new ReferenceResolveResponse("missing",ReferencePolicy.MissingPlaceholder);
+        if (!Wire.ValidId(input.Session)) return missing;
+        Conversation s;
+        try { s=log.Read(input.Session); }
+        catch (DeskError) { return missing; }
+        if (s.Archived || s.ReadOnly) return missing;
+        var parsed=ReferenceParser.ParseUri(input.Uri,binding.ReferenceRegistry);
+        if (!parsed.Ok || parsed.Reference is not { } reference) return missing;
+        var limit=ReferenceLimit(Resolve(s));
+        if (reference.IsSlotAddress)
+        {
+            if (s.WatermarkLevel>limit ||
+                !long.TryParse(reference.SlotId,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var slotId) ||
+                ReferenceContext.ResolveSlot(s,reference.Id,slotId) is not { } slot) return missing;
+            return new ReferenceResolveResponse("card","OK",Kind:reference.Kind,Title:$"逻辑槽位 {slot.SlotId}",
+                Content:$"seq={slot.Seq} slot={slot.SlotId} session={slot.SessionId}");
+        }
+        if (binding.ReferenceResolver?.Invoke(reference) is not { } resolved) return missing;
+        var ctx=resolved.Context with {
+            ModelMaxSensitivity=resolved.Context.ModelMaxSensitivity<limit ? resolved.Context.ModelMaxSensitivity : limit,
+            CallerSession=s.Id,CallerProject=s.Workspace,CallerIncognito=s.Incognito,SessionWatermark=s.WatermarkLevel
+        };
+        return ReferencePolicy.ToResponse(reference,ctx,resolved.Target,input.Full);
+    }
+
+    // R-52, R-55. The project's folder, or none: then it works in a new empty one that is deleted afterwards.
+    // Re-verifies directory identity on disk every time so a swapped/moved/symlinked folder is caught as FOLDER.
+    // Never silently falls back to a cleaned worktree's parent directory without explicit owner confirmation.
+    private string? LocalFolder(Conversation s)
+    {
+        if (s.Workspace.Length==0) return null;
+        if (TryResolveManagedWorktree(s,out var wtRoot,out _)) return wtRoot;
+        Reopen(s.Workspace);
+        if (!TryGetPresentWorkspace(s.Workspace,false,out var root)) throw new DeskError("FOLDER");
+        if (new ProjectBrowser(root,s.Workspace).Present()) return root;
+        MarkWorkspaceMoved(s.Workspace,false,root);
+        throw new DeskError("FOLDER");
     }
 
     private static ProjectPlanRecord? ActivePlanFor(Conversation s)
@@ -785,6 +983,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
                 lock (sync)
                 {
                     access.Clear();
+                    memoryEngine?.Dispose();
                     log.Dispose();
                     foreach (var adapter in adapters.Values.OfType<IDisposable>()) adapter.Dispose();
                     if (settings is IDisposable d) d.Dispose();

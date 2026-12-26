@@ -37,8 +37,8 @@ async function start(t,fill = () => {}) {
   return { own,home,put,page:own.page }
 }
 async function open(page) {
-  await page.locator('#openApps').click()
-  await page.locator('#pinned').getByRole('button',{ name:'技能库',exact:true }).click({ timeout:30000 })
+  await manage(page)
+  await row(page,'技能库').getByRole('button',{name:'打开',exact:true}).click({timeout:30000})
   await lib(page).locator('#count').filter({ hasText:/^\d+$/ }).waitFor()
 }
 const press = (page,target) => meet(page,target,12)

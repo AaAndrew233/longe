@@ -46,10 +46,15 @@ public interface IApplicationServices
 public interface IScopedServices : IAsyncDisposable
 {
     object Invoke(string operation, JsonElement input, bool trusted);
+    // D-78. Only the signed workbench prepares library reads. I/O completes outside the application gate.
+    Task<Func<object>> PrepareLibraryAsync(string operation, JsonElement input) =>
+        Task.FromResult<Func<object>>(() => Invoke(operation,input,false));
     // R-23. The one call that outlives the gate: it starts an external request and returns text.
     Task<string?> SuggestAsync(string grant, string line, CancellationToken token) => Task.FromResult<string?>(null);
     // D-43 / R-33. Read-only provider usage queries run outside the slot gate after generation and capability checks.
     Task<object> UsageAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
+    // M6 #136. Trusted owner-only container listing runs outside the slot gate so waiting on a provider page never deadlocks.
+    Task<object> ResourceContainersAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
 }
 
 // Version 1 remains the original two-method draft API. No implicit fallthrough.
@@ -68,6 +73,7 @@ internal static class ServiceProtocol
             [(false, "list")] = "sessions@1",
             [(false, "search")] = "sessions@1",
             [(false, "reference")] = "sessions@1",
+            [(true, "resolveReference")] = "sessions@1",
             [(false, "organize")] = "sessions@1",
             [(false, "fork")] = "sessions@1",
             [(false, "create")] = "sessions@1",
@@ -87,9 +93,14 @@ internal static class ServiceProtocol
             [(false, "reconcile")] = "agent@1",
             [(false, "skills")] = "agent@1",
             [(false, "reattach")] = "agent@1",
+            [(false, "resourceState")] = "agent@1",
             [(false, "coldReviewStop")] = "agent@1",
             [(false, "attributeDeviation")] = "agent@1",
             [(false, "triageColdReview")] = "agent@1",
+            [(false, "memoryList")] = "agent@1",
+            [(false, "memorySave")] = "agent@1",
+            [(false, "memoryDelete")] = "agent@1",
+            [(false, "memoryMaintain")] = "agent@1",
             [(false, "files")] = "materials@1",
             [(false, "find")] = "materials@1",
             [(true, "review")] = "agent@1",
@@ -101,8 +112,15 @@ internal static class ServiceProtocol
             [(true, "hostVerify")] = "agent@1",
             [(true, "normsCheckupPreview")] = "agent@1",
             [(true, "normsCheckupStart")] = "agent@1",
+            [(true, "resourceProviders")] = "agent@1",
+            [(true, "resourceContainers")] = "agent@1",
+            [(true, "resourceGrant")] = "agent@1",
+            [(true, "resourceRevoke")] = "agent@1",
+            [(true, "resourceStatus")] = "agent@1",
             [(true, "project")] = "materials@1",
             [(true, "folder")] = "materials@1",
+            [(true, "worktreePreview")] = "materials@1",
+            [(true, "worktreeChoice")] = "materials@1",
             [(true, "material")] = "materials@1",
             [(true, "artifact")] = "materials@1",
             [(true, "preview")] = "materials@1",
@@ -117,6 +135,7 @@ internal static class ServiceProtocol
             [(true, "provider")] = "models@1",
             [(true, "handoff")] = "models@1",
             [(true, "route")] = "models@1",
+            [(true, "nod")] = "models@1",
             [(true, "suggest")] = "models@1",
             [(true, "usage")] = "models@1",
         }.ToFrozenDictionary();
@@ -276,8 +295,20 @@ public sealed partial class ApplicationCenter
     public Task<object> InvokeAsync(ServiceRequest call) => InvokeServiceAsync(call,false);
     public Task<object> DecideAsync(ServiceRequest call) => InvokeServiceAsync(call,true);
 
-    private Task<object> InvokeServiceAsync(ServiceRequest call, bool trusted) =>
-        EnterAsync(call,trusted,scope => scope.Invoke(call.Operation,call.Input,trusted));
+    private async Task<object> InvokeServiceAsync(ServiceRequest call, bool trusted)
+    {
+        if (!trusted && call.Input.ValueKind == JsonValueKind.Object &&
+            (call.Operation == "skills" && call.Input.TryGetProperty("library",out var ask) && ask.ValueKind == JsonValueKind.True ||
+             call.Operation == "submit" && call.Input.TryGetProperty("skill",out var skill) &&
+             skill.ValueKind == JsonValueKind.Object && skill.TryGetProperty("library",out _)))
+        {
+            var (owner,read) = await EnterAsync(call,false,scope => (scope,scope.PrepareLibraryAsync(call.Operation,call.Input)));
+            var finish = await read;
+            // A new mount with the same application id must never inherit the old result.
+            return await EnterAsync(call,false,scope => ReferenceEquals(owner,scope) ? finish() : throw new HostError("DENIED",403));
+        }
+        return await EnterAsync(call,trusted,scope => scope.Invoke(call.Operation,call.Input,trusted));
+    }
 
     // R-23. Same identity, generation and capability checks, then wait for the model outside the gate.
     public async Task<string?> SuggestAsync(ServiceRequest call, string grant, string line, CancellationToken token)
@@ -291,6 +322,13 @@ public sealed partial class ApplicationCenter
     {
         if (call.Operation != "usage") throw new HostError("DENIED",403);
         return await await EnterAsync(call,true,scope => scope.UsageAsync(call.Input,token));
+    }
+
+    // M6 #136. Trusted container listing runs outside slot.Gate after identity/generation/capability checks.
+    public async Task<object> ResourceContainersAsync(ServiceRequest call, CancellationToken token)
+    {
+        if (call.Operation != "resourceContainers") throw new HostError("DENIED",403);
+        return await await EnterAsync(call,true,scope => scope.ResourceContainersAsync(call.Input,token));
     }
 
     private async Task<T> EnterAsync<T>(ServiceRequest call, bool trusted, Func<IScopedServices,T> action)

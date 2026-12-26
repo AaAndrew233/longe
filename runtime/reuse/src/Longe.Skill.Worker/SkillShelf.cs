@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -35,8 +34,6 @@ internal sealed class SkillShelf
     private readonly SkillManagementIntent intent;
     private readonly string[] homes;
     private readonly SemaphoreSlim changing = new(1,1);
-    // By where it is stored. What is there is compared with its digest once; the text handed on afterwards is that text.
-    private readonly ConcurrentDictionary<string,Reading> stored = new(StringComparer.Ordinal);
     // What the user is looking at and has not taken in, newest last.
     private readonly List<Reading> looked = [];
     private SkillDiscoverySnapshot found = new([],[]);
@@ -281,12 +278,12 @@ internal sealed class SkillShelf
     /// <summary>One version as it came in. Null when what is stored is not that any more.</summary>
     private async Task<Reading?> StoredAsync(LibraryEntry entry, SkillRevision version, CancellationToken stop)
     {
-        if (stored.TryGetValue(version.StorageId,out var reading)) return reading;
-        try { reading = Reading.Of(await library.ReadContentAsync(entry.Identity,version.Digest,stop)); }
+        // A-17, A-21. The registry revision cannot vouch for the bytes on disk. Capture and verify
+        // the complete folder at each disclosure, including files that will never reach the model.
+        try { return Reading.Of(await library.ReadContentAsync(entry.Identity,version.Digest,stop)); }
         catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException) { return null; }
         // It was replaced between the list and this. Whoever asked holds an old list.
         catch (SkillLibraryConflictException) { return null; }
-        return reading == null ? null : stored.GetOrAdd(version.StorageId,reading);
     }
 
     private async Task<Reading> LookAtAsync(string folder, CancellationToken stop)

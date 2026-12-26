@@ -34,8 +34,8 @@ function renderPanel(){
     ...(s.destination?[['提供方',s.destination]]:[]),
     ...(s.capacity?[['上下文窗口',s.capacity.toLocaleString()+(s.external?' token':' 字节')]]:[]),
     ...(s.reserve?[['输出预留',s.reserve.toLocaleString()]]:[]),
-    ['访问权限',modeText()],
-    ...(!s.readOnly?[['__accessAction__','']]:[]),
+    ['访问权限',isLocalAgent(activeAgentId())?'只看不写':modeText()],
+    ...(!s.readOnly&&!isLocalAgent(activeAgentId())?[['__accessAction__','']]:[]),
     ['在线发送',s.external&&s.authorized?'已确认目的地':'未授权']
   ]
   const run=[
@@ -210,10 +210,25 @@ function toggleContextPanel(){
   placeContextPanel()
   panel.querySelector('#compactAction:not(:disabled),button')?.focus({preventScroll:true})
 }
+function renderResourceChip(){
+  const chip=$('resourceChip'),name=$('resourceName')
+  if(!chip||!name)return
+  const r=state?.resource
+  if(!r?.hasGrant){chip.hidden=true;syncActiveTags();return}
+  const short=typeof r.resourceId==='string'&&r.resourceId.length>10?r.resourceId.slice(-6):r.resourceId
+  const label={approved:'只读一次',consumed:'已消费',revoked:'已撤回',stale:'需重新授权',void:'接线已断开',stopped:'提供方未打开',expired:'已过期'}[r.status]||r.status
+  name.textContent=`${r.resourceLabel||r.resourceId} (#${short} · ${label})`
+  chip.dataset.status=r.status||''
+  chip.hidden=false
+  const clear=$('clearResource')
+  if(clear)clear.hidden=r.status==='revoked'||r.status==='void'||r.status==='stale'||r.status==='expired'
+  syncActiveTags()
+}
 function addOptions(){
   pop($('add'),[
     {label:'添加图片或文件…',icon:'paperclip',action:()=>$('pickFiles').click()},
     {label:'引用文件或对话 (@)',icon:'file',action:()=>beginTrigger('@')},
+    {label:'授权外部资料…',icon:'shield',action:()=>present('resourceGrant')},
     {label:'使用技能或指令 (/)',icon:'sparkle',action:()=>beginTrigger('/')},
     null,
     {label:'会话详情',icon:'panel',action:()=>openPanel()},
@@ -239,7 +254,7 @@ async function chooseExcerpt(row){
   const data=await call('reference',{session,source:row.session})
   if(aborted||session!==current||input.value!==draft)throw Error('STALE')
   const choices=data.items.map(item=>{
-    const label=item.kind==='accepted'?'你':item.kind==='plan'?'计划':'Longe Agent'
+    const label=item.kind==='accepted'?'你':item.kind==='plan'?'计划':'Agent'
     const choice=node('details',null,'excerpt')
     const insert=button('插入这段原文',()=>{
       if(aborted||current!==session||input.value!==draft)throw Error('STALE')
@@ -252,21 +267,27 @@ async function chooseExcerpt(row){
   modal('从对话引用',[node('p',choices.length?'选择原文插入草稿，发送时会随任务交给所选模型。':'这段对话没有可供交接的内容。'),...choices],null)
 }
 function commands(){
+  const local=isLocalAgent(activeAgentId())
   return [
-    ['plan','切换到计划模式或调整访问权限',()=>present('access')],
-    ['permission','切换访问权限（计划 / 默认 / 允许编辑 / 完全访问）',()=>present('access')],
-    ['agent','切换执行者（Longe Agent / 六辔 Agent）',agentMenu],
+    ...(!local?[
+      ['plan','切换到计划模式或调整访问权限',()=>present('access')],
+      ['permission','切换访问权限（计划 / 默认 / 允许编辑 / 完全访问）',()=>present('access')]
+    ]:[]),
+    ['agent','换一位 Agent',agentMenu],
     ['model','选择这段会话使用的模型',()=>present('model')],
     ['models','管理模型提供方和智能路由',()=>present('models')],
     ['compact','整理上下文，保留原始记录',compact],
+    ['memory','查看与管理个人及项目记忆',()=>openMemoryDialog()],
     ['file','查看项目文件',()=>openPanel('files')],
+    ['resource','授权或撤回单个外部只读资源',()=>present('resourceGrant')],
     ['trace','查看轨迹',()=>state.hasTurns?showView('trace'):toast('尚无执行记录')],
     ['export','下载本次会话的记录',()=>present('export')],
     ['feedback','记录本机会话反馈',feedback]
   ]
 }
 let pickIndex=0,choices=[],optionNodes=[],suggestDismissedValue=null
-function closeSuggestions(dismiss=false){
+function closeSuggestions(dismiss=false,redraw=false){
+  if(!redraw)forgetLibrary()
   if(dismiss)suggestDismissedValue=input.value
   $('suggestions').hidden=true
   $('suggestions').replaceChildren()
@@ -281,16 +302,17 @@ function highlightChoice(){
 }
 function suggestions(update){
   const menu=$('suggestions'),held=update===true&&pickIndex?optionNodes[pickIndex]?.textContent:null
-  closeSuggestions()
-  if(composing||aborted||input.readOnly||pending||input.selectionStart!==input.selectionEnd)return
+  closeSuggestions(false,true)
+  if(composing||aborted||input.readOnly||pending||input.selectionStart!==input.selectionEnd)return forgetLibrary()
   const end=input.selectionStart,prior=input.value.slice(0,end)
   const command=prior.match(/^\s*\/([^\s@]{0,120})$/u)
   const trigger=command?{sign:'/',term:command[1],lead:1}:atTrigger(prior)
+  if(trigger?.sign!=='/')forgetLibrary()
   if(!trigger)return
   menu.classList.toggle('slash',trigger.sign==='/')
   const term=trigger.term.toLocaleLowerCase(),start=end-trigger.term.length-trigger.lead
   const revision=input.value
-  const addOption=({display,subtitle,action})=>{
+  const addOption=({display,subtitle,action,source})=>{
     const i=choices.length
     const run=guard(async drill=>{
       closeSuggestions()
@@ -301,6 +323,10 @@ function suggestions(update){
     const choice=button(display,run)
     choice.id='choice-'+i;choice.setAttribute('role','option');choice.tabIndex=-1
     choice.replaceChildren(node('span',display),node('small',subtitle))
+    if(source){
+      choice.title=source+' · '+display
+      choice.classList.add('fromLibrary')
+    }
     choice.onpointerdown=e=>e.preventDefault()
     menu.append(choice)
     optionNodes.push(choice)
@@ -308,6 +334,7 @@ function suggestions(update){
   }
   if(trigger.sign==='/'){
     if(!catalog)loadSkills().then(()=>{if(!aborted&&document.activeElement===input&&suggestDismissedValue!==input.value)suggestions(true)}).catch(()=>{})
+    const library=slashLibrary()
     const query=term==='files'?'file':term
     const rank=(key,label,desc)=>{
       if(!query)return 1
@@ -318,13 +345,19 @@ function suggestions(update){
       if(d.includes(query))return 4
       return 0
     }
-    // D-40. Grouped slash palette: Skills first, Commands second (future App scopes slot cleanly between them).
+    // D-40, R-50. Grouped slash palette: Skills first (omitted for local agents), Commands second.
     const groups=[
-      {heading:'技能',items:(catalog?.skills||[]).map(item=>({
+      ...(!isLocalAgent(activeAgentId())?[{heading:'技能',items:(catalog?.skills||[]).map(item=>({
         display:'/'+item.label,subtitle:skillSummary(item),
         score:rank(item.id,item.label,item.description),
         action:()=>{pick(item);input.focus({preventScroll:true})}
-      }))},
+      }))}]:[]),
+      {heading:'技能库',items:(library?.items||[]).map(item=>{
+        const source='技能库 · '+(item.version||'未标版本')
+        return {display:'/'+item.label,source,subtitle:source+' · '+skillSummary(item),
+          score:rank(item.label,item.label,item.description),
+          action:()=>{pick(item);input.focus({preventScroll:true})}}
+      })},
       {heading:'指令',items:commands().map(([name,subtitle,action])=>({
         display:'/'+name,subtitle,
         score:rank(name,name==='file'?'files':'',subtitle),
@@ -344,7 +377,12 @@ function suggestions(update){
       }
       if(total>=30)break
     }
-    if(!choices.length)return
+    if(library?.loading){
+      const waiting=node('div','正在读取技能库…','suggestHead')
+      waiting.setAttribute('role','status')
+      menu.append(waiting)
+    }
+    if(!choices.length){menu.hidden=!library?.loading;return}
   }else{
     const list=[
       ...directory.filter(r=>!r.broken&&!r.archived&&!r.readOnly&&r.session!==session&&
@@ -373,9 +411,10 @@ function suggestionKeys(e){
 }
 function initControls(){
   document.querySelectorAll('i[data-icon]').forEach(i=>i.replaceWith(symbol(i.dataset.icon)))
-  initTrace();initPanel();initFiles()
+  initTrace();initPanel();initFiles();initMemory()
   click('chooseProject',projectMenu);click('agent',agentMenu)
   click('permissions',permissions);click('more',sessionOptions);click('add',addOptions)
+  if($('clearResource'))click('clearResource',()=>present('resourceRevoke'))
   click('contextRing',toggleContextPanel)
   backdropClose($('organizer'),()=>$('organizer').close())
   backdropClose($('termCard'),()=>$('termCard').close())
