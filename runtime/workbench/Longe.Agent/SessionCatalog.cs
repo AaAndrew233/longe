@@ -52,12 +52,8 @@ public sealed partial class AgentDesk
                 =>new("rating",text,References:[index]),
             _=>throw new DeskError("BAD_INPUT")
         };
-        log.Append(s,change);
-        if (input.Action=="archive")
-        {
-            access.Remove(s.Id);
-            ClearUploadsForSession(s.Id);
-        }
+        if (change.Kind=="archive") AppendArchive(s);
+        else log.Append(s,change);
         return new {s.Seq};
     }
 
@@ -105,9 +101,28 @@ public sealed partial class AgentDesk
     private static object FromRemove((long OrgRevision,bool Disbanded,string GroupId) r)=>new { orgRevision=r.OrgRevision,disbanded=r.Disbanded,groupId=r.GroupId };
     private static object FromDisband((long OrgRevision,GroupDisbandSnapshot Snapshot) r)=>new { orgRevision=r.OrgRevision,snapshot=r.Snapshot };
 
+    private void AppendArchive(Conversation s)
+    {
+        // Revoke even if projection failed after the archive record reached durable storage.
+        try { log.Append(s,new Note("archive")); }
+        catch (Exception ex) when (Journal.Landed(ex))
+        {
+            RevokeArchivedSession(s.Id);
+            throw;
+        }
+        RevokeArchivedSession(s.Id);
+    }
+
+    private void RevokeArchivedSession(string id)
+    {
+        access.Remove(id);
+        ClearUploadsForSession(id);
+    }
+
     private object ArchiveGroup(OrganizationInput input)
     {
-        if (string.IsNullOrEmpty(input.GroupId) || input.Members==null) throw new DeskError("BAD_INPUT");
+        if (string.IsNullOrEmpty(input.GroupId) || input.Members==null || input.Members.Any(m=>m==null))
+            throw new DeskError("BAD_INPUT");
         var seqs=new Dictionary<string,long>(StringComparer.Ordinal);
         var orphans=new HashSet<string>(StringComparer.Ordinal);
         var facts=CollectOrganizationFacts(seqs,orphans);
@@ -118,6 +133,7 @@ public sealed partial class AgentDesk
         var archived=new List<string>();
         var failed=new List<object>();
         var remaining=new List<string>();
+        string? stopped=null;
         for (var i=0;i<check.TargetSessions.Length;i++)
         {
             var sid=check.TargetSessions[i];
@@ -127,10 +143,16 @@ public sealed partial class AgentDesk
                 var s=log.Read(sid);
                 if (s.Archived || s.ReadOnly) throw new DeskError("STALE");
                 if (s.Busy || IsSessionBusy(s.Id)) throw new DeskError("BUSY");
-                log.Append(s,new Note("archive"));
-                access.Remove(s.Id);
-                ClearUploadsForSession(s.Id);
+                AppendArchive(s);
                 archived.Add(sid);
+            }
+            catch (Exception ex) when (Journal.Landed(ex) &&
+                ex is DeskError or IOException or UnauthorizedAccessException or JsonException)
+            {
+                archived.Add(sid);
+                stopped=binding.Space.AllowsChange ? "STORAGE" : StorageRules.Code;
+                for (var j=i+1;j<check.TargetSessions.Length;j++) remaining.Add(check.TargetSessions[j]);
+                break;
             }
             catch (DeskError e)
             {
@@ -140,13 +162,13 @@ public sealed partial class AgentDesk
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
-                var code=binding.Space.Report(ex,"sessions") && !Journal.Landed(ex) ? StorageRules.Code : "STORAGE";
+                var code=binding.Space.Report(ex,"sessions") ? StorageRules.Code : "STORAGE";
                 failed.Add(new { session=sid, code });
                 for (var j=i+1;j<check.TargetSessions.Length;j++) remaining.Add(check.TargetSessions[j]);
                 break;
             }
         }
-        return new { archived, failed, remaining, orgRevision=input.ExpectedOrgRevision };
+        return new { archived, failed, remaining, stopped, orgRevision=input.ExpectedOrgRevision };
     }
 
     private object Fork(ForkInput input)
@@ -161,7 +183,12 @@ public sealed partial class AgentDesk
             throw new DeskError("NO_TURN");
         var child=log.Fork(source,input.Child,boundary);
         // R-56 §4, R-58 §4. Primary Fork has already published; secondary group inheritance never fails Fork.
-        var sync=org.SyncAfterFork(source.Id,child.Id,CollectOrganizationFacts());
+        ForkOrgSyncResult sync;
+        try { sync=org.SyncAfterFork(source.Id,child.Id,CollectOrganizationFacts()); }
+        catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException or JsonException)
+        {
+            sync=new ForkOrgSyncResult(false,null,"STORAGE",0);
+        }
         return new
         {
             session=child.Id,
@@ -253,7 +280,12 @@ public sealed partial class AgentDesk
         view.BindWorkspace(s.Workspace);
         Remember(s.Workspace,root.Root);
         // R-56 §3, R-58 §4. Primary .events project link is already durable; secondary catalog sync never fails it.
-        var sync=org.SyncAfterLinkProject(s.Id,s.Workspace,CollectOrganizationFacts());
+        LinkProjectOrgSyncResult sync;
+        try { sync=org.SyncAfterLinkProject(s.Id,s.Workspace,CollectOrganizationFacts()); }
+        catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException or JsonException)
+        {
+            sync=new LinkProjectOrgSyncResult(false,null,null,false,true,0);
+        }
         return new
         {
             s.Seq,
