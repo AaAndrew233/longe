@@ -214,7 +214,7 @@ export function createWirings({ api,node,button,icon,rows,modal,close,notice,rep
   }
 
   function actions(row,{ leave,compact,after } = {}) {
-    // M5 R-62, D-71 third point. Terminal replacement is closed until workbench R-23 is revised.
+    // M5 R-78, D-71 third point. Terminal replacement is closed until workbench R-23 is revised.
     if (row.interface === TERMINAL_IFACE) return []
     const out = []
     const add = (label,about,fn) => {

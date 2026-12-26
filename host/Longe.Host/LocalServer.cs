@@ -62,6 +62,25 @@ internal static class LocalServer
                 await Error("INVALID_TARGET", 403).ExecuteAsync(context);
                 return;
             }
+            if (access.IsProduction)
+            {
+                var headerVerdict = ProductionGuards.CheckRequestHeaders(
+                    request.Headers["X-Longe-Client"].ToString(),
+                    request.Headers["X-Longe-Challenge"].ToString(),
+                    request.Headers["X-Longe-Debug"].ToString(),
+                    request.Headers["X-Longe-Dev"].ToString());
+                if (!headerVerdict.Allowed)
+                {
+                    await Error(headerVerdict.Code, 403).ExecuteAsync(context);
+                    return;
+                }
+                var routeVerdict = ProductionGuards.CheckRouteAccess(request.Path.Value ?? "", isProduction: true);
+                if (!routeVerdict.Allowed)
+                {
+                    await Error(routeVerdict.Code, 403).ExecuteAsync(context);
+                    return;
+                }
+            }
             if (request.Path.StartsWithSegments("/api") && !WiringRoutes.Opening(context,"http://" + endpoint))
             {
                 var path = request.Path.Value!.TrimEnd('/').ToLowerInvariant();
@@ -104,31 +123,39 @@ internal static class LocalServer
             app.MapGet("/health/" + phase, (HttpRequest request) => Results.Json(new
             {
                 ok = true,
-                environment = "development",
+                environment = access.IsProduction ? "production" : "development",
                 instance = access.Instance,
                 version = typeof(LocalServer).Assembly.GetName().Version?.ToString(3),
-                revision = Environment.GetEnvironmentVariable("LONGE_REVISION") ?? "unversioned",
-                proof = phase == "live" ? access.Proof(request.Headers["X-Longe-Challenge"].ToString()) : null
+                revision = access.IsProduction
+                    ? typeof(LocalServer).Assembly.GetName().Version?.ToString(3)
+                    : Environment.GetEnvironmentVariable("LONGE_REVISION") ?? "unversioned",
+                proof = !access.IsProduction && phase == "live" ? access.Proof(request.Headers["X-Longe-Challenge"].ToString()) : null
             }));
         }
         app.MapGet("/api/whoami", (HttpRequest request) => Results.Json(new
         {
-            subject = "local-owner", environment = "development", instance = access.Instance,
-            client = access.Authorize(request, ownerOnly: true) ? "lg" : "ui"
+            subject = "local-owner",
+            environment = access.IsProduction ? "production" : "development",
+            instance = access.Instance,
+            client = !access.IsProduction && access.Authorize(request, ownerOnly: true) ? "lg" : "ui"
         }));
         app.MapPost("/api/ticket", (HttpRequest request) =>
         {
+            if (access.IsProduction) return Error("LG_ROUTE_FORBIDDEN", 403);
             if (!access.Authorize(request, ownerOnly: true)) return Error("UNAUTHORIZED", 403);
             var ticket = access.Issue();
             return ticket == null ? Error("UNAVAILABLE", 429) : Results.Json(new { ticket });
         });
         app.MapPost("/api/session", (Exchange input) =>
         {
-            var session = access.Exchange(input.Ticket);
-            return session == null ? Error("UNAUTHORIZED", 401) : Results.Json(new { session });
+            var grant = access.ExchangeSession(input.Ticket);
+            return grant == null
+                ? Error("UNAUTHORIZED", 401)
+                : Results.Json(new { session = grant.Session, expiresAt = grant.ExpiresAt, expiresInSeconds = grant.ExpiresInSeconds });
         });
         app.MapPost("/api/shutdown", (HttpContext context) =>
         {
+            if (access.IsProduction) return Error("LG_ROUTE_FORBIDDEN", 403);
             if (!access.Authorize(context.Request, ownerOnly: true)) return Error("UNAUTHORIZED", 403);
             context.Response.OnCompleted(() =>
             {
@@ -186,6 +213,8 @@ internal static class LocalServer
             ("/deskband.js", "deskband.js", "text/javascript; charset=utf-8"),
             ("/deskband.css", "deskband.css", "text/css; charset=utf-8"),
             ("/deskart.js", "deskart.js", "text/javascript; charset=utf-8"),
+            ("/relay-e2e.js", "relay-e2e.js", "text/javascript; charset=utf-8"),
+            ("/remote.js", "remote.js", "text/javascript; charset=utf-8"),
             ("/landscape.js", "landscape.js", "text/javascript; charset=utf-8"),
             ("/navigation.js", "navigation.js", "text/javascript; charset=utf-8"),
             ("/projects.js", "projects.js", "text/javascript; charset=utf-8"),
@@ -194,6 +223,11 @@ internal static class LocalServer
             ("/terminal.css", "terminal.css", "text/css; charset=utf-8"),
             ("/rightpanel.js", "rightpanel.js", "text/javascript; charset=utf-8"),
             ("/rightpanel.css", "rightpanel.css", "text/css; charset=utf-8"),
+            ("/team-thread-state-ledger.js", "team-thread-state-ledger.js", "text/javascript; charset=utf-8"),
+            ("/team", "team.html", "text/html; charset=utf-8"),
+            ("/team.css", "team.css", "text/css; charset=utf-8"),
+            ("/team.js", "team.js", "text/javascript; charset=utf-8"),
+            ("/team-ledger.js", "team-ledger.js", "text/javascript; charset=utf-8"),
             ("/vendor/xterm/xterm.mjs", "vendor/xterm/xterm.mjs", "text/javascript; charset=utf-8"),
             ("/vendor/xterm/xterm.css", "vendor/xterm/xterm.css", "text/css; charset=utf-8"),
             ("/vendor/xterm/addon-fit.mjs", "vendor/xterm/addon-fit.mjs", "text/javascript; charset=utf-8"),
@@ -222,6 +256,31 @@ internal static class LocalServer
         }
         finally
         {
+            await app.StopAsync();
+        }
+    }
+
+    internal static async Task RunWithPipeAsync(WebApplication app, LocalAccess access, ShellPipe pipe,
+        Func<PipeFrame, CancellationToken, Task<object?>> controlHandler)
+    {
+        await app.StartAsync();
+        try
+        {
+            var bound = app.Services.GetRequiredService<IServer>().Features
+                .Get<IServerAddressesFeature>()!.Addresses.Single();
+            var uri = new Uri(bound);
+            if (uri.Scheme != "http" || uri.Host != "127.0.0.1" || uri.Port < 1024)
+                throw new InvalidOperationException("Unexpected listener.");
+            var ticket = access.Issue() ?? throw new InvalidOperationException("Unable to issue startup ticket.");
+            var version = typeof(LocalServer).Assembly.GetName().Version?.ToString(3) ?? "0.1.0";
+            // R-62: handoff goes solely over the anonymous pipe; never writes endpoint.json or owner.key.
+            await pipe.SendHandoffAsync(uri.Port, access.Instance, version, ticket);
+            pipe.Start(controlHandler, () => app.Lifetime.StopApplication());
+            await app.WaitForShutdownAsync();
+        }
+        finally
+        {
+            ProjectPicker.BindShellPicker(null);
             await app.StopAsync();
         }
     }

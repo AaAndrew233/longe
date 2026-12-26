@@ -57,6 +57,7 @@ public static class RelayTunnelCodec
         var control = message.Token is not null || message.Type is "auth" or "auth_ok" or "auth_error" ||
             message.Headers != null && message.Headers.Keys.Any(k =>
             k.Equals("X-Longe-Client", StringComparison.OrdinalIgnoreCase) ||
+            k.Equals("X-Longe-Confirmation", StringComparison.OrdinalIgnoreCase) ||
             k.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase) ||
             k.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
             k.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||

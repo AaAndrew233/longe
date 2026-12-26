@@ -1,6 +1,6 @@
 namespace Longe.Core;
 
-// M5 #135, D-71, R-61..R-64. Pure decision rules for the three replaceable workbench modules.
+// M5 #135, D-71, R-77..R-80. Pure decision rules for the three replaceable workbench modules.
 // Mirrors formal/Formal/WorkbenchModules.lean 1:1 and is exhaustively replayed by WorkbenchModulesFormalVectorTests.
 
 public enum WorkbenchModuleKind
@@ -77,23 +77,23 @@ public static class WorkbenchModuleRules
         _ => interfaceName
     };
 
-    // R-61, R-62. Only models and usage are replaceable; terminal is closed until R-23 is revised (open question 31).
+    // R-77, R-78. Only models and usage are replaceable; terminal is closed until R-23 is revised (open question 31).
     public static bool IsReplaceable(WorkbenchModuleKind kind) => kind is WorkbenchModuleKind.Models or WorkbenchModuleKind.Usage;
 
     public static bool IsReplaceable(string interfaceName) =>
         interfaceName is ModelsInterface or UsageInterface;
 
-    // R-62. Always refuses terminal takeover before confirmation regardless of developer mode or signer.
+    // R-78. Always refuses terminal takeover before confirmation regardless of developer mode or signer.
     public static string AdmitTakeover(WorkbenchModuleKind kind, bool supersedes, bool devMode, bool bundled) =>
         supersedes && !IsReplaceable(kind) ? "TERMINAL_TAKEOVER_FORBIDDEN" : "OK";
 
-    // R-61. Current answering provider: built-in when there is no consent or the taker is disabled/repair/removed.
+    // R-77. Current answering provider: built-in when there is no consent or the taker is disabled/repair/removed.
     public static int EffectiveOwner(ModuleSlotState state) =>
         state.Consent is { } provider && state.ProviderState == ModuleRunState.Active
             ? provider
             : BuiltinProvider;
 
-    // R-61. The takeover target shown in the install preview; null for terminal or unmarked packages.
+    // R-77. The takeover target shown in the install preview; null for terminal or unmarked packages.
     public static int? TakeoverTarget(WorkbenchModuleKind kind, ModuleSlotState state, int incoming, bool supersedes)
     {
         if (!supersedes || !IsReplaceable(kind) || incoming == BuiltinProvider) return null;
@@ -101,7 +101,7 @@ public static class WorkbenchModuleRules
         return current == incoming ? null : current;
     }
 
-    // R-63. Changing the effective owner of models voids in-flight calls and requires model reselection.
+    // R-79. Changing the effective owner of models voids in-flight calls and requires model reselection.
     private static ModuleSlotState Settle(WorkbenchModuleKind kind, ModuleSlotState before, ModuleSlotState after)
     {
         var changed = EffectiveOwner(before) != EffectiveOwner(after);
@@ -114,7 +114,7 @@ public static class WorkbenchModuleRules
         };
     }
 
-    // R-61..R-63. Pure step matching Formal.WorkbenchModules.step.
+    // R-77..R-79. Pure step matching Formal.WorkbenchModules.step.
     public static (string Out, ModuleSlotState Next) Step(WorkbenchModuleKind kind, ModuleSlotState state, ModuleAction action)
     {
         switch (action)
@@ -156,12 +156,12 @@ public static class WorkbenchModuleRules
         }
     }
 
-    // R-64, D-71 point 8. Embedded module view liveness requires all three conditions simultaneously.
+    // R-80, D-71 point 8. Embedded module view liveness requires all three conditions simultaneously.
     public static bool IsModuleViewAlive(bool providerActive, bool providerGenMatch,
         bool hostActive, bool hostGenMatch, bool consentUsable) =>
         providerActive && providerGenMatch && hostActive && hostGenMatch && consentUsable;
 
-    // R-64, D-71 point 8. Per-app quota and global cap for live views.
+    // R-80, D-71 point 8. Per-app quota and global cap for live views.
     public static bool CanOpenView(int appLive, int totalLive,
         int maxPerApp = ViewRegistry.MaxLiveViewsPerApp, int maxGlobal = ViewRegistry.MaxLiveViews) =>
         appLive < maxPerApp && totalLive < maxGlobal;

@@ -57,6 +57,7 @@ const SEARCH_CATALOG = [
   { id: 'tab-apps', tab: 'apps', title: '应用管理与签名包', section: '应用管理', keywords: '应用 管理 安装 卸载 停用 启用 重装 导出 随附 app package' },
   { id: 'wirings', tab: 'apps', title: '应用之间的接线', section: '应用管理', keywords: '接线 接口 提供方 使用方 撤回 更换 接替 确认 wiring' },
   { id: 'developer-mode', tab: 'apps', title: '开发者模式', section: '应用管理', keywords: '开发者 开发者模式 打包 本机开发者 试验接口 developer pack' },
+  { id: 'remote-access', tab: 'apps', title: '个人远端接入', section: '应用管理', keywords: '远端 远程 隧道 配对 吊销 紧急断开 relay remote' },
   { id: 'help-cover', tab: 'help', helpTopic: 'cover', title: '帮助与教程简介', section: '帮助与教程', keywords: '帮助 教程 文档 说明书 指南 help tutorial manual' },
   { id: 'help-start', tab: 'help', helpTopic: 'start', title: '第一次使用 Longe', section: '帮助与教程', keywords: '入门 新手 安装 签名包 添加应用 start' },
   { id: 'help-agent', tab: 'help', helpTopic: 'agent', title: '使用 Longe Agent 工作台', section: '帮助与教程', keywords: '工作台 agent 权限 上下文 附件 技能' },
@@ -281,7 +282,9 @@ export function createSettingsPage(ctx) {
   // beside its own title, at every width and in every category, and with the 横栏 shows and hides.
   const developerBadge = node('span', '开发者模式', 'modeBadge')
   developerBadge.id = 'settingsDeveloper'
-  const syncDeveloperBadge = () => { developerBadge.hidden = !ctx.developerState().enabled }
+  const syncDeveloperBadge = () => {
+    developerBadge.hidden = !ctx.developerState().enabled
+  }
   syncDeveloperBadge()
 
   const mobileNavBtn = node('button', null, 'spMobileNavBtn')
@@ -634,7 +637,7 @@ export function createSettingsPage(ctx) {
       prefMessageBad = false
       if (queuedPatch) ctx.optimisticPreferences?.(queuedPatch)
     } catch {
-      prefMessage = '设置可能已变化，已重新核对，请再试一次。'
+      prefMessage = '设置保存未确认，请核对后重试。'
       prefMessageBad = true
       await ctx.reloadPreferences?.()
     } finally {
@@ -649,7 +652,9 @@ export function createSettingsPage(ctx) {
         queuedPatch = null
         queuedNote = ''
         queuedResolvers = []
-        flushPref(nextPatch, nextNote, nextResolvers)
+        // All queued choices were made against the same, now unconfirmed base.
+        if (ok) flushPref(nextPatch, nextNote, nextResolvers)
+        else for (const resolve of nextResolvers) resolve(false)
       }
     }
     return ok
@@ -1608,7 +1613,7 @@ export function createSettingsPage(ctx) {
         acts
       )
       if (s?.admissionPaused) for (const b of acts.children) b.disabled = true
-      blocks.push(empty, developerSection())
+      blocks.push(empty, developerSection(), ...(ctx.remoteSection ? [ctx.remoteSection({ section, card, row })] : []))
       contentEl.replaceChildren(...blocks)
       return
     }
@@ -1706,7 +1711,7 @@ export function createSettingsPage(ctx) {
       listBlock = card(...rows)
       listBlock.dataset.settingId = 'tab-apps'
     }
-    blocks.push(needFilter ? listBlock : section('已安装', listBlock, { count: apps.length - removed }), ...wiringSection(), developerSection())
+    blocks.push(needFilter ? listBlock : section('已安装', listBlock, { count: apps.length - removed }), ...wiringSection(), developerSection(), ...(ctx.remoteSection ? [ctx.remoteSection({ section, card, row })] : []))
 
     const activeSearch = document.activeElement?.id === 'settingsAppsSearch'
       ? { from: document.activeElement.selectionStart, to: document.activeElement.selectionEnd }
@@ -2705,13 +2710,14 @@ export function createSettingsPage(ctx) {
       runtimeRows.push(row({ title: '正在读取宿主运行状态…' }))
     }
 
+    const mounted = contentEl.querySelector(':scope > [data-setting-id="rearview"]')
     const blocks = [
       pageHeader('运行状态与关于', '查看 Longe Host 版本信息、实时运行作用域与宿主服务。', [refreshBtn]),
       section('关于 Longe', aboutCard),
       section('运行概览', card(...runtimeRows)),
       storageSection(),
       storageCleanupSection(),
-      rearviewSection()
+      mounted || rearviewSection()
     ]
 
     if (r?.services?.length) {
@@ -2727,7 +2733,18 @@ export function createSettingsPage(ctx) {
       blocks.push(section('宿主服务', card(...svcRows), { desc: '以下宿主服务随本机进程就绪并隔离提供。' }))
     }
 
-    contentEl.replaceChildren(...blocks)
+    if (!mounted) {
+      contentEl.replaceChildren(...blocks)
+      return
+    }
+    // Health checks, a bundled worker starting and a manual runtime refresh can
+    // all finish while the owner is reviewing a frozen snapshot. Detaching it
+    // even briefly would lose keyboard focus, selection and the text scroll.
+    const index = blocks.indexOf(mounted)
+    for (const child of [...contentEl.children]) if (child !== mounted) child.remove()
+    mounted.before(...blocks.slice(0, index))
+    mounted.after(...blocks.slice(index + 1))
+    updateRearview(mounted)
   }
 
   function renderActiveTab(opts = {}) {
