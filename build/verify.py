@@ -427,6 +427,8 @@ def worker():
                              ("LegacySqliteProfileSchema_", 1), ("ProfileTightensAtWrite_", 9)):
         if sum(".PhishingDefenseIntegrationTests.A22_" + marker in name for name in names) != expected:
             raise ValueError("Missing Worker A-22 coverage for " + marker)
+    if sum(".RoutineHardeningTests.A22_RoutineDoesNotBypassDefense(" in name for name in names) != 11:
+        raise ValueError("Missing Worker A-22 scheduled routine checks")
     # #236. Keep the optional large-store probe buildable against production APIs on every host.
     run(["dotnet", "build", "tools/perf/Longe.PerfHarness", "--nologo", "-m:1"])
     # S-14 / A-18, A-19, A-20 & M11 Worker memory UI. Runs on the node_modules the browser lane installed.

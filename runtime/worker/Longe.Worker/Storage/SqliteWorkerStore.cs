@@ -5,6 +5,7 @@ using Longe.Agent.Core.Ports;
 using Longe.Agent.Core.Security;
 using Longe.Worker.ControlPlane;
 using Longe.Worker.Policy;
+using Longe.Worker.Routines;
 using Microsoft.Data.Sqlite;
 
 namespace Longe.Worker.Storage;
@@ -1398,6 +1399,9 @@ public sealed partial class SqliteWorkerStore : IWorkerStore, IDisposable
 
             foreach (var draft in drafts)
             {
+                if (draft.Kind == "routine_result" && RoutineScreening.Inbound(draft.Content).IsBlocked &&
+                    await RequiresRoutineGuardAsync(conn, tx, session.TenantId, session.SessionId, ct).ConfigureAwait(false))
+                    throw new AgentCoreException("ROUTINE_OUTPUT_BLOCKED", CredentialPhishingScreener.InboundAssistantBlockReplacement);
                 if (draft.Kind is WorkerEntryKinds.TurnAccepted or WorkerEntryKinds.InterviewAnswer or
                     WorkerEntryKinds.InterviewFreeText or "interview_answered" or "compaction_summary")
                 {

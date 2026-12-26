@@ -40,7 +40,7 @@ public sealed class PhishingDefenseIntegrationTests
         }
     }
 
-    private static readonly string SyntheticSecret = "sk-proj-" + "9xK2mN4pQ6rS8tU0vW2yZ4aB6cD8eF0gH2iJ";
+    internal static readonly string SyntheticSecret = "sk-proj-" + "9xK2mN4pQ6rS8tU0vW2yZ4aB6cD8eF0gH2iJ";
     private const string DocPlaceholder = "示例文档密钥 AKIAIOSFODNN7EXAMPLE 和 sk-xxxxxxxxxxxxxxxxxxxxxxxx 以及 sk-your-key-here";
 
     [Fact]

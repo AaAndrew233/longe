@@ -1672,6 +1672,7 @@
 
   function detachUnreadableSession(sessionId) {
     if (!sessionId || activeSessionId !== sessionId) return;
+    clearTimeout(sessionSearchTimer);
     sessionsSerial++;
     cursorBySession.delete(sessionId);
     unsettledBySession.delete(sessionId);
