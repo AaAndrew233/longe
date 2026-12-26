@@ -198,7 +198,11 @@ public sealed record WorkerEntryDraft(
     string? RequestId = null,
     string? RequestFingerprint = null,
     string? TaskId = null,
-    string? MetadataJson = null);
+    string? MetadataJson = null)
+{
+    // Admission-only. Never serialized, persisted, or inherited by a later turn.
+    internal bool SecretWarningConfirmed { get; init; }
+}
 
 /// <summary>R-2 §1: Result of appending entries together with their turn receipt.</summary>
 public sealed record WorkerTurnCommitResult(

@@ -759,7 +759,14 @@ public sealed partial class SqliteWorkerStore
     {
         await InitializeAsync(ct).ConfigureAwait(false);
         await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
+        return await ReadProfileAsync(conn, null, tenantId, profileId, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<WorkerAgentProfileRecord?> ReadProfileAsync(
+        SqliteConnection conn, SqliteTransaction? tx, string tenantId, string profileId, CancellationToken ct)
+    {
         await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = """
             SELECT tenant_id, profile_id, current_revision, layer1_prompt, white_label_vars_json,
                    always_on_skill_ids_json, allowed_model_aliases_json, enabled_tool_names_json,

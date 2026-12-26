@@ -421,8 +421,12 @@ def worker():
     for marker in ("A17_PersonalMcpGovernance", "PersonalMcpProxyAndSizeCapTests", "LiupeiExecutorTests", "UnifiedMemoryUpgradeTests", "SqliteQueryPlanTests"):
         if not any(marker in name for name in names):
             raise ValueError(f"Missing worker case: {marker}")
-    if sum(".PhishingDefenseIntegrationTests.A22_" in name for name in names) != 8:
-        raise ValueError("Missing Worker A-22 profile, storage, or streaming tests")
+    for marker, expected in (("ProfilePolicyGrading_", 1), ("OutboundSecretShape_", 1),
+                             ("SseSlidingWindow_", 1), ("TightenDuringModelCall_", 2),
+                             ("ToolOutputPhishing_", 1), ("PersonalMcpRawChinesePhishing_", 1),
+                             ("LegacySqliteProfileSchema_", 1), ("ProfileTightensAtWrite_", 9)):
+        if sum(".PhishingDefenseIntegrationTests.A22_" + marker in name for name in names) != expected:
+            raise ValueError("Missing Worker A-22 coverage for " + marker)
     # #236. Keep the optional large-store probe buildable against production APIs on every host.
     run(["dotnet", "build", "tools/perf/Longe.PerfHarness", "--nologo", "-m:1"])
     # S-14 / A-18, A-19, A-20 & M11 Worker memory UI. Runs on the node_modules the browser lane installed.

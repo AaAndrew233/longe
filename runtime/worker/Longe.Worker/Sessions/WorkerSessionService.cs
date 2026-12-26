@@ -73,8 +73,12 @@ internal sealed record AcceptedTurnScope(
     WorkerAgentProfileRecord Profile,
     IReadOnlySet<string> EnabledEnterpriseTools,
     IReadOnlyDictionary<string, EgressTrustLevel> ModelSources,
-    PhishingDefenseMode PhishingDefenseMode)
+    PhishingDefenseMode PhishingDefenseMode,
+    bool SubmittedSecret)
 {
+    // The only way a warning can have been admitted is a confirmation under that mode.
+    public bool SecretWarningConfirmed => SubmittedSecret && PhishingDefenseMode == PhishingDefenseMode.WarnConfirm;
+
     public bool AllowsTool(string toolName, bool isEnterpriseTool) =>
         Profile.AllowsTool(toolName) && (!isEnterpriseTool || EnabledEnterpriseTools.Contains(toolName));
 }
@@ -473,6 +477,8 @@ public sealed class WorkerSessionService(
         var sessionLock = await sessionLocks.AcquireAsync(sessionId, ct).ConfigureAwait(false);
         try
         {
+            if (await RefuseSensitiveWriteAsync(gate.Session!, request.Title, ct).ConfigureAwait(false))
+                return RejectSensitiveWrite<SessionSummaryView>();
             var targetId = $"ses_{Guid.NewGuid():N}";
             var forked = await store.ForkSessionAsync(sessionId, targetId, request.Title, request.ThroughSeq, ct).ConfigureAwait(false);
             return ServiceOutcome<SessionSummaryView>.Ok(ToSummary(forked, readOnlyCrossClient: false), StatusCodes.Status201Created);
@@ -909,9 +915,9 @@ public sealed class WorkerSessionService(
             // #237 / R-14 §2: Outbound secret-shape screening STRICTLY BEFORE CommitTurnAsync / AppendEntryAsync / model call!
             // Zero secret persisted, zero secret sent to model, draft preserved, redacted audit only.
             var phishingMode = profile.EffectivePhishingDefenseMode;
+            var outboundScreen = CredentialPhishingScreener.ScreenOutboundShapes(request.UserText);
             if (phishingMode != PhishingDefenseMode.Off)
             {
-                var outboundScreen = CredentialPhishingScreener.ScreenOutboundShapes(request.UserText);
                 if (outboundScreen.IsBlocked)
                 {
                     if (phishingMode == PhishingDefenseMode.Block)
@@ -1072,7 +1078,8 @@ public sealed class WorkerSessionService(
                 profile,
                 enterpriseToolsAtAcceptance.Where(t => t.Enabled).Select(t => t.ToolName).ToHashSet(StringComparer.Ordinal),
                 acceptedSources,
-                phishingMode);
+                phishingMode,
+                outboundScreen.IsBlocked);
 
             var taskId = $"tsk_{Guid.NewGuid():N}"[..24];
             var includedMemoryCount = memoryProjection.NewPinnedSnapshotRefs.Count
@@ -1122,7 +1129,11 @@ public sealed class WorkerSessionService(
                 [
                     ..opening.Before,
                     ..snapshotDrafts,
-                    opening.Accepted with { PayloadJson = acceptPayload, RequestId = requestId, RequestFingerprint = fingerprint, TaskId = taskId },
+                    opening.Accepted with
+                    {
+                        PayloadJson = acceptPayload, RequestId = requestId, RequestFingerprint = fingerprint, TaskId = taskId,
+                        SecretWarningConfirmed = acceptedScope.SecretWarningConfirmed
+                    },
                     ..opening.After.Select(e => e with { TaskId = taskId })
                 ],
                 startWatermark,
@@ -1152,7 +1163,8 @@ public sealed class WorkerSessionService(
             var conversationHistory = BuildConversationMessages(
                 [..existingEntries, ..appended.Entries],
                 memoryProjection,
-                appended.Entries);
+                appended.Entries,
+                out var historyCount);
 
             var handle = new ActiveTurnHandle(session.TenantId, session.AccountId, sessionId, taskId, requestId, fingerprint, acceptedSeq, unusedPlace, stopCts);
             unusedPlace = null;
@@ -1181,6 +1193,7 @@ public sealed class WorkerSessionService(
                         liupeiHasTable,
                         memoryProjection.SkippedHighSensitivityCount,
                         conversationHistory,
+                        historyCount,
                         Math.Clamp(request.MaxSteps, 1, 24),
                         turnTimeZoneId,
                         stopCts.Token).ConfigureAwait(false);
@@ -1296,6 +1309,7 @@ public sealed class WorkerSessionService(
         bool liupeiHasTable,
         int skippedHighSensitivityMemoryCount,
         List<CoreModelMessage> messages,
+        int historyCount,
         int maxSteps,
         string turnTimeZoneId,
         CancellationToken stopCt)
@@ -1484,11 +1498,39 @@ public sealed class WorkerSessionService(
                     WorkerRuntimeOp.ModelCall);
         }
 
-        Task<RoutedModelCallResult> CallModelAsync(
+        var effectivePhishingMode = accepted.PhishingDefenseMode;
+        async ValueTask<PhishingDefenseMode> RefreshDefenseAsync(bool dispatch = false)
+        {
+            // Both active modes screen inbound text identically. Outbound calls must also notice Warn -> Block.
+            if (effectivePhishingMode == PhishingDefenseMode.Block ||
+                (!dispatch && effectivePhishingMode == PhishingDefenseMode.WarnConfirm)) return effectivePhishingMode;
+            var current = await profileService.FindEffectiveProfileAsync(
+                session.TenantId, session.ProfileId, turnCt).ConfigureAwait(false);
+            effectivePhishingMode = CredentialPhishingScreener.StricterMode(
+                effectivePhishingMode, current?.EffectivePhishingDefenseMode ?? PhishingDefenseMode.Block);
+            return effectivePhishingMode;
+        }
+
+        async Task<RoutedModelCallResult> CallModelAsync(
             string systemPrompt, IReadOnlyList<CoreModelMessage> input, IReadOnlyList<ToolDescriptor> tools, Func<string, CancellationToken, Task> onDelta, CancellationToken? callCt = null)
         {
             var effectiveCt = callCt ?? turnCt;
-            return WorkerByokService.IsByokAlias(resolvedModel.AliasId)
+            var mode = await RefreshDefenseAsync(dispatch: true).ConfigureAwait(false);
+            if (mode != PhishingDefenseMode.Off)
+            {
+                if (accepted.SubmittedSecret && !(mode == PhishingDefenseMode.WarnConfirm && accepted.SecretWarningConfirmed))
+                    throw new AgentCoreException("SECRET_SHAPE_BLOCKED",
+                        "助手的防护策略已收紧。已提交的记录仍保留，本次模型调用已取消。请脱敏后重试。");
+                // Only the newly submitted turn can carry fresh consent. Mask previous turns
+                // in this call's message list, never modify the stored session or its hash chain.
+                for (var i = 0; i < historyCount; i++)
+                {
+                    if (CredentialPhishingScreener.ScreenOutboundShapes(messages[i].Content).IsBlocked)
+                        messages[i] = new CoreModelMessage(messages[i].Role, "【已省略含疑似机密的历史内容】");
+                }
+                historyCount = 0;
+            }
+            return await (WorkerByokService.IsByokAlias(resolvedModel.AliasId)
                 // F-5 / R-7 / R-12 / A-17: Re-check BYOK Public egress watermark & rate limit BEFORE EVERY step!
                 ? byokService.CompleteWithByokAsync(
                     principal: principal,
@@ -1515,7 +1557,7 @@ public sealed class WorkerSessionService(
                         Tools: tools,
                         AcceptedSources: accepted.ModelSources),
                     onDelta,
-                    effectiveCt);
+                    effectiveCt)).ConfigureAwait(false);
         }
 
         // R-13 §4: a cold read sees one passage and one claim, never the conversation, and nothing of it is streamed.
@@ -1565,16 +1607,6 @@ public sealed class WorkerSessionService(
                     foreach (var said in (await store.GetEntriesAsync(sessionId, 0, CancellationToken.None).ConfigureAwait(false)).Where(e => WorkerEntryKinds.IsTypedByUser(e.Kind)))
                         liupeiAnalysis.AddEvidence(WorkerLiupeiAnalysis.UserSource, said.Content);
                 }
-            }
-
-            var effectivePhishingMode = accepted.PhishingDefenseMode;
-            async ValueTask<PhishingDefenseMode> RefreshDefenseAsync()
-            {
-                if (effectivePhishingMode != PhishingDefenseMode.Off) return effectivePhishingMode;
-                var current = await profileService.FindEffectiveProfileAsync(
-                    session.TenantId, session.ProfileId, turnCt).ConfigureAwait(false);
-                effectivePhishingMode = current?.EffectivePhishingDefenseMode ?? PhishingDefenseMode.Block;
-                return effectivePhishingMode;
             }
 
             var turnAssistantWarnings = new List<ScreeningMatch>();
@@ -2198,6 +2230,10 @@ public sealed class WorkerSessionService(
         catch (AgentCoreException ex) when (ex.Code == SqliteWorkerStore.AccountInactiveCode)
         {
             await FinalizeStoppedAsync(handle, watermark, "account_inactive").ConfigureAwait(false);
+        }
+        catch (AgentCoreException ex) when (ex.Code == "SECRET_SHAPE_BLOCKED")
+        {
+            await FinalizeFailedAsync(handle, watermark, ex.Code, ex.Message).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -2833,14 +2869,14 @@ public sealed class WorkerSessionService(
     /// </summary>
     private static List<CoreModelMessage> BuildConversationMessages(
         IReadOnlyList<WorkerSessionEntryRecord> entries,
-        MemoryProjectionResult? memoryProjection = null,
-        IReadOnlyList<WorkerSessionEntryRecord>? newlyAppendedEntries = null)
+        MemoryProjectionResult? memoryProjection,
+        IReadOnlyList<WorkerSessionEntryRecord> newlyAppendedEntries,
+        out int historyCount)
     {
+        historyCount = 0;
         var replayedBySeq = memoryProjection?.ReplayedSnapshots
             .ToDictionary(b => b.SequenceNumber) ?? new Dictionary<long, ReplayedSnapshotBlock>();
-        var newlyAppendedSeqs = newlyAppendedEntries is null
-            ? new HashSet<long>()
-            : newlyAppendedEntries.Select(e => e.Seq).ToHashSet();
+        var newlyAppendedSeqs = newlyAppendedEntries.Select(e => e.Seq).ToHashSet();
 
         var list = new List<CoreModelMessage>();
         foreach (var e in entries)
@@ -2887,6 +2923,7 @@ public sealed class WorkerSessionService(
                 list.Add(new CoreModelMessage("user", e.Content));
             else if (e.Role == "assistant" && e.Kind == "assistant_message")
                 list.Add(new CoreModelMessage("assistant", e.Content));
+            if (!newlyAppendedSeqs.Contains(e.Seq)) historyCount = list.Count;
         }
         return list;
     }

@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Text.Json;
 using Longe.Agent.Core.Memory;
 using Longe.Agent.Core.Ports;
+using Longe.Agent.Core.Security;
+using Longe.Worker.ControlPlane;
 using Longe.Worker.Policy;
 using Microsoft.Data.Sqlite;
 
@@ -799,6 +801,21 @@ public sealed partial class SqliteWorkerStore : IWorkerStore, IDisposable
         return list;
     }
 
+    // R-14. A profile may tighten after the HTTP preflight. Use the current write
+    // transaction so the policy and the entries (including snapshots and the receipt)
+    // have one order relative to a concurrent publish. Never reauthorize via a client flag.
+    private static async ValueTask EnsureSecretWriteAllowedAsync(
+        SqliteConnection conn, SqliteTransaction tx, WorkerSessionRecord session,
+        string? text, bool warningConfirmed, CancellationToken ct)
+    {
+        if (!CredentialPhishingScreener.ScreenOutboundShapes(text).IsBlocked) return;
+        var profile = await ReadProfileAsync(conn, tx, session.TenantId, session.ProfileId, ct).ConfigureAwait(false);
+        var mode = profile?.EffectivePhishingDefenseMode ??
+            (session.ProfileId == WorkerProfileService.DefaultProfileId ? PhishingDefenseMode.Off : PhishingDefenseMode.Block);
+        if (mode == PhishingDefenseMode.Off || (mode == PhishingDefenseMode.WarnConfirm && warningConfirmed)) return;
+        throw new AgentCoreException("SECRET_SHAPE_BLOCKED", "当前助手的防护策略已变更，疑似机密没有保存或发送。请脱敏后重试。");
+    }
+
     public async Task<WorkerSessionRecord> CreateSessionAsync(WorkerSessionRecord session, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(session);
@@ -809,6 +826,8 @@ public sealed partial class SqliteWorkerStore : IWorkerStore, IDisposable
             await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
             await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
             await EnsureAccountAcceptsWritesAsync(conn, tx, session.TenantId, session.AccountId, ct).ConfigureAwait(false);
+            await EnsureSecretWriteAllowedAsync(conn, tx, session, session.Title, false, ct).ConfigureAwait(false);
+            await EnsureSecretWriteAllowedAsync(conn, tx, session, session.DraftText, false, ct).ConfigureAwait(false);
             await using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
@@ -967,6 +986,7 @@ public sealed partial class SqliteWorkerStore : IWorkerStore, IDisposable
             if (expectedDraftVersion.HasValue && expectedDraftVersion.Value != existing.DraftVersion)
                 throw new AgentCoreException("STALE_DRAFT_VERSION", $"草稿版本冲突（期望 {expectedDraftVersion.Value}，当前 {existing.DraftVersion}）。");
 
+            await EnsureSecretWriteAllowedAsync(conn, tx, existing, draftText, false, ct).ConfigureAwait(false);
             var now = clock.GetUtcNow();
             var nextDraftVersion = existing.DraftVersion + 1;
             var nextAttachments = attachmentIds is not null ? [..attachmentIds] : existing.DraftAttachmentIds;
@@ -1091,6 +1111,7 @@ public sealed partial class SqliteWorkerStore : IWorkerStore, IDisposable
             var source = await ReadSessionByConnAsync(conn, sourceSessionId, ct, tx).ConfigureAwait(false)
                 ?? throw new AgentCoreException("NO_SESSION", "源会话不存在。");
             await EnsureAccountAcceptsWritesAsync(conn, tx, source.TenantId, source.AccountId, ct).ConfigureAwait(false);
+            await EnsureSecretWriteAllowedAsync(conn, tx, source, title, false, ct).ConfigureAwait(false);
             var sourceEntries = await ReadEntriesByConnAsync(conn, sourceSessionId, 0, ct, tx).ConfigureAwait(false);
             var maxSeq = sourceEntries.Count == 0 ? 0 : sourceEntries[^1].Seq;
             var effectiveThroughSeq = throughSeq ?? maxSeq;
@@ -1374,6 +1395,16 @@ public sealed partial class SqliteWorkerStore : IWorkerStore, IDisposable
 
             if (expectedRevision.HasValue && expectedRevision.Value != session.Revision)
                 return new WorkerTurnCommitResult(false, [], lastSeq, prevHash, session.Revision, session.WatermarkLevel, "STALE_REVISION");
+
+            foreach (var draft in drafts)
+            {
+                if (draft.Kind is WorkerEntryKinds.TurnAccepted or WorkerEntryKinds.InterviewAnswer or
+                    WorkerEntryKinds.InterviewFreeText or "interview_answered" or "compaction_summary")
+                {
+                    var confirmed = newReceipt && draft.Kind == WorkerEntryKinds.TurnAccepted && draft.SecretWarningConfirmed;
+                    await EnsureSecretWriteAllowedAsync(conn, tx, session, draft.Content, confirmed, ct).ConfigureAwait(false);
+                }
+            }
 
             var now = clock.GetUtcNow();
             var committed = new List<WorkerSessionEntryRecord>(drafts.Count);

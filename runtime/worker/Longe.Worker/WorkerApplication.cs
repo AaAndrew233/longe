@@ -184,6 +184,10 @@ public static class WorkerApplication
             {
                 return await next(ctx).ConfigureAwait(false);
             }
+            catch (AgentCoreException ex) when (ex.Code == "SECRET_SHAPE_BLOCKED")
+            {
+                return Results.Json(new { errorCode = ex.Code, message = ex.Message }, CoreDigest.Json, statusCode: StatusCodes.Status400BadRequest);
+            }
             catch (AgentCoreException ex) when (ex.Code == SqliteWorkerStore.AccountInactiveCode)
             {
                 return Results.Json(new { errorCode = ex.Code, message = ex.Message }, CoreDigest.Json, statusCode: StatusCodes.Status401Unauthorized);
