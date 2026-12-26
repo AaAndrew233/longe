@@ -56,6 +56,7 @@ try
     UsageRoutes.Map(app,center);
     WiringRoutes.Map(app,access,center);
     AppWorkerRoutes.Map(app,center);
+    ReferenceRoutes.Map(app,center);
     DeskRoutes.Map(app,center);
 
     // R-6/R-9. Startup only reconciles already accepted installations. GET cannot install.

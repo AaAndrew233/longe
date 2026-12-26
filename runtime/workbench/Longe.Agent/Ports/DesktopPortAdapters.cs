@@ -287,6 +287,7 @@ internal static class DesktopOperationPolicy
             (false, "memoryMaintain") => AgentOperationKind.MemoryWrite,
 
             // Trusted desktop Host shell operations -> DesktopHostOnly whitelist (host controls + owner approvals).
+            (true, "resolveReference") => AgentOperationKind.SessionRead,
             (true, "preview") => AgentOperationKind.SessionRead,
             (true, "review") => AgentOperationKind.DecisionApproveOrReject,
             (true, "decide") => AgentOperationKind.DecisionApproveOrReject,

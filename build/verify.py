@@ -269,6 +269,7 @@ def formal():
                                 ("developer-mode-vectors.json", "DeveloperModeFormalVectorTests", 158),
                                 ("local-agent-vectors.json", "LocalAgentFormalVectorTests", 376),
                                 ("wiring-vectors.json", "WiringFormalVectorTests", 274),
+                                ("references-vectors.json", "ReferencesFormalVectorTests", 292),
                                 ("app-worker-vectors.json", "AppWorkerFormalVectorTests", 1209)):
         raw = (ROOT / "formal/vectors" / file).read_bytes()
         rows = json.loads(raw)["vectors"]
@@ -309,6 +310,13 @@ def formal():
             raise ValueError(f"Incomplete or duplicate replay of {file}")
         worker_vectors[file] = {"vectors": len(rows), "sha256": sha256(raw).hexdigest()}
     worker_total = sum(x["vectors"] for x in worker_vectors.values())
+    # #228 / R-56 / A-102: shared C#/JS reference parser parity vectors.
+    run(["node", "--test", "--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "references-js.xml"), "tests/references.test.mjs"])
+    run(["python3", "-B", "build/check-results.py", "references-js.xml"])
+    ref_js = len(list(ET.parse(output("references-js.xml")).iter("testcase")))
+    if ref_js < 5:
+        raise ValueError("Missing JS reference parser parity tests")
     rearview = (ROOT / "formal/vectors/rearview-vectors.json").read_bytes()
     rearview_cases = json.loads(rearview)["vectors"]
     rearview_runs = [r.attrib["testName"] for r in cases if "RearviewFormalVectorTests.MatchesLean" in r.attrib["testName"]]
@@ -336,6 +344,7 @@ def formal():
                                + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + 3),
             "collaboration":collab_vectors,
             "resourceGrantVectors":len(resource_grant_cases), "resourceGrantSha256":sha256(resource_grant).hexdigest(),
+            "referencesJsParity": ref_js,
             "worker":worker_vectors,
             "memoryPolicyVectors":len(memory_policy_cases), "memoryPolicySha256":sha256(memory_policy).hexdigest(),
             "rearviewVectors":len(rearview_cases), "rearviewSha256":sha256(rearview).hexdigest(),

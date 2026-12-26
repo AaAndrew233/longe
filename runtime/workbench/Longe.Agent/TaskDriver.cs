@@ -1,5 +1,7 @@
 using System.Text;
 
+using Longe.Agent.Core.References;
+
 namespace Longe.Agent;
 
 public sealed partial class AgentDesk
@@ -83,7 +85,8 @@ public sealed partial class AgentDesk
         IReadOnlyDictionary<string,(SourceStamp Stamp,string Text)>? graphInputs=null,
         PinnedInstructionsSnapshot? pinnedInstructions=null,
         ProjectPlanRecord? activePlan=null,
-        bool memoryToolsEnabled=false)
+        bool memoryToolsEnabled=false,
+        RenderedReferencesBlock? referencesBlock=null)
     {
         internal readonly Conversation Session=s;
         internal readonly string Id=id;
@@ -100,6 +103,7 @@ public sealed partial class AgentDesk
         internal readonly LineFile[]? Files=files is {Length:>0} ? files.Select(f=>new LineFile(f)).ToArray() : null;
         internal readonly IReadOnlyDictionary<string,(SourceStamp Stamp,string Text)>? GraphInputs=graphInputs;
         internal readonly PinnedInstructionsSnapshot? PinnedInstructions=pinnedInstructions;
+        internal readonly RenderedReferencesBlock? ReferencesBlock=referencesBlock;
         internal readonly bool Write=write;
         internal readonly string Editor=editor;
         internal readonly SkillProfile? Skill=skill;
@@ -193,6 +197,12 @@ public sealed partial class AgentDesk
     // R-22. Work in a project takes many small steps.
     private const int ProjectSteps=100,ProjectRounds=200;
 
+    private static void InsertReferences(Job job)
+    {
+        if (job.ReferencesBlock is { BlockText.Length: > 0 } block)
+            job.Messages.Insert(job.Messages.Count-1,new("user",block.BlockText));
+    }
+
     private void SetHistory(Job job,HistoryItem[] rows)
     {
         job.PreTurnHistoryRows=rows;
@@ -201,6 +211,7 @@ public sealed partial class AgentDesk
         job.Messages.AddRange(BuildHistoryLinesWithMemorySnapshots(
             rows,job.MemoryProjection,job.Question,job.Files,
             tagSourceSeq:job.MemoryToolsEnabled,currentAcceptedSeq:job.AcceptedUserSeq,session:job.Session));
+        InsertReferences(job);
         Materialize(job);
         job.HistoryPrefixCount=job.Messages.Count;
     }
@@ -822,6 +833,7 @@ public sealed partial class AgentDesk
                             log.Append(job.Session,new Note("retry",checkedHandover,job.Id,Code:"SOURCE_SWITCH",Generation:binding.Generation));
                             ValidateModel(job.Model,job.Snapshot,job.Grant,job.Write,job.Session.Id,job.Id);
                         }
+                        CheckReferences(job);
                         job.Step=step;
                         job.Visible.Clear();
                         job.Frame=0;
@@ -831,6 +843,7 @@ public sealed partial class AgentDesk
                         // R-9. Bind the optional retry to this exact payload, including isolated 六辔 steps.
                         var prior=job.Executor=="longe" && job.Messages.Count<=job.HistoryPrefixCount
                             ? job.PreTurnWatermark : job.Session.WatermarkLevel;
+                        prior=Longe.Agent.Core.Ports.SensitivityPolicy.Raise(prior,job.Session.ReferenceWatermark);
                         turn=turn with { CacheRetryWatermark=Longe.Agent.Core.Ports.SensitivityPolicy.Raise(
                             prior,job.MemoryProjection?.HighestInjectedSensitivity ?? prior) };
                         job.Model.Preflight(turn);
@@ -849,6 +862,7 @@ public sealed partial class AgentDesk
                             Generation:binding.Generation));
                         started=time.GetTimestamp();
                         CheckResourceDelivery(job);
+                        CheckReferences(job);
                         pending=job.Model.BeginAsync(turn,OnText,token);
                         phase=AttemptPhase.Dispatched;
                     }
@@ -858,6 +872,7 @@ public sealed partial class AgentDesk
                 {
                     observing=false;
                     Check(job);
+                    CheckReferences(job);
                     Dictionary<string,string>? callErrors=null;
                     if (job.Executor=="longe" && job.Stage!=Stage.Propose && job.Model.Profile.Dialogue &&
                         turn!.Tools.Length>0 && reply.Calls.Length>0)

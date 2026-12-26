@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Longe.Agent;
+using Longe.Agent.Core.References;
+using Longe.Agent.Core.Ports;
 using Longe.Core;
 using Longe.LocalStorage;
 
@@ -359,6 +361,19 @@ internal sealed class BuiltinServices : IApplicationServices
 
     public string? Export(AppOwner owner)=>AgentDesk.Export(owner.Store,owner.Identity,
         owner.Identity==workbench ? Accepted(owner.Identity) : null);
+    // D-110. This is a typed projection of the public ledger. The caller scope and egress
+    // limit are supplied by AgentDesk from the live session, never by the requesting page.
+    private (ReferenceAccessContext Context,ReferenceTargetObject Target)? ReadPublicReference(ParsedReference parsed)
+    {
+        if (parsed.Kind!="rearview" || rearview?.ResolvePublicReference(parsed.Id) is not { } row) return null;
+        return (new("","",false,SensitivityLevel.Secret,SensitivityLevel.Public,true,
+                    WiringAuthState.Active,ProviderRunState.Running,false),
+                new(true,"rearview","","",false,SensitivityLevel.Public,Fields:new Dictionary<string,string>
+                {
+                    ["minute"]=row.Minute, ["id"]=row.Id, ["chain"]=string.Join("->",row.Chain), ["mark"]=row.Mark
+                }));
+    }
+
     public IScopedServices Bind(ServiceBinding binding)
     {
         var bundled=workbench==binding.Owner.Identity;
@@ -374,6 +389,7 @@ internal sealed class BuiltinServices : IApplicationServices
                 ..binding.Earlier.Select(e=>new EarlierStore(e.Identity,e.Store))]) : null,
             bundled ? Accepted(binding.Owner.Identity,binding.Earlier.Select(e=>e.Identity)) : null)
             {Storage=storage==null ? null : new Gate(storage),
+             ReferenceResolver=currentWorkbench && rearview!=null ? ReadPublicReference : null,
              Rearview=rearview==null ? null : new RearviewSinkAdapter(rearview),
              UserInstructionsDir=currentWorkbench ? userInstructionsDir : null,
              RunningApps=currentWorkbench ? ()=>RunningApps?.Invoke() ?? [] : null,

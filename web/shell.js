@@ -1237,6 +1237,15 @@ const settingsPage=createSettingsPage({
   auditStorage:()=>api('storage/audit',{}),
   getRearviewSummary:()=>api('rearview/summary'),
   getRearviewFreeze:()=>api('rearview/freeze'),
+  async resolveTrail(uri) {
+    const current=workbenchContext()
+    if (!current?.session || current.readOnly) return null
+    const {page,lease,session}=current
+    const card=await api('references/resolve',{key:page.key,generation:page.generation,token:lease.token,session,uri})
+    const now=workbenchContext()
+    if (now?.lease!==lease || now.session!==session || now.page!==page || now.readOnly) return null
+    return card
+  },
   hasPendingApps:()=>!!snapshot && outstanding().size>0,
   glyph,
   isWaiting:waiting,

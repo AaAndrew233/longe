@@ -6,6 +6,7 @@ import { closePopup, node, picker, searchBox, switcher } from './controls.js'
 import { handleEmbeddedEscape, isEmbeddedHelpOpen, mountEmbeddedHelp, syncHelpPractice, unmountEmbeddedHelp } from './help.js'
 import { mountCentre } from './models.js'
 import { openUsage } from './usage.js'
+import { extractReferencedUris } from './references.js'
 import { LEVELS, RESUMED, cause, checkedAt, detailedSize, explain, size } from './storage.js'
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform)
@@ -2079,6 +2080,69 @@ export function createSettingsPage(ctx) {
     return rows
   }
 
+  // The frozen preview is not an authorization. Resolve one explicitly selected ID
+  // against the current lease before offering a pointer. Never write into a draft.
+  function trailReference(snapshot) {
+    const panel = node('div', null, 'spTrailReference')
+    const field = node('input')
+    field.autocomplete = 'off'
+    field.spellcheck = false
+    field.placeholder = '足迹编号'
+    field.setAttribute('aria-label', '要引用的足迹编号')
+    const text = snapshot.text.trimEnd()
+    field.value = text.slice(text.lastIndexOf('\n') + 1).split('\t')[1] || ''
+    const output = node('input')
+    output.setAttribute('aria-label', '可复制的足迹引用')
+    output.readOnly = true
+    output.hidden = true
+    output.onfocus = () => output.select()
+    const hint = node('p', '填入快照中的足迹编号。生成后可复制到其他项目的会话中。', 'spCleanupHint')
+    hint.setAttribute('role', 'status')
+    let serial = 0
+    function reset() {
+      serial++
+      output.hidden = true
+      output.value = ''
+      resolve.textContent = '生成引用'
+      resolve.setAttribute('aria-busy', 'false')
+      resolve.setAttribute('aria-disabled', 'false')
+    }
+    const resolve = actionBtn('生成引用', async () => {
+      if (resolve.getAttribute('aria-disabled') === 'true' || snapshot !== rearviewSnapshot || rearviewLoading) return
+      reset()
+      const id = field.value.trim()
+      if (!/^[a-f0-9]{12,32}$/.test(id) || !snapshot.text.includes('\t' + id + '\t')) {
+        hint.textContent = '请填写这份快照中的足迹编号。'
+        field.focus()
+        return
+      }
+      const attempt = serial
+      const uri = 'longe://rearview/' + id
+      const token = '@[足迹](' + uri + ')'
+      resolve.textContent = '核对中…'
+      resolve.setAttribute('aria-busy', 'true')
+      resolve.setAttribute('aria-disabled', 'true')
+      hint.textContent = '正在按当前会话核对足迹…'
+      let card = null
+      try { card = await ctx.resolveTrail(uri) } catch { /* Do not disclose the provider or the object. */ }
+      if (attempt !== serial || !panel.isConnected || !isOpen || rearviewSnapshot !== snapshot) return
+      reset()
+      if (!card?.publicOnly || card.status !== 'card' || card.kind !== 'rearview' ||
+          card.publicFields?.id !== id || extractReferencedUris(token)[0] !== uri) {
+        hint.textContent = '无法生成引用。请打开可用的工作台会话，重新预览后再试。'
+        return
+      }
+      hint.textContent = '已生成。复制到会话并发送时，只引用公开四列。'
+      output.value = token
+      output.hidden = false
+      if (document.activeElement === resolve || document.activeElement === field) output.focus()
+    }, 'secondary', null, 'settingsTrailResolve')
+    field.oninput = () => { reset(); hint.textContent = '只填写当前快照里的足迹编号。' }
+    field.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); resolve.click() } }
+    panel.append(field, resolve, output, hint)
+    return panel
+  }
+
   function rearviewSection() {
     const refreshBtn = actionBtn('刷新统计', () => refreshRearviewSummary(true), 'secondary', 'refresh', 'settingsRearviewRefresh')
     const actions = node('div', null, 'spRearviewActions')
@@ -2126,6 +2190,17 @@ export function createSettingsPage(ctx) {
       if (pre) pre.replaceWith(next)
       else foot.after(next)
     }
+    let pointer = sec.querySelector('.spTrailReference')
+    if (!rearviewSnapshot?.lines || pointer?.snapshot !== rearviewSnapshot) {
+      pointer?.remove()
+      if (rearviewSnapshot?.lines) {
+        pointer = trailReference(rearviewSnapshot)
+        pointer.snapshot = rearviewSnapshot
+        sec.querySelector('#settingsRearviewText').after(pointer)
+      }
+    }
+    const resolve = sec.querySelector('#settingsTrailResolve')
+    if (resolve) resolve.disabled = unavailable || rearviewLoading
     const msg = sec.querySelector('.spRearviewMessage')
     msg.classList.toggle('bad', rearviewError)
     if (msg.textContent !== rearviewMessage) msg.textContent = rearviewMessage
@@ -2350,6 +2425,7 @@ export function createSettingsPage(ctx) {
     rearviewLoading = rearviewError = false
     rearviewMessage = ''
     contentEl.querySelector('#settingsRearviewText')?.remove()
+    contentEl.querySelector('.spTrailReference')?.remove()
     appsNotice = ''
     appsNoticeBad = false
     paintAppsNotice()

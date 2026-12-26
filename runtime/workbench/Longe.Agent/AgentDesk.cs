@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Longe.Agent.Core.Ports;
+using Longe.Agent.Core.References;
 using Longe.Agent.Ports;
 using Longe.LocalStorage;
 
@@ -188,6 +189,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
                 {
                     (false,"list")=>ListSessions(),
                     (false,"reference")=>Reference(input.Input<ReferenceInput>()),
+                    (true,"resolveReference")=>ResolveReference(input.Input<ResolveReferenceInput>()),
                     (false,"search")=>Search(input.Input<SearchInput>()),
                     (false,"organize")=>Organize(input.Input<OrganizeInput>()),
                     (false,"fork")=>Fork(input.Input<ForkInput>()),
@@ -757,10 +759,14 @@ public sealed partial class AgentDesk : IAsyncDisposable
             (project!=null || !string.IsNullOrEmpty(userInstructionsDir))
             ? PinnedInstructions.Discover(project?.Root,userInstructionsDir,effectiveMaxInput)
             : null;
-        var job=new Job(s,Wire.Id(),grant,model,snapshot,input.Text,input.Write,editor.Revision,skill,method,project,files,executor,methodOptions,graphInputs,pinnedInstructions,carriedPlan,memoryToolsEnabled)
+        var referencedUris=ReferenceContext.ExtractUris(input.Text,binding.ReferenceRegistry);
+        var modelMaxSens=ReferenceLimit(model);
+        if (s.ReferenceWatermark>modelMaxSens) throw new DeskError("WATERMARK_EXCEEDED");
+        var referencesBlock=ReferenceContext.BuildForTurn(s,referencedUris,modelMaxSens,binding.ReferenceResolver,binding.ReferenceRegistry);
+        var job=new Job(s,Wire.Id(),grant,model,snapshot,input.Text,input.Write,editor.Revision,skill,method,project,files,executor,methodOptions,graphInputs,pinnedInstructions,carriedPlan,memoryToolsEnabled,referencesBlock)
         {
             PreTurnWatermark=s.WatermarkLevel,
-            TurnHadExternalOrToolOutput=HasExternalOrToolContext(s,files)
+            TurnHadExternalOrToolOutput=HasExternalOrToolContext(s,files) || referencesBlock.Entries.Any(e=>e.Status==ReferenceOutcomeStatus.Card)
         };
         if (pinnedInstructions!=null) lockedInstructions[s.Id]=pinnedInstructions;
         else lockedInstructions.Remove(s.Id);
@@ -776,6 +782,10 @@ public sealed partial class AgentDesk : IAsyncDisposable
         model.Preflight(job.NextTurn());
         (model as GroupTask)?.Commit();
         if (summary!=null) Summarize(s,summary);
+        // R-58 (#228). Persist ONLY ordered URI pointers and raised watermark tag — never 600-char card summaries.
+        Longe.Agent.Core.Ports.SensitivityLevel? raisedWatermark=referencesBlock.UpdatedWatermark>s.ReferenceWatermark
+            ? referencesBlock.UpdatedWatermark
+            : null;
         job.TurnStartSeq=s.Seq;
         CommitTurnMemorySnapshots(s,job);
         var acceptedEntry=log.Append(s,new Note("accepted",input.Text,job.Id,JobState.Accepted,input.Request,fingerprint,
@@ -783,7 +793,9 @@ public sealed partial class AgentDesk : IAsyncDisposable
             Skill:skill==null ? null : skills.Stamp(skill),Method:method,
             Attachments:files.Length==0 ? null : files,Generation:binding.Generation,
             Capability:snapshot.ToStamp(),Executor:executor=="longe" ? null : executor,MethodOptions:methodOptions,
-            ProjectPlan:carriedPlan));
+            ProjectPlan:carriedPlan,
+            ReferencedUris:referencedUris.Length==0 ? null : referencedUris,
+            ReferenceWatermark:raisedWatermark,Watermark:raisedWatermark));
         job.AcceptedUserSeq=acceptedEntry.Seq;
         TagCurrentTurnUserMessage(job);
         freshGroups.Remove(s.Id);
@@ -794,6 +806,58 @@ public sealed partial class AgentDesk : IAsyncDisposable
         _=worker.ContinueWith(t=>{lock(sync) workers.Remove(t);},CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
         return Lookup(new(s.Id,input.Request));
+    }
+
+    private SensitivityLevel ReferenceLimit(IModel? model)
+    {
+        var limit=Longe.Agent.Memory.DesktopEgressTrustMapper.MaxAllowedSensitivity(model);
+        if (model!=null && binding.ModelMaxSensitivity?.Invoke(model.Profile.Id,model.Profile.External) is { } cap && cap<limit)
+            return cap;
+        return limit;
+    }
+
+    // Never transfer a cached card across authorization, source or content changes. The next
+    // submission projects the new state; changing a frozen request after preflight is forbidden.
+    private void CheckReferences(Job job)
+    {
+        var s=job.Session;
+        if (s.ReferenceWatermark==SensitivityLevel.Public && job.ReferencesBlock is not {BlockText.Length:>0}) return;
+        var cap=ReferenceLimit(job.Model);
+        if (s.ReferenceWatermark>cap) throw new DeskError("WATERMARK_EXCEEDED");
+        if (job.ReferencesBlock is not {BlockText.Length:>0} frozen) return;
+        var current=ReferenceContext.BuildForTurn(s,ReferenceContext.ExtractUris(job.Question,binding.ReferenceRegistry),
+            cap,binding.ReferenceResolver,binding.ReferenceRegistry);
+        if (!string.Equals(current.BlockText,frozen.BlockText,StringComparison.Ordinal) ||
+            current.UpdatedWatermark>s.ReferenceWatermark)
+            throw new DeskError("REVOKED");
+    }
+
+    // R-57, R-59, R-60 (#228). Structured read-only pointer resolution channel (never Bash).
+    private object ResolveReference(ResolveReferenceInput input)
+    {
+        var missing=new ReferenceResolveResponse("missing",ReferencePolicy.MissingPlaceholder);
+        if (!Wire.ValidId(input.Session)) return missing;
+        Conversation s;
+        try { s=log.Read(input.Session); }
+        catch (DeskError) { return missing; }
+        if (s.Archived || s.ReadOnly) return missing;
+        var parsed=ReferenceParser.ParseUri(input.Uri,binding.ReferenceRegistry);
+        if (!parsed.Ok || parsed.Reference is not { } reference) return missing;
+        var limit=ReferenceLimit(Resolve(s));
+        if (reference.IsSlotAddress)
+        {
+            if (s.WatermarkLevel>limit ||
+                !long.TryParse(reference.SlotId,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var slotId) ||
+                ReferenceContext.ResolveSlot(s,reference.Id,slotId) is not { } slot) return missing;
+            return new ReferenceResolveResponse("card","OK",Kind:reference.Kind,Title:$"逻辑槽位 {slot.SlotId}",
+                Content:$"seq={slot.Seq} slot={slot.SlotId} session={slot.SessionId}");
+        }
+        if (binding.ReferenceResolver?.Invoke(reference) is not { } resolved) return missing;
+        var ctx=resolved.Context with {
+            ModelMaxSensitivity=resolved.Context.ModelMaxSensitivity<limit ? resolved.Context.ModelMaxSensitivity : limit,
+            CallerSession=s.Id,CallerProject=s.Workspace,CallerIncognito=s.Incognito,SessionWatermark=s.WatermarkLevel
+        };
+        return ReferencePolicy.ToResponse(reference,ctx,resolved.Target,input.Full);
     }
 
     // R-52. The project's folder, or none: then it works in a new empty one that is deleted afterwards.
