@@ -104,6 +104,28 @@ test('A-15 / two member profiles isolate their private model, confirmation, CAS 
   await click(a, 'policySaveBtn')
   await a.locator('#policyDialog').waitFor({ state: 'hidden' })
 
+  // Delay a real Host response. Typing while the check is running must never
+  // bind a newer draft to an older receipt or let confirmation erase it.
+  const delay = Promise.withResolvers()
+  await b.route('**/api/team/preview', async route => {
+    const response = await route.fetch({ maxRedirects: 0 })
+    await delay.promise
+    await route.fulfill({ response })
+  }, { times: 1 })
+  await write(b, 'teamInput', '第一次输入')
+  const submitted = b.waitForRequest(request => new URL(request.url()).pathname === '/api/team/preview')
+  const cancelled = b.waitForRequest(request => new URL(request.url()).pathname === '/api/team/decision')
+  try {
+    await click(b, 'teamSubmitBtn')
+    await submitted
+    await write(b, 'teamInput', '等待校验时又写了一句')
+  } finally { delay.resolve() }
+  assert.equal((await cancelled).postDataJSON().confirm, false)
+  await b.locator('#notice').filter({ hasText: '旧预览已取消' }).waitFor()
+  assert.equal(await b.locator('#previewDialog').isVisible(), false)
+  assert.equal(await b.locator('#teamInput').inputValue(), '等待校验时又写了一句')
+  assert.equal((await call(a, 'team/snapshot')).body.feed.slots.length, 0)
+
   const secret = 'sk-proj-' + 'A51bxT28nav'.repeat(4)
   await write(b, 'teamInput', secret)
   await click(b, 'teamSubmitBtn')
@@ -187,6 +209,9 @@ test('A-15 / two member profiles isolate their private model, confirmation, CAS 
   await a.locator('#tabLocal').press('ArrowLeft')
   await a.setViewportSize({ width: 1120, height: 760 })
   await write(b, 'teamInput', '撤权时保留的草稿')
+  await b.locator('#teamFeed article').first().getByRole('button', { name: '修订' }).click()
+  await write(b, 'teamInput', '撤权时保留的修订稿')
+  await write(b, 'localInput', '尚未发送的本机提问')
   await click(a, 'people')
   await a.locator('#memberRows button').click()
   await click(a, 'askAgree')
@@ -195,7 +220,16 @@ test('A-15 / two member profiles isolate their private model, confirmation, CAS 
   if (await b.locator('#identity').textContent() !== '连接已失效') assert.equal(await refresh(b), 401)
   await b.locator('#identity').filter({ hasText: '连接已失效' }).waitFor()
   assert.equal(await b.locator('#teamFeed article').count(), 0)
-  assert.equal(await b.locator('#teamInput').inputValue(), '撤权时保留的草稿')
+  for (const [id, value] of [['previousDraft', '撤权时保留的草稿'],
+                             ['teamInput', '撤权时保留的修订稿'], ['localInput', '尚未发送的本机提问']]) {
+    const field = b.locator('#' + id)
+    await field.waitFor()
+    assert.equal(await field.inputValue(), value)
+    assert.equal(await field.evaluate(el => el.readOnly && !el.disabled), true)
+    await field.focus()
+    assert.equal(await field.evaluate(el => el === document.activeElement), true)
+  }
+  assert.equal(await b.locator('#teamCancelEdit').isVisible(), false)
   assert.equal(await b.locator('#teamSubmitBtn').isDisabled(), true)
   const disk = readFileSync(join(one.own.env.LONGE_DEV_HOME, 'team-host-v1/team-host-state.json'), 'utf8')
   assert.equal(disk.includes(code), false)

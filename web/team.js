@@ -47,6 +47,7 @@ let session = sessionStorage.getItem('longe:session')
 let state = null
 let latest = null
 let active = false
+let checking = null
 let review = null
 let edit = null
 let conflict = null
@@ -63,7 +64,7 @@ const selected = new Map()
 const hold = new Set()
 const model = () => el('model').value || null
 const organizer = () => state?.member?.role === 'organizer'
-const dirty = () => !!(el('teamInput').value || el('localInput').value || selected.size || edit || sending || review || quote)
+const dirty = () => !!(el('previousDraft').value || el('teamInput').value || el('localInput').value || selected.size || edit || sending || review || quote)
 
 async function api(path, body, context = state?.context) {
   const headers = { 'X-Longe-Client': 'ui' }
@@ -86,9 +87,14 @@ function channel(scope, allowed) {
   return createScopedBackend({ baseScope: scope, apiClient: async (name, body) => {
     if (!allowed.includes(name)) throw problem('FORBIDDEN')
     const context = state?.context
-    const value = await api('team/' + name, body, context)
-    if (state?.context !== context) throw problem('TEAM_CHANGED')
-    return value
+    try {
+      const value = await api('team/' + name, body, context)
+      if (!active || state?.context !== context) throw problem('STALE_RESPONSE')
+      return value
+    } catch (error) {
+      if (!active || state?.context !== context) throw problem('STALE_RESPONSE')
+      throw error
+    }
   } })
 }
 const team = channel('team', ['snapshot', 'invite', 'revoke', 'policy', 'object', 'decision'])
@@ -161,7 +167,7 @@ function sync() {
   const allowed = active && initialData
   const drafting = allowed && !!model()
   const disabled = (id, value) => { el(id).disabled = !!value || hold.has(el(id)) }
-  disabled('teamSubmitBtn', !allowed || !!conflict || !el('teamInput').value.trim() || sending || review)
+  disabled('teamSubmitBtn', !allowed || !!checking || !!conflict || !el('teamInput').value.trim() || sending || review)
   disabled('teamInput', !el('teamInput').readOnly && (!allowed || sending))
   disabled('model', !allowed || sending || !!review || (!!edit && !!model()))
   // Preserve drafts for copying even if the local provider disappears mid-edit.
@@ -174,7 +180,7 @@ function sync() {
     if (!drafting) feed.replaceChildren()
   }
   disabled('localSendBtn', !drafting || !el('localInput').value.trim() || sending)
-  disabled('previewSubmitBtn', !drafting || !selected.size || sending || review || edit)
+  disabled('previewSubmitBtn', !drafting || !!checking || !selected.size || sending || review || edit)
   disabled('previewConfirmBtn', !allowed || !review || sending)
   disabled('policySaveBtn', !organizer() || !allowed)
   disabled('people', !organizer() || !allowed)
@@ -183,7 +189,8 @@ function sync() {
   for (const id of ['create', 'host', 'resume', 'forget', 'join']) disabled(id, !state || !!active || busy > 0)
   el('selectedCount').textContent = '已勾选 ' + selected.size + ' 条片段'
   el('teamInput').placeholder = model() ? '写下打算向团队公开的内容' : '@team-agent 空一格后输入公开问题'
-  el('teamEditingMeta').textContent = edit ? '修订 v' + edit.version : model() ? '待预览' : '仅可公开 @ 提问'
+  show('publicHint', active)
+  el('teamEditingMeta').textContent = !active ? '连接失效 · 仅可复制' : edit ? '修订 v' + edit.version : model() ? '待预览' : '仅可公开 @ 提问'
   show('teamCancelEdit', !!edit)
   show('localDisabledBanner', !drafting)
   el('localDisabledBanner').textContent = el('model').options.length > 1
@@ -209,12 +216,23 @@ function hideInvite() {
   show('inviteBox', false)
 }
 function failed(e) {
+  if (e.code === 'STALE_RESPONSE') return
   if (active && (e.status === 401 || ['TEAM_CHANGED', 'DISCONNECTED', 'REVOKED'].includes(e.code))) {
     active = false
     writeEpoch++
     latest = null
     initialData = false
-    review = conflict = quote = null
+    checking = review = conflict = quote = null
+    if (edit) {
+      const prior = team.ledger.getDraft('composer')?.text || ''
+      if (el('teamInput').value === edit.original) {
+        el('teamInput').value = prior
+      } else if (prior) {
+        el('previousDraft').value = prior
+        show('recoverPrevious', true)
+      }
+      edit = null
+    }
     hideInvite()
     for (const d of document.querySelectorAll('dialog[open]')) d.close()
     team.ledger.applySnapshot([], { reason: 'reset' })
@@ -264,7 +282,9 @@ function bind(info) {
 }
 
 function clearDrafts() {
-  edit = conflict = review = quote = null
+  checking = edit = conflict = review = quote = null
+  el('previousDraft').value = ''
+  show('recoverPrevious', false)
   selected.clear()
   team.ledger.applySnapshot([], { reason: 'reset' })
   local.ledger.applySnapshot([], { reason: 'reset' })
@@ -432,7 +452,7 @@ function bubble(author, text) {
 }
 function beginEdit(slot) {
   team.ledger.saveDraft('composer', { text: el('teamInput').value })
-  edit = { slotId: slot.slotId, version: slot.currentVersion, snippets: slot.snippets }
+  edit = { slotId: slot.slotId, version: slot.currentVersion, snippets: slot.snippets, original: slot.body }
   conflict = null
   show('teamConflictBanner', false)
   show('teamSecretBanner', false)
@@ -461,6 +481,7 @@ el('conflictKeepDraft').onclick = () => {
 }
 el('conflictUseLatest').onclick = async () => {
   if (!conflict || !edit || !await ask('载入最新版本？', '会覆盖当前修订草稿。请先复制你要保留的文字。')) return
+  edit.original = conflict.body
   el('teamInput').value = conflict.body
   el('conflictKeepDraft').click()
 }
@@ -562,11 +583,30 @@ function stopReview() {
   sync()
 }
 async function preview(payload, fromSelection = false) {
-  if (!active || sending || review) return
+  if (!active || sending || review || checking) return
   show('teamSecretBanner', false)
-  const data = await local.apiClient('preview', payload)
-  if (!active) return
-  review = { id: data.id, fromSelection, draft: el('teamInput').value }
+  const draft = el('teamInput').value
+  const source = edit
+  const ids = fromSelection ? [...selected.keys()] : []
+  const attempt = {}
+  checking = attempt
+  sync()
+  let data
+  try {
+    data = await local.apiClient('preview', payload)
+    if (!active || checking !== attempt) return
+    if (source !== edit || payload.expectedSlotVersion !== edit?.version ||
+        payload.model !== model() || conflict || (!fromSelection && el('teamInput').value !== draft) ||
+        (fromSelection && (ids.length !== selected.size || ids.some(id => !selected.has(id))))) {
+      await team.apiClient('decision', { id: data.id, confirm: false })
+      notice('内容已变化，旧预览已取消。请核对后重新预览。', true)
+      return
+    }
+  } finally {
+    if (checking === attempt) checking = null
+    sync()
+  }
+  review = { id: data.id, fromSelection, draft }
   el('previewBody').value = data.body
   el('previewSnippets').replaceChildren()
   for (const source of data.sources) appendExcerpt(el('previewSnippets'), source.snippet, source.strippedFields)
