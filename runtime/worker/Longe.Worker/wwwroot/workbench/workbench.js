@@ -1059,6 +1059,17 @@
     }
   }
 
+  // R-2: durable entries include invisible terminal and decision records.
+  // Never use a stream frame number as expectedSeq or fetch a newer head just to retry.
+  function durableHead() {
+    return Math.max(ledger?.getCursor().headSeq ?? 0, activeSessionDetail?.headSeq ?? 0);
+  }
+
+  function acceptFinalSeq(seq) {
+    if (activeSessionDetail && Number.isSafeInteger(seq) && seq > durableHead())
+      activeSessionDetail.headSeq = seq;
+  }
+
   function showSnapshot(detail, fetchMeta) {
     const summary = detail?.session;
     if (!summary || summary.sessionId !== activeSessionId || fetchMeta.view !== viewSerial ||
@@ -1072,7 +1083,7 @@
     const isReset = Boolean(activeServerEpoch && activeServerEpoch !== incomingEpoch);
     // An old response must not change permissions, drafts or the resume URL either.
     if ((isReset && serverEpochToNum.has(incomingEpoch)) ||
-        (!isReset && (incomingHead < seenEventSeq || (ledger && entryHead < ledger.getCursor().headSeq)))) return false;
+        (!isReset && (incomingHead < seenEventSeq || entryHead < durableHead()))) return false;
     const epochNum = ledgerEpochFor(incomingEpoch);
     appliedSnapshot = fetchMeta.ticket;
     activeSessionDetail = detail;
@@ -1373,9 +1384,12 @@
       for (const b of buttons) b.disabled = true;
       setNote(note, '');
       try {
-        await apiJson(sessionPath(sessionId, `/interviews/${encodeURIComponent(data.interviewId)}/answer`), {
+        const serial = viewSerial, epoch = activeServerEpoch;
+        const answered = await apiJson(sessionPath(sessionId, `/interviews/${encodeURIComponent(data.interviewId)}/answer`), {
           json: { selectedOptions, continueTurn: true, modelAlias: el.modelSelect.value || undefined }
         });
+        if (serial !== viewSerial || epoch !== activeServerEpoch || !card.isConnected) return;
+        acceptFinalSeq(answered.finalSeq);
         finishInterviewCard({ interviewId: data.interviewId, summaryText: selectedOptions.join('、') });
       } catch (err) {
         if (isDropped(err) || !card.isConnected) return;
@@ -1587,7 +1601,7 @@
 
   async function submitDecision(record, approved, actions, status) {
     const sessionId = activeSessionId;
-    const serial = viewSerial;
+    const serial = viewSerial, epoch = activeServerEpoch;
     actions.disabled = true;
     status.textContent = approved ? '正在提交批准…' : '正在提交拒绝…';
     let result;
@@ -1596,15 +1610,16 @@
         json: { approved, payloadSha256: record.payloadSha256, expectedVersion: record.expectedVersion || null }
       });
     } catch (err) {
-      if (isDropped(err) || serial !== viewSerial) return;
+      if (isDropped(err) || serial !== viewSerial || epoch !== activeServerEpoch) return;
       if (err.message === 'SIGNED_OUT') putDecision(record, `没有提交：${describeError(err)}`);
       else await refreshDecision(record.decisionId, `没有收到提交结果：${describeError(err)}`);
       return;
     }
-    if (serial !== viewSerial) return;
+    if (serial !== viewSerial || epoch !== activeServerEpoch) return;
 
     const { ok, body } = result;
     if (body.decision) {
+      acceptFinalSeq(body.finalSeq);
       putDecision(body.decision);
       if (body.reissuedDecision) {
         decisions.set(body.reissuedDecision.decisionId, body.reissuedDecision);
@@ -1739,6 +1754,10 @@
       const at = id.lastIndexOf(':');
       const seq = Number(id.slice(at + 1));
       if (at < 1 || activeServerEpoch !== id.slice(0, at) || !Number.isSafeInteger(seq) || seq <= seenEventSeq) return;
+      if (['turn.completed', 'turn.stopped', 'turn.failed', 'turn.reauthRequired',
+           'turn.confirmationRequired', 'turn.interviewRequired', 'interview.answered',
+           'decision.completed', 'decision.rejected', 'decision.versionConflict', 'routine.completed'].includes(event))
+        acceptFinalSeq(data.finalSeq);
       handleSessionEvent(event, data);
       seenEventSeq = seq;
       cursorBySession.set(sessionId, id);
@@ -2018,7 +2037,7 @@
       // #235 / #226: reuse unsettled.requestId directly as ThreadStateLedger sendKey (no second persistence key).
       const key = JSON.stringify([sessionId, body]);
       if (unsettledBySession.get(sessionId)?.key !== key) {
-        const expectedSeq = ledger?.getCursor().headSeq ?? activeSessionDetail?.headSeq;
+        const expectedSeq = activeSessionDetail ? durableHead() : null;
         if (!Number.isSafeInteger(expectedSeq) || expectedSeq < 0) throw new Error('尚未核实会话记录，请刷新后再试');
         unsettledBySession.set(sessionId, { key, expectedSeq, requestId: 'req_' + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''), original, text });
       }

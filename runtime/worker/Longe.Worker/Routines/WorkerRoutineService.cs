@@ -917,7 +917,7 @@ public sealed class WorkerRoutineService(
             slotTimeUtc = run.Slot,
             text
         }, CoreDigest.Json);
-        await store.AppendEntryAsync(
+        var saved = await store.AppendEntryAsync(
             sessionId: session.SessionId,
             expectedRevision: null,
             role: "assistant",
@@ -927,7 +927,7 @@ public sealed class WorkerRoutineService(
             taskId: run.RunId,
             raiseWatermark: watermark,
             ct: CancellationToken.None).ConfigureAwait(false);
-        eventBus.Publish(session.SessionId, "routine.completed", payload);
+        eventBus.Publish(session.SessionId, "routine.completed", WorkerEntryCursor.WithFinalSeq(payload, saved.LastCommitted()));
     }
 
     private static RoutineSlotExecutionSummary Inactive(string routineId, DateTimeOffset slot) =>

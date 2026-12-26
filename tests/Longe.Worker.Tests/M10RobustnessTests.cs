@@ -27,6 +27,42 @@ public sealed class M10RobustnessTests
     private const string Tenant = WorkerScenario.Tenant;
     private const string Account = WorkerScenario.Account;
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A21_ConfirmedEntrySeqAllowsNextTurnButTheCardHeadIsStale(bool approved)
+    {
+        await using var mcp = await MockEnterpriseMcpServer.StartAsync();
+        await using var s = await WorkerScenario.StartAsync();
+        mcp.SetDocumentVersion("doc/1", "v1");
+        await s.RegisterToolAsync("w1", mcp.Endpoint("/mcp/write-doc"), isWrite: true);
+        var sid = await s.CreateSessionAsync();
+        var card = await s.RequestCardAsync(sid, "w1");
+        async Task<long> CheckHead(string kind)
+        {
+            var frames = await s.Host.ReadSseUntilAsync(s.DataToken, sid, 0, f => f.EventType == kind);
+            using var evt = JsonDocument.Parse(frames.Last(x => x.EventType == kind).DataJson);
+            var seq = evt.RootElement.GetProperty("finalSeq").GetInt64();
+            var rows = await s.Host.Store.GetEntriesAsync(sid, afterSeq: 0);
+            Assert.Equal(rows[^1].Seq, seq);
+            return seq;
+        }
+        long cardHead = await CheckHead("turn.confirmationRequired");
+        using var receipt = await s.DataAsync(HttpMethod.Post, $"/v1/sessions/{sid}/decisions/{card.DecisionId}",
+            new { approved, payloadSha256 = card.Sha, expectedVersion = "v1" });
+        long settled = await CheckHead(approved ? "decision.completed" : "decision.rejected");
+        Assert.True(settled > cardHead);
+        Assert.Equal(settled, receipt.RootElement.GetProperty("finalSeq").GetInt64());
+        using var stale = await s.Host.SendAsync(HttpMethod.Post, $"/v1/sessions/{sid}/turns", s.DataToken,
+            new { requestId = "prior", expectedSeq = cardHead, userText = "不得写入" });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Equal("STALE_SEQ", await WorkerScenario.ErrorCodeAsync(stale));
+        using var accepted = await s.DataAsync(HttpMethod.Post, $"/v1/sessions/{sid}/turns",
+            new { requestId = "next", expectedSeq = settled, userText = "继续" }, HttpStatusCode.Accepted);
+        Assert.True(await CheckHead("turn.completed") > settled);
+        Assert.DoesNotContain(await s.Host.Store.GetEntriesAsync(sid, afterSeq: 0), e => e.Content == "不得写入");
+    }
+
     [Fact]
     public async Task A21_BuildOfferedTools_OmitsMemoryToolsAndUnifiedGateBlocksByNameBypass()
     {

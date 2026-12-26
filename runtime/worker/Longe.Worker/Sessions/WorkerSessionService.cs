@@ -720,6 +720,7 @@ public sealed class WorkerSessionService(
         var answered = new WorkerEntryDraft("system", "interview_answered", summaryText, answerJson);
 
         SubmitTurnResponse? continuedTurn = null;
+        long? answeredSeq;
         if (request.ContinueTurn)
         {
             // R-3: Option text was written by the model, so it never counts as the user's own words. Text the user typed
@@ -740,14 +741,16 @@ public sealed class WorkerSessionService(
             if (!turnOutcome.Succeeded)
                 return ServiceOutcome<object>.Fail(turnOutcome.StatusCode, turnOutcome.ErrorCode!, turnOutcome.ErrorMessage!);
             continuedTurn = turnOutcome.Value;
+            answeredSeq = continuedTurn?.AcceptedSeq;
         }
         else
         {
-            await store.AppendEntryAsync(
+            var saved = await store.AppendEntryAsync(
                 sessionId, expectedRevision: null, answered.Role, answered.Kind, answered.Content, answered.PayloadJson, ct: ct).ConfigureAwait(false);
+            answeredSeq = saved.LastCommitted();
         }
 
-        eventBus.Publish(sessionId, "interview.answered", answerJson);
+        eventBus.Publish(sessionId, "interview.answered", WorkerEntryCursor.WithFinalSeq(answerJson, answeredSeq));
 
         return ServiceOutcome<object>.Ok(new
         {
@@ -755,6 +758,7 @@ public sealed class WorkerSessionService(
             selectedOptions = selected,
             freeText,
             summaryText,
+            finalSeq = answeredSeq,
             continuedTurn
         });
     }
@@ -2258,7 +2262,10 @@ public sealed class WorkerSessionService(
             },
             newReceipt: false,
             CancellationToken.None).ConfigureAwait(false);
-        await AnnounceEndAsync(turn, eventType, committed.Committed ? result : null).ConfigureAwait(false);
+        var announcement = committed.Committed
+            ? WorkerEntryCursor.WithFinalSeq(result, committed.Entries.LastOrDefault()?.Seq)
+            : null;
+        await AnnounceEndAsync(turn, eventType, announcement).ConfigureAwait(false);
     }
 
     private async Task AnnounceEndAsync(ActiveTurnHandle turn, string eventType, string? payload)

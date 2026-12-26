@@ -1324,6 +1324,29 @@ test('A-18 / Embedded workbench page behaviour', async t => {
     assert.deepEqual(errors, [])
   })
 
+  await t.test('A-21 / 连发两轮使用已提交的末条记录，不能拿助手气泡或事件游标作序号', async t => {
+    const session = await createSession('每次提交对齐末条记录')
+    const { ui, page, errors } = await open(t)
+    await select(ui,session.sessionId)
+    await ui.locator('[data-testid="send-btn"]:not([disabled])').waitFor()
+    const heads = []
+    await page.route('**/v1/sessions/*/turns', route => {
+      heads.push(route.request().postDataJSON().expectedSeq)
+      return route.continue()
+    })
+    await send(ui,'确认第一轮')
+    await ui.getByTestId('timeline').filter({ hasText:'收到：确认第一轮' }).waitFor()
+    const read = () => api('GET','/v1/sessions/'+session.sessionId,tokenA)
+    const detail = await read()
+    assert.equal(detail.entries.at(-1).kind, 'turn_completed')
+    assert.ok(detail.headSeq > detail.entries.findLast(x => x.kind === 'assistant_message').seq)
+    await send(ui,'紧接的第二轮')
+    await ui.getByTestId('timeline').filter({ hasText:'收到：紧接的第二轮' }).waitFor()
+    assert.deepEqual(heads,[0,detail.headSeq])
+    assert.equal((await read()).entries.filter(row => row.role === 'user').length,2)
+    assert.deepEqual(errors,[])
+  })
+
   await t.test('A-21 / 并发窗口提交后，旧序号只能核对，不能自动重发', async t => {
     const session = await createSession('等待其他窗口')
     const { ui, page, errors } = await open(t, { before: page =>
