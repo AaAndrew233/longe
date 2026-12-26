@@ -38,13 +38,34 @@ public sealed partial class AgentDesk
                 =>new("rating",text,References:[index]),
             _=>throw new DeskError("BAD_INPUT")
         };
-        log.Append(s,change);
-        if (input.Action=="archive")
-        {
-            access.Remove(s.Id);
-            ClearUploadsForSession(s.Id);
-        }
+        if (change.Kind=="archive") AppendArchive(s);
+        else log.Append(s,change);
         return new {s.Seq};
+    }
+
+    private void AppendArchive(Conversation s)
+    {
+        // Revoke even if projection failed after the archive record reached durable storage.
+        try { log.Append(s,new Note("archive")); }
+        catch (Exception ex) when (Journal.Landed(ex))
+        {
+            RevokeArchivedSession(s.Id);
+            throw;
+        }
+        RevokeArchivedSession(s.Id);
+    }
+
+    private void RevokeArchivedSession(string id)
+    {
+        ForgetChoices(id);
+        lock (resourceSync)
+        {
+            if (resourceGrants.TryGetValue(id, out var grants))
+                foreach (var g in grants)
+                    if (!g.Revoked) g.MarkRevoked(0, Now);
+        }
+        access.Remove(id);
+        ClearUploadsForSession(id);
     }
 
     // R-51, S-88. Back from a local agent: its consent is withdrawn first, then the owner picks a model.
@@ -258,6 +279,8 @@ public sealed partial class AgentDesk
     private object CurrentFolder(SessionInput input)
     {
         var s=log.Read(input.Session);
+        if (!s.Archived && NeedsWorktreeChoice(s)==null &&
+            TryResolveManagedWorktree(s,out var resolved,out _)) return new {root=resolved};
         if (!TryGetPresentWorkspace(s.Workspace,s.Tutorial,out var root)) return new {};
         try
         {
