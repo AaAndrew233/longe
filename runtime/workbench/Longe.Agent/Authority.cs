@@ -259,7 +259,7 @@ public sealed partial class AgentDesk
         if (model is GroupModel bundle)
             return new
             {
-                p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,
+                p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,p.Images,p.MaxImageDimension,
                 source="group",provider="group",providerLabel="智能路由",modelName=bundle.Group.Name,modelId=bundle.Group.Id,
                 description=bundle.Group.Note,reasoningEfforts=bundle.Efforts,
                 defaultReasoningEffort=bundle.Group.Effort,disabled=bundle.Active.Count>0 && bundle.Active.All(s=>s.Disabled),
@@ -269,7 +269,7 @@ public sealed partial class AgentDesk
         if (model is RouteModel rm)
             return new
             {
-                p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,
+                p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,p.Images,p.MaxImageDimension,
                 source="provider",provider=rm.Route,providerLabel=rm.ProviderLabel,modelName=rm.Descriptor.Name,
                 modelId=rm.ModelId,description=rm.Descriptor.Description,
                 reasoningEfforts=rm.Descriptor.ReasoningEfforts,defaultReasoningEffort=rm.Descriptor.DefaultReasoningEffort,
@@ -279,7 +279,7 @@ public sealed partial class AgentDesk
         var group=model is PracticeModel ? "本机练习" : model is LocalAgent ? "本机 Agent" : "OpenCode Go（计量验收）";
         return new
         {
-            p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,
+            p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,p.Images,p.MaxImageDimension,
             source,provider=source,providerLabel=group,modelName=p.Label,modelId=p.Id,
             description=(string?)null,reasoningEfforts=Array.Empty<string>(),
             defaultReasoningEffort=(string?)null,key=(string?)null

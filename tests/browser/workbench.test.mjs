@@ -2686,7 +2686,7 @@ test('S-54 S-55 S-56 S-57 / pictures and text files stay with the draft, reach a
   const {launch,down,errors,outside,temp}=await entry(t)
   const page=await launch(),model=await loopbackModel(t)
   await openApp(page)
-  await model.connect(page,[{id:'eyes',name:'看图模型',contextWindow:131072,maxTokens:8192,input:['text','image']}])
+  await model.connect(page,[{id:'eyes',name:'看图模型',contextWindow:131072,maxTokens:8192,input:['text','image'],maxImageDimension:4096}])
   const desk=app(page)
   const rail=desk.locator('#fileRail'),cards=rail.locator('.file:not(.adding)'),notice=desk.locator('#message')
   const draw=(width,height,type)=>page.evaluate(([width,height,type])=>{

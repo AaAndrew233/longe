@@ -165,7 +165,7 @@ public sealed partial class AgentDesk
 
         job.Messages.Clear();
         job.Messages.AddRange(BuildHistoryLinesWithMemorySnapshots(
-            job.PreTurnHistoryRows,
+            AnnotateOversizeHandoff(s, job.Model.Profile, job.PreTurnHistoryRows),
             job.MemoryProjection,
             job.Question,
             job.Files,
