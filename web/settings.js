@@ -2562,13 +2562,14 @@ export function createSettingsPage(ctx) {
       runtimeRows.push(row({ title: '正在读取宿主运行状态…' }))
     }
 
+    const mounted = contentEl.querySelector(':scope > [data-setting-id="rearview"]')
     const blocks = [
       pageHeader('运行状态与关于', '查看 Longe Host 版本信息、实时运行作用域与宿主服务。', [refreshBtn]),
       section('关于 Longe', aboutCard),
       section('运行概览', card(...runtimeRows)),
       storageSection(),
       storageCleanupSection(),
-      rearviewSection()
+      mounted || rearviewSection()
     ]
 
     if (r?.services?.length) {
@@ -2584,7 +2585,18 @@ export function createSettingsPage(ctx) {
       blocks.push(section('宿主服务', card(...svcRows), { desc: '以下宿主服务随本机进程就绪并隔离提供。' }))
     }
 
-    contentEl.replaceChildren(...blocks)
+    if (!mounted) {
+      contentEl.replaceChildren(...blocks)
+      return
+    }
+    // Health checks, a bundled worker starting and a manual runtime refresh can
+    // all finish while the owner is reviewing a frozen snapshot. Detaching it
+    // even briefly would lose keyboard focus, selection and the text scroll.
+    const index = blocks.indexOf(mounted)
+    for (const child of [...contentEl.children]) if (child !== mounted) child.remove()
+    mounted.before(...blocks.slice(0, index))
+    mounted.after(...blocks.slice(index + 1))
+    updateRearview(mounted)
   }
 
   function renderActiveTab(opts = {}) {

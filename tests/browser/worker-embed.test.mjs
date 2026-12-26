@@ -872,17 +872,24 @@ test('A-18 / Embedded workbench page behaviour', async t => {
     assert.equal(await ui.getByTestId('coldreview-model-select').locator('option[value="byok:k1"]').count(), 0)
 
     let lost = true
+    let provisional = []
+    const expected = []
     const ids = []
     await page.route(`**/v1/sessions/${session.sessionId}/turns`, async route => {
+      expected.push(route.request().postDataJSON().expectedSeq)
       ids.push(route.request().postDataJSON().requestId)
       if (!lost) return route.continue()
       lost = false
+      provisional = await ui.locator('.msg.user[data-status="pending"]').allTextContents()
       await route.fetch()
       await route.abort()
     })
     await send(ui, '只发一次')
     await ui.getByTestId('composer-note').filter({ hasText: '还没收到回执' }).waitFor()
     assert.equal(await ui.getByTestId('composer-input').inputValue(), '只发一次')
+    assert.equal(provisional.length, 1)
+    assert.match(provisional[0], /等待服务端确认/)
+    assert.doesNotMatch(provisional[0], /只发一次/)
     assert.equal(await ui.locator('.msg.user[data-status="unsure"]').count(), 1)
     await poll(async () => (await api('GET', `/v1/sessions/${session.sessionId}`, tokenA)).turnRunning === false, 'Turn did not finish')
     await send(ui, '只发一次')
@@ -891,7 +898,9 @@ test('A-18 / Embedded workbench page behaviour', async t => {
     assert.equal(detail.entries.filter(e => e.role === 'user').length, 1)
     assert.ok(ids[0])
     assert.deepEqual(ids, [ids[0], ids[0]])
+    assert.deepEqual(expected, [0, 0])
     assert.equal(await ui.locator('.msg.user').count(), 1)
+    assert.match(await ui.locator('.msg.user').innerText(), /只发一次/)
     assert.deepEqual(errors, [])
   })
 
@@ -1315,6 +1324,71 @@ test('A-18 / Embedded workbench page behaviour', async t => {
     assert.deepEqual(errors, [])
   })
 
+  await t.test('A-21 / 并发窗口提交后，旧序号只能核对，不能自动重发', async t => {
+    const session = await createSession('等待其他窗口')
+    const { ui, page, errors } = await open(t, { before: page =>
+      page.route('**/v1/sessions/*/events?*', route => route.fulfill({ status:503 })) })
+    await select(ui,session.sessionId)
+    await ui.locator('[data-testid="send-btn"]:not([disabled])').waitFor()
+    await say(session.sessionId,'另一窗口已提交')
+    const read = () => api('GET','/v1/sessions/'+session.sessionId,tokenA)
+    const head = (await read()).headSeq
+    assert.ok(head > 0)
+    const attempts = []
+    await page.route('**/v1/sessions/*/turns', route => {
+      attempts.push(route.request().postDataJSON().expectedSeq)
+      return route.continue()
+    })
+    await send(ui,'保留这份草稿')
+    await ui.getByTestId('composer-note').filter({hasText:'草稿已保留'}).waitFor()
+    await ui.getByTestId('timeline').filter({hasText:'另一窗口已提交'}).waitFor()
+    assert.doesNotMatch(await timelineText(ui),/保留这份草稿/)
+    assert.equal(await ui.getByTestId('composer-input').inputValue(),'保留这份草稿')
+    assert.deepEqual(attempts,[0])
+    assert.equal((await read()).headSeq,head)
+    await ui.getByTestId('send-btn').press('Enter')
+    await poll(async () => await ui.getByTestId('composer-input').inputValue() === '', 'Manual resubmit not acknowledged')
+    assert.deepEqual(attempts,[0,head])
+    assert.equal((await read()).entries.filter(row => row.role === 'user').length,2)
+    assert.deepEqual(errors,[])
+  })
+
+  await t.test('A-21 / 首条消息未能核实新会话，留在原输入框且不提交', async t => {
+    await admin('PUT','/accounts/emp-first',{autoSaveMemory:true})
+    state.account = 'emp-first'
+    t.after(() => { state.account = 'emp-a' })
+    const { ui, page, errors } = await open(t)
+    await ui.getByTestId('session-empty').filter({hasText:'还没有会话'}).waitFor()
+    let turns = 0
+    await page.route('**/v1/sessions/*/turns', route => { turns++; return route.abort() })
+    await page.route('**/v1/sessions/*', route => route.fulfill({status:503,json:{errorCode:'TEMPORARY'}}))
+    await send(ui,'等待会话详情')
+    await ui.getByTestId('timeline').filter({hasText:'会话载入失败'}).waitFor()
+    assert.equal(await ui.getByTestId('composer-input').inputValue(),'等待会话详情')
+    assert.equal(await ui.getByTestId('send-btn').isDisabled(),true)
+    assert.equal(turns,0)
+    assert.deepEqual(errors,[])
+  })
+
+  await t.test('A-21 / 等待新建回执时改选会话，迟到结果不能覆盖选择和输入', async t => {
+    const target = await createSession('明确的新选择')
+    const original = await createSession('原来的选择')
+    const { ui, page, errors } = await open(t)
+    await select(ui,original.sessionId)
+    const pending = await hold(page,'**/v1/sessions','POST')
+    const button = ui.getByTestId('new-session-btn')
+    try {
+      await button.click()
+      await pending.arrived
+      await select(ui,target.sessionId)
+      await ui.getByTestId('composer-input').fill('切换后新写的内容')
+    } finally { pending.release() }
+    await poll(async () => await button.isEnabled(),'New session remained pending')
+    assert.equal(await ui.getByTestId('session-item-'+target.sessionId).getAttribute('aria-current'),'true')
+    assert.equal(await ui.getByTestId('composer-input').inputValue(),'切换后新写的内容')
+    assert.deepEqual(errors,[])
+  })
+
   await t.test('A-21 / a denied reconnect removes the old transcript and leaves typed text untouched', async t => {
     const session = await createSession('撤权后隐藏历史')
     await say(session.sessionId, '过期权限内容')
@@ -1327,7 +1401,28 @@ test('A-18 / Embedded workbench page behaviour', async t => {
     await frame.evaluate(() => window.__endStream('close'))
     await ui.getByTestId('timeline').filter({ hasText: '这个会话已不能读取' }).waitFor()
     assert.doesNotMatch(await timelineText(ui), /过期权限内容/)
-    assert.equal(await ui.getByTestId('composer-input').inputValue(), '只留在当前输入框')
+    const box = ui.getByTestId('composer-input')
+    assert.equal(await box.inputValue(),'只留在当前输入框')
+    let posts = 0
+    await page.route('**/v1/sessions', route => {
+      if (route.request().method() === 'POST') posts++
+      return route.continue()
+    })
+    assert.equal(await ui.getByTestId('send-btn').isDisabled(),true)
+    await box.press('Enter')
+    await ui.getByTestId('new-session-btn').click()
+    const keep = ui.getByRole('button',{name:'保留草稿',exact:true})
+    await keep.waitFor()
+    assert.ok(await keep.evaluate(b => document.activeElement === b))
+    await keep.press('Enter')
+    assert.equal(await box.inputValue(),'只留在当前输入框')
+    assert.ok(await box.evaluate(b => document.activeElement === b))
+    assert.equal(posts,0)
+    await ui.getByTestId('new-session-btn').click()
+    await ui.getByRole('button',{name:'放弃草稿并继续',exact:true}).click()
+    await ui.locator('[data-testid="send-btn"]:not([disabled])').waitFor()
+    assert.equal(await box.inputValue(),'')
+    await poll(async () => posts === 1,'Expected exactly one explicit new session')
     assert.deepEqual(errors, [])
   })
 

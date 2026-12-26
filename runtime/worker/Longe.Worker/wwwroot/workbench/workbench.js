@@ -81,6 +81,7 @@
   let sessionSearchTimer = 0;
   let activeSessionId = null;
   let activeSessionDetail = null;
+  let detachedDraft = false;
   let viewSerial = 0;
   let viewAbort = new AbortController();
   let decisions = new Map();
@@ -402,6 +403,7 @@
     sessionsSerial++;
     bootstrapped = false;
     sessions = [];
+    detachedDraft = false;
     drafts = new Map();
     cursorBySession = new Map();
     unsettledBySession.clear();
@@ -746,7 +748,7 @@
     el.composerInput.disabled = !currentPrincipal || readOnly;
     el.executorSelect.disabled = !signedIn || readOnly;
     el.modelSelect.disabled = !signedIn || readOnly;
-    el.sendBtn.disabled = !writable || sending;
+    el.sendBtn.disabled = !writable || sending || detachedDraft;
     el.forkBtn.disabled = !writable || !activeSessionId;
     el.runColdReviewBtn.disabled = !writable || !activeSessionId;
     el.stopBtn.hidden = !turnRunning || readOnly;
@@ -902,7 +904,9 @@
       if (meta.childElementCount) btn.appendChild(meta);
       btn.addEventListener('click', () => {
         if (overlay) closeOverlay({ restoreFocus: true });
-        if (s.sessionId !== activeSessionId || !activeSessionDetail) selectSession(s.sessionId);
+        if (s.sessionId !== activeSessionId || !activeSessionDetail) {
+          leaveDetachedDraft(() => selectSession(s.sessionId));
+        }
       });
       return btn;
     }));
@@ -963,9 +967,46 @@
     }
   }
 
+  // R-1/R-2. A revoked conversation's unsent text belongs to the writer.
+  // Never forward it implicitly, even when Enter would normally create a session.
+  function explainDetachedDraft() {
+    setNote(el.composerNote, '这个会话已不能读取。草稿留在输入框，不会发送。', 'error');
+  }
+
+  function leaveDetachedDraft(next) {
+    if (!detachedDraft) return next();
+    explainDetachedDraft();
+    const actions = make('span', 'row-actions');
+    const epoch = principalEpoch, serial = viewSerial;
+    const valid = () => detachedDraft && actions.isConnected && epoch === principalEpoch &&
+      serial === viewSerial && isSignedIn();
+    const keep = makeButton('outline', '保留草稿', () => {
+      if (!valid()) return;
+      explainDetachedDraft();
+      el.composerInput.focus();
+    });
+    const discard = makeButton('outline', '放弃草稿并继续', () => {
+      if (!valid()) return;
+      el.composerInput.value = '';
+      detachedDraft = false;
+      updateSlashSkills();
+      setNote(el.composerNote, '');
+      applyControls();
+      next();
+    });
+    keep.dataset.needsAuth = discard.dataset.needsAuth = '';
+    actions.append(keep, discard);
+    el.composerNote.appendChild(actions);
+    keep.focus();
+  }
+
   async function selectSession(sessionId) {
+    if (detachedDraft) return;
     const keepComposer = !activeSessionId;
-    if (activeSessionId) drafts.set(activeSessionId, el.composerInput.value);
+    if (activeSessionId) {
+      drafts.set(activeSessionId, el.composerInput.value);
+      if (activeSessionId !== sessionId) selectSkill(null);
+    }
     leaveSession();
     activeSessionId = sessionId;
     if (!keepComposer) {
@@ -1617,7 +1658,11 @@
           leaveSession();
           renderSessionList();
           renderPlaceholder('这个会话已不能读取');
-          setNote(el.composerNote, '这个会话已不能读取', 'error');
+          selectSkill(null);
+          detachedDraft = el.composerInput.value.length > 0;
+          updateSlashSkills();
+          if (detachedDraft) explainDetachedDraft();
+          else setNote(el.composerNote, '这个会话已不能读取', 'error');
           applyControls();
           return;
         } else if (resp.ok && resp.body) {
@@ -1891,12 +1936,21 @@
   // --- Composer actions ---
 
   async function createNewSession() {
+    if (detachedDraft || !isSignedIn()) return null;
+    const epoch = principalEpoch, startingView = viewSerial;
     const created = await apiJson('/v1/sessions', {
       json: { title: `新对话 ${sessions.length + 1}`, incognito: el.incognitoToggle.checked }
     });
+    if (epoch !== principalEpoch || startingView !== viewSerial || !isSignedIn()) return null;
     el.sessionSearchInput.value = '';
     await loadSessions();
-    await selectSession(created.sessionId);
+    if (epoch !== principalEpoch || startingView !== viewSerial || !isSignedIn()) return null;
+    const loading = selectSession(created.sessionId);
+    const openedView = viewSerial;
+    await loading;
+    return epoch === principalEpoch && openedView === viewSerial && isSignedIn() &&
+      created.sessionId === activeSessionId && activeSessionDetail?.session.sessionId === created.sessionId &&
+      !isReadOnly() ? created.sessionId : null;
   }
 
   function settleDraft(sessionId, pending) {
@@ -1939,8 +1993,12 @@
     applyControls();
     try {
       if (!activeSessionId) {
-        await createNewSession();
-        if (epoch !== principalEpoch || el.composerInput.value !== original) return;
+        const choices = () => JSON.stringify([el.modelSelect.value, el.executorSelect.value,
+          selectedManualSkillId, selectedManualSkillId && skillCatalog.digest, el.incognitoToggle.checked]);
+        const originalChoices = choices();
+        const createdId = await createNewSession();
+        if (!createdId || activeSessionId !== createdId || epoch !== principalEpoch ||
+            el.composerInput.value !== original || choices() !== originalChoices) return;
         sendView = viewSerial;
       }
       const sessionId = activeSessionId;
@@ -1960,41 +2018,56 @@
       // #235 / #226: reuse unsettled.requestId directly as ThreadStateLedger sendKey (no second persistence key).
       const key = JSON.stringify([sessionId, body]);
       if (unsettledBySession.get(sessionId)?.key !== key) {
-        unsettledBySession.set(sessionId, { key, requestId: 'req_' + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''), original, text });
+        const expectedSeq = ledger?.getCursor().headSeq ?? activeSessionDetail?.headSeq;
+        if (!Number.isSafeInteger(expectedSeq) || expectedSeq < 0) throw new Error('尚未核实会话记录，请刷新后再试');
+        unsettledBySession.set(sessionId, { key, expectedSeq, requestId: 'req_' + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''), original, text });
       }
       const pendingRequest = unsettledBySession.get(sessionId);
       const sendKey = pendingRequest.requestId;
       if (ledger) {
+        // Before a receipt, the server may still refuse this text. Keep it in
+        // the editable draft, out of both the optimistic ledger and its DOM.
+        const awaiting = '等待服务端确认';
         ledger.upsertPending(sendKey, {
           role: 'user',
           kind: 'turn_accepted',
-          content: text,
+          content: awaiting,
           payloadJson: '{}',
           requestId: sendKey
         });
-        const pending = appendMessageBubble('user', text, null, '我 · 发送中…', sendKey);
+        const pending = appendMessageBubble('user', awaiting, null, '我 · 发送中…', sendKey);
         pending.box.dataset.status = 'pending';
       }
       let resp;
       try {
-        resp = await apiJson(sessionPath(sessionId, '/turns'), { json: { requestId: sendKey, ...body } });
+        resp = await apiJson(sessionPath(sessionId, '/turns'), { json: { requestId: sendKey, expectedSeq: pendingRequest.expectedSeq, ...body } });
         if (resp.requestId !== sendKey || !Number.isSafeInteger(resp.acceptedSeq) || resp.acceptedSeq < 1)
           throw new TypeError('missing receipt');
       } catch (sendErr) {
         // An earlier SSE event or a verified snapshot can settle this request even if HTTP never replies.
         if (epoch !== principalEpoch || unsettledBySession.get(sessionId) !== pendingRequest) return;
+        const uncertain = sendErr instanceof TypeError || sendErr?.status >= 500 ||
+          ['OFFLINE', 'STORAGE'].includes(sendErr?.code);
+        // Changing the visible session or rebuilding the DOM must not retain
+        // a refused request identity or a copy of its rejected body.
+        if (!uncertain) unsettledBySession.delete(sessionId);
         if (ledger && activeSessionId === sessionId) {
-          const uncertain = sendErr instanceof TypeError || sendErr?.status >= 500;
           const outcome = ledger.reconcilePendingFailure(sendKey, uncertain ? 'unsure' : (sendErr?.code || 'REJECTED'));
           const pendingNode = el.timeline.querySelector(`.msg[data-send-key="${CSS.escape(sendKey)}"]`);
           if (outcome.action === 'verify_banner' && pendingNode) {
             pendingNode.dataset.status = 'unsure';
             setMessageMeta(pendingNode, '我 · 待确认', null, '我 · 待确认');
           } else if (outcome.action === 'restore_draft' && pendingNode) {
-            unsettledBySession.delete(sessionId);
             pendingNode.remove();
             if (!el.timeline.childElementCount) renderPlaceholder();
           }
+        }
+        if (sendErr?.code === 'STALE_SEQ' && sendView === viewSerial && activeSessionId === sessionId) {
+          // Reconcile against the authoritative snapshot. A new send still requires a person.
+          const meta = beginSessionSnapshot();
+          try {
+            showSnapshot(await apiJson(sessionPath(sessionId), {signal: viewAbort.signal}), meta);
+          } catch { /* Keep the original error and the editable draft. */ }
         }
         throw sendErr;
       }
@@ -2004,7 +2077,7 @@
       if (resp.skippedHighSensitivityMemoryCount > 0) showSkippedMemories(resp.skippedHighSensitivityMemoryCount);
     } catch (err) {
       if (epoch !== principalEpoch || sendView !== viewSerial) return;
-      if (err instanceof TypeError || err?.status >= 500)
+      if (err instanceof TypeError || err?.status >= 500 || ['OFFLINE', 'STORAGE'].includes(err?.code))
         setNote(el.composerNote, '还没收到回执，草稿已保留。原样再发一次不会重复。', 'error');
       else if (!isDropped(err)) setNote(el.composerNote, `没有发送，草稿已保留：${describeError(err)}`, 'error');
     } finally {
@@ -2048,7 +2121,7 @@
   }
 
   function updateSlashSkills() {
-    const show = el.composerInput.value.startsWith('/') && skillCatalog.manualSkills.length > 0;
+    const show = !detachedDraft && el.composerInput.value.startsWith('/') && skillCatalog.manualSkills.length > 0;
     el.slashSkillsBar.hidden = !show;
     if (!show) return;
     el.slashSkillsBar.replaceChildren(...skillCatalog.manualSkills.map(skill => {
@@ -2733,18 +2806,29 @@
       await adoptTicket(ticket, window.location.origin);
     });
 
-    el.newSessionBtn.addEventListener('click', () => runAction(el.sessionNote, el.newSessionBtn, async () => {
-      await createNewSession();
-      if (overlay) closeOverlay();
-      el.composerInput.focus();
-    }));
+    el.newSessionBtn.addEventListener('click', () => leaveDetachedDraft(() =>
+      runAction(el.sessionNote, el.newSessionBtn, async () => {
+        if (!await createNewSession()) return;
+        if (overlay) closeOverlay();
+        el.composerInput.focus();
+      })));
 
     el.sessionSearchInput.addEventListener('input', () => {
       clearTimeout(sessionSearchTimer);
       sessionSearchTimer = setTimeout(loadSessions, 200);
     });
 
-    el.composerInput.addEventListener('input', updateSlashSkills);
+    el.composerInput.addEventListener('input', () => {
+      if (detachedDraft) {
+        if (el.composerInput.value) explainDetachedDraft();
+        else {
+          detachedDraft = false;
+          setNote(el.composerNote, '');
+          applyControls();
+        }
+      }
+      updateSlashSkills();
+    });
     el.composerInput.addEventListener('keydown', evt => {
       if (evt.key !== 'Enter' || evt.shiftKey || evt.isComposing || evt.keyCode === 229 || coarseQuery.matches) return;
       evt.preventDefault();
