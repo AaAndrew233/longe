@@ -6,7 +6,6 @@
 import { commandMenu, closePopup } from './controls.js'
 
 let rpInstrOpen = true
-const WIDTH_KEY = 'longe:right-panel-width'
 const OPEN_KEY = 'longe:right-panel-open'
 const natural = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 const FIRST_ROWS = 300
@@ -41,7 +40,7 @@ const KIND_META = {
 export function createRightPanel({
   panel, triggers, openBtn, termBtn, layout,
   callService, openFile, linkProject, addProject, quoteFile, panelAction,
-  node, button, icon, namedIcon, context, settling, onLayoutChange
+  node, button, icon, namedIcon, context, settling, onLayoutChange, onPersistWidth
 }) {
   // Build panel chrome: resize grip + Cindy flush TabBar + Body panes
   const grip = node('div', null, 'rpGrip')
@@ -106,7 +105,7 @@ export function createRightPanel({
   let available = false
   let homeActive = false
   let restored = false
-  let width = 0
+  let width = 0, drag = null
   let summary = null // latest read-only panelSummary from workbench
   let addMenuPopup = null
   let tabSig = ''
@@ -114,8 +113,6 @@ export function createRightPanel({
   let placing = false
   let opening = false
   let openEpoch = 0
-
-  try { width = Number(localStorage.getItem(WIDTH_KEY)) || 0 } catch { /* Window only. */ }
 
   const scopeKey = () => context()?.workspace || '__chat__'
   function bucketFor(key = scopeKey()) {
@@ -132,12 +129,19 @@ export function createRightPanel({
     const stageWidth = Math.max(320, layout.clientWidth - (layout.classList.contains('stack') ? 0 : (parseFloat(getComputedStyle(layout).getPropertyValue('--nav-width')) || 0)))
     const overlay = stageWidth < 640
     layout.classList.toggle('rpOverlay', overlay)
+    grip.hidden = overlay || isMaxPanel()
     if (overlay) {
+      if (drag) {
+        width = drag.before
+        drag = null
+        layout.classList.remove('resizing')
+      }
       return Math.min(400, stageWidth)
     }
     const minChat = stageWidth >= 900 ? 380 : 320
     const min = 296
     const max = Math.max(min, Math.min(820, stageWidth - minChat))
+    grip.setAttribute('aria-valuemax', String(max))
     const fallback = Math.round(Math.max(336, Math.min(500, stageWidth * 0.42)))
     return Math.round(Math.max(min, Math.min(max, next || fallback)))
   }
@@ -158,7 +162,6 @@ export function createRightPanel({
       triggers.hidden = !showTriggers
       openBtn.setAttribute('aria-expanded', String(shown))
       grip.setAttribute('aria-valuemin', '296')
-      grip.setAttribute('aria-valuemax', '820')
       grip.setAttribute('aria-valuenow', String(w))
       const maxLabel = max ? '还原右侧栏' : '最大化右侧栏'
       maxBtn.title = maxLabel
@@ -1066,28 +1069,35 @@ export function createRightPanel({
   }
 
   // Left-seam drag resize + keyboard + double-click reset
-  let drag = null
-  const persistWidth = () => { try { width ? localStorage.setItem(WIDTH_KEY, String(width)) : localStorage.removeItem(WIDTH_KEY) } catch {} }
+  const persistWidth = () => {
+    const clean = width && Number.isInteger(Math.round(width)) ? Math.max(240, Math.min(820, Math.round(width))) : 0
+    onPersistWidth?.(clean)
+  }
   grip.onpointerdown = e => {
-    if (e.button !== 0 || isMaxPanel()) return
+    if (e.button !== 0 || grip.hidden || drag) return
     grip.setPointerCapture(e.pointerId)
-    drag = { x: e.clientX, size: place() }
+    drag = { id:e.pointerId, x:e.clientX, size:place(), before:width }
     layout.classList.add('resizing')
     e.preventDefault()
   }
   grip.onpointermove = e => {
-    if (!drag) return
-    width = clampWidth(drag.size + (drag.x - e.clientX))
+    if (!drag || drag.id !== e.pointerId) return
+    const next = clampWidth(drag.size + (drag.x - e.clientX))
+    if (drag) width = next
     place()
   }
-  grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = () => {
-    if (!drag) return
+  grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = e => {
+    if (!drag || drag.id !== e.pointerId) return
+    const before = drag.before
     drag = null
     layout.classList.remove('resizing')
-    persistWidth()
+    if (e.type !== 'pointerup' || grip.hidden) {
+      width = before
+      place()
+    } else if (before !== width) persistWidth()
   }
   grip.onkeydown = e => {
-    if (isMaxPanel()) return
+    if (grip.hidden || drag) return
     const step = { ArrowLeft: 24, ArrowRight: -24 }[e.key]
     if (!step) return
     e.preventDefault()
@@ -1095,7 +1105,7 @@ export function createRightPanel({
     place()
     persistWidth()
   }
-  grip.ondblclick = () => { if (!isMaxPanel()) { width = 0; place(); persistWidth() } }
+  grip.ondblclick = () => { if (!grip.hidden && !drag) { width = 0; place(); persistWidth() } }
 
   // Triggers & global shortcuts
   openBtn.onclick = () => setOpen(true)
@@ -1133,6 +1143,13 @@ export function createRightPanel({
   return {
     terminalContainer: terminalPane,
     attachTerminals(api) { terminals = api },
+    setWidth(next) {
+      if (drag) return
+      const clean = Number.isInteger(next) && next >= 240 && next <= 820 ? next : 0
+      if (clean === width) return
+      width = clean
+      if (isOpenPanel()) place()
+    },
     syncTerminalTabs,
     activateCreatedTerminal,
     openKind,

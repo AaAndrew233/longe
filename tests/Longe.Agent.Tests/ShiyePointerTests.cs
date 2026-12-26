@@ -162,6 +162,59 @@ public sealed class ShiyePointerTests : IDisposable
             .GetProperty("status").GetString());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task 技能库与指定笔记共同提交_落笔前仍要复核技能授权(bool revoke)
+    {
+        var bridge = new MockBridge();
+        var model = new CapturingModel();
+        var library = new LibrarySkillTests.Source();
+        bool submitting = false;
+        var binding = Binding(bridge) with
+        {
+            LibrarySource = library,
+            AtBoundary = (action, token) =>
+            {
+                if (submitting && revoke) library.Live = null;
+                action();
+                return Task.CompletedTask;
+            }
+        };
+        await using var desk = new AgentDesk(binding, [model], workspaceTools: false);
+        var sid = Wire.Id();
+        desk.Invoke("create", Elem(new { session = sid, tutorial = true }), false);
+        await GrantBook(desk, sid, bridge);
+        var choice = await LibrarySkillTests.Choose(desk);
+        const string prompt = "请写周报 @[冬季书单](longe://note/bk_valley_alpha001/nt_a1)";
+        desk.Invoke("draft", Elem(new { session = sid, version = 0L, text = prompt }), false);
+        var snapshot = Call(desk, "snapshot", new { session = sid, after = 0 });
+        var request = Elem(new
+        {
+            session = sid, request = Wire.Id(), expected = snapshot.GetProperty("seq").GetInt64(),
+            draftVersion = snapshot.GetProperty("draftVersion").GetInt64(),
+            revision = snapshot.GetProperty("revision").GetString(),
+            model = "practice", text = prompt, skill = choice
+        });
+        submitting = true;
+        if (revoke)
+        {
+            var failure = await Assert.ThrowsAsync<DeskError>(() => desk.SubmitWithReferencesAsync(request, default));
+            Assert.Equal("STALE", failure.Code);
+            Assert.Empty(model.Turns);
+            var unchanged = Call(desk, "snapshot", new { session = sid, after = 0 });
+            Assert.Equal(snapshot.GetProperty("seq").GetInt64(), unchanged.GetProperty("seq").GetInt64());
+            return;
+        }
+        await desk.SubmitWithReferencesAsync(request, default);
+        await WaitIdleAsync(desk, sid);
+        var sent = string.Join("\n", model.Turns[0].Messages.Select(m => m.Content));
+        Assert.Contains(LibrarySkillTests.Source.Method, sent);
+        Assert.Contains("SHIYEX-ALPHA-BODY-77412", sent);
+        Assert.DoesNotContain("SHIYEX-UNAUTH-BETA-99142", sent);
+        Assert.DoesNotContain(choice.Library!.Ticket, sent);
+    }
+
     [Fact]
     public async Task NotePointers_IsolateSameName_SurviveRename_HandleStopped_AndCollapseOnRevokeAndReinstall()
     {
