@@ -125,7 +125,7 @@ Longe Worker 与桌面版共用 `Longe.Agent` 引擎内核与 `HarnessProtocol` 
 
 ## R-14 方向性凭据钓鱼防御与出站机密形状拦截
 
-依据 [#237](https://github.com/xnoetic/longe/issues/237)。由 `Longe.Agent.Core` 中无外部依赖的纯确定性筛查核实现，供 `Longe.Worker` 与后续 M13 团队主机（#243）复用；规则由受信代码执行，模型提示词无法改写或关闭。
+依据 [#237](https://github.com/xnoetic/longe/issues/237)。横幅及内部助手的处置选项见[待裁定事项](open-questions.md)，以下为候选方案。由 `Longe.Agent.Core` 中无外部依赖的纯确定性筛查核实现，供 `Longe.Worker` 与后续 M13 团队主机（#243）复用；规则由受信代码执行，模型提示词无法改写或关闭。
 
 1. **Profile 分级策略（默认关闭，不破坏开发工作台）**：
    - Agent Profile 增加两个策略字段：`phishingDefenseMode`（`off` / `warnConfirm` / `block`，默认 `off`）与 `externalZeroPermission`（布尔，默认 `false`）。两者均纳入 `ConfigRevision` 摘要、差异预览与 R-4 边界只减不增逻辑（在途回合取受理时与实时策略中更严者：`off < warnConfirm < block`）。
