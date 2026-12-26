@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright-core'
 import { root } from '../../tools/lg/client.mjs'
 import { standIns } from '../../tools/lg/desk.mjs'
+import { press } from './apps-harness.mjs'
 
 const report = join(root,'artifacts/verification')
 const chrome = [process.env.CHROME_BIN,process.env.CHROME_PATH,process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
@@ -304,10 +305,25 @@ test('S-52 / A-97 five desk styles stay readable by day and night at every width
   assert.equal(await notes.locator(':root').evaluate(el => el.dataset.theme),'dark')
   await body.fill('13800138000')
   await status.filter({ hasText:'有修改未保存' }).waitFor()
-  await button(notes,'保存').click()
-  await status.filter({ hasText:/^已保存$/ }).waitFor()
+  // S-52, D-18. A new frame can accept typing before it receives the pointer.
+  // press checks hover inside the frame and clicks once. Never repeat a save.
+  const [saved] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/call' &&
+      response.request().postDataJSON()?.operation === 'data.write'),
+    press(page,button(notes,'保存')),
+    status.filter({ hasText:/^已保存$/ }).waitFor()
+  ])
+  assert.equal(saved.status(),200)
   assert.equal(await body.inputValue(),'13800138000')
   await tile(page,'随记').getByText('13800138000',{ exact:true }).waitFor()
+  // Read from a new document so an unsaved draft cannot satisfy the check.
+  await page.reload()
+  await app(page).locator('#input').waitFor()
+  await tile(page,'随记').getByText('13800138000',{ exact:true }).waitFor()
+  await tile(page,'随记').locator('.deskOpen').click()
+  await status.filter({ hasText:'已打开' }).waitFor()
+  assert.equal(await notes.locator(':root').evaluate(el => el.dataset.theme),'dark')
+  assert.equal(await body.inputValue(),'13800138000')
   // Switch back to workbench before the full theme loop.
   await band(page).locator('.crewRow.lead .crewOpen').click()
   const found = []
