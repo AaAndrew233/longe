@@ -32,10 +32,12 @@ async function open(index) {
     return route.abort()
   })
   stage = 'entry-' + index
-  await page.goto(origin + '/apps#ticket=' + tickets[index], {waitUntil:'domcontentloaded'})
+  await page.goto(origin + '/apps?home#ticket=' + tickets[index], {waitUntil:'domcontentloaded'})
   stage = 'panel-' + index
   await page.locator('#openProjectPanel').click()
+  stage = 'grip-' + index
   await page.locator(control).waitFor()
+  stage = 'store-' + index
   assert.equal(await page.evaluate(() => localStorage.length), 0)
   return page
 }

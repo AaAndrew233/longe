@@ -449,6 +449,7 @@ def browser():
     run(["npm","ci","--prefer-offline","--ignore-scripts","--no-audit","--no-fund"],
         cwd=ROOT/"tests/browser")
     run(["python3", "-B", "tests/browser/production_entry.py"])
+    run(["python3", "-B", "tests/browser/production_layout.py"])
     # #146: the main browser suite combines entry, connection and workbench tests (57+ cases)
     # and exceeds 900s under concurrent load; give this call 1800s and record its elapsed time.
     main_suite_start = time.monotonic()
