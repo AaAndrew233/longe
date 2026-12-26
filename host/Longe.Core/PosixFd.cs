@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace Longe.Core;
 
 /// <summary>
-/// R-52 (workbench R-23). POSIX descriptor helpers used by the shell handoff pipes so child
+/// R-62 (workbench R-23). POSIX descriptor helpers used by the shell handoff pipes so child
 /// processes (terminals, tools, workers) can never inherit the Host's control channel.
 /// </summary>
 public static class PosixFd
@@ -11,6 +11,9 @@ public static class PosixFd
     private const int FGetFd = 1;
     private const int FSetFd = 2;
     private const int FdCloExec = 1;
+    private const int FGetFl = 3;
+    private const int FSetFl = 4;
+    private const short PollOut = 0x0004;
     private const short PollIn = 0x0001;
     private const short PollErr = 0x0008;
     private const short PollHup = 0x0010;
@@ -84,22 +87,47 @@ public static class PosixFd
         return (int)read;
     }
 
-    public static void WriteAll(int fd, byte[] data)
+    /// <summary>Fail before sending a ticket if a launcher supplied a file or a descriptor of the wrong direction.</summary>
+    public static void PreparePipe(int fd, bool writer)
+    {
+        SetCloseOnExec(fd);
+        // The runtime validates that the descriptor denotes a pipe. Ownership stays with ShellPipe.
+        using var handle = new Microsoft.Win32.SafeHandles.SafePipeHandle((nint)fd, ownsHandle: false);
+        using var pipe = new System.IO.Pipes.AnonymousPipeClientStream(
+            writer ? System.IO.Pipes.PipeDirection.Out : System.IO.Pipes.PipeDirection.In, handle);
+        var flags = Fcntl(fd, FGetFl, 0);
+        if (flags < 0 || (flags & 3) != (writer ? 1 : 0)) throw new IOException("Incorrect control pipe access.");
+        var nonBlocking = OperatingSystem.IsMacOS() ? 4 : 0x800;
+        if (writer && Fcntl(fd, FSetFl, flags | nonBlocking) < 0) throw new IOException("Invalid control pipe.");
+    }
+
+    public static void WriteAll(int fd, byte[] data, CancellationToken token = default)
     {
         if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         var offset = 0;
+        var slice = data;
         while (offset < data.Length)
         {
-            var slice = offset == 0 ? data : data[offset..];
+            token.ThrowIfCancellationRequested();
             var written = WriteNative(fd, slice, (nuint)slice.Length);
             if (written < 0)
             {
                 var err = Marshal.GetLastPInvokeError();
                 if (err == 4) continue; // EINTR
+                if (err is 35 or 11)
+                {
+                    // Backpressure must never prevent us from noticing EOF on the other pipe.
+                    var pfd = new PollFd { Fd = fd, Events = PollOut };
+                    var ready = Poll(ref pfd, 1, 100);
+                    if ((ready < 0 && Marshal.GetLastPInvokeError() != 4) ||
+                        (pfd.Revents & (PollErr | PollHup | PollNval)) != 0) throw new IOException("Control pipe closed.");
+                    continue;
+                }
                 throw new IOException($"write failed on descriptor {fd} (errno {err}).");
             }
             if (written == 0) throw new IOException($"Short write on descriptor {fd}.");
             offset += (int)written;
+            if (offset < data.Length) slice = data[offset..];
         }
     }
 

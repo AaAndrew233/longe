@@ -117,7 +117,13 @@ public static class DevelopmentProfile
             ProductionProfile.HasMarker(home, ProductionProfile.Marker) ||
             !Read(home, Marker, 32).AsSpan().SequenceEqual("longe-dev-v1\n"u8))
             throw new IOException("Unreadable or unsafe development profile.");
-        var path = Path.Combine(home, "host.lock");
+        return Hold(Path.Combine(home, "host.lock"));
+    }
+
+    /// <summary>An exclusive lock for as long as the stream is open. Throws when someone else holds it.</summary>
+    internal static FileStream Hold(string path)
+    {
+        if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         if (new FileInfo(path).LinkTarget != null) throw new IOException("Invalid lock.");
         return new FileStream(path, new FileStreamOptions
         {
@@ -147,7 +153,17 @@ public static class DevelopmentProfile
     public static void Store<T>(string home, string file, T value) =>
         Write(home, file, JsonSerializer.SerializeToUtf8Bytes(value, Json));
 
-    static void Write(string home, string file, ReadOnlySpan<byte> content)
+    /// <summary>A folder only this user can read, created when it is missing. Never a link to somewhere else.</summary>
+    internal static void EnsureFolder(string path)
+    {
+        if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        var info = new DirectoryInfo(path);
+        if (info.LinkTarget != null) throw new IOException("Not a folder of its own.");
+        if (!info.Exists) Directory.CreateDirectory(path, DirMode700);
+        else if (info.UnixFileMode != DirMode700) info.UnixFileMode = DirMode700;
+    }
+
+    internal static void Write(string home, string file, ReadOnlySpan<byte> content)
     {
         if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         var path = Path.Combine(home, file);

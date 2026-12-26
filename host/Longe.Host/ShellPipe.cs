@@ -18,7 +18,7 @@ internal sealed record PipeFrame(
     JsonElement? Payload = null);
 
 /// <summary>
-/// S-55, R-52 (docs/desktop-app-plan.md §2.3). Full-duplex anonymous pipe transport between the
+/// S-60, R-62 (docs/desktop-app-plan.md §2.3). Full-duplex anonymous pipe transport between the
 /// native desktop shell and Longe Host.
 /// First line Host->Shell is the one-shot handoff JSON (port, instance, version, ticket).
 /// All subsequent lines are framed JSON messages with required `id`, `kind`, and 64 KiB cap so
@@ -60,8 +60,8 @@ internal sealed class ShellPipe : IAsyncDisposable
 
     internal ShellPipe(int pipeOutFd, int pipeInFd, bool ownsFds = true)
     {
-        PosixFd.SetCloseOnExec(pipeOutFd);
-        PosixFd.SetCloseOnExec(pipeInFd);
+        PosixFd.PreparePipe(pipeOutFd, writer: true);
+        PosixFd.PreparePipe(pipeInFd, writer: false);
         outFd = pipeOutFd;
         inFd = pipeInFd;
         this.ownsFds = ownsFds;
@@ -82,7 +82,8 @@ internal sealed class ShellPipe : IAsyncDisposable
 
     internal async Task<JsonElement> RequestAsync(string method, object? parameters, CancellationToken token)
     {
-        if (Volatile.Read(ref closed) != 0) throw new HostError("UNAVAILABLE", 503);
+        if (method != "picker.open") throw new HostError("DENIED", 403);
+        if (Volatile.Read(ref closed) != 0 || stop.IsCancellationRequested) throw new HostError("UNAVAILABLE", 503);
         var id = Guid.NewGuid().ToString("N");
         var tcs = new TaskCompletionSource<PipeFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
         pending[id] = tcs;
@@ -94,6 +95,8 @@ internal sealed class ShellPipe : IAsyncDisposable
             var frame = new PipeFrame(Id: id, Kind: "request", Method: method, Params: paramEl);
             await WriteFrameAsync(frame, token);
             using var reg = token.Register(() => tcs.TrySetCanceled(token));
+            using var disconnected = stop.Token.Register(() =>
+                tcs.TrySetResult(new PipeFrame(id, "response", Ok: false, Error: "UNAVAILABLE")));
             var reply = await tcs.Task;
             if (reply.Ok != true)
                 throw new HostError(reply.Error ?? "UNAVAILABLE", 503);
@@ -130,7 +133,8 @@ internal sealed class ShellPipe : IAsyncDisposable
         try
         {
             if (Volatile.Read(ref closed) != 0) throw new IOException("Pipe closed.");
-            PosixFd.WriteAll(outFd, line);
+            // Cancellation of an HTTP caller cannot leave a partial line in a shared stream.
+            PosixFd.WriteAll(outFd, line, stop.Token);
         }
         finally
         {
@@ -149,7 +153,7 @@ internal sealed class ShellPipe : IAsyncDisposable
             {
                 var read = PosixFd.PollAndRead(inFd, chunk, 100);
                 if (read < 0) continue;
-                if (read == 0) break; // Parent EOF -> graceful shutdown (R-52).
+                if (read == 0) break; // Parent EOF -> graceful shutdown (R-62).
 
                 for (var i = 0; i < read; i++)
                 {
@@ -186,12 +190,10 @@ internal sealed class ShellPipe : IAsyncDisposable
         catch (ObjectDisposedException) { }
         finally
         {
+            var parentClosed = !stop.IsCancellationRequested;
+            stop.Cancel();
             CancelAllPending();
-            if (!stop.IsCancellationRequested)
-            {
-                try { onParentClosed?.Invoke(); }
-                catch { }
-            }
+            if (parentClosed) onParentClosed?.Invoke();
         }
     }
 
@@ -215,6 +217,11 @@ internal sealed class ShellPipe : IAsyncDisposable
 
         if (frame.Kind == "response")
         {
+            if (frame.Ok is null || frame.Method is not null || frame.Event is not null)
+            {
+                TryEmitProtocolError("BAD_FRAME");
+                return;
+            }
             if (pending.TryRemove(frame.Id, out var waiter))
                 waiter.TrySetResult(frame);
             return;
@@ -223,17 +230,17 @@ internal sealed class ShellPipe : IAsyncDisposable
         if (frame.Kind == "event")
             return;
 
-        // Inbound request: enforce strict least-privilege method allowlist (R-7, R-52).
+        // Inbound request: enforce strict least-privilege method allowlist (R-7, R-62).
         if (string.IsNullOrEmpty(frame.Method) || !AllowedInboundMethods.Contains(frame.Method))
         {
-            _ = SendReplyAsync(frame.Id, ok: false, result: null, error: "DENIED");
+            _ = Task.Run(() => SendReplyAsync(frame.Id, ok: false, result: null, error: "DENIED"));
             return;
         }
 
         var handler = inboundHandler;
         if (handler is null)
         {
-            _ = SendReplyAsync(frame.Id, ok: false, result: null, error: "UNAVAILABLE");
+            _ = Task.Run(() => SendReplyAsync(frame.Id, ok: false, result: null, error: "UNAVAILABLE"));
             return;
         }
 
@@ -244,6 +251,7 @@ internal sealed class ShellPipe : IAsyncDisposable
             {
                 var result = await handler(frame, stop.Token);
                 await SendReplyAsync(frame.Id, ok: true, result: result, error: null);
+                if (frame.Method == "host.shutdown") onParentClosed?.Invoke();
             }
             catch (HostError err)
             {
@@ -266,9 +274,17 @@ internal sealed class ShellPipe : IAsyncDisposable
         try
         {
             var resultEl = result is null ? (JsonElement?)null : JsonSerializer.SerializeToElement(result, WireJson);
-            await WriteFrameAsync(new PipeFrame(Id: id, Kind: "response", Ok: ok, Result: resultEl, Error: error), stop.Token);
+            var reply = new PipeFrame(Id: id, Kind: "response", Ok: ok, Result: resultEl, Error: error);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(reply, WireJson);
+            if (bytes.Length > MaxFrameBytes)
+                bytes = JsonSerializer.SerializeToUtf8Bytes(
+                    new PipeFrame(id, "response", Ok: false, Error: "FRAME_TOO_LARGE"), WireJson);
+            await WriteLineRawAsync(bytes, stop.Token);
         }
-        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or HostError) { }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            if (!stop.IsCancellationRequested) onParentClosed?.Invoke();
+        }
     }
 
     private void TryEmitProtocolError(string code)
@@ -301,17 +317,15 @@ internal sealed class ShellPipe : IAsyncDisposable
         if (Interlocked.Exchange(ref closed, 1) != 0) return;
         await stop.CancelAsync();
         CancelAllPending();
-        if (readerTask is not null)
-        {
-            try { await readerTask.WaitAsync(TimeSpan.FromSeconds(2)); }
-            catch (TimeoutException) { }
-        }
+        if (readerTask is not null) await readerTask;
+        // Never close a descriptor while a partial write can still target it.
+        await writeGate.WaitAsync();
         if (ownsFds)
         {
             PosixFd.Close(outFd);
             PosixFd.Close(inFd);
         }
-        writeGate.Dispose();
+        writeGate.Release();
         stop.Dispose();
     }
 }

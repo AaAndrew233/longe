@@ -1,11 +1,11 @@
 # M12 P0 发布构型对比、裁剪告警清点与 R2R 验收报告（macOS arm64）
 
-[PR-0 基线对照（PR #248）](https://github.com/xnoetic/longe/blob/feat/m12-pr0-perf-baseline/docs/perf/pr0-baseline-macos-arm64.md) · [桌面客户端规划](../desktop-app-plan.md) · [项目裁定](../../semantics/decisions.md)
+[PR-0 真实 M11 大库基线（#248）](pr0-m11-macos-arm64.md) · [桌面客户端规划](../desktop-app-plan.md) · [项目裁定](../../semantics/decisions.md)
 
 > 测量环境：`macOS 26.6.2`（`25G83`，Darwin arm64），`Apple Swift 6.3.3`，`.NET SDK 10.0.100`，零容器（D-20）。
 > 对比方法：`dotnet publish host/Longe.Host/Longe.Host.csproj -c Release -r osx-arm64 --self-contained`，每次启动使用独立临时正式档案（`--production --shell-pipe`），通过 `/usr/bin/footprint -p <pid>` 读取真实 `phys_footprint`（不使用 `ps rss`）。原始临时目录与 JSON 已清理、未入仓。
 
-## 1. R2R 与 GC 构型对比（各 5 轮）
+## 1. 原 P0 空档案下的 R2R 与 GC 构型对比（各 5 轮）
 
 | 构型 | 产物体积 | `T0 → T2` Min / p50 / Max (ms) | `phys_footprint` T2 p50 | `phys_footprint` `/api/state` 后 p50 | 备注 |
 | --- | ---: | ---: | ---: | ---: | --- |
@@ -14,7 +14,9 @@
 | `r2r-workstation`（**选用**） | 125.65 MB | 237.63 / **260.96** / 3,915.36 | 64.0 MB | **83.0 MB** | 较 Server GC+DATAS 省 **−8.0 MB**（−8.8%），T2 较 JIT 快 **−77.5 ms**（−22.9%） |
 | `r2r-workstation-conserve9`（`DOTNET_GCConserveMemory=9`） | 125.65 MB | 223.19 / **227.01** / 254.07 | 64.0 MB | 83.0 MB | 无冷二进制尖峰；常驻足迹与默认工作站 GC 一致 |
 
-对照 PR-0 基线（`Debug + JIT`，2,048 会话重夹具下 `T0→T2` p50 `4,550.212 ms`、`phys_footprint` `92 MB`）：空正式档案下 `r2r-workstation` `T0→T2` p50 为 `260.96 ms`（较 PR-0 提到的评审抽样 Debug `317–483 ms` 明显缩短），且无 Server GC 的多堆额外足迹。已在 `host/Longe.Host/Longe.Host.csproj` 中为自包含 Release 发布（`Configuration=Release` 且指定 `RuntimeIdentifier`）启用 `PublishReadyToRun=true` 与 `ServerGarbageCollection=false`。
+本表记录原 P0 空档案发布构型。T0 是请求创建 Host 进程，T2 是父进程收到完整的匿名管道交接行。PR-0 的旧探针以 HTTP 就绪为终点，Debug 构建和夹具内容均不同。两组数字不能用来计算提速比例。系统核验可能影响首轮，原样本没有逐轮记录，最大值保留但不能代表首轮。
+
+[#248 的 M11 复测](pr0-m11-macos-arm64.md) 使用 2,048 个会话、24,576 个事件、2,048 条记忆。就绪后列表请求单独用时 671–709 ms，约占就绪后 HTTP 探针用时的 91.6%–93.2%。空档案交接时间没有覆盖窗口显示、输入可编辑、完整列表可用或稳定内存。应以同一合成档案、同一发布构型的外壳和直接启动分别复测。
 
 ## 2. `PublishTrimmed` 告警清点（不放松仓库 `TreatWarningsAsErrors`）
 

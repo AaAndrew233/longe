@@ -1743,7 +1743,7 @@ test('A-34..36 / multiple pages retain drafts, resize and stop independently', {
   assert.equal(await measure('side'),408)
   assert.equal(actions,managementChanges)
   assert.equal(opens,3)
-  // R-53. Layout preferences persist in Host profile; browser localStorage remains empty.
+  // R-63. Layout preferences persist in Host profile; browser localStorage remains empty.
   assert.equal(await page.evaluate(()=>localStorage.length),0)
   const storedLayout = await page.evaluate(async()=>{
     const res = await fetch('/api/preferences',{headers:{'X-Longe-Client':'ui',Authorization:'Bearer '+sessionStorage.getItem('longe:session')}})

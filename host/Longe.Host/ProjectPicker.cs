@@ -15,7 +15,7 @@ internal static class ProjectPicker
     internal const string InstructionsPrompt = "选择用户级指令目录（仅读取其中的 AGENTS.md / CLAUDE.md）";
     private static Func<string, CancellationToken, Task<string>>? shellPicker;
 
-    /// <summary>R-52 (docs/desktop-app-plan.md §4.4). Under --shell-pipe, folder picking goes to the
+    /// <summary>R-62 (docs/desktop-app-plan.md §4.4). Under --shell-pipe, folder picking goes to the
     /// native shell NSOpenPanel over the bidirectional control pipe instead of spawning osascript.</summary>
     internal static void BindShellPicker(Func<string, CancellationToken, Task<string>>? handler) =>
         shellPicker = handler;

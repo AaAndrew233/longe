@@ -9,7 +9,7 @@ public sealed record GuardVerdict(bool Allowed, string Code, string Reason)
 public sealed record ProductionLaunchOptions(int PipeOutFd, int PipeInFd, string Entry);
 
 /// <summary>
-/// S-57, R-54. Individually testable runtime production guards.
+/// S-62, R-64. Individually testable runtime production guards.
 /// Note: Developer Mode (D-56 / D-101) is a user-facing product feature and is NOT blocked here.
 /// Note: `longe-host _ suggest &lt;dir&gt;` (S-48) dispatches before these guards run.
 /// </summary>
@@ -31,7 +31,7 @@ public static class ProductionGuards
         "__CF_USER_TEXT_ENCODING", "LONGE_REVISION"
     };
 
-    /// <summary>R-52. Clean environment whitelist used when spawning the production Host.</summary>
+    /// <summary>R-62. Clean environment whitelist used when spawning the production Host.</summary>
     public static Dictionary<string, string> ScrubEnvironment(IEnumerable<KeyValuePair<string, string>> inherited)
     {
         var clean = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -45,10 +45,11 @@ public static class ProductionGuards
         return clean;
     }
 
-    /// <summary>R-54. Validates CLI flags for --production mode; rejects debug flags and arbitrary overrides.</summary>
+    /// <summary>R-64. Validates CLI flags for --production mode; rejects debug flags and arbitrary overrides.</summary>
     public static (GuardVerdict Verdict, ProductionLaunchOptions? Options) ParseProductionArgs(string[] args)
     {
         bool shellPipe = false;
+        var flags = new HashSet<string>(StringComparer.Ordinal);
         int? pipeOut = null;
         int? pipeIn = null;
         string entry = "home";
@@ -56,6 +57,8 @@ public static class ProductionGuards
         for (var i = 0; i < args.Length; i++)
         {
             var arg = args[i];
+            if (!flags.Add(arg))
+                return (GuardVerdict.Deny("DEBUG_ARG_FORBIDDEN", "Duplicate launch argument."), null);
             if (arg == "--production") continue;
             if (arg == "--shell-pipe") { shellPipe = true; continue; }
             if (arg == "--pipe-out" && i + 1 < args.Length && TryParsePipeFd(args[++i], out var outFd))
@@ -82,7 +85,7 @@ public static class ProductionGuards
             return (GuardVerdict.Deny("DEBUG_ARG_FORBIDDEN", $"Unexpected argument in production mode: {arg}"), null);
         }
 
-        if (!shellPipe || pipeOut is null || pipeIn is null || pipeOut == pipeIn)
+        if (!flags.Contains("--production") || !shellPipe || pipeOut is null || pipeIn is null || pipeOut == pipeIn)
             return (GuardVerdict.Deny("PIPE_REQUIRED", "Production Host requires --shell-pipe with distinct --pipe-out and --pipe-in descriptors >= 3."), null);
 
         return (GuardVerdict.Allow, new ProductionLaunchOptions(pipeOut.Value, pipeIn.Value, entry));
@@ -92,7 +95,7 @@ public static class ProductionGuards
         int.TryParse(raw, System.Globalization.NumberStyles.None,
             System.Globalization.CultureInfo.InvariantCulture, out fd) && fd >= 3 && fd <= 1024;
 
-    /// <summary>R-51, R-54. Rejects development profiles, owner.key, bad permissions, or newer format versions.</summary>
+    /// <summary>R-61, R-64. Rejects development profiles, owner.key, bad permissions, or newer format versions.</summary>
     public static GuardVerdict CheckProfileDirectory(string home)
     {
         try
@@ -110,7 +113,7 @@ public static class ProductionGuards
         }
     }
 
-    /// <summary>R-54. Rejects lg client impersonation and debug headers on every production HTTP request.</summary>
+    /// <summary>R-64. Rejects lg client impersonation and debug headers on every production HTTP request.</summary>
     public static GuardVerdict CheckRequestHeaders(string? clientHeader, string? challengeHeader, string? debugHeader, string? devHeader)
     {
         if (string.Equals(clientHeader, "lg", StringComparison.OrdinalIgnoreCase))
@@ -124,7 +127,7 @@ public static class ProductionGuards
         return GuardVerdict.Allow;
     }
 
-    /// <summary>R-54. Rejects owner-key HTTP endpoints in production mode (control goes exclusively over pipes).</summary>
+    /// <summary>R-64. Rejects owner-key HTTP endpoints in production mode (control goes exclusively over pipes).</summary>
     public static GuardVerdict CheckRouteAccess(string path, bool isProduction)
     {
         if (!isProduction) return GuardVerdict.Allow;
@@ -136,7 +139,7 @@ public static class ProductionGuards
     }
 
     /// <summary>
-    /// R-54. Rejects development/self-signed host signing roots in production builds.
+    /// R-64. Rejects development/self-signed host signing roots in production builds.
     /// Does not restrict user-enabled Developer Mode app packaging (D-56 / D-101).
     /// </summary>
     public static GuardVerdict CheckHostSigningTrust(bool isProduction, bool isDevelopmentCertificate)
@@ -146,7 +149,7 @@ public static class ProductionGuards
         return GuardVerdict.Allow;
     }
 
-    /// <summary>R-54. Reports whether any development environment variable would contaminate a launch.</summary>
+    /// <summary>R-64. Reports whether any development environment variable would contaminate a launch.</summary>
     public static GuardVerdict CheckEnvironmentClean(IReadOnlyDictionary<string, string?> env)
     {
         foreach (var (key, value) in env)

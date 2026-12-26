@@ -40,6 +40,7 @@ def clean_env(fake_home: Path, *, inject_dirty: bool = False) -> dict[str, str]:
     if inject_dirty:
         env["LONGE_DEV_HOME"] = str(fake_home / "dev-should-be-ignored")
         env["LONGE_DEV_PORT"] = "17399"
+        env["LONGE_REVISION"] = "private-environment-canary"
         env["DOTNET_ENVIRONMENT"] = "Development"
         env["ASPNETCORE_ENVIRONMENT"] = "Development"
     return env
@@ -255,7 +256,65 @@ def open_terminal_follower(port: int, headers: dict[str, str]) -> tuple[str, cal
 
 
 class ProductionPipeTests(unittest.TestCase):
-    def test_s54_s55_s57_handoff_guards_interleaving_oversized_eof_and_cloexec(self):
+    def test_s59_apps_entry_stays_empty_while_home_initializes(self):
+        with tempfile.TemporaryDirectory(prefix="longe-empty-apps-") as tmp:
+            fake = Path(tmp)
+            apps = PipeSession(fake, entry="apps")
+            self.addCleanup(apps.cleanup)
+            handshake = apps.read_first_line()
+            port = handshake["port"]
+            headers = {"X-Longe-Client": "ui", "Origin": f"http://127.0.0.1:{port}"}
+            status, grant = http_json(port, "POST", "/api/session",
+                                      {"ticket": handshake["ticket"]}, headers=headers)
+            self.assertEqual(status, 200)
+            headers["Authorization"] = "Bearer " + grant["session"]
+
+            def check_empty():
+                status, state = http_json(port, "GET", "/api/state", headers=headers)
+                self.assertEqual(status, 200)
+                self.assertEqual(state["view"], "management")
+                self.assertEqual(state["applications"], [])
+                self.assertEqual(state["home"]["action"], "management")
+                self.assertEqual(state["diagnostic"], "READ_ONLY")
+                for path in ("rail", "preferences", "developer", "catalogue", "storage"):
+                    self.assertEqual(http_json(port, "GET", "/api/" + path, headers=headers)[0], 200)
+                for path in ("preferences", "actions", "storage/recheck", "service"):
+                    code, body = http_json(port, "POST", "/api/" + path, {}, headers=headers)
+                    self.assertEqual((code, body["code"]), (403, "READ_ONLY"))
+
+            check_empty()
+            self.assertFalse(profile_path(fake).exists())
+            home = PipeSession(fake, entry="home")
+            self.addCleanup(home.cleanup)
+            self.assertNotEqual(home.read_first_line()["port"], port)
+            self.assertTrue((profile_path(fake) / ".longe-profile-v1").is_file())
+            check_empty()
+            self.assertTrue(apps.request("end-empty", "host.shutdown")["ok"])
+            self.assertEqual(apps.proc.wait(timeout=10), 0)
+            self.assertTrue(home.request("end-home", "host.shutdown")["ok"])
+            self.assertEqual(home.proc.wait(timeout=10), 0)
+
+    def test_s60_handoff_rejects_a_file_as_a_pipe(self):
+        with tempfile.TemporaryDirectory(prefix="longe-bad-pipe-") as tmp:
+            fake = Path(tmp)
+            (fake / "tmp").mkdir()
+            read_fd, write_fd = os.pipe()
+            try:
+                with (fake / "capture").open("wb") as sink:
+                    out_fd = sink.fileno()
+                    result = subprocess.run([*default_host_cmd(), "--production", "--shell-pipe",
+                                             "--pipe-out", str(out_fd), "--pipe-in", str(read_fd)],
+                                            env=clean_env(fake), pass_fds=(out_fd, read_fd),
+                                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.PIPE, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((fake / "capture").stat().st_size, 0)
+                self.assertFalse(profile_path(fake).exists())
+            finally:
+                os.close(read_fd)
+                os.close(write_fd)
+
+    def test_s59_s60_s62_handoff_guards_interleaving_oversized_eof_and_cloexec(self):
         with tempfile.TemporaryDirectory(prefix="longe-prod-pipe-") as td:
             fake_home = Path(td)
             session = PipeSession(fake_home, inject_dirty=True)
@@ -282,6 +341,7 @@ class ProductionPipeTests(unittest.TestCase):
             self.assertEqual(health["environment"], "production")
             self.assertIsNone(health.get("proof"))
             self.assertEqual(health["instance"], handoff["instance"])
+            self.assertNotIn("private-environment-canary", json.dumps(health))
 
             # Production guard negative HTTP tests.
             for hdrs, expected_code in (
@@ -373,6 +433,7 @@ class ProductionPipeTests(unittest.TestCase):
             # Check activeTerminals reports it.
             t_with_term = session.request("tsk-2", "tasks.status")
             self.assertTrue(any(t["id"] == term_id for t in t_with_term["result"]["activeTerminals"]))
+            self.assertFalse(t_with_term["result"]["canQuitImmediately"])
 
             # Close parent pipe -> EOF triggers graceful shutdown and releases host.lock.
             session.close_parent_pipe()
@@ -387,7 +448,7 @@ class ProductionPipeTests(unittest.TestCase):
             self.assertEqual(relaunch.request("stop-1", "host.shutdown")["ok"], True)
             self.assertEqual(relaunch.proc.wait(timeout=15), 0)
 
-    def test_s54_debug_args_and_future_profile_and_dev_marker_rejected(self):
+    def test_s59_debug_args_and_future_profile_and_dev_marker_rejected(self):
         with tempfile.TemporaryDirectory(prefix="longe-prod-neg-") as td:
             fake_home = Path(td)
             # 1. Debug arg rejected immediately.
@@ -428,7 +489,7 @@ class ProductionPipeTests(unittest.TestCase):
             self.assertEqual(evt2["payload"]["error"], "INVALID_PROFILE")
             self.assertNotEqual(s2.proc.wait(timeout=10), 0)
 
-    def test_s57_suggest_subcommand_survives_dev_env_variables(self):
+    def test_s62_suggest_subcommand_survives_dev_env_variables(self):
         with tempfile.TemporaryDirectory(prefix="longe-suggest-env-") as td:
             env = dict(os.environ)
             env["LONGE_DEV_HOME"] = str(Path(td) / "nonexistent-dev")
@@ -446,7 +507,7 @@ class ProductionPipeTests(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertNotIn("Local Host unavailable", p.stderr)
 
-    def test_s55_child_shell_cannot_inherit_pipe_fds(self):
+    def test_s60_child_shell_cannot_inherit_pipe_fds(self):
         with tempfile.TemporaryDirectory(prefix="longe-cloexec-") as td:
             fake_home = Path(td)
             session = PipeSession(fake_home)
@@ -502,7 +563,7 @@ class ProductionPipeTests(unittest.TestCase):
             session.close_parent_pipe()
             self.assertEqual(session.proc.wait(timeout=15), 0)
 
-    def test_s54_parallel_with_development_profile_is_isolated(self):
+    def test_s59_parallel_with_development_profile_is_isolated(self):
         with tempfile.TemporaryDirectory(prefix="longe-both-") as td:
             fake_home = Path(td)
             dev_home = Path(td) / "dev-profile"

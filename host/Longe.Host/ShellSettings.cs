@@ -23,7 +23,7 @@ internal sealed record ShellPreferences(
     string Steward="longe",
     // R-50. What the owner does not want to be reminded of again. Marks computed in the window, never a title.
     string[]? DeskPassed=null,
-    // R-53. Window layout geometry and right panel width migrated out of browser localStorage.
+    // R-63. Window layout geometry and right panel width migrated out of browser localStorage.
     string LayoutNav="left",
     string LayoutSide="right",
     int? LayoutNavWidth=null,

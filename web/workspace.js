@@ -1,4 +1,4 @@
-// A-34/35, D-67, R-53. Layout owns geometry only. It never opens an app, reads an application frame
+// A-34/35, D-67, R-63. Layout owns geometry only. It never opens an app, reads an application frame
 // or touches browser localStorage; preferences persist in the Host profile via onPersist.
 const byId = id => document.getElementById(id)
 const defaults = Object.freeze({nav:'left',side:'right',navWidth:null,sideWidth:360,

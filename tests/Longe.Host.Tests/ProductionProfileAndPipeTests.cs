@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using System.Text.Json;
 using Longe.Core;
 using Longe.Host;
@@ -15,6 +16,63 @@ public sealed class ProductionProfileAndPipeTests : IDisposable
             Directory.Delete(sandbox, recursive: true);
     }
 
+    [Theory]
+    [InlineData("endpoint.json")]
+    [InlineData("applications")]
+    [InlineData(".longe-profile-v1")]
+    [InlineData("host.lock")]
+    public void R61_拒绝开发端点和档案内不安全的入口且不改写(string name)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var home = Path.Combine(sandbox, "guarded");
+        ProductionProfile.InitializeIfAbsentForHome(home);
+        var path = Path.Combine(home, name);
+        if (name == "applications")
+        {
+            Directory.Delete(path);
+            Directory.CreateSymbolicLink(path, sandbox);
+        }
+        else
+        {
+            if (!File.Exists(path)) File.WriteAllText(path, "fixture");
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+        }
+        var before = File.ReadAllBytes(Path.Combine(home, ProductionProfile.Marker));
+        var ex = Assert.Throws<ProductionProfileException>(() => ProductionProfile.Acquire(home));
+        Assert.True(ex.ReadOnly);
+        Assert.Equal(before, File.ReadAllBytes(Path.Combine(home, ProductionProfile.Marker)));
+        if (name != "host.lock") Assert.False(File.Exists(Path.Combine(home, "host.lock")));
+    }
+
+    [Fact]
+    public async Task R62_过大应答保留请求编号且后续换票可用()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var toHost = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var fromHost = new AnonymousPipeServerStream(PipeDirection.In);
+        await using var channel = new ShellPipe((int)fromHost.ClientSafePipeHandle.DangerousGetHandle(),
+            (int)toHost.ClientSafePipeHandle.DangerousGetHandle(), ownsFds: false);
+        channel.Start((frame, _) => Task.FromResult<object?>(frame.Method == "tasks.status"
+            ? new string('本', ShellPipe.MaxFrameBytes) : "ok"), () => { });
+        using var reader = new StreamReader(fromHost);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        foreach (var method in new[] { "tasks.status", "ticket.issue" })
+        {
+            var request = JsonSerializer.Serialize(new { id = method, kind = "request", method });
+            await toHost.WriteAsync(System.Text.Encoding.UTF8.GetBytes(request + "\n"), limit.Token);
+            var line = await reader.ReadLineAsync(limit.Token);
+            Assert.NotNull(line);
+            var response = JsonSerializer.Deserialize<JsonElement>(line);
+            Assert.Equal(method, response.GetProperty("id").GetString());
+            if (method == "tasks.status")
+            {
+                Assert.False(response.GetProperty("ok").GetBoolean());
+                Assert.Equal("FRAME_TOO_LARGE", response.GetProperty("error").GetString());
+            }
+            else Assert.Equal("ok", response.GetProperty("result").GetString());
+        }
+    }
+
     [Fact]
     public void DefaultHomeMatchesPlatformConvention()
     {
@@ -25,7 +83,7 @@ public sealed class ProductionProfileAndPipeTests : IDisposable
     }
 
     [Fact]
-    public void R51_ProductionProfileInitializes0700WithoutOwnerKeyOrEndpointAndCoexistsWithDev()
+    public void R61_ProductionProfileInitializes0700WithoutOwnerKeyOrEndpointAndCoexistsWithDev()
     {
         if (OperatingSystem.IsWindows()) return;
         var prodHome = Path.Combine(sandbox, "prod", "Longe");
@@ -49,7 +107,7 @@ public sealed class ProductionProfileAndPipeTests : IDisposable
     }
 
     [Fact]
-    public void R51_R54_MutualExclusionBetweenProductionAndDevelopmentMarkers()
+    public void R61_R64_MutualExclusionBetweenProductionAndDevelopmentMarkers()
     {
         if (OperatingSystem.IsWindows()) return;
         var devHome = Path.Combine(sandbox, "dev-marker");
@@ -78,7 +136,7 @@ public sealed class ProductionProfileAndPipeTests : IDisposable
     }
 
     [Fact]
-    public void R51_ExistingCorruptOrNewerFormatProfileIsNeverReinitializedOrModified()
+    public void R61_ExistingCorruptOrNewerFormatProfileIsNeverReinitializedOrModified()
     {
         if (OperatingSystem.IsWindows()) return;
         var emptyExisting = Path.Combine(sandbox, "existing-empty");
@@ -109,7 +167,7 @@ public sealed class ProductionProfileAndPipeTests : IDisposable
     }
 
     [Fact]
-    public async Task R51_BoundedLockWaitTimesOutCleanlyAndRecoversWhenReleased()
+    public async Task R61_BoundedLockWaitTimesOutCleanlyAndRecoversWhenReleased()
     {
         if (OperatingSystem.IsWindows()) return;
         var home = Path.Combine(sandbox, "lock-wait");
@@ -133,7 +191,7 @@ public sealed class ProductionProfileAndPipeTests : IDisposable
     }
 
     [Fact]
-    public void R54_ProductionGuardsRejectDebugArgsHeadersRoutesCertsAndDirtyEnv()
+    public void R64_ProductionGuardsRejectDebugArgsHeadersRoutesCertsAndDirtyEnv()
     {
         foreach (var bad in new[]
         {
@@ -147,6 +205,9 @@ public sealed class ProductionProfileAndPipeTests : IDisposable
             new[] { "--production", "--shell-pipe", "--pipe-out", "3", "--pipe-in", "4", "--no-guard" },
             new[] { "--production", "--shell-pipe", "--pipe-out", "1", "--pipe-in", "4" },
             new[] { "--production", "--shell-pipe", "--pipe-out", "3", "--pipe-in", "3" },
+            new[] { "--shell-pipe", "--pipe-out", "3", "--pipe-in", "4" },
+            new[] { "--production", "--shell-pipe", "--pipe-out", "3", "--pipe-in", "4", "--entry", "apps", "--entry", "home" },
+            new[] { "--production", "--shell-pipe", "--pipe-out", "3", "--pipe-in", "4", "--pipe-out", "5" },
             new[] { "--production" }
         })
         {
@@ -195,7 +256,7 @@ public sealed class ProductionProfileAndPipeTests : IDisposable
     }
 
     [Fact]
-    public void R51_R54_ProductionLocalAccessDisablesOwnerProofAndIssuesExpiringSessions()
+    public void R61_R64_ProductionLocalAccessDisablesOwnerProofAndIssuesExpiringSessions()
     {
         var access = new LocalAccess(TimeProvider.System, TimeSpan.FromMinutes(30));
         Assert.True(access.IsProduction);
@@ -212,12 +273,12 @@ public sealed class ProductionProfileAndPipeTests : IDisposable
     }
 
     [Fact]
-    public void R53_ShellSettingsPersistsLayoutAndRightPanelWidthWithLegacyCompatibility()
+    public void R63_ShellSettingsPersistsLayoutAndRightPanelWidthWithLegacyCompatibility()
     {
         if (OperatingSystem.IsWindows()) return;
         var home = Path.Combine(sandbox, "prefs");
         Directory.CreateDirectory(home, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        // Legacy file written before R-53 still loads cleanly with defaults.
+        // Legacy file written before R-63 still loads cleanly with defaults.
         File.WriteAllText(Path.Combine(home, "shell-preferences-v1.json"),
             JsonSerializer.Serialize(new { showTutorial = true, revision = 2 }));
 

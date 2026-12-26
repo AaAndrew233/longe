@@ -7,7 +7,7 @@ namespace Longe.Host;
 internal sealed record SessionGrant(string Session, DateTimeOffset ExpiresAt, int ExpiresInSeconds);
 
 // Debug owner and short-lived UI sessions share the same subject, never the same bearer credential.
-// In production mode (R-51, R-54), owner is null: lg, owner-key challenge proofs and HTTP ticket/shutdown
+// In production mode (R-61, R-64), owner is null: lg, owner-key challenge proofs and HTTP ticket/shutdown
 // routes are permanently disabled. In-memory tickets work once. Closing this process revokes all tokens.
 internal sealed class LocalAccess
 {
@@ -35,7 +35,7 @@ internal sealed class LocalAccess
         if (!IsSecret(Encoding.ASCII.GetString(owner))) throw new IOException("Invalid owner key.");
     }
 
-    /// <summary>R-51, R-54. Production access mode without owner.key or lg credentials.</summary>
+    /// <summary>R-61, R-64. Production access mode without owner.key or lg credentials.</summary>
     public LocalAccess(TimeProvider time, TimeSpan? sessionTtl = null)
     {
         clock = time;

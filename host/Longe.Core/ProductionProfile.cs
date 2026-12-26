@@ -11,7 +11,7 @@ public sealed class ProductionProfileException(string code, string message, bool
 public sealed record ProductionProfileMarker(int FormatVersion, string Kind);
 
 /// <summary>
-/// S-54, R-51 (D-103 §9 #3, #8; D-16). Formal desktop profile stored separately from .longe-dev-v1
+/// S-59, R-61 (D-103 §9 #3, #8; D-16). Formal desktop profile stored separately from .longe-dev-v1
 /// with explicit format versioning, 0700 directory mode, no owner.key and no endpoint.json.
 /// </summary>
 public static class ProductionProfile
@@ -61,7 +61,7 @@ public static class ProductionProfile
     }
 
     /// <summary>
-    /// R-51 (S-1). Only called on the "Longe" (home) entry when the directory genuinely does not exist.
+    /// R-61 (S-1). Only called on the "Longe" (home) entry when the directory genuinely does not exist.
     /// Existing, broken, symlinked or unreadable paths are never initialized or overwritten.
     /// </summary>
     public static void InitializeIfAbsentForHome(string home)
@@ -84,7 +84,7 @@ public static class ProductionProfile
             Directory.CreateDirectory(appsDir, DirMode700);
             File.SetUnixFileMode(appsDir, DirMode700);
             WriteMarker(staging, new ProductionProfileMarker(CurrentFormatVersion, KindProduction));
-            // Deliberately NO owner.key and NO endpoint.json in production profiles (R-51).
+            // Deliberately NO owner.key and NO endpoint.json in production profiles (R-61).
             Directory.Move(staging, home);
         }
         catch
@@ -105,19 +105,28 @@ public static class ProductionProfile
         var info = new DirectoryInfo(home);
         if (!info.Exists || info.LinkTarget != null)
             throw new ProductionProfileException("READ_ONLY", "Profile directory is missing or unsafe.", readOnly: true);
-        if ((info.UnixFileMode & ~DirMode700) != 0)
-            throw new ProductionProfileException("INVALID_PROFILE", "Profile directory permissions must be 0700 or stricter.", readOnly: true);
+        if (info.UnixFileMode != DirMode700)
+            throw new ProductionProfileException("INVALID_PROFILE", "Profile directory must be accessible and private.", readOnly: true);
 
-        // Hard mutual exclusion against development profiles (R-51, R-54).
+        // Hard mutual exclusion against development profiles (R-61, R-64).
         if (HasMarker(home, DevelopmentProfile.Marker))
             throw new ProductionProfileException("INVALID_PROFILE", "Development profile marker is forbidden in production mode.", readOnly: true);
         if (HasMarker(home, DevelopmentProfile.OwnerKey))
             throw new ProductionProfileException("INVALID_PROFILE", "owner.key is forbidden in production profile.", readOnly: true);
 
+        if (HasMarker(home, DevelopmentProfile.Endpoint))
+            throw new ProductionProfileException("INVALID_PROFILE", "Unexpected development endpoint.", readOnly: true);
+        var apps = new DirectoryInfo(Path.Combine(home, "applications"));
+        if (apps.LinkTarget != null || File.Exists(apps.FullName) || (apps.Exists && apps.UnixFileMode != DirMode700))
+            throw new ProductionProfileException("INVALID_PROFILE", "Invalid applications directory.", readOnly: true);
+
         var markerPath = Path.Combine(home, Marker);
         var markerInfo = new FileInfo(markerPath);
         if (!markerInfo.Exists || markerInfo.LinkTarget != null || markerInfo.Length is <= 0 or > 4096)
             throw new ProductionProfileException("READ_ONLY", "Profile marker is missing, symlinked, or invalid.", readOnly: true);
+
+        if ((markerInfo.UnixFileMode & ~FileMode600) != 0)
+            throw new ProductionProfileException("INVALID_PROFILE", "Invalid profile marker permissions.", readOnly: true);
 
         ProductionProfileMarker marker;
         try
@@ -144,30 +153,43 @@ public static class ProductionProfile
     }
 
     /// <summary>
-    /// R-51. Validates profile safety/compatibility and acquires host.lock with bounded wait.
+    /// R-61. Validates profile safety/compatibility and acquires host.lock with bounded wait.
     /// Never writes anything when the directory is damaged, mismatched, or from a newer format version.
     /// </summary>
     public static FileStream Acquire(string home, TimeSpan? lockWait = null)
     {
         if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        _ = ReadAndValidateMarker(home);
         var path = Path.Combine(home, "host.lock");
-        if (new FileInfo(path).LinkTarget != null)
-            throw new ProductionProfileException("INVALID_PROFILE", "Invalid host.lock symlink.", readOnly: true);
 
         var limit = lockWait ?? DefaultLockWait;
         var deadline = Environment.TickCount64 + Math.Max(0, (long)limit.TotalMilliseconds);
         while (true)
         {
+            // A previous instance may finish an upgrade while we wait. Recheck both before
+            // opening the lock and under the lease, before starting any mutating component.
+            _ = ReadAndValidateMarker(home);
+            var info = new FileInfo(path);
+            if (info.LinkTarget != null || Directory.Exists(path) || (info.Exists && info.UnixFileMode != FileMode600))
+                throw new ProductionProfileException("INVALID_PROFILE", "Unsafe profile lock.", readOnly: true);
             try
             {
-                return new FileStream(path, new FileStreamOptions
+                var lease = new FileStream(path, new FileStreamOptions
                 {
                     Mode = FileMode.OpenOrCreate,
                     Access = FileAccess.ReadWrite,
                     Share = FileShare.None,
                     UnixCreateMode = FileMode600
                 });
+                try
+                {
+                    _ = ReadAndValidateMarker(home);
+                    return lease;
+                }
+                catch
+                {
+                    lease.Dispose();
+                    throw;
+                }
             }
             catch (IOException) when (Environment.TickCount64 < deadline)
             {

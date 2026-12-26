@@ -126,7 +126,9 @@ internal static class LocalServer
                 environment = access.IsProduction ? "production" : "development",
                 instance = access.Instance,
                 version = typeof(LocalServer).Assembly.GetName().Version?.ToString(3),
-                revision = Environment.GetEnvironmentVariable("LONGE_REVISION") ?? "unversioned",
+                revision = access.IsProduction
+                    ? typeof(LocalServer).Assembly.GetName().Version?.ToString(3)
+                    : Environment.GetEnvironmentVariable("LONGE_REVISION") ?? "unversioned",
                 proof = !access.IsProduction && phase == "live" ? access.Proof(request.Headers["X-Longe-Challenge"].ToString()) : null
             }));
         }
@@ -199,6 +201,7 @@ internal static class LocalServer
             ("/connection.js", "connection.js", "text/javascript; charset=utf-8"),
             ("/wiring.js", "wiring.js", "text/javascript; charset=utf-8"),
             ("/wirings.js", "wirings.js", "text/javascript; charset=utf-8"),
+            ("/appworker.js", "appworker.js", "text/javascript; charset=utf-8"),
             ("/detached.js", "detached.js", "text/javascript; charset=utf-8"),
             ("/storage.js", "storage.js", "text/javascript; charset=utf-8"),
             ("/shell.js", "shell.js", "text/javascript; charset=utf-8"),
@@ -230,7 +233,7 @@ internal static class LocalServer
         return app;
     }
 
-    internal static async Task RunAsync(WebApplication app, LocalAccess access, string home)
+    internal static async Task RunAsync(WebApplication app, LocalAccess access, LocalEndpoint endpoint)
     {
         await app.StartAsync();
         try
@@ -240,13 +243,11 @@ internal static class LocalServer
             var uri = new Uri(bound);
             if (uri.Scheme != "http" || uri.Host != "127.0.0.1" || uri.Port < 1024)
                 throw new InvalidOperationException("Unexpected listener.");
-            DevelopmentProfile.Store(home, DevelopmentProfile.Endpoint,
-                new { port = uri.Port, instance = access.Instance });
+            endpoint.Announce(uri.Port, access.Instance);
             await app.WaitForShutdownAsync();
         }
         finally
         {
-            File.Delete(Path.Combine(home, DevelopmentProfile.Endpoint));
             await app.StopAsync();
         }
     }
@@ -264,9 +265,9 @@ internal static class LocalServer
                 throw new InvalidOperationException("Unexpected listener.");
             var ticket = access.Issue() ?? throw new InvalidOperationException("Unable to issue startup ticket.");
             var version = typeof(LocalServer).Assembly.GetName().Version?.ToString(3) ?? "0.1.0";
-            // R-52: handoff goes solely over the anonymous pipe; never writes endpoint.json or owner.key.
-            pipe.Start(controlHandler, () => app.Lifetime.StopApplication());
+            // R-62: handoff goes solely over the anonymous pipe; never writes endpoint.json or owner.key.
             await pipe.SendHandoffAsync(uri.Port, access.Instance, version, ticket);
+            pipe.Start(controlHandler, () => app.Lifetime.StopApplication());
             await app.WaitForShutdownAsync();
         }
         finally
@@ -275,4 +276,14 @@ internal static class LocalServer
             await app.StopAsync();
         }
     }
+}
+
+// The file that tells the launcher and lg where this Longe answers. It is taken back last, after the workers
+// have stopped (R-38): whoever sees it gone can start Longe again at once.
+internal sealed class LocalEndpoint(string home) : IDisposable
+{
+    internal void Announce(int port, string instance) =>
+        DevelopmentProfile.Store(home, DevelopmentProfile.Endpoint, new { port, instance });
+
+    public void Dispose() => File.Delete(Path.Combine(home, DevelopmentProfile.Endpoint));
 }
