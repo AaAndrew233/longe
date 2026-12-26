@@ -227,7 +227,7 @@ def formal():
     if count != 459:
         raise ValueError("Incomplete Longe vector coverage")
     cases = ET.parse(output("model.trx")).findall(".//{*}UnitTestResult")
-    replayed = [r for r in cases if "HostFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    replayed = [r for r in cases if ".HostFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(replayed) != count:
         raise ValueError(f"Expected one real replay per vector, ran {len(replayed)}")
     workbench = (ROOT / "formal/vectors/workbench-vectors.json").read_bytes()
@@ -302,6 +302,12 @@ def formal():
     resource_grant_runs = [r.attrib["testName"] for r in cases if "ResourceGrantFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(resource_grant_cases) != 432 or len(resource_grant_runs) != len(resource_grant_cases) or len(set(resource_grant_runs)) != len(resource_grant_cases):
         raise ValueError("Incomplete or duplicate resource-grant replay")
+    # D-104 (#242). M13 Team Host isolation, materialization, revocation, zero reverse-RPC, invites & CAS.
+    team_host = (ROOT / "formal/vectors/team-host-vectors.json").read_bytes()
+    team_host_cases = json.loads(team_host)["vectors"]
+    team_host_runs = [r.attrib["testName"] for r in cases if ".TeamHostFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    if len(team_host_cases) != 412 or len(team_host_runs) != len(team_host_cases) or len(set(team_host_runs)) != len(team_host_cases):
+        raise ValueError("Incomplete or duplicate team-host replay")
     # D-88, D-90 (#184). Longe Worker isolation, config, taint and lifecycle decision cores.
     worker_vectors = {}
     for file, cls, expected in (("worker-isolation-vectors.json", "WorkerIsolationFormalVectorTests", 292),
@@ -352,7 +358,7 @@ def formal():
         raise ValueError("Incomplete or duplicate memory-policy replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)
-                               + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + 3),
+                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + 3),
             "collaboration":collab_vectors,
             "resourceGrantVectors":len(resource_grant_cases), "resourceGrantSha256":sha256(resource_grant).hexdigest(),
             "referencesJsParity": ref_js,
@@ -376,6 +382,7 @@ def formal():
             "liupeiReinsVectors":len(reins_cases), "liupeiReinsSha256":sha256(reins).hexdigest(),
             "turnCheckVectors":len(turn_check_cases), "turnCheckSha256":sha256(turn_check).hexdigest(),
             "coldReviewVectors":len(cold_review_cases), "coldReviewSha256":sha256(cold_review).hexdigest(),
+            "teamHostVectors":len(team_host_cases), "teamHostSha256":sha256(team_host).hexdigest(),
             "m4":m4}
 
 
@@ -512,6 +519,16 @@ def browser():
     run(["python3","-B","build/check-results.py","desk.xml"])
     if len(list(ET.parse(output("desk.xml")).iter("testcase"))) < 5:
         raise ValueError("Missing desk and local Agent checks")
+    # A-15 / D-104. Distinct ledgers and two real loopback hosts, including the no-model path.
+    for result, script, minimum in (("team-ledger.xml","tests/team-ledger.test.mjs",6),
+                                    ("team.xml","tests/browser/team.test.mjs",2)):
+        run(["node","--test","--test-reporter=junit","--test-reporter-destination=" + str(OUT / result),script],
+            env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+        run(["python3","-B","build/check-results.py",result])
+        if len(list(ET.parse(output(result)).iter("testcase"))) < minimum:
+            raise ValueError("Missing local/team isolation checks")
+    for image in ("team-dual-light", "team-dual-dark", "team-public-390", "team-private-390", "team-no-model"):
+        output(image + ".png")
     # M11 / D-102 (#215). Desktop unified memory dialog, dual-track notices, consolidation & archive restore.
     run(["node","--test","--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "memory-desktop.xml"),"tests/browser/memory-desktop.test.mjs"],
@@ -668,8 +685,10 @@ def browser():
         if sum(case.get("file","").endswith("workbench.test.mjs") and case.get("name","").startswith(prefix)
                for case in cases) < count:
             raise ValueError("Missing workbench entry evidence for " + prefix)
+    evidence["additionalBrowserScenarios"] = {}
     _, evidence["m3BrowserScenarios"] = workbench_evidence.browser_scopes(
-        case.attrib["name"] for case in cases if case.get("file", "").endswith("workbench.test.mjs"))
+        (case.attrib["name"] for case in cases if case.get("file", "").endswith("workbench.test.mjs")),
+        additional=evidence["additionalBrowserScenarios"])
     evidence["workbench"]["cycles"] = cycles["opens"]
     evidence["workbench"]["afterClose"] = {k: cycles[k] for k in ("documents", "listeners", "nodes", "heap")}
     timings = sorted(cycles["openMs"])

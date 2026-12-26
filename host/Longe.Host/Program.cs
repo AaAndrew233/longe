@@ -60,6 +60,8 @@ try
     AppWorkerRoutes.Map(app,center);
     ReferenceRoutes.Map(app,center);
     DeskRoutes.Map(app,center);
+    await using var teams = new Longe.Host.Team.TeamWorkspace(home, new Longe.Host.Team.TeamPrivateDesk(services));
+    Longe.Host.Team.TeamRoutes.Map(app, teams);
 
     // R-6/R-9. Startup only reconciles already accepted installations. GET cannot install.
     app.MapGet("/api/state", () => Results.Json(center.State()));
