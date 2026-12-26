@@ -6,6 +6,7 @@ using Longe.Terminal;
 
 namespace Longe.Host;
 
+internal sealed record WorktreePreviewPayload(WorktreeCandidateView[] Worktrees, bool DryRun);
 internal sealed record EndpointRecord(int Port, string Instance);
 internal sealed record ErrorPayload(string Code);
 internal sealed record ErrorDetailPayload(string Code, JsonElement Detail);
@@ -52,6 +53,49 @@ internal sealed record WiringFrame(
     NumberHandling = JsonNumberHandling.Strict,
     RespectRequiredConstructorParameters = true)]
 // Host-local DTOs
+[JsonSerializable(typeof(Team.TeamLocalStatus))]
+[JsonSerializable(typeof(Team.TeamLocalText))]
+[JsonSerializable(typeof(Team.TeamDecisionCancelled))]
+[JsonSerializable(typeof(Team.TeamFailure))]
+[JsonSerializable(typeof(Team.TeamConnect))]
+[JsonSerializable(typeof(Team.TeamPrivateTurn))]
+[JsonSerializable(typeof(Team.TeamSnapshot))]
+[JsonSerializable(typeof(Team.TeamPreview))]
+[JsonSerializable(typeof(Team.TeamReview))]
+[JsonSerializable(typeof(Longe.Agent.Core.Team.TeamInviteIssueResponse))]
+[JsonSerializable(typeof(Longe.Agent.Core.Team.TeamSlotView))]
+[JsonSerializable(typeof(Longe.Agent.Core.Team.TeamMemberView))]
+[JsonSerializable(typeof(Longe.Agent.Core.Team.TeamSharedObjectView))]
+[JsonSerializable(typeof(Longe.Agent.Core.Team.TeamParticipationPolicyDto))]
+[JsonSerializable(typeof(Team.TeamRoutes.Decision), TypeInfoPropertyName = "TeamRouteDecision")]
+[JsonSerializable(typeof(Team.TeamRoutes.Target), TypeInfoPropertyName = "TeamRouteTarget")]
+[JsonSerializable(typeof(Team.TeamRoutes.Quote), TypeInfoPropertyName = "TeamRouteQuote")]
+[JsonSerializable(typeof(Team.TeamRoutes.ObjectKey), TypeInfoPropertyName = "TeamRouteObjectKey")]
+[JsonSerializable(typeof(Team.TeamRoutes.Policy), TypeInfoPropertyName = "TeamRoutePolicy")]
+[JsonSerializable(typeof(Team.TeamRoutes.Empty), TypeInfoPropertyName = "TeamRouteEmpty")]
+[JsonSerializable(typeof(RemoteAccessState))]
+[JsonSerializable(typeof(RemoteEnabledInput))]
+[JsonSerializable(typeof(RemotePairInput))]
+[JsonSerializable(typeof(RemoteConfirmCardInput))]
+[JsonSerializable(typeof(RemoteStatus))]
+[JsonSerializable(typeof(RemoteTicketReply))]
+[JsonSerializable(typeof(RemoteCardReply))]
+[JsonSerializable(typeof(RemoteTransportError))]
+[JsonSerializable(typeof(RemoteDenied))]
+[JsonSerializable(typeof(RemoteChallenge))]
+[JsonSerializable(typeof(RemoteSummary))]
+[JsonSerializable(typeof(RemoteGrant))]
+[JsonSerializable(typeof(RemoteCapabilities))]
+[JsonSerializable(typeof(ReferenceRoutes.PointerPayload))]
+[JsonSerializable(typeof(ReferenceRoutes.PointerRequest))]
+[JsonSerializable(typeof(ReferenceRoutes.ResolveBody))]
+[JsonSerializable(typeof(Longe.Agent.Core.References.ReferenceResolveResponse))]
+[JsonSerializable(typeof(WorktreePreviewPayload))]
+[JsonSerializable(typeof(RailGroupView))]
+[JsonSerializable(typeof(ResourceListInput))]
+[JsonSerializable(typeof(ResourceContainerInput))]
+[JsonSerializable(typeof(ResourceItemInput))]
+[JsonSerializable(typeof(BuiltinServices.Parcel))]
 [JsonSerializable(typeof(LocalServer.Exchange))]
 [JsonSerializable(typeof(EndpointRecord))]
 [JsonSerializable(typeof(ErrorPayload))]

@@ -234,7 +234,11 @@ internal sealed record AuthorizationProvenance(string GrantId, string GrantFinge
     string Action, string SessionId, string TaskId, string Step, string ToolId, string ToolVersion,
     string ToolSchemaDigest, string SnapshotId, string PermissionRevision, long Generation,
     string? ToolCallId = null, string? OperationId = null, long? DecisionSeq = null,
-    bool Consumed = false, int SchemaVersion = 1);
+    bool Consumed = false, int SchemaVersion = 1,
+    // M6 #136, D-71 §7, D-105. Generalized bindings for app-agnostic external read-only resource tools.
+    string? AppIdentity = null, long? AppGeneration = null, string? ResourceId = null,
+    string? ResourceAction = null, string? Executor = null, string? InterfaceId = null,
+    string? ProviderDigest = null);
 
 internal sealed class GrantLedger(string grantId, string fingerprint, string taskId, string kind,
     GrantState state, bool? approved, long seq, string? operationId, AuthorizationProvenance? provenance)
@@ -346,7 +350,9 @@ internal sealed record RuntimeCapabilitySnapshot(
     int MaxInput,
     DateTimeOffset ResolvedAt,
     ModelCapabilities Capabilities,
-    int SchemaVersion = 1)
+    int SchemaVersion = 1,
+    // M6 #136, D-71 §7, D-105. Frozen read-only external resource tool capabilities for this turn.
+    ExternalToolCapability[]? ExternalTools = null)
 {
     internal bool ContextKnown =>
         Capacity > 0 && Reserve > 0 && MaxInput > 0 &&
@@ -390,6 +396,20 @@ internal sealed record RuntimeCapabilitySnapshot(
             profile.Id, profile.Label, profile.Destination, profile.External, caps.ProtocolId,
             caps.ProtocolVersion, caps.AdapterBuild, contractDigest, toolCatalogDigest,
             profile.Capacity, profile.Reserve, profile.MaxInput, now, caps);
+    }
+
+    internal static RuntimeCapabilitySnapshot FreezeWithExternal(RuntimeCapabilitySnapshot baseSnap,
+        ExternalToolCapability[] externalTools)
+    {
+        if (externalTools.Length == 0) return baseSnap;
+        var contractDigest = Wire.Digest(new ExternalContractDigest(baseSnap.ContractDigest, externalTools));
+        var snapshotId = Wire.Digest(new ExternalCapabilityDigest(baseSnap.Generation, contractDigest, externalTools));
+        return baseSnap with
+        {
+            ContractDigest = contractDigest,
+            SnapshotId = snapshotId,
+            ExternalTools = externalTools
+        };
     }
 
     internal void RequireExecution(bool write, bool hasMaterials)
@@ -748,6 +768,28 @@ internal static class ApprovalVerifier
         snapshot.SnapshotId,
         grantId,
         until));
+
+    internal static string ResourceFingerprint(DeskBinding app, Conversation session, AccessGrant grant,
+        RuntimeCapabilitySnapshot snapshot, string grantId, string appIdentity, long appGeneration,
+        string resourceId, string resourceAction, string executor, string interfaceId, string providerDigest,
+        string toolId, string toolVersion, string toolSchemaDigest, DateTimeOffset until) => Wire.Digest(new ExternalGrantDigest(
+        2, "local-owner", app.Identity, app.Generation, session.Id, appIdentity, appGeneration, resourceId,
+        resourceAction, executor, interfaceId, providerDigest, toolId, toolVersion, toolSchemaDigest,
+        grant.Revision, snapshot.SnapshotId, grantId, until));
+
+    internal static AuthorizationProvenance CreateResourceProvenance(DeskBinding app, Conversation session,
+        AccessGrant grant, RuntimeCapabilitySnapshot snapshot, string grantId, string appIdentity,
+        long appGeneration, string resourceId, string resourceAction, string executor, string interfaceId,
+        string providerDigest, string toolId, string toolVersion, string toolSchemaDigest, DateTimeOffset until)
+    {
+        var fp = ResourceFingerprint(app, session, grant, snapshot, grantId, appIdentity, appGeneration,
+            resourceId, resourceAction, executor, interfaceId, providerDigest, toolId, toolVersion,
+            toolSchemaDigest, until);
+        return new(grantId, fp, "local-owner", "read_resource", session.Id, session.Task ?? "", "resource",
+            toolId, toolVersion, toolSchemaDigest, snapshot.SnapshotId, grant.Revision, app.Generation,
+            SchemaVersion: 2, AppIdentity: appIdentity, AppGeneration: appGeneration, ResourceId: resourceId,
+            ResourceAction: resourceAction, Executor: executor, InterfaceId: interfaceId, ProviderDigest: providerDigest);
+    }
 
     internal static AuthorizationProvenance CreateProvenance(DeskBinding app, Conversation session,
         AccessGrant grant, RuntimeCapabilitySnapshot snapshot, string grantId, string action,

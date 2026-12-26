@@ -97,7 +97,8 @@ internal sealed record ExportEvent(
     MethodFact? Finding, TodoItem[]? Todos, AskItem[]? Questions, AttachmentStamp[]? Attachments,
     long? Generation, CapabilityStamp? Capability, AuthorizationProvenance? Provenance,
     ArtifactRef[]? Artifacts, TurnCheckpointRecord? Checkpoint, string? Executor,
-    LiupeiOptions? MethodOptions, LiupeiCaseRecord? Liupei);
+    LiupeiOptions? MethodOptions, LiupeiCaseRecord? Liupei,
+    string[]? ReferencedUris, Longe.Agent.Core.Ports.SensitivityLevel? ReferenceWatermark);
 internal sealed record ExportProjection(
     int Version, string Owner, string Session, long Sequence, string Digest, string Status,
     string Title, string Draft, AttachmentStamp[]? DraftAttachments, string Model, string Workspace,
@@ -133,7 +134,7 @@ internal sealed record ProjectSelectionReviewView(
     SelectionSourceView[] Sources, string[] Skipped);
 internal sealed record SkillSummaryView(
     string Id, string Label, string Version, string Digest, string Description, string[] Outputs);
-internal sealed record SkillCatalogView(string Catalog, SkillSummaryView[] Skills);
+internal sealed record SkillCatalogView(string Catalog, SkillSummaryView[] Skills, LibraryOffer[]? Library=null);
 internal sealed record OutputView(string? Text, string? ArtifactId, string? Status);
 internal sealed record HostVerifyPreviewView(
     string Session, string Task, long PlanSeq, string Goal, string Folder, string[] Commands);
@@ -211,10 +212,14 @@ internal sealed record SessionListRowView(
     string? Task = null, bool? Orphan = null, long? Boundary = null, string? Alias = null,
     DateTimeOffset? AliasTime = null, string? Grouped = null, DateTimeOffset? GroupTime = null,
     bool? Busy = null, bool? HasDraft = null, bool? Blank = null, string? Pending = null,
-    bool? Broken = null);
+    bool? Broken = null, string? ParentWorkspace = null, string? ParentProject = null,
+    string? WorktreeState = null, string? WorktreeBranch = null, string? GroupId = null, string[]? TagIds = null,
+    string? PendingGroupId = null, string[]? PendingTagIds = null, string? ModelLabel = null);
+internal sealed record DetachmentView(string Session, string GroupId, string GroupName);
 internal sealed record SessionListView(
     LocalAgentView[] Locals, string Steward, ModelNamingView? Model,
-    SessionListRowView[] Sessions, ProjectEdgeView[] ProjectTree);
+    SessionListRowView[] Sessions, ProjectEdgeView[] ProjectTree, long OrgRevision, bool OrganizationBroken,
+    DetachmentView[] ReconciledDetachments, SessionTagRecord[] Tags, SessionGroupRecord[] Groups);
 internal sealed record TurnView(
     string TaskId, long AcceptedSeq, long? StartedSeq, long? StoppingSeq, long? TerminalSeq,
     JobState Phase, string? TerminalCode, long? Generation, string? SnapshotId);
@@ -236,8 +241,8 @@ internal sealed record SnapshotView(
     DocumentFact? Document, DocumentFact[] Unresolved, bool Busy, string? Pending,
     AskWaitView? Ask, PendingProjectPlanView? PendingProjectPlan,
     PendingProjectPlanAmendView? PendingProjectPlanAmend, ProjectPlanRecord? ActivePlan,
-    string? Action, AccessMode? Access, string Agent, bool Folder, string Stream, int StreamCursor,
-    long Frame, string? Attempt, long Generation, CapabilityStamp? Capability, TurnView? Turn,
+    string? Action, AccessMode? Access, string Agent, bool Folder, WorktreeCleanedView? WorktreeCleaned, string Stream, int StreamCursor,
+    long Frame, string? Attempt, long Generation, CapabilityStamp? Capability, ResourceGrantStateView Resource, TurnView? Turn,
     TurnCheckSummary[] TurnChecks, bool HostVerifying, DeliveryMetricsSummary DeliveryMetrics,
     InstructionHealthView? Instructions, SkillCriteriaLink[] SkillCriteria,
     ColdReviewView[] ColdReviews, NormsCheckupView[] NormsCheckups,
@@ -257,7 +262,9 @@ internal sealed record ReattachRecordedResyncView(
 internal sealed record LookupView(
     string Request, string State, string? Task, long? DraftVersion, long Seq,
     long? AcceptedSeq, JobState? Phase, long? TerminalSeq, string? TerminalCode,
-    long? Generation, string? SnapshotId, DocumentFact[] Unresolved);
+    long? Generation, string? SnapshotId, DocumentFact[] Unresolved,
+    string? PromotedGroupId, string? GroupAttachSkipped, long? OrgRevision);
+internal sealed record WorktreeCleanedView(string ParentWorkspace, string Branch);
 internal sealed record BrowserEntryView(
     string? Id, string Name, string Path, string Kind, bool? Ignored, string? Why, string[]? Parents);
 internal sealed record BrowserUnavailableView(string Reason);
@@ -298,6 +305,59 @@ internal sealed record ProviderDirectoryView(
     ProviderGroupView[] Groups, ProviderItemView[] Providers, ProviderTemplateView[] Templates,
     ProviderKindView[] Kinds);
 internal sealed record UsageOkResponse(bool Ok);
+
+internal sealed record LibraryCatalogDigest(string Identity, long Generation, string PackageHash,
+    string Provider, long ProviderGeneration, long Serial, long Revision);
+internal sealed record LibraryReadRequest(string Id, string Digest, long Revision, int From);
+internal sealed record LibraryListRequest(int From);
+internal sealed record ExternalContractDigest(string ContractDigest, ExternalToolCapability[] ExternalTools);
+internal sealed record ExternalCapabilityDigest(long Generation, string ContractDigest, ExternalToolCapability[] ExternalTools);
+internal sealed record ExternalGrantDigest(int SchemaVersion, string Subject, string WorkbenchIdentity, long WorkbenchGeneration,
+    string Session, string AppIdentity, long AppGeneration, string ResourceId, string ResourceAction, string Executor,
+    string InterfaceId, string ProviderDigest, string ToolId, string ToolVersion, string ToolSchemaDigest,
+    string PermissionRevision, string SnapshotId, string GrantId, DateTimeOffset Until);
+internal sealed record ResourceToolArgument(string ResourceId, string Action);
+internal sealed record ResourceToolContext(string Tool, string Provider, string AppIdentity, long AppGeneration,
+    string ResourceId, string Label, string Action);
+internal sealed record ResourceReadFailure(bool Ok, string Code, string? Error);
+internal sealed record ResourceReadSource(string Provider, string AppIdentity, long AppGeneration,
+    string InterfaceId, string GrantId, string BookId, string BookName, string Digest);
+internal sealed record ResourceReadRow(string Id, string Title, string Body, string Digest);
+internal sealed record ResourceReadSuccess(bool Ok, ResourceReadSource Source, ResourceReadRow[] Items);
+
+internal sealed record OrgRevisionReply(long OrgRevision);
+internal sealed record OrgTagReply(SessionTagRecord Tag, long OrgRevision);
+internal sealed record OrgDeleteReply(long OrgRevision, int AffectedSessions);
+internal sealed record OrgGroupReply(SessionGroupRecord Group, long OrgRevision);
+internal sealed record OrgRemoveReply(long OrgRevision, bool Disbanded, string GroupId);
+internal sealed record OrgDisbandReply(long OrgRevision, GroupDisbandSnapshot Snapshot);
+internal sealed record OrgFailure(string Session, string Code);
+internal sealed record OrgArchiveReply(List<string> Archived, List<OrgFailure> Failed,
+    List<string> Remaining, string? Stopped, long OrgRevision);
+internal sealed record OrgForkReply(string Session, long Seq, string? GroupId, string? GroupAttachSkipped, long OrgRevision);
+internal sealed record OrgLinkReply(long Seq, bool Detached, string? DetachedFromGroupId, string? DetachedFromGroupName,
+    bool GroupDisbanded, bool OrganizationSyncPending, long OrgRevision);
+internal sealed record NoteSummary(string Id, string Title, string Uri);
+internal sealed record NoteList(string Status, string? ProviderKey, string? AppName,
+    string? BookId, string? BookName, NoteSummary[] Items);
+
+internal sealed record ResourceChoiceDigest(string Id, long Seq, string Executor, string Model,
+    ModelProfile? Profile, ExternalResourceProvider Provider);
+internal sealed record ResourceIdentityDigest(string AppIdentity, string ResourceId);
+internal sealed record ProviderChoiceView(string AppKey, string AppIdentity, string AppName, string Publisher,
+    long AppGeneration, string InterfaceId, string StatusCode, bool Usable, bool? ProviderUp = null, string? Stamp = null);
+internal sealed record ResourceChoicesView(string Session, string Executor, bool ExternalModel,
+    string ModelLabel, ProviderChoiceView[] Providers);
+internal sealed record ResourceContainersView(ProviderChoiceView Provider, ExternalResourceContainer[] Containers,
+    string Choice);
+internal sealed record ResourceGrantStateView(bool HasGrant, bool HasProviders, bool? Usable = null,
+    string? Status = null, string? GrantId = null, string? AppName = null, string? AppIdentity = null,
+    long? AppGeneration = null, string? ResourceId = null, string? ResourceLabel = null, string? Action = null,
+    string? Executor = null, string? InterfaceId = null, string? ProviderStatus = null);
+internal sealed record RevokeResourceReply(int Revoked, ResourceGrantStateView State);
+internal sealed record WorktreeResumeView(long Seq, string ParentWorkspace, string ParentRoot, string Branch);
+internal sealed record WorktreeChoiceView(bool Ok, string Choice, string? Branch = null, string? Path = null,
+    string? ParentWorkspace = null);
 
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
@@ -380,6 +440,7 @@ internal sealed record UsageOkResponse(bool Ok);
 // Persisted records & internal wire types
 [JsonSerializable(typeof(AgentDesk.Editor))]
 [JsonSerializable(typeof(AgentDesk.EditorState))]
+[JsonSerializable(typeof(AgentDesk.LibraryQuery))]
 [JsonSerializable(typeof(DocumentService.Reservation))]
 [JsonSerializable(typeof(DocumentService.Proof))]
 [JsonSerializable(typeof(DocumentService.SealedProof))]
@@ -512,6 +573,60 @@ internal sealed record UsageOkResponse(bool Ok);
 [JsonSerializable(typeof(BrowserFindUnavailableView))]
 [JsonSerializable(typeof(BrowserFindResultsView))]
 [JsonSerializable(typeof(ProviderDirectoryView))]
+[JsonSerializable(typeof(LibraryCatalogDigest))]
+[JsonSerializable(typeof(LibraryReadRequest))]
+[JsonSerializable(typeof(LibraryListRequest))]
+[JsonSerializable(typeof(ExternalContractDigest))]
+[JsonSerializable(typeof(ExternalCapabilityDigest))]
+[JsonSerializable(typeof(ExternalGrantDigest))]
+[JsonSerializable(typeof(ResourceToolArgument))]
+[JsonSerializable(typeof(ResourceToolContext))]
+[JsonSerializable(typeof(ResourceReadFailure))]
+[JsonSerializable(typeof(ResourceReadSource))]
+[JsonSerializable(typeof(ResourceReadRow))]
+[JsonSerializable(typeof(ResourceReadSuccess))]
+[JsonSerializable(typeof(List<ManagedWorktreeEntry>))]
+[JsonSerializable(typeof(OrganizationCatalogFile))]
+[JsonSerializable(typeof(ResourceToolContext[]))]
+[JsonSerializable(typeof(LibraryOffer[]))]
+[JsonSerializable(typeof(OrgRevisionReply))]
+[JsonSerializable(typeof(OrgTagReply))]
+[JsonSerializable(typeof(OrgDeleteReply))]
+[JsonSerializable(typeof(OrgGroupReply))]
+[JsonSerializable(typeof(OrgRemoveReply))]
+[JsonSerializable(typeof(OrgDisbandReply))]
+[JsonSerializable(typeof(OrgFailure))]
+[JsonSerializable(typeof(OrgArchiveReply))]
+[JsonSerializable(typeof(OrgForkReply))]
+[JsonSerializable(typeof(OrgLinkReply))]
+[JsonSerializable(typeof(NoteSummary))]
+[JsonSerializable(typeof(NoteList))]
+[JsonSerializable(typeof(OrganizationInput))]
+[JsonSerializable(typeof(ResourceChoiceDigest))]
+[JsonSerializable(typeof(ResourceIdentityDigest))]
+[JsonSerializable(typeof(ProviderChoiceView))]
+[JsonSerializable(typeof(ResourceChoicesView))]
+[JsonSerializable(typeof(ResourceContainersView))]
+[JsonSerializable(typeof(ResourceGrantStateView))]
+[JsonSerializable(typeof(RevokeResourceReply))]
+[JsonSerializable(typeof(WorktreeResumeView))]
+[JsonSerializable(typeof(WorktreeChoiceView))]
+[JsonSerializable(typeof(ResourceProvidersInput))]
+[JsonSerializable(typeof(ResourceContainersInput))]
+[JsonSerializable(typeof(ResourceGrantInput))]
+[JsonSerializable(typeof(ResourceRevokeInput))]
+[JsonSerializable(typeof(ResourceStatusInput))]
+[JsonSerializable(typeof(ReadResourceArgs))]
+[JsonSerializable(typeof(ExternalResourceProvider))]
+[JsonSerializable(typeof(ExternalResourceContainer[]))]
+[JsonSerializable(typeof(ExternalResourceListResult))]
+[JsonSerializable(typeof(ExternalResourceReadResult))]
+[JsonSerializable(typeof(ExternalResourceItemResult))]
+[JsonSerializable(typeof(ResourceGrantMeta))]
+[JsonSerializable(typeof(WorktreeChoiceInput))]
+[JsonSerializable(typeof(NoteReferencesInput))]
+[JsonSerializable(typeof(ResolveReferenceInput))]
+[JsonSerializable(typeof(Longe.Agent.Core.References.ReferenceResolveResponse))]
 internal sealed partial class AgentJsonContext : JsonSerializerContext
 {
     private static AgentJsonContext? strictInstance;

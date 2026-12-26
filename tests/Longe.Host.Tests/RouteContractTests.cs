@@ -19,6 +19,14 @@ namespace Longe.Host.Tests;
 //
 // route: GET /
 // route: GET /apps
+// route: GET /references.js
+// route: GET /relay-e2e.js
+// route: GET /remote.js
+// route: GET /team
+// route: GET /team-ledger.js
+// route: GET /team-thread-state-ledger.js
+// route: GET /team.css
+// route: GET /team.js
 // route: GET /appworker.js
 // route: GET /authority.js
 // route: GET /authority.css
@@ -88,6 +96,31 @@ namespace Longe.Host.Tests;
 // route: POST /api/preferences
 // route: POST /api/preferences/instructions-folder
 // route: GET /api/rail
+// route: GET /api/rail/groups
+// route: POST /api/rail/groups
+// route: GET /api/storage/worktrees/preview
+// route: POST /api/references/resolve
+// route: GET /api/remote
+// route: POST /api/remote/enabled
+// route: POST /api/remote/pair
+// route: POST /api/remote/pair/{id}/cancel
+// route: POST /api/remote/devices/{deviceId}/revoke
+// route: POST /api/remote/emergency-disconnect
+// route: POST /api/remote/cards/{cardId}/confirm
+// route: POST /api/remote/cards/{cardId}/reject
+// route: GET /api/team/status
+// route: GET /api/team/snapshot
+// route: POST /api/team/connect
+// route: POST /api/team/disconnect
+// route: POST /api/team/forget
+// route: POST /api/team/object
+// route: POST /api/team/preview
+// route: POST /api/team/decision
+// route: POST /api/team/quote
+// route: POST /api/team/private
+// route: POST /api/team/invite
+// route: POST /api/team/revoke
+// route: POST /api/team/policy
 // route: POST /api/rail
 // route: GET /api/catalogue
 // route: GET /api/history/{key}
@@ -225,7 +258,11 @@ public sealed class RouteContractTests : IDisposable
         var p when p.StartsWith("/api/wiring", StringComparison.Ordinal) => "Wiring REST",
         var p when p == "/api/usage" => "Usage (D-43)",
         var p when p.StartsWith("/api/storage", StringComparison.Ordinal) => "Storage (R-26..R-28)",
-        var p when p.StartsWith("/api/preferences", StringComparison.Ordinal) || p == "/api/rail" => "Preferences & Rail",
+        var p when p.StartsWith("/api/preferences", StringComparison.Ordinal) ||
+            p is "/api/rail" or "/api/rail/groups" => "Preferences & Rail",
+        var p when p.StartsWith("/api/team/", StringComparison.Ordinal) => "Team (D-104)",
+        var p when p.StartsWith("/api/remote", StringComparison.Ordinal) => "Remote Access (D-104)",
+        "/api/references/resolve" => "Explicit References",
         var p when p.StartsWith("/api/developer", StringComparison.Ordinal) => "Developer Mode (R-22..R-24)",
         var p when p.StartsWith("/api/views", StringComparison.Ordinal) => "System Views (S-10)",
         var p when p.StartsWith("/api/shelf", StringComparison.Ordinal) || p.StartsWith("/api/source", StringComparison.Ordinal) => "Desk (D-101)",
@@ -338,7 +375,10 @@ public sealed class RouteContractTests : IDisposable
         await using var app = LocalServer.Create(access, 0, health);
         var rail = new RailSettings(home);
         using var rearview = new RearviewLedger(home, health);
-        HostRoutes.MapAll(app, access, center, terminals, settings, rail, health, cleaner, rearview);
+        var remoteStore = new RemoteAccessStore(home, TimeProvider.System, health);
+        await using var remoteTunnel = new RemoteTunnelService(remoteStore, center, TimeProvider.System);
+        await using var teams = new Longe.Host.Team.TeamWorkspace(home, new Longe.Host.Team.TeamPrivateDesk(services));
+        HostRoutes.MapAll(app, access, center, terminals, settings, rail, health, cleaner, rearview, remoteStore, remoteTunnel, teams);
 
         await app.StartAsync();
         (string Method, string Path)[] live;
@@ -391,7 +431,10 @@ public sealed class RouteContractTests : IDisposable
         await using var terminals = new TerminalHub([Environment.ProcessPath!]);
         await using var app = LocalServer.Create(access, 0, health);
         using var rearview = new RearviewLedger(home, health);
-        HostRoutes.MapAll(app, access, center, terminals, settings, new RailSettings(home), health, cleaner, rearview);
+        var remoteStore = new RemoteAccessStore(home, TimeProvider.System, health);
+        await using var remoteTunnel = new RemoteTunnelService(remoteStore, center, TimeProvider.System);
+        await using var teams = new Longe.Host.Team.TeamWorkspace(home, new Longe.Host.Team.TeamPrivateDesk(services));
+        HostRoutes.MapAll(app, access, center, terminals, settings, new RailSettings(home), health, cleaner, rearview, remoteStore, remoteTunnel, teams);
         await app.StartAsync();
         try
         {

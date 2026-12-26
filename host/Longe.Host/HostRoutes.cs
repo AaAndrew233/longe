@@ -19,13 +19,19 @@ internal static class HostRoutes
         RailSettings rail,
         StorageHealth health,
         StorageCleaner cleaner,
-        RearviewLedger rearview)
+        RearviewLedger rearview,
+        RemoteAccessStore remoteStore,
+        RemoteTunnelService remoteTunnel,
+        Team.TeamWorkspace teams)
     {
         TerminalRoutes.Map(app, access, center, terminals, home: cleaner.Home, health);
         UsageRoutes.Map(app, center);
         WiringRoutes.Map(app, access, center);
         AppWorkerRoutes.Map(app, center);
+        ReferenceRoutes.Map(app, center);
         DeskRoutes.Map(app, center);
+        Team.TeamRoutes.Map(app, teams);
+        RemoteAccessRoutes.Map(app, remoteStore, remoteTunnel);
         app.MapGet("/api/rearview/summary", (HttpRequest request) =>
         {
             if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED",403);
@@ -49,6 +55,8 @@ internal static class HostRoutes
             if (!(await health.RecheckAsync()).AdmissionPaused) await center.ResumeAsync();
             return Results.Json(health.Snapshot, HostJsonContext.Strict.StorageHealthSnapshot);
         });
+        app.MapGet("/api/storage/worktrees/preview", () => Results.Json(
+            new WorktreePreviewPayload(cleaner.PreviewWorktrees(), true), HostJsonContext.Strict.WorktreePreviewPayload));
         app.MapGet("/api/storage/overview", () => Results.Json(cleaner.GetOverview(), HostJsonContext.Strict.StorageOverview));
         app.MapPost("/api/storage/scan", (StorageScanInput? input, HttpRequest request) =>
         {
@@ -84,16 +92,28 @@ internal static class HostRoutes
             if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED", 403);
             return Results.Json(health.Save(() => rail.Save(input)), HostJsonContext.Strict.RailView);
         });
+        var railGroups = new RailGroupSettings(cleaner.Home);
+        app.MapGet("/api/rail/groups", () => Results.Json(railGroups.Read(), HostJsonContext.Strict.RailGroupView));
+        app.MapPost("/api/rail/groups", (RailGroupView input, HttpRequest request) =>
+        {
+            if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED", 403);
+            return Results.Json(health.Save(() => railGroups.Save(input)), HostJsonContext.Strict.RailGroupView);
+        });
         app.MapGet("/api/catalogue", () => Results.Json(center.Catalogue(), HostJsonContext.Strict.CatalogueEntryArray));
         app.MapGet("/api/history/{key}", async (string key) =>
             Results.Json(new TextPayload(await center.ExportSessionsAsync(key) ?? throw new HostError("NO_DATA")),
                 HostJsonContext.Strict.TextPayload));
-        app.MapPost("/api/service", async (ServiceRequest call) =>
-            LocalServer.JsonValue(await center.InvokeAsync(call)));
-        app.MapPost("/api/authority", async (ServiceRequest call, HttpRequest request) =>
+        app.MapPost("/api/service", async (ServiceRequest call, CancellationToken token) =>
+        {
+            if (call.Operation == "noteReferences") return LocalServer.JsonValue(await center.NoteReferencesAsync(call, token));
+            if (call.Operation == "submit") return LocalServer.JsonValue(await center.SubmitWithReferencesAsync(call, token));
+            return LocalServer.JsonValue(await center.InvokeAsync(call));
+        });
+        app.MapPost("/api/authority", async (ServiceRequest call, HttpRequest request, CancellationToken token) =>
         {
             if (request.Headers["X-Longe-Client"] != "ui" || call.Operation is "picker" or "usage")
                 throw new HostError("DENIED", 403);
+            if (call.Operation == "resourceContainers") return LocalServer.JsonValue(await center.ResourceContainersAsync(call, token));
             return LocalServer.JsonValue(await center.DecideAsync(call));
         });
         app.MapPost("/api/picker", (ServiceRequest call, HttpRequest request, CancellationToken token) =>

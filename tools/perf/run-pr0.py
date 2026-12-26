@@ -32,6 +32,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 FOOTPRINT_RE = re.compile(r"^\s*(phys_footprint(?:_peak)?):\s*([0-9]+(?:\.[0-9]+)?)\s*(B|KB|MB|GB)\s*$", re.M)
@@ -253,10 +254,44 @@ def open_ui_headers(base_url: str, owner_key: str) -> dict[str, str]:
     }
 
 
+def install_bundled_workbench(base_url: str, ui_headers: dict) -> tuple[str, int]:
+    catalogue = http_json(f"{base_url}/api/catalogue", headers=ui_headers)
+    if not catalogue:
+        raise RuntimeError("Bundled catalogue is empty")
+    entries = [entry for entry in catalogue
+               if json.loads(entry["bundle"]["manifest"])["packageId"] == "ai.longe.workbench"]
+    if len(entries) != 1:
+        raise RuntimeError("Expected one signed bundled workbench")
+    entry = entries[0]
+    wb_key = str(entry["key"])
+    state = http_json(f"{base_url}/api/state", headers=ui_headers)
+    existing = [a for a in state.get("applications", []) if a.get("key") == wb_key]
+    if not existing or existing[0].get("installation", {}).get("state") != "active":
+        preview = http_json(f"{base_url}/api/preview", method="POST", headers=ui_headers, body=entry["bundle"])
+        decision = {
+            "key": preview["key"],
+            "change": {
+                "requestId": uuid.uuid4().hex,
+                "action": preview["action"],
+                "revision": preview["revision"],
+                "generation": preview["generation"],
+                "digest": preview["digest"],
+            },
+            "package": entry["bundle"],
+            "seal": preview["seal"],
+        }
+        trial = http_json(f"{base_url}/api/trial", method="POST", headers=ui_headers, body=decision)
+        decision["trial"] = {"stamp": trial["stamp"], "ready": True}
+        receipt = http_json(f"{base_url}/api/actions", method="POST", headers=ui_headers, body=decision)
+        if receipt.get("phase") != "applied":
+            raise RuntimeError(f"Failed to install bundled workbench: {receipt}")
+        state = http_json(f"{base_url}/api/state", headers=ui_headers)
+    app_count = len(state.get("applications", []))
+    return wb_key, app_count
+
+
 def ensure_workbench_installed(host_dll: Path, profile_dir: Path, owner_key: str, env: dict[str, str]) -> tuple[str, int]:
     """Install the bundled workbench once before timed Host T0->T2 runs so /api/service list exercises all sessions."""
-    import uuid
-
     endpoint_file = profile_dir / "endpoint.json"
     if endpoint_file.exists():
         endpoint_file.unlink()
@@ -266,34 +301,7 @@ def ensure_workbench_installed(host_dll: Path, profile_dir: Path, owner_key: str
     try:
         base_url, _ = wait_for_host_ready(proc, endpoint_file)
         ui_headers = open_ui_headers(base_url, owner_key)
-        catalogue = http_json(f"{base_url}/api/catalogue", headers=ui_headers)
-        if not catalogue:
-            raise RuntimeError("Bundled catalogue is empty")
-        entry = catalogue[0]
-        wb_key = str(entry["key"])
-        state = http_json(f"{base_url}/api/state", headers=ui_headers)
-        existing = [a for a in state.get("applications", []) if a.get("key") == wb_key]
-        if not existing or existing[0].get("installation", {}).get("state") != "active":
-            preview = http_json(f"{base_url}/api/preview", method="POST", headers=ui_headers, body=entry["bundle"])
-            decision = {
-                "key": preview["key"],
-                "change": {
-                    "requestId": uuid.uuid4().hex,
-                    "action": preview["action"],
-                    "revision": preview["revision"],
-                    "generation": preview["generation"],
-                    "digest": preview["digest"],
-                },
-                "package": entry["bundle"],
-                "seal": preview["seal"],
-            }
-            trial = http_json(f"{base_url}/api/trial", method="POST", headers=ui_headers, body=decision)
-            decision["trial"] = {"stamp": trial["stamp"], "ready": True}
-            receipt = http_json(f"{base_url}/api/actions", method="POST", headers=ui_headers, body=decision)
-            if receipt.get("phase") != "applied":
-                raise RuntimeError(f"Failed to install bundled workbench: {receipt}")
-            state = http_json(f"{base_url}/api/state", headers=ui_headers)
-        app_count = len(state.get("applications", []))
+        wb_key, app_count = install_bundled_workbench(base_url, ui_headers)
         try:
             http_json(f"{base_url}/api/shutdown", method="POST", headers={"Authorization": f"Bearer {owner_key}", "X-Longe-Client": "lg"}, body={})
         except Exception:

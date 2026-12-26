@@ -15,6 +15,19 @@ class RouteParityTests(unittest.TestCase):
             CODE["validate_route"]("POST", "/api/storage/clean", "Storage",
                                    {"headers": HEADERS, "status": 400, "json": {"code": "BAD_INPUT"}})
 
+    def test_new_host_defaults_are_enforced_before_comparison(self):
+        for method, path, data in (
+                ("GET", "/api/team/status", {"connected": True}),
+                ("POST", "/api/team/private", {"text": "unexpected"}),
+                ("GET", "/api/remote", {"enabled": True}),
+                ("POST", "/api/remote/enabled", {"enabled": True}),
+                ("POST", "/api/references/resolve", {"status": "missing", "content": "retained"}),
+                ("GET", "/api/storage/worktrees/preview", {"worktrees": [], "dryRun": False})):
+            with self.subTest(path=path), self.assertRaises(RuntimeError):
+                CODE["validate_route"](method, path, "Host & Apps", {"status": 200, "headers": HEADERS, "json": data})
+        with self.assertRaises(RuntimeError):
+            CODE["norm_json"]({"context": "not-a-team-generation"}, "/api/team/status")
+
     def test_equal_errors_are_not_success(self):
         for path, code, group in (("/api/state", 500, "Host & Apps"), ("/apps", 404, "Static Asset"),
                                   ("/api/views/{viewId}", 404, "System Views"),
@@ -40,6 +53,38 @@ class RouteParityTests(unittest.TestCase):
         self.assertEqual(["route"], CODE["compare"](base, {**base, "route": 1}, ["route"]))
         with self.assertRaises(RuntimeError):
             CODE["compare"]({}, {}, ["route"])
+
+    def test_clock_variation_is_not_allowed_to_hide_a_wrong_grant(self):
+        valid = dict(session="a" * 64, expiresInSeconds=28800, expiresAt="1970-01-01T08:00:00.1250000+00:00")
+        contract = CODE["session_contract"](valid, 0, 1)
+        other = dict(valid, session="b" * 64, expiresAt="1970-01-01T08:00:05.250000Z")
+        self.assertEqual(contract, CODE["session_contract"](other, 5, 6))
+        for patch in ({"session": False}, {"expiresInSeconds": 28800.0}, {"expiresInSeconds": 1800},
+                      {"expiresAt": "1970-01-01T08:00:00"}, {"expiresAt": "1970-01-01T09:00:00Z"},
+                      {"expiresAt": "1970-13-01T08:00:00Z"}, {"expiresAt": None}, {"token": "unexpected"}):
+            with self.subTest(field=next(iter(patch))), self.assertRaises(RuntimeError):
+                CODE["session_contract"]({**valid, **patch}, 0, 1)
+
+    def test_terminal_home_and_public_freeze_are_bound_to_the_probe(self):
+        check = CODE["normalize_local"]
+        home = Path("/synthetic")
+        terminal = {"home": str(home), "shells": []}
+        self.assertEqual(check("/api/terminal", terminal, home, 0, 0)["shells"], [])
+        with self.assertRaises(RuntimeError):
+            check("/api/terminal", terminal, Path("/elsewhere"), 0, 0)
+        def record(row, **changes):
+            payload = {"text": row, "lines": row.count("\n"), "bytes": len(row.encode()), **changes}
+            return check("/api/rearview/freeze", payload, home, 60, 65)
+        line = "1970-01-01T00:01Z\t1234567890abcdef\thost_boot\t✓\n"
+        self.assertEqual(record(line), record(line.replace("abcdef", "abcdea")))
+        for row in (line.replace("01Z", "00Z"), line[:-1], line.replace("✓", "?"),
+                    line + line, line.replace("host_boot", "unknown"), line.replace("abcdef", "x"),
+                    line.replace("✓", "✓\tlocal"), line.replace("01Z", "01:32Z")):
+            with self.subTest(row=row), self.assertRaises(RuntimeError):
+                record(row)
+        for fields in ({"bytes": len(line)}, {"lines": True}, {"private": "local"}):
+            with self.subTest(fields=fields), self.assertRaises(RuntimeError):
+                record(line, **fields)
 
     def test_keep_the_first_launch(self):
         result = CODE["summarize"]([1823, 88, 91])

@@ -6,8 +6,8 @@
 
 | 指标 | 数量 |
 | --- | ---: |
-| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 118 |
-| 已配 `// route:` 契约注解 | 118 |
+| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 151 |
+| 已配 `// route:` 契约注解 | 151 |
 | 未覆盖实时路由 | 0 |
 | 过期注解（代码已移除） | 0 |
 | `/api/wiring/follow` WebSocket 帧协议条目 | 12 |
@@ -60,9 +60,20 @@
 | `GET` | `/api/previous` | Host & Apps | `covered` |
 | `GET` | `/api/rail` | Preferences & Rail | `covered` |
 | `POST` | `/api/rail` | Preferences & Rail | `covered` |
+| `GET` | `/api/rail/groups` | Preferences & Rail | `covered` |
+| `POST` | `/api/rail/groups` | Preferences & Rail | `covered` |
 | `GET` | `/api/rearview/freeze` | Host & Apps | `covered` |
 | `GET` | `/api/rearview/summary` | Host & Apps | `covered` |
 | `GET` | `/api/receipt/{key}/{requestId}` | Host & Apps | `covered` |
+| `POST` | `/api/references/resolve` | Explicit References | `covered` |
+| `GET` | `/api/remote` | Remote Access (D-104) | `covered` |
+| `POST` | `/api/remote/cards/{cardId}/confirm` | Remote Access (D-104) | `covered` |
+| `POST` | `/api/remote/cards/{cardId}/reject` | Remote Access (D-104) | `covered` |
+| `POST` | `/api/remote/devices/{deviceId}/revoke` | Remote Access (D-104) | `covered` |
+| `POST` | `/api/remote/emergency-disconnect` | Remote Access (D-104) | `covered` |
+| `POST` | `/api/remote/enabled` | Remote Access (D-104) | `covered` |
+| `POST` | `/api/remote/pair` | Remote Access (D-104) | `covered` |
+| `POST` | `/api/remote/pair/{id}/cancel` | Remote Access (D-104) | `covered` |
 | `POST` | `/api/service` | Host & Apps | `covered` |
 | `GET` | `/api/shelf` | Desk (D-101) | `covered` |
 | `POST` | `/api/shelf` | Desk (D-101) | `covered` |
@@ -75,6 +86,20 @@
 | `GET` | `/api/storage/overview` | Storage (R-26..R-28) | `covered` |
 | `POST` | `/api/storage/recheck` | Storage (R-26..R-28) | `covered` |
 | `POST` | `/api/storage/scan` | Storage (R-26..R-28) | `covered` |
+| `GET` | `/api/storage/worktrees/preview` | Storage (R-26..R-28) | `covered` |
+| `POST` | `/api/team/connect` | Team (D-104) | `covered` |
+| `POST` | `/api/team/decision` | Team (D-104) | `covered` |
+| `POST` | `/api/team/disconnect` | Team (D-104) | `covered` |
+| `POST` | `/api/team/forget` | Team (D-104) | `covered` |
+| `POST` | `/api/team/invite` | Team (D-104) | `covered` |
+| `POST` | `/api/team/object` | Team (D-104) | `covered` |
+| `POST` | `/api/team/policy` | Team (D-104) | `covered` |
+| `POST` | `/api/team/preview` | Team (D-104) | `covered` |
+| `POST` | `/api/team/private` | Team (D-104) | `covered` |
+| `POST` | `/api/team/quote` | Team (D-104) | `covered` |
+| `POST` | `/api/team/revoke` | Team (D-104) | `covered` |
+| `GET` | `/api/team/snapshot` | Team (D-104) | `covered` |
+| `GET` | `/api/team/status` | Team (D-104) | `covered` |
 | `POST` | `/api/trial` | Host & Apps | `covered` |
 | `GET` | `/api/views` | System Views (S-10) | `covered` |
 | `POST` | `/api/views` | System Views (S-10) | `covered` |
@@ -117,6 +142,9 @@
 | `GET` | `/models.js` | Static Asset | `covered` |
 | `GET` | `/navigation.js` | Static Asset | `covered` |
 | `GET` | `/projects.js` | Static Asset | `covered` |
+| `GET` | `/references.js` | Static Asset | `covered` |
+| `GET` | `/relay-e2e.js` | Static Asset | `covered` |
+| `GET` | `/remote.js` | Static Asset | `covered` |
 | `GET` | `/rightpanel.css` | Static Asset | `covered` |
 | `GET` | `/rightpanel.js` | Static Asset | `covered` |
 | `GET` | `/season.js` | Static Asset | `covered` |
@@ -125,6 +153,11 @@
 | `GET` | `/shell.css` | Static Asset | `covered` |
 | `GET` | `/shell.js` | Static Asset | `covered` |
 | `GET` | `/storage.js` | Static Asset | `covered` |
+| `GET` | `/team` | Static Asset | `covered` |
+| `GET` | `/team-ledger.js` | Static Asset | `covered` |
+| `GET` | `/team-thread-state-ledger.js` | Static Asset | `covered` |
+| `GET` | `/team.css` | Static Asset | `covered` |
+| `GET` | `/team.js` | Static Asset | `covered` |
 | `GET` | `/terminal.css` | Static Asset | `covered` |
 | `GET` | `/terminal.js` | Static Asset | `covered` |
 | `GET` | `/usage.css` | Static Asset | `covered` |

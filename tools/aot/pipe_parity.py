@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 import ctypes
 import os
 from pathlib import Path
@@ -48,6 +49,24 @@ def is_key(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
 
 
+def session_contract(grant: dict, before: float, after: float) -> dict:
+    """Compare relative expiry only after validating each clock against its own exchange."""
+    require(isinstance(grant, dict) and set(grant) == {"session", "expiresAt", "expiresInSeconds"}
+            and is_key(grant["session"]), "session grant shape")
+    lifetime = grant["expiresInSeconds"]
+    stamp = grant["expiresAt"]
+    require(type(lifetime) is int and lifetime == 8 * 3600 and isinstance(stamp, str)
+            and bool(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?(?:Z|\+00:00)", stamp)),
+            "session lifetime and UTC expiry")
+    try:
+        expiry = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        raise RuntimeError("Invalid session expiry") from None
+    require(expiry.utcoffset() == timedelta(0) and before - 1 <= expiry.timestamp() - lifetime <= after + 1,
+            "expiry matches this exchange")
+    return {"session": "<KEY>", "expiresAt": "<EXCHANGE_PLUS_TTL>", "expiresInSeconds": lifetime}
+
+
 def request(pipe, name: str, verb: str, body=None, error=None) -> dict:
     frame = pipe.request(name, verb, body)
     require(frame["kind"] == "response" and frame["id"] == name, verb + " response correlation")
@@ -84,7 +103,9 @@ def interactive(pipe, first: dict) -> dict:
     port = first["port"]
     headers = {"Origin": f"http://127.0.0.1:{port}", "X-Longe-Client": "ui"}
     auth = {"ticket": first["ticket"]}
+    before = time.time()
     status, grant = http_json(port, "POST", "/api/session", auth, headers)
+    session = session_contract(grant, before, time.time())
     require(status == 200 and is_key(grant["session"]), "one-time handoff")
     require(http_json(port, "POST", "/api/session", auth, headers)[0] == 401, "ticket replay")
     headers["Authorization"] = "Bearer " + grant["session"]
@@ -119,7 +140,7 @@ def interactive(pipe, first: dict) -> dict:
             "oversized frame rejection")
     require(request(pipe, "again", "tasks.status") == tasks, "recovery after oversized frame")
     # Never copy live ports, instance identifiers, sessions or tickets into the evidence.
-    return {"version": first["version"], "taskStatus": tasks, "tasksStop": stopped,
+    return {"version": first["version"], "grant": session, "taskStatus": tasks, "tasksStop": stopped,
             "viewClose": closed, "invalidView": malformed, "picker": answer, "protocolError": event["payload"]["code"]}
 
 

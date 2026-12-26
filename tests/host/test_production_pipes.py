@@ -56,7 +56,8 @@ class PipeSession:
     """Spawns longe-host --production --shell-pipe with two inherited anonymous pipes only."""
 
     def __init__(self, fake_home: Path, *, entry: str = "home", extra_args: list[str] | None = None,
-                 inject_dirty: bool = False, command: list[str] | None = None):
+                 inject_dirty: bool = False, command: list[str] | None = None,
+                 conserve: bool = False):
         self.h2s_r, self.h2s_w = os.pipe()
         self.s2h_r, self.s2h_w = os.pipe()
         # Keep parent ends non-inheritable.
@@ -73,9 +74,11 @@ class PipeSession:
             *(extra_args or []),
         ]
         (fake_home / "tmp").mkdir(parents=True, exist_ok=True)
+        env = clean_env(fake_home, inject_dirty=inject_dirty)
+        if conserve:
+            env["DOTNET_GCConserveMemory"] = "9"
         self.proc = subprocess.Popen(
-            cmd,
-            env=clean_env(fake_home, inject_dirty=inject_dirty),
+            cmd, env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -276,9 +279,11 @@ class ProductionPipeTests(unittest.TestCase):
                 self.assertEqual(state["applications"], [])
                 self.assertEqual(state["home"]["action"], "management")
                 self.assertEqual(state["diagnostic"], "READ_ONLY")
-                for path in ("rail", "preferences", "developer", "catalogue", "storage"):
+                self.assertEqual(state["bundled"], [])
+                self.assertFalse(http_json(port, "GET", "/api/remote", headers=headers)[1]["enabled"])
+                for path in ("rail", "rail/groups", "preferences", "developer", "catalogue", "storage"):
                     self.assertEqual(http_json(port, "GET", "/api/" + path, headers=headers)[0], 200)
-                for path in ("preferences", "actions", "storage/recheck", "service"):
+                for path in ("preferences", "actions", "storage/recheck", "service", "rail/groups", "team/join", "remote/enabled"):
                     code, body = http_json(port, "POST", "/api/" + path, {}, headers=headers)
                     self.assertEqual((code, body["code"]), (403, "READ_ONLY"))
 

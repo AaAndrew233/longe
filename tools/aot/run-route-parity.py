@@ -12,6 +12,7 @@ pipe handoff (T2). Neither timestamp is T3 or the first editable WebKit frame.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import base64
 import hashlib
 import http.client
@@ -28,7 +29,7 @@ import sys
 import tempfile
 import time
 
-from pipe_parity import failure_paths, is_key, measure, production, require
+from pipe_parity import failure_paths, is_key, measure, production, require, session_contract
 
 ROOT = Path(__file__).resolve().parents[2]
 ROUTES_MD = ROOT / "contracts/ROUTES.md"
@@ -188,6 +189,41 @@ def norm_headers(headers: list[tuple[str, str]], port: int) -> dict[str, str]:
     return out
 
 
+def normalize_local(route: str, data, home: Path, started: float, end: float):
+    # Only the fixture's own home, observed minute and random trail IDs may
+    # differ. Compare order, count, full chain, receipt and byte count as-is.
+    if route == "/api/terminal":
+        require(isinstance(data, dict) and data.get("home") in (str(home), str(home.resolve())),
+                "terminal must use its own synthetic home")
+        return {**data, "home": "<SYNTHETIC-HOME>"}
+    if route != "/api/rearview/freeze":
+        return data
+    require(isinstance(data, dict) and set(data) == {"text", "lines", "bytes"}, "public freeze fields")
+    text = data["text"]
+    require(isinstance(text, str) and text.endswith("\n") and
+            type(data["bytes"]) is int and data["bytes"] == len(text.encode("utf-8")) and
+            type(data["lines"]) is int and data["lines"] == text.count("\n"), "public freeze size")
+    observed, ids = [], set()
+    for row in text[:-1].split("\n"):
+        fields = row.split("\t")
+        require(len(fields) == 4, "public freeze columns")
+        stamp, trail, chain, receipt = fields
+        require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\dZ", stamp), "UTC minute format")
+        try:
+            moment = dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%MZ").replace(tzinfo=dt.timezone.utc)
+        except ValueError as exc:
+            raise RuntimeError("invalid UTC minute") from exc
+        require(started // 60 <= moment.timestamp() // 60 <= end // 60, "freeze outside this launch")
+        require(re.fullmatch("[0-9a-f]{16}", trail) and trail not in ids, "generated trail id")
+        ids.add(trail)
+        require(all(hop in ("host_boot", "app_wire") for hop in chain.split("->"))
+                and receipt in ("✓", "?", "!"), "unexpected host trail")
+        observed.append((chain, receipt))
+    require(any(chain.startswith("host_boot") and receipt == "✓" for chain, receipt in observed),
+            "missing successful launch record")
+    return {**data, "text": observed}
+
+
 def norm_json(obj, route_path: str = ""):
     if isinstance(obj, dict):
         out = {}
@@ -198,6 +234,9 @@ def norm_json(obj, route_path: str = ""):
             elif k in ("ticket", "session") and route_path in ("/api/session", "/api/ticket"):
                 require(is_key(v), "short-lived credential shape")
                 out[k] = "<KEY>"
+            elif k == "context" and route_path == "/api/team/status":
+                require(isinstance(v, str) and re.fullmatch("[0-9a-f]{48}", v), "Team generation")
+                out[k] = "<CONTEXT>"
             elif k == "proof" and route_path == "/health/live":
                 require(is_key(v), "live response shape")
                 out[k] = "<PROOF>"
@@ -346,6 +385,9 @@ def ws_frames(sock, port: int, origin: str | None, messages: list[dict]):
 
 def fill_route(path: str) -> str:
     return (path
+            .replace("{deviceId}", "d" * 32)
+            .replace("{cardId}", "c" * 32)
+            .replace("{id}", "b" * 32)
             .replace("{key}", "0" * 64)
             .replace("{requestId}", "0" * 32)
             .replace("{viewId}", "0" * 32))
@@ -355,6 +397,20 @@ def sample_body(path: str) -> bytes:
     bodies = {
         "/api/session": {"ticket": "0" * 64},
         "/api/storage/scan": {},
+        "/api/rail/groups": {"revision": 0, "collapsedGroups": []},
+        "/api/references/resolve": {"key": "f" * 64, "generation": 1, "token": "e" * 64,
+                                    "session": "d" * 32, "uri": "longe://note/missing"},
+        "/api/remote/enabled": {"enabled": True, "confirmed": False},
+        "/api/remote/cards/{cardId}/confirm": {"targetVersion": "one", "payloadHash": "d" * 64},
+        "/api/team/connect": {"mode": "invalid"},
+        "/api/team/object": {"kind": "slot", "id": "x"},
+        "/api/team/preview": {"model": None, "body": "test"},
+        "/api/team/decision": {"id": "d" * 32, "confirm": False},
+        "/api/team/quote": {"slotId": "x", "version": 1},
+        "/api/team/private": {"choice": "missing", "text": "test"},
+        "/api/team/revoke": {"memberId": "x"},
+        "/api/team/policy": {"mode": "invalid", "allowOtherMemberRevision": False,
+                             "topicRateLimitPerHour": 1, "designatedMemberIds": []},
         "/api/storage/clean": {"scanId": "0" * 32, "generation": 0},
         "/api/worker/retry": {"key": "0" * 64},
         "/api/preferences": {"revision": 0},
@@ -388,7 +444,7 @@ def sample_body(path: str) -> bytes:
     return json.dumps(bodies.get(path, {})).encode("utf-8")
 
 
-def exercise_host(port: int, owner: str, routes: list[tuple[str, str, str]]) -> dict:
+def exercise_host(port: int, owner: str, routes: list[tuple[str, str, str]], home: Path, started: float) -> dict:
     # Acquire valid UI session via lg owner key -> /api/ticket -> /api/session.
     st_t, _, raw_t = http_call(port, "POST", "/api/ticket", {
         "Origin": f"http://127.0.0.1:{port}",
@@ -399,13 +455,16 @@ def exercise_host(port: int, owner: str, routes: list[tuple[str, str, str]]) -> 
     require(st_t == 200, "acquire synthetic ticket")
     ticket = json.loads(raw_t)["ticket"]
 
-    st_s, _, raw_s = http_call(port, "POST", "/api/session", {
+    start_exchange = time.time()
+    st_s, headers_s, raw_s = http_call(port, "POST", "/api/session", {
         "Origin": f"http://127.0.0.1:{port}",
         "X-Longe-Client": "ui",
         "Content-Type": "application/json",
     }, json.dumps({"ticket": ticket}).encode("utf-8"))
     require(st_s == 200, "acquire synthetic session")
-    session = json.loads(raw_s)["session"]
+    grant = json.loads(raw_s)
+    accepted = session_contract(grant, start_exchange, time.time())
+    session = grant["session"]
     require(is_key(ticket) and is_key(session), "credential shape")
 
     ui_headers = {
@@ -421,7 +480,7 @@ def exercise_host(port: int, owner: str, routes: list[tuple[str, str, str]]) -> 
         "Content-Type": "application/json",
     }
     results = {
-        "UI POST /api/session": {"status": st_s, "json": norm_json(json.loads(raw_s), "/api/session")},
+        "UI POST /api/session": {"status": st_s, "headers": headers_s, "json": accepted},
     }
     for method, path, category in routes:
         actual_path = fill_route(path)
@@ -431,6 +490,10 @@ def exercise_host(port: int, owner: str, routes: list[tuple[str, str, str]]) -> 
         elif path in ("/api/developer/folder", "/api/preferences/instructions-folder"):
             # Native macOS osascript folder picker cannot run headless; verify UI-only auth guard (403).
             st, hdrs, body = http_call(port, method, actual_path, lg_headers, b"{}")
+        elif method == "POST" and path.startswith(("/api/team/", "/api/remote/")) and path != "/api/remote/enabled":
+            # Exercise the group-level UI guard with a real owner credential. Never
+            # create or join a team, start inference, or connect to a relay in this sweep.
+            st, hdrs, body = http_call(port, method, actual_path, lg_headers, sample_body(path))
         elif path == "/api/ticket":
             st, hdrs, body = http_call(port, method, actual_path, lg_headers, b"{}")
         elif path == "/api/session":
@@ -475,7 +538,7 @@ def exercise_host(port: int, owner: str, routes: list[tuple[str, str, str]]) -> 
         entry = {"status": st, "headers": hdrs}
         ct = hdrs.get("content-type", "")
         if "application/json" in ct and path != "/errors.json":
-            entry["json"] = norm_json(json.loads(body), path)
+            entry["json"] = norm_json(normalize_local(path, json.loads(body), home, started, time.time()), path)
         elif "application/x-ndjson" in ct:
             first = json.loads(body)
             require(isinstance(first, dict) and bool(first), "first terminal frame")
@@ -519,6 +582,27 @@ def validate_route(method: str, path: str, category: str, entry: dict) -> None:
         require(status == 403, check + " refuses wrong client")
     elif path == "/api/session":
         require(status == 401, check + " invalid ticket")
+    elif path == "/api/team/status":
+        data = entry.get("json", {})
+        require(status == 200 and data.get("connected") is False and data.get("hosting") is False and
+                data.get("models") == [] and data.get("context") == "<CONTEXT>", check + " initial team status")
+    elif path == "/api/team/snapshot":
+        require(status == 409 and entry.get("json", {}).get("code") == "TEAM_CHANGED", check + " no membership")
+    elif path == "/api/remote":
+        data = entry.get("json", {})
+        require(status == 200 and data.get("enabled") is False and data.get("accessMode") == "ask"
+                and data.get("devices") == [] and data.get("activeSessions") == [], check + " remote off")
+    elif method == "POST" and path.startswith(("/api/team/", "/api/remote/")):
+        require(status == 403 and entry.get("json", {}).get("code") == "DENIED", check + " no implicit consent")
+    elif path == "/api/rail/groups":
+        require(status == 200 and entry.get("json") == {"collapsedGroups": [], "revision": 0},
+                check + " rail groups")
+    elif path == "/api/references/resolve":
+        data = entry.get("json", {})
+        require(status == 200 and data.get("status") == "missing" and data.get("publicFields") is None and
+                "content" not in data, check + " stale reference")
+    elif path == "/api/storage/worktrees/preview":
+        require(status == 200 and entry.get("json") == {"dryRun": True, "worktrees": []}, check + " worktrees")
     elif path == "/api/wiring":
         data = entry.get("json", {})
         require(status == 200 and data.get("readable") is True and isinstance(data.get("rows"), list),
@@ -583,12 +667,13 @@ def main() -> int:
             print(f"{label} {index+1} production handoff {elapsed} ms ({footprint} bytes)", flush=True)
             with tempfile.TemporaryDirectory(prefix=f"longe-parity-{label}-") as td:
                 home, owner = make_profile(Path(td))
+                started = time.time()
                 proc, port, elapsed, footprint = start_host(cmd, home)
                 try:
                     sample["developmentHttpReadyMs"].append(elapsed)
                     sample["developmentFootprintBytes"].append(footprint)
                     if index == 0:
-                        snapshots[label] = exercise_host(port, owner, routes)
+                        snapshots[label] = exercise_host(port, owner, routes, home.parent, started)
                 finally:
                     stop_host(proc, port, owner)
             if index == 0:

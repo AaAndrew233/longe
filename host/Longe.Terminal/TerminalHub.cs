@@ -85,6 +85,17 @@ public sealed class TerminalHub : IAsyncDisposable
                 .Select(e => e.View)
                 .ToArray();
     }
+
+    // R-55 (#230). Read-only snapshot of active terminal working directories for worktree cleanup protection.
+    public IReadOnlyList<string> ActiveFolders()
+    {
+        lock (gate)
+            return entries.Values
+                .Where(e=>e.Phase==EntryPhase.Running && !string.IsNullOrWhiteSpace(e.View.Folder))
+                .Select(e=>e.View.Folder)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+    }
     internal string? RunDirectory { get { lock (gate) return root; } }
     internal int Pid(string id) { lock (gate) return entries[id].Process!.Pid; }
 

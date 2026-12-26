@@ -200,6 +200,7 @@ public sealed partial class AgentDesk
             tagSourceSeq: job.MemoryToolsEnabled,
             currentAcceptedSeq: job.AcceptedUserSeq,
             session: s));
+        InsertReferences(job);
         Materialize(job);
         job.HistoryPrefixCount = job.Messages.Count;
         if (suffix.Count > 0) job.Messages.AddRange(suffix);

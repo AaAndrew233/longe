@@ -93,9 +93,11 @@ try
             await next(context);
         });
         empty.MapGet("/api/state", () => Results.Json(new CenterView("management", [],
-            new RuntimeView(true, 0, 0, 0, 0, [], []), false, "READ_ONLY", new LaunchPlan(null, "management"), []), HostJsonContext.Strict.CenterView));
+            new RuntimeView(true, 0, 0, 0, 0, [], []), false, "READ_ONLY", new LaunchPlan(null, "management"), [], []), HostJsonContext.Strict.CenterView));
         empty.MapGet("/api/preferences", () => Results.Json(new ShellPreferences(false, 0), HostJsonContext.Strict.ShellPreferences));
         empty.MapGet("/api/rail", () => Results.Json(new RailView("project", "updated", "hide", [], [], 0), HostJsonContext.Strict.RailView));
+        empty.MapGet("/api/rail/groups", () => Results.Json(new RailGroupView([], 0), HostJsonContext.Strict.RailGroupView));
+        empty.MapGet("/api/remote", () => Results.Json(RemoteAccessState.Default, HostJsonContext.Strict.RemoteAccessState));
         empty.MapGet("/api/developer", () => Results.Json(new DeveloperModeView(false, false, [], null), HostJsonContext.Strict.DeveloperModeView));
         empty.MapGet("/api/catalogue", () => Results.Json(Array.Empty<CatalogueEntry>(), HostJsonContext.Strict.CatalogueEntryArray));
         empty.MapGet("/api/storage", () => Results.Json(new StorageHealthSnapshot(StorageStatus.Unknown,
@@ -122,10 +124,17 @@ try
     };
     await using var center = new ApplicationCenter(home,runtime,services,health,rearview);
     services.RunningApps=center.RunningPackages;
+    services.LibrarySource=(key,generation)=>new HostLibrarySource(center,key,generation);
+    services.ResourceBridge=(userKey,userGeneration)=>new HostResourceBridge(center,userKey,userGeneration);
     center.OnPackageStopped=packageId=>
     {
         var (desk, deskLease) = services.BorrowWorkbenchDesk();
         using (deskLease) desk?.PackageStopped(packageId);
+    };
+    center.OnPackageGenerationChanged=(appIdentity,generation)=>
+    {
+        var (desk,deskLease)=services.BorrowWorkbenchDesk();
+        using (deskLease) desk?.ResourceGenerationChanged(appIdentity,generation);
     };
     access.BindViewLiveness(center.IsViewLive);
     await center.StartAsync();
@@ -133,14 +142,19 @@ try
         center.State().View == "diagnostics" ? RearviewSlotEvent.ObserveUnknown : RearviewSlotEvent.ObserveOk);
     rearview.Finish(bootTrail);
     bootTrail = null;
-    await using var cleaner=new StorageCleaner(home,health,settings,
-        ()=>services.WorkbenchStore,()=>services.ActiveWorkbenchDesk,()=>services.WorkbenchOwners,
-        borrowDesk:services.BorrowWorkbenchDesk);
     await using var terminals = new TerminalHub([Environment.ProcessPath!,
         ..Path.GetFileNameWithoutExtension(Environment.ProcessPath)=="dotnet" ? new[]{Path.Combine(AppContext.BaseDirectory,"Longe.Host.dll")} : []]);
+    await using var cleaner=new StorageCleaner(home,health,settings,
+        ()=>services.WorkbenchStore,()=>services.ActiveWorkbenchDesk,()=>services.WorkbenchOwners,
+        borrowDesk:services.BorrowWorkbenchDesk,
+        getActiveTerminalFolders:terminals.ActiveFolders);
     await using var app = LocalServer.Create(access,port,health);
-    var rail=new RailSettings(home);
-    HostRoutes.MapAll(app,access,center,terminals,settings,rail,health,cleaner,rearview);
+    var remoteStore = new RemoteAccessStore(home, TimeProvider.System, health);
+    await using var remoteTunnel = new RemoteTunnelService(remoteStore, center, TimeProvider.System);
+    await using var teams = new Longe.Host.Team.TeamWorkspace(home, new Longe.Host.Team.TeamPrivateDesk(services));
+    var rail = new RailSettings(home);
+    HostRoutes.MapAll(app, access, center, terminals, settings, rail, health, cleaner, rearview,
+        remoteStore, remoteTunnel, teams);
 
     if (shellPipe is not null)
     {
