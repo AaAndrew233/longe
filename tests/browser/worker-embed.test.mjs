@@ -1412,42 +1412,89 @@ test('A-18 / Embedded workbench page behaviour', async t => {
     assert.deepEqual(errors,[])
   })
 
-  await t.test('A-21 / a denied reconnect removes the old transcript and leaves typed text untouched', async t => {
-    const session = await createSession('撤权后隐藏历史')
-    await say(session.sessionId, '过期权限内容')
-    const { page, ui, frame, errors } = await open(t)
-    await select(ui, session.sessionId)
-    await ui.getByTestId('timeline').filter({ hasText: '过期权限内容' }).waitFor()
-    await poll(async () => frame.evaluate(() => window.__streams.length > 0), 'No event stream')
-    await ui.getByTestId('composer-input').fill('只留在当前输入框')
-    await page.route('**/v1/sessions/*/events?*', route => route.fulfill({ status: 403 }), { times: 1 })
-    await frame.evaluate(() => window.__endStream('close'))
-    await ui.getByTestId('timeline').filter({ hasText: '这个会话已不能读取' }).waitFor()
-    assert.doesNotMatch(await timelineText(ui), /过期权限内容/)
-    const box = ui.getByTestId('composer-input')
-    assert.equal(await box.inputValue(),'只留在当前输入框')
-    let posts = 0
-    await page.route('**/v1/sessions', route => {
-      if (route.request().method() === 'POST') posts++
-      return route.continue()
+  for (const [reason, name] of [
+    ['stream', 'a denied reconnect removes the old transcript and leaves typed text untouched'],
+    ['cursor', '重连游标过期后拒读快照，撤下旧历史并隔离输入'],
+    ['sequence', '提交序号冲突后拒读快照，撤下旧历史并隔离输入']
+  ]) {
+    await t.test('A-21 / ' + name, async t => {
+      const session = await createSession('撤权后隐藏历史')
+      await say(session.sessionId, '过期权限内容')
+      const { page, ui, frame, errors } = await open(t)
+      await select(ui, session.sessionId)
+      await ui.getByTestId('timeline').filter({ hasText: '过期权限内容' }).waitFor()
+      await poll(async () => frame.evaluate(() => window.__streams.length > 0), 'No event stream')
+      await ui.getByTestId('composer-input').fill('只留在当前输入框')
+      let snapshotDenied = 0, attempts = 0
+      if (reason !== 'stream') {
+        await page.route('**/v1/sessions/' + session.sessionId, route => {
+          snapshotDenied++
+          return route.fulfill({ status: reason === 'cursor' ? 404 : 403 })
+        })
+      }
+      let release
+      const waiting = new Promise(resolve => { release = resolve })
+      let stale, finished
+      if (reason === 'cursor') {
+        await page.route('**/v1/sessions/search?*', async route => {
+          stale = await route.fetch()
+          await waiting
+          await route.fulfill({ response: stale })
+          finished = true
+        }, { times: 1 })
+        await ui.getByTestId('session-search').fill('撤权后隐藏历史')
+        await poll(() => !!stale, 'Search did not start')
+        assert.ok((await stale.json()).some(s => s.sessionId === session.sessionId))
+      }
+      await page.route('**/v1/sessions/*/turns', route => {
+        attempts++
+        return route.fulfill({ status: 409, json: { errorCode: 'STALE_SEQ' } })
+      })
+      try {
+        if (reason === 'sequence') {
+          await ui.getByTestId('send-btn').click()
+        } else {
+          await page.route('**/v1/sessions/*/events?*',
+            route => route.fulfill({ status: reason === 'cursor' ? 400 : 403 }), { times: 1 })
+          await frame.evaluate(() => window.__endStream('close'))
+        }
+        await ui.getByTestId('timeline').filter({ hasText: '这个会话已不能读取' }).waitFor()
+      } finally {
+        release()
+      }
+      if (reason === 'cursor') {
+        await poll(() => !!finished, 'Search response not released')
+        await frame.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+      }
+      assert.equal(await ui.getByTestId('session-item-' + session.sessionId).count(), 0)
+      assert.equal(snapshotDenied, reason === 'stream' ? 0 : 1)
+      assert.doesNotMatch(await timelineText(ui), /过期权限内容/)
+      const box = ui.getByTestId('composer-input')
+      assert.equal(await box.inputValue(),'只留在当前输入框')
+      let posts = 0
+      await page.route('**/v1/sessions', route => {
+        if (route.request().method() === 'POST') posts++
+        return route.continue()
+      })
+      assert.equal(await ui.getByTestId('send-btn').isDisabled(),true)
+      await box.press('Enter')
+      await ui.getByTestId('new-session-btn').click()
+      const keep = ui.getByRole('button',{name:'保留草稿',exact:true})
+      await keep.waitFor()
+      assert.ok(await keep.evaluate(b => document.activeElement === b))
+      await keep.press('Enter')
+      assert.equal(await box.inputValue(),'只留在当前输入框')
+      assert.ok(await box.evaluate(b => document.activeElement === b))
+      assert.equal(posts,0)
+      await ui.getByTestId('new-session-btn').click()
+      await ui.getByRole('button',{name:'放弃草稿并继续',exact:true}).click()
+      await ui.locator('[data-testid="send-btn"]:not([disabled])').waitFor()
+      assert.equal(await box.inputValue(),'')
+      await poll(async () => posts === 1,'Expected exactly one explicit new session')
+      assert.equal(attempts,reason === 'sequence' ? 1 : 0)
+      assert.deepEqual(errors, [])
     })
-    assert.equal(await ui.getByTestId('send-btn').isDisabled(),true)
-    await box.press('Enter')
-    await ui.getByTestId('new-session-btn').click()
-    const keep = ui.getByRole('button',{name:'保留草稿',exact:true})
-    await keep.waitFor()
-    assert.ok(await keep.evaluate(b => document.activeElement === b))
-    await keep.press('Enter')
-    assert.equal(await box.inputValue(),'只留在当前输入框')
-    assert.ok(await box.evaluate(b => document.activeElement === b))
-    assert.equal(posts,0)
-    await ui.getByTestId('new-session-btn').click()
-    await ui.getByRole('button',{name:'放弃草稿并继续',exact:true}).click()
-    await ui.locator('[data-testid="send-btn"]:not([disabled])').waitFor()
-    assert.equal(await box.inputValue(),'')
-    await poll(async () => posts === 1,'Expected exactly one explicit new session')
-    assert.deepEqual(errors, [])
-  })
+  }
 
   await t.test('A-21 / #235 ThreadStateLedger survives iframe remount, SSE drop, and concurrent stale snapshot without losing or duplicating messages', async t => {
     const session = await createSession('账本稳健会话')

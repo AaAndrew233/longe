@@ -1031,6 +1031,37 @@
     return serverEpochToNum.get(key);
   }
 
+  // Only an authoritative session read can revoke a transcript. For example,
+  // a denied tool action by itself says nothing about permission to read it.
+  async function readSession(sessionId, signal) {
+    try {
+      return await apiJson(sessionPath(sessionId), { signal });
+    } catch (err) {
+      if (!signal.aborted && (err.status === 403 || err.status === 404))
+        detachUnreadableSession(sessionId);
+      throw err;
+    }
+  }
+
+  function detachUnreadableSession(sessionId) {
+    if (!sessionId || activeSessionId !== sessionId) return;
+    clearTimeout(sessionSearchTimer);
+    sessionsSerial++;
+    cursorBySession.delete(sessionId);
+    unsettledBySession.delete(sessionId);
+    drafts.delete(sessionId);
+    sessions = sessions.filter(s => s.sessionId !== sessionId);
+    leaveSession();
+    renderSessionList();
+    renderPlaceholder('这个会话已不能读取');
+    selectSkill(null);
+    detachedDraft = el.composerInput.value.length > 0;
+    updateSlashSkills();
+    if (detachedDraft) explainDetachedDraft();
+    else setNote(el.composerNote, '这个会话已不能读取', 'error');
+    applyControls();
+  }
+
   function beginSessionSnapshot() {
     return { ...ledger?.beginSnapshotFetch(), view: viewSerial, ticket: ++snapshotTicket };
   }
@@ -1042,7 +1073,7 @@
     const fetchMeta = beginSessionSnapshot();
     try {
       const [detail] = await Promise.all([
-        apiJson(sessionPath(sessionId), { signal }),
+        readSession(sessionId, signal),
         loadDecisions(sessionId, signal).catch(err => {
           if (isDropped(err)) throw err;
         })
@@ -1663,22 +1694,10 @@
           // The server no longer accepts this cursor: take a fresh snapshot instead of guessing one.
           resp.body?.cancel().catch(() => {});
           const fetchMeta = beginSessionSnapshot();
-          showSnapshot(await apiJson(sessionPath(sessionId), { signal }), fetchMeta);
+          showSnapshot(await readSession(sessionId, signal), fetchMeta);
         } else if (resp.status === 403 || resp.status === 404) {
-          if (signal.aborted || activeSessionId !== sessionId) return;
-          cursorBySession.delete(sessionId);
-          unsettledBySession.delete(sessionId);
-          drafts.delete(sessionId);
-          sessions = sessions.filter(s => s.sessionId !== sessionId);
-          leaveSession();
-          renderSessionList();
-          renderPlaceholder('这个会话已不能读取');
-          selectSkill(null);
-          detachedDraft = el.composerInput.value.length > 0;
-          updateSlashSkills();
-          if (detachedDraft) explainDetachedDraft();
-          else setNote(el.composerNote, '这个会话已不能读取', 'error');
-          applyControls();
+          resp.body?.cancel().catch(() => {});
+          detachUnreadableSession(sessionId);
           return;
         } else if (resp.ok && resp.body) {
           streamConnection = 'live';
@@ -2085,7 +2104,7 @@
           // Reconcile against the authoritative snapshot. A new send still requires a person.
           const meta = beginSessionSnapshot();
           try {
-            showSnapshot(await apiJson(sessionPath(sessionId), {signal: viewAbort.signal}), meta);
+            showSnapshot(await readSession(sessionId, viewAbort.signal), meta);
           } catch { /* Keep the original error and the editable draft. */ }
         }
         throw sendErr;
