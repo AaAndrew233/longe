@@ -190,6 +190,60 @@ public sealed class SessionOrganizationTests : IDisposable
         Assert.Equal("ws-a", snap.Groups.Single().AnchoredWorkspace);
     }
 
+    [Theory]
+    [InlineData("null-tag")]
+    [InlineData("duplicate-order")]
+    [InlineData("out-of-range-order")]
+    public void MalformedTagMetadata_NeverWritesOrWidensReferences(string fault)
+    {
+        var org = Open();
+        var a = AddSession("a");
+        var b = AddSession();
+        var (_, rev) = org.CreateTag(0, "复核", sessions);
+        var (_, rev2) = org.CreateTag(rev, "测试", sessions);
+        org.CreateGroup(rev2, "讨论", [a, b], null, sessions);
+        Assert.True(org.CanReference(sessions, sessions[a], sessions[b]));
+        var catalog = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(org.FilePath))!;
+        var tags = catalog["tags"]!.AsArray();
+        if (fault == "null-tag") tags[0] = null;
+        else tags[1]!["order"] = fault == "duplicate-order" ? 0 : -1;
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(catalog);
+        File.WriteAllBytes(org.FilePath, bytes);
+        Assert.True(org.ReadSnapshot(sessions).OrganizationBroken);
+        Assert.False(org.CanReference(sessions, sessions[a], sessions[b]));
+        Assert.Equal("READ_ONLY", Assert.Throws<DeskError>(() => org.CreateTag(3, "新增", sessions)).Code);
+        Assert.Equal(bytes, File.ReadAllBytes(org.FilePath));
+    }
+
+    [Fact]
+    public void NoPendingIntent_NeverScansUnrelatedJournalsOnSubmission()
+    {
+        var org = Open();
+        var id = AddSession();
+        var (_, rev) = org.CreateTag(0, "复核", sessions);
+        var result = org.PromotePendingIntentOnSubmit(id, () =>
+            throw new InvalidOperationException("no pending membership warrants a scan"));
+        Assert.False(result.Promoted);
+        Assert.Null(result.GroupAttachSkipped);
+        Assert.Equal(rev, result.OrgRevision);
+    }
+
+    [Fact]
+    public void RepeatedDriftInPausedStorageReportsOneDetachmentWithoutSaving()
+    {
+        var org = Open();
+        var a = AddSession("a");
+        var b = AddSession();
+        org.CreateGroup(0, "讨论", [a, b], null, sessions);
+        var before = File.ReadAllBytes(org.FilePath);
+        sessions[b] = sessions[b] with { Workspace = "b" };
+        gate.AllowsChange = false;
+        for (var i = 0; i < 5; i++) org.ReadSnapshot(sessions);
+        var notice = org.ReadSnapshot(sessions, consumeDetachNotice: true);
+        Assert.Equal(b, Assert.Single(notice.ReconciledDetachments).SessionId);
+        Assert.Equal(before, File.ReadAllBytes(org.FilePath));
+    }
+
     [Fact]
     public void StructuralCorruption_ReadOnlyFallback_NeverOverwrites_TightensReference()
     {

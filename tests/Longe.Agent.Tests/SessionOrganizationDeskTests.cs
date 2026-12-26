@@ -452,6 +452,38 @@ public sealed class SessionOrganizationDeskTests : IAsyncDisposable
         await WaitIdle(desk, blank2);
     }
 
+    [Theory]
+    [InlineData("committed:archive")]
+    [InlineData("projected:archive")]
+    public async Task S94_写入后索引故障不把已归档的成员计入失败(string fault)
+    {
+        var hit = false;
+        await using var desk = NewDesk(logFault: point =>
+        {
+            if (point != fault || hit) return;
+            hit = true;
+            throw new IOException("模拟索引失败");
+        });
+        var ids = new[] { await CreateCompletedSession(desk, "甲"), await CreateCompletedSession(desk, "乙") };
+        var group = Call(desk, "organization", new { action = "createGroup", expectedOrgRevision = 0L, name = "检查故障", sessions = ids });
+        var groupId = group.GetProperty("group").GetProperty("id").GetString()!;
+        var expectedOrgRevision = group.GetProperty("orgRevision").GetInt64();
+        Assert.Equal("BAD_INPUT", ErrorCode(() => Call(desk, "organization", new
+        {
+            action = "archiveGroup", groupId, expectedOrgRevision, members = new object?[] { null }
+        })));
+        var members = ids.Select(session => new { session, expected = Call(desk, "snapshot", new { session }).GetProperty("seq").GetInt64() }).ToArray();
+        var result = Call(desk, "organization", new { action = "archiveGroup", groupId, expectedOrgRevision, members });
+        Assert.True(hit);
+        Assert.Equal("STORAGE", result.GetProperty("stopped").GetString());
+        Assert.Empty(result.GetProperty("failed").EnumerateArray());
+        var done = Assert.Single(result.GetProperty("archived").EnumerateArray()).GetString()!;
+        var left = Assert.Single(result.GetProperty("remaining").EnumerateArray()).GetString()!;
+        var list = Call(desk, "list", new { });
+        Assert.True(FindRow(list, done).GetProperty("archived").GetBoolean());
+        Assert.False(FindRow(list, left).GetProperty("archived").GetBoolean());
+    }
+
     [Fact]
     public async Task S94_ArchiveGroupPreFlightStaleBusyAndMidFlightPartialFailure()
     {

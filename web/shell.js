@@ -1286,6 +1286,8 @@ const settingsPage=createSettingsPage({
     return res
   },
   auditStorage:()=>api('storage/audit',{}),
+  getRearviewSummary:()=>api('rearview/summary'),
+  getRearviewFreeze:()=>api('rearview/freeze'),
   hasPendingApps:()=>!!snapshot && outstanding().size>0,
   glyph,
   isWaiting:waiting,
@@ -1956,10 +1958,10 @@ async function scoped(target,payload,data) {
     }
     return result
   }
-  if (data.operation!=='service' || (!valid && !['list','search','skills','organization'].includes(op))) throw failure('DENIED')
+  if (data.operation!=='service' || (!valid && !['list','search','skills','organization','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))) throw failure('DENIED')
   const key='longe:request:'+target.key+':'+session
   if (op==='pending') return JSON.parse(sessionStorage.getItem(key)||'null')
-  if (!['list','search','organize','organization','fork','reference','create','snapshot','draft','attach','detach','attachment','erase','lookup','submit','void','stop','answer','output','compress','reconcile','reattach','skills','files','find','coldReviewStop','attributeDeviation','triageColdReview'].includes(op))
+  if (!['list','search','organize','organization','fork','reference','create','snapshot','draft','attach','detach','attachment','erase','lookup','submit','void','stop','answer','output','compress','reconcile','reattach','skills','files','find','coldReviewStop','attributeDeviation','triageColdReview','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))
     throw failure('DENIED')
   if (op==='submit' && typeof input.request==='string') {
     const pending=JSON.parse(sessionStorage.getItem(key)||'null')
@@ -3009,7 +3011,7 @@ if (!isDetachedWindow) {
     if (event.data==='developer') { readDeveloper().catch(report);return }
     if (event.data==='rail') { readRail();return }
     if (event.data==='railGroups') { readRailGroups();return }
-    if (event.data==='sessions') { homePage()?.port?.postMessage({selection:{action:'refresh'}});return }
+    if (event.data==='sessions') { homePage()?.port?.postMessage({selection:{action:'refresh',reason:'sync'}});return }
     pollUsageBadges()
     autoRefresh(true)
   }

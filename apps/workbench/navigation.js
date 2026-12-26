@@ -308,8 +308,18 @@ async function callOrg(payload){
     await list()
     return res
   }catch(e){
-    if(e?.message==='STALE')await list().catch(()=>{})
+    if(e?.message==='STALE'||e?.message==='BUSY')await list().catch(()=>{})
     throw e
+  }
+}
+// Keep the revision shown when the dialog opened. Only this dialog's own writes
+// advance it. Background refreshes and other windows cannot renew a stale choice.
+function orgDialogWriter(){
+  let expectedOrgRevision=orgState.orgRevision
+  return async payload=>{
+    const result=await callOrg({...payload,expectedOrgRevision})
+    expectedOrgRevision=result.orgRevision
+    return result
   }
 }
 function renderPendingOrgChip(){
@@ -421,24 +431,25 @@ async function removeFromGroupAction(targetSession){
   await callOrg({action:'removeFromGroup',session:targetSession})
   toast('已移出会话组，原有标签已保留')
 }
-async function restoreDisbandedGroup(snapshot){
+async function restoreDisbandedGroup(snapshot,expectedOrgRevision){
   if(!snapshot)return
-  await callOrg({action:'restoreGroup',snapshot})
+  await callOrg({action:'restoreGroup',snapshot,expectedOrgRevision})
   toast('已恢复会话组「'+snapshot.name+'」')
 }
 async function disbandGroupAction(groupId){
   const res=await callOrg({action:'disbandGroup',groupId})
-  toast('已拆散会话组，成员标签已保留','撤销',()=>restoreDisbandedGroup(res.snapshot),7000)
+  toast('已拆散会话组，成员标签已保留','撤销',()=>restoreDisbandedGroup(res.snapshot,res.orgRevision),7000)
 }
 async function renameGroupDialog(groupId){
   await list()
+  const saveOrg=orgDialogWriter()
   const group=orgState.groups.find(g=>g.id===groupId)
   if(!group)throw Error('STALE')
   const field=node('input')
   field.maxLength=128;field.value=group.name;field.setAttribute('aria-label','会话组名称')
   modal('重命名会话组',[field],'保存',async()=>{
     if(!field.value.trim())throw Error('BAD_INPUT')
-    await callOrg({action:'renameGroup',groupId,name:field.value.trim()})
+    await saveOrg({action:'renameGroup',groupId,name:field.value.trim()})
     toast('已重命名会话组')
   })
   const save=$('organizerActions').lastChild
@@ -449,6 +460,7 @@ async function renameGroupDialog(groupId){
 }
 async function setPreferredTagDialog(groupId){
   await list()
+  const saveOrg=orgDialogWriter()
   const group=orgState.groups.find(g=>g.id===groupId)
   if(!group)throw Error('STALE')
   const box=node('div',null,'orgChoiceList')
@@ -468,15 +480,16 @@ async function setPreferredTagDialog(groupId){
   const note=orgState.tags.length?node('p','收起会话组时，单击组行会优先直达带有首选标签的活跃会话。'):
     node('p','还没有自定义标签。先给会话打标签或在「设置 → 通用」中新建标签。')
   modal('设置首选标签 · '+group.name,[note,box],'保存',async()=>{
-    await callOrg({action:'setPreferredTag',groupId,tagId:picked||null})
+    await saveOrg({action:'setPreferredTag',groupId,tagId:picked||null})
     toast(picked?'已更新首选标签':'已取消首选标签')
   })
 }
 async function createGroupDialog(sessionIds){
   await list()
+  const saveOrg=orgDialogWriter()
   const unique=[...new Set(sessionIds||[])]
   const rows=unique.map(sid=>directory.find(r=>r.session===sid)).filter(Boolean)
-  if(!rows.length)throw Error('STALE')
+  if(!rows.length||rows.length!==unique.length)throw Error('STALE')
   const workspaces=new Set(rows.map(r=>r.workspace).filter(Boolean))
   if(workspaces.size>1)throw Error('CROSS_PROJECT')
   const field=node('input')
@@ -497,7 +510,7 @@ async function createGroupDialog(sessionIds){
   const summary=node('p','将 '+rows.length+' 条会话聚成一组（同项目或未绑定对话；不共享目录权限与隐藏历史）。')
   modal('新建会话组',[summary,field,...(prefSelect?[prefWrap]:[])],'创建会话组',async()=>{
     if(!field.value.trim())throw Error('BAD_INPUT')
-    const res=await callOrg({action:'createGroup',name:field.value.trim(),sessions:unique,preferredTagId:prefSelect?.value||null})
+    const res=await saveOrg({action:'createGroup',name:field.value.trim(),sessions:unique,preferredTagId:prefSelect?.value||null})
     toast('已创建会话组「'+res.group.name+'」')
   })
   const save=$('organizerActions').lastChild
@@ -508,6 +521,7 @@ async function createGroupDialog(sessionIds){
 }
 async function joinGroupDialog(targetSession){
   await list()
+  const saveOrg=orgDialogWriter()
   const row=directory.find(r=>r.session===targetSession)
   if(!row)throw Error('STALE')
   const compatible=orgState.groups.filter(g=>{
@@ -521,7 +535,7 @@ async function joinGroupDialog(targetSession){
   for(const g of compatible){
     const b=button(g.name+'（'+directory.filter(r=>r.groupId===g.id&&!r.archived).length+' 条）',async()=>{
       $('organizer').close()
-      await callOrg({action:'addToGroup',groupId:g.id,sessions:[targetSession]})
+      await saveOrg({action:'addToGroup',groupId:g.id,sessions:[targetSession]})
       toast('已加入会话组「'+g.name+'」')
     },'outline orgGroupChoice')
     box.append(b)
@@ -535,9 +549,10 @@ async function joinGroupDialog(targetSession){
 }
 async function openTagDialog(sessionIds,{pending=false}={}){
   await list()
+  const saveOrg=orgDialogWriter()
   const unique=[...new Set(sessionIds||[])]
   const rows=unique.map(sid=>directory.find(r=>r.session===sid)).filter(Boolean)
-  if(!rows.length)throw Error('STALE')
+  if(!rows.length||rows.length!==unique.length)throw Error('STALE')
   const single=rows.length===1
   const initial=single?(pending?(rows[0].pendingTagIds||[]):(rows[0].tagIds||[])):[]
   const picked=new Set(initial)
@@ -551,7 +566,7 @@ async function openTagDialog(sessionIds,{pending=false}={}){
   const quickBtn=button('新建',async()=>{
     const clean=quickInput.value.trim()
     if(!clean)return
-    const res=await callOrg({action:'createTag',name:clean})
+    const res=await saveOrg({action:'createTag',name:clean})
     quickInput.value=''
     if(picked.size<5)picked.add(res.tag.id)
     paintTags()
@@ -573,6 +588,7 @@ async function openTagDialog(sessionIds,{pending=false}={}){
         if(picked.has(t.id))picked.delete(t.id)
         else if(picked.size<5)picked.add(t.id)
         paintTags()
+        grid.querySelectorAll('button')[orgState.tags.indexOf(t)]?.focus({preventScroll:true})
       }
       grid.append(b)
     }
@@ -581,7 +597,7 @@ async function openTagDialog(sessionIds,{pending=false}={}){
       suggestWrap.replaceChildren(node('span','首次使用可一键创建：','secondary'))
       for(const word of ['设计','实现','Review','验证']){
         const chip=button('+ '+word,async()=>{
-          const res=await callOrg({action:'createTag',name:word})
+          const res=await saveOrg({action:'createTag',name:word})
           if(picked.size<5)picked.add(res.tag.id)
           paintTags()
         },'outline orgSuggestChip')
@@ -595,13 +611,13 @@ async function openTagDialog(sessionIds,{pending=false}={}){
     const ordered=orgState.tags.map(t=>t.id).filter(tid=>picked.has(tid))
     if(pending&&single){
       const cur=directory.find(r=>r.session===unique[0])
-      await callOrg({action:'setPendingIntent',session:unique[0],groupId:cur?.pendingGroupId||null,tagIds:ordered})
+      await saveOrg({action:'setPendingIntent',session:unique[0],groupId:cur?.pendingGroupId||null,tagIds:ordered})
       renderPendingOrgChip()
       toast('已更新待贴标签')
       return
     }
     if(single){
-      await callOrg({action:'setSessionTags',session:unique[0],tagIds:ordered})
+      await saveOrg({action:'setSessionTags',session:unique[0],tagIds:ordered})
       toast('已更新会话标签')
       return
     }
@@ -610,50 +626,59 @@ async function openTagDialog(sessionIds,{pending=false}={}){
       if(aborted)break
       const r=directory.find(x=>x.session===sid)
       if(!r||r.archived||r.broken||r.readOnly)continue
-      const merged=[...new Set([...(r.tagIds||[]),...ordered])].slice(0,5)
-      await callOrg({action:'setSessionTags',session:sid,tagIds:merged})
+      const merged=[...new Set([...(r.tagIds||[]),...ordered])]
+      if(merged.length>5)continue
+      await saveOrg({action:'setSessionTags',session:sid,tagIds:merged})
       done++
     }
-    toast('已为 '+done+' 条会话更新标签')
+    toast('已为 '+done+' 条会话更新标签'+(done<unique.length?'，另有 '+(unique.length-done)+' 条只读或超出 5 枚上限，未改动':''))
   })
 }
-async function undoArchiveGroup(archivedIds){
+async function undoArchiveGroup(archivedIds,versions){
   if(!archivedIds?.length)return
   const rows=await list()
   let restored=0
   for(const sid of archivedIds){
     const r=rows.find(x=>x.session===sid)
-    if(!r?.archived)continue
+    // A later restore/archive cycle belongs to a different action.
+    if(!r?.archived||r.seq!==versions.get(sid))continue
     await call('organize',{session:sid,expected:r.seq,action:'restore'})
     restored++
   }
   await list()
-  toast('已恢复 '+restored+' 条会话')
+  toast('已恢复 '+restored+' 条会话'+(restored<archivedIds.length?'，其余已更改，未恢复':''))
 }
 async function archiveGroupDialog(groupId){
   await list()
+  const saveOrg=orgDialogWriter()
   const group=orgState.groups.find(g=>g.id===groupId)
   if(!group)throw Error('STALE')
   const members=directory.filter(r=>r.groupId===groupId&&!r.archived&&!r.broken&&!r.blank)
   if(!members.length){toast('组内没有可归档的活跃会话');return}
-  if(members.some(r=>r.busy||r.orphan)){
-    alertBox('组内仍有正在执行或已中断的会话，请先停止或处理后再归档整组。')
-    return
+  const showBusy=()=>{
+    const names=directory.filter(r=>r.groupId===groupId&&(r.busy||r.orphan)).map(r=>r.title||'新会话')
+    if(!names.length)return false
+    alertBox('正在执行或已中断的会话有「'+names.join('」、「')+'」。请先停止或处理后再归档整组。')
+    return true
   }
+  if(showBusy())return
   const ul=node('ul')
   for(const r of members)ul.append(node('li',r.title||'新会话'))
   modal('归档整组「'+group.name+'」？',[node('p','将依次归档组内 '+members.length+' 条活跃会话（保留标签与分组归属，可一键撤销）：'),ul],'归档整组',async()=>{
     const payloadMembers=members.map(r=>({session:r.session,expected:r.seq}))
-    const res=await callOrg({action:'archiveGroup',groupId,members:payloadMembers})
+    let res
+    try{res=await saveOrg({action:'archiveGroup',groupId,members:payloadMembers})}
+    catch(e){if(e?.message==='BUSY'&&showBusy())return;throw e}
+    const versions=new Map(payloadMembers.map(m=>[m.session,m.expected+1]))
     const archived=res.archived||[],failed=res.failed||[],remaining=res.remaining||[]
     if(session&&archived.includes(session))await resumeWork()
     else if(session)await fresh()
-    if(failed.length){
-      const reason=msg(failed[0].code)
-      toast('已归档 '+archived.length+' 条，失败 '+failed.length+' 条（'+reason+'），剩余 '+remaining.length+' 条未处理',
-        archived.length?'撤销已归档':null,archived.length?()=>undoArchiveGroup(archived):null,8000)
+    if(failed.length||res.stopped||remaining.length){
+      const reason=msg(res.stopped||failed[0]?.code||'STORAGE')
+      toast('已归档 '+archived.length+' 条'+(failed.length?'，失败 '+failed.length+' 条':'，写入中断')+'（'+reason+'），剩余 '+remaining.length+' 条未处理',
+        archived.length?'撤销已归档':null,archived.length?()=>undoArchiveGroup(archived,versions):null,8000)
     }else{
-      toast('已归档整组（'+archived.length+' 条会话）','撤销',()=>undoArchiveGroup(archived),7000)
+      toast('已归档整组（'+archived.length+' 条会话）','撤销',()=>undoArchiveGroup(archived,versions),7000)
     }
   })
 }
@@ -771,6 +796,15 @@ function sessionOptions(){
   const canOrg=sent&&!state.tutorial&&!state.archived&&!orgState.organizationBroken&&!spacePaused()
   const change=verb=>changeSession({session,verb})
   pop($('more'),[
+    !state.tutorial&&['管理个人与项目记忆…',()=>openMemoryDialog()],
+    !state.tutorial&&['新建无痕会话（零记忆）',()=>choose(null,{incognito:true})],
+    can&&state.bound&&!state.tutorial&&['过往会话检索允许跨项目',async()=>{
+      const next=!state.memory?.crossProjectArchiveSearch
+      await call('memorySave',{action:'settings',session,crossProjectArchiveSearch:next})
+      await fresh()
+      toast(next?'当前会话已允许跨项目只读检索过往会话':'已恢复为仅检索当前项目与未绑定会话')
+    },!!state.memory?.crossProjectArchiveSearch],
+    null,
     state.archived&&['恢复会话',()=>change('restore')],
     canOrg&&['管理标签…',()=>openTagDialog([session])],
     canOrg&&!curRow?.groupId&&orgState.groups.length>0&&['加入会话组…',()=>joinGroupDialog(session)],
