@@ -184,6 +184,19 @@ async function setTheme(page, dark) {
   await page.locator(dark ? '#themeDark' : '#themeLight').click()
   await page.keyboard.press('Escape')
   await page.locator('#settingsPage').waitFor({ state: 'hidden' })
+  const surface = app(page).locator('html[data-theme="' + (dark ? 'dark' : 'light') + '"]')
+  await surface.waitFor()
+  // Both documents toggle independently. Wait for the actual CSS transitions, even
+  // with reduced motion, without masking a transient frame with a fixed sleep.
+  for (const doc of [page.locator('html'), surface]) {
+    await doc.evaluate(async el => {
+      const next = () => new Promise(resolve => requestAnimationFrame(resolve))
+      await next()
+      const transitions = el.ownerDocument.getAnimations().filter(a => a instanceof CSSTransition)
+      await Promise.allSettled(transitions.map(t => t.finished))
+      await next()
+    })
+  }
 }
 
 function findOrgFile(home) {
@@ -300,8 +313,31 @@ test('S-91 S-92 / D-106 groups, custom tags, preferred target, top bar, @ cross-
 
   // Compact 702x587 visual verification
   await page.setViewportSize({ width: 702, height: 587 })
-  await page.waitForTimeout(150)
-  await shot(page, '702-light')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  for (const dark of [false, true]) {
+    await setTheme(page, dark)
+    await desk.locator('#groupBar').waitFor()
+    const dimensions = await desk.locator('#groupBar').evaluate(el => ({
+      width: el.getBoundingClientRect().right, window: document.documentElement.clientWidth,
+      height: el.getBoundingClientRect().height
+    }))
+    assert.ok(dimensions.width <= dimensions.window + 1 && dimensions.height > 0, JSON.stringify(dimensions))
+    const gap = await desk.locator('#reading').evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
+    assert.ok(gap < 2, 'the latest reply stays above the composer after resizing, gap=' + gap)
+    await shot(page, dark ? '702-dark' : '702-light')
+  }
+  const reading = desk.locator('#reading')
+  await reading.evaluate(async el => {
+    el.scrollTop = 0
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  await page.setViewportSize({ width: 702, height: 557 })
+  const stayed = await reading.evaluate(async el => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    return el.scrollTop
+  })
+  assert.equal(stayed, 0, 'do not steal the reading position after someone scrolls up')
+  await setTheme(page, false)
   await page.setViewportSize({ width: 1024, height: 768 })
 
   // 8. Collapse group -> switch to unrelated session C -> click collapsed group row -> lands directly on preferred target B!
