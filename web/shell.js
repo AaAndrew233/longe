@@ -17,6 +17,7 @@ import { createWirings } from './wirings.js'
 import { createAppWorkers } from './appworker.js'
 import { createDeskband } from './deskband.js'
 import { agentMark } from './deskart.js'
+import { createRemoteController } from './remote.js'
 const el = id => document.getElementById(id)
 const credential = 'longe:session'
 const pendingKey = 'longe:operation'
@@ -274,8 +275,11 @@ function mark(b,selected) {
   if (selected) b.setAttribute('aria-current','page')
   else b.removeAttribute('aria-current')
 }
+// R-44. Installs this window is running that nobody asked it for. There is nothing for the owner to reconcile.
+const unasked = new Map()
+const arriving = entry => !!entry.installation.pending && entry.installation.pending.requestId === unasked.get(entry.key)
 function waiting(entry) {
-  return !!unansweredId(entry.key) || !!entry.installation.pending
+  return !!unansweredId(entry.key) || !!entry.installation.pending && !arriving(entry)
 }
 function activeEntry(entry) {
   return entry.running && entry.installation.state === 'active' && !waiting(entry)
@@ -288,7 +292,7 @@ function outstanding() {
   }
   for (const app of snapshot.applications) {
     const request = app.installation.pending?.requestId
-    if (request && !requests.has(app.key)) requests.set(app.key,request)
+    if (request && !requests.has(app.key) && !arriving(app)) requests.set(app.key,request)
   }
   return requests
 }
@@ -486,7 +490,7 @@ const projectRail=sessionNavigation({button,node,icon,mark,select:selection=>{
     page.matches=undefined
   } else if (active!==page || current!=='surface') {
     activate(page,false,railKeys.held)
-  } else if (['open','new','compose','addProject','batch'].includes(selection.action) ||
+  } else if (['open','new','compose','addProject','batch','org'].includes(selection.action) ||
       selection.action==='manage' && ['rename','projectName','ungroup','fork','restore'].includes(selection.verb)) {
     workspace.dismissDrawer(railKeys.held)
   }
@@ -494,6 +498,9 @@ const projectRail=sessionNavigation({button,node,icon,mark,select:selection=>{
 },keep:value=>{
   railSync.queued=value
   if (railSync.phase==='idle') saveRail()
+},keepGroups:collapsedGroups=>{
+  railGroupsSync.queued={collapsedGroups}
+  if (railGroupsSync.phase==='idle') saveRailGroups()
 },onViewChange:()=>{
   settingsPage?.sync({reason:'rail'})
 }})
@@ -526,6 +533,36 @@ async function readRail() {
     railSync.revision=value.revision
     projectRail.view(value)
   } catch { /* The view stays in this window. Conversations remain reachable. */ }
+}
+// D-106 / D-16 / D-103. Additive collapse state for session groups (shell-rail-groups-v1.json).
+const railGroupsSync={phase:'idle',revision:-1,queued:null}
+async function saveRailGroups() {
+  if (railGroupsSync.phase!=='idle') return
+  railGroupsSync.phase='saving'
+  try {
+    while (railGroupsSync.queued && !connection.ended) {
+      const value=railGroupsSync.queued
+      railGroupsSync.queued=null
+      try {
+        if (railGroupsSync.revision<0) railGroupsSync.revision=(await api('rail/groups')).revision
+        railGroupsSync.revision=(await api('rail/groups',{...value,revision:railGroupsSync.revision})).revision
+        changes.postMessage('railGroups')
+      } catch {
+        railGroupsSync.queued=null
+        await readRailGroups()
+      }
+    }
+  } finally {
+    railGroupsSync.phase='idle'
+  }
+}
+async function readRailGroups() {
+  try {
+    const value=await api('rail/groups')
+    if (railGroupsSync.queued || value.revision<=railGroupsSync.revision) return
+    railGroupsSync.revision=value.revision
+    projectRail.groupsView?.(value)
+  } catch { /* Collapse state falls back to current window memory. */ }
 }
 // R-23, D-96. Is the rail worked from the keyboard right now? A press of the mouse says no, also when letters
 // follow it. Focus that moves without one says yes, whether Tab or a screen reader moved it. The button that
@@ -766,6 +803,7 @@ function openHostProjectPicker() {
     call:(method,args={})=>req(method==='picker'?'picker':'authority',method,args)})
     .then(changed=>{
       if (changed) {
+        if (changed.detached) notice('已绑定新项目；会话已自动移出「'+(changed.detachedFromGroupName||'会话组')+'」，原有标签已保留。')
         adoptProject(ctx.page,ctx.session)
         rightPanel.invalidateFiles()
         ctx.page.port?.postMessage({selection:{action:'refresh'}})
@@ -864,6 +902,11 @@ async function readDeveloper() {
   try { applyDeveloper(await api('developer')) }
   catch (error) { if (error.code === 'UNAUTHORIZED') throw error }
 }
+let remoteSettingsRef = null
+const remote = createRemoteController({
+  api, modal, close, notice, report,
+  onState: () => remoteSettingsRef?.sync({ reason: 'state' })
+})
 function applyDeveloper(view) {
   if (typeof view?.enabled !== 'boolean') return
   developer = view
@@ -1192,6 +1235,23 @@ const settingsPage=createSettingsPage({
   resetLayout:()=>workspace.resetLayout(),
   getRailView:()=>projectRail.getView(),
   setRailView:(k,v)=>projectRail.setView(k,v),
+  getOrganizationState:()=>{
+    const page=homePage()
+    return page?.org ? {...page.org,sessions:page.sessions||[]} : null
+  },
+  getOrganizationBridge:()=>{
+    const page=homePage()
+    if (!page?.lease || page.expired || connection.ended || connection.unavailable) return null
+    const { key, generation, token: leaseToken }=page.lease
+    return {
+      call:input=>api('service',{key,generation,token:leaseToken,operation:'organization',input}),
+      list:()=>api('service',{key,generation,token:leaseToken,operation:'list',input:{}})
+    }
+  },
+  onOrganizationChanged:()=>{
+    homePage()?.port?.postMessage({selection:{action:'refresh'}})
+    changes.postMessage('sessions')
+  },
   homePage,
   canOpenWorkbench:()=>!!homeApp() || snapshot?.home?.action==='prepare',
   openWorkbench:()=>{
@@ -1237,6 +1297,15 @@ const settingsPage=createSettingsPage({
   auditStorage:()=>api('storage/audit',{}),
   getRearviewSummary:()=>api('rearview/summary'),
   getRearviewFreeze:()=>api('rearview/freeze'),
+  async resolveTrail(uri) {
+    const current=workbenchContext()
+    if (!current?.session || current.readOnly) return null
+    const {page,lease,session}=current
+    const card=await api('references/resolve',{key:page.key,generation:page.generation,token:lease.token,session,uri})
+    const now=workbenchContext()
+    if (now?.lease!==lease || now.session!==session || now.page!==page || now.readOnly) return null
+    return card
+  },
   hasPendingApps:()=>!!snapshot && outstanding().size>0,
   glyph,
   isWaiting:waiting,
@@ -1250,6 +1319,8 @@ const settingsPage=createSettingsPage({
   canExportApp:app=>exportable(app),
   developerState:()=>developer,
   developerHint,
+  remoteState:()=>remote.getState(),
+  remoteSection:args=>remote.renderSection(args),
   isBusy:()=>isBusy(),
   toggleDeveloper:()=>toggleDeveloper(),
   packFolder:()=>packFolder().catch(report),
@@ -1262,7 +1333,7 @@ const settingsPage=createSettingsPage({
   canInstallBundled:()=>{
     const prepared=snapshot?.home?.action==='prepare'
     const installed=snapshot?.applications?.find(a=>a.key===snapshot.home?.key)?.installation.state
-    return !installed || installed==='removed' || prepared
+    return !installed || installed==='removed' || prepared || !!bundledOffers().length
   },
   openBundled:()=>el('bundled').click(),
   openLibrary:()=>{
@@ -1305,6 +1376,7 @@ const settingsPage=createSettingsPage({
     el('openUsage').setAttribute('aria-expanded',String(open && tab==='usage'))
   }
 })
+remoteSettingsRef = settingsPage
 workspace.onChange(()=>settingsPage.sync({reason:'layout'}))
 el('openSettings').onclick=()=>{
   if (settingsPage.openState && settingsPage.activeTab==='general') settingsPage.close()
@@ -1362,9 +1434,8 @@ function draw() {
   const lockTriggers = storage.paused || (isBusy() && mutationPhase !== 'previewing')
   el('firstBundled').disabled = el('bundled').disabled = lockTriggers
   const prepared=snapshot.home?.action==='prepare'
-  const installed=apps.find(a=>a.key===snapshot.home?.key)?.installation.state
   for(const control of [el('firstBundled'),el('bundled')]){
-    control.hidden=!!installed&&installed!=='removed'
+    control.hidden=!prepared && !bundledOffers().length
     control.textContent=prepared?'打开工作台':'随附应用'
   }
   el('empty').querySelector('h2').textContent=prepared?'Agent 工作台随 Longe 提供':'还没有安装应用'
@@ -1571,7 +1642,7 @@ function detail(app,note) {
     ['数据',s.data.readable ? (exportable(app) ? '已保存在本机' : '尚无内容') : '无法读取'],
     ['后台程序',unknown ? null : appWorkers.state(app)],
     ['声明能力',declared],['当前可用权限',available],['修复原因',reason]]))
-  if (reason) facts.push(node('p',(app.key === snapshot.home?.key ? '可以用随附应用恢复。' :
+  if (reason) facts.push(node('p',(bundledOffers().some(item => item.key === app.key) ? '可以用随附应用恢复。' :
     '请选择新写法或重新打包的新版本。') + '恢复前仍可导出已保存的内容。','warning'))
   else if (s.diagnostic || app.problem) facts.push(node('p', message(app.problem || s.diagnostic),'warning'))
   // T-32, R-20. Only a mark: this application keeps running while what it depends on is repaired.
@@ -1720,6 +1791,29 @@ function relations(items,{ code,subject } = {}) {
       view.setAttribute('aria-label','查看'+target.name)
       line.append(view)
     }
+    list.append(line)
+  }
+  return list
+}
+// T-55, R-44. What came with this Longe and its owner can still do something with. The Host decides which and what.
+const bundledOffers = () => (snapshot?.bundled || []).filter(item => item.offer)
+const bundledNotes = {
+  install:() => '还没有安装。',
+  reinstall:app => '已卸载'+(exportable(app) || app.hasSessions ? '，已保存的内容仍在本机。' : '。'),
+  restore:() => '需修复，可以用这一份恢复。',
+  upgrade:(app,version) => '有新版，'+app.installation.version+' → '+version+'。'
+}
+function bundledList(rows,select) {
+  const list = node('ul',null,'relations bundledList')
+  for (const row of rows) {
+    const { offer,version } = bundledOffers().find(item => item.key === row.key)
+    const line = node('li',null,'relation')
+    const body = node('div',null,'relationBody')
+    body.append(node('div',row.name,'relationName'),
+      node('div',bundledNotes[offer](snapshot.applications.find(app => app.key === row.key),version),'relationMeta'))
+    const act = button(actionNames[offer],() => select(row),'secondary')
+    act.setAttribute('aria-label',actionNames[offer]+row.name)
+    line.append(body,act)
     list.append(line)
   }
   return list
@@ -1893,7 +1987,7 @@ async function scoped(target,payload,data) {
   const valid=typeof session==='string' && /^[a-f0-9]{32}$/.test(session)
   if (data.operation==='authority') {
     if (!valid || target.pane.hidden || document.querySelector('dialog[open]') ||
-        !['agent','materials','model','models','editor','review','publication','project','access','material','file','export','coldReview','hostVerify','normsCheckup'].includes(op)) throw failure('DENIED')
+        !['agent','materials','model','models','editor','review','publication','project','access','worktree','material','file','export','coldReview','hostVerify','normsCheckup','resourceGrant','resourceRevoke'].includes(op)) throw failure('DENIED')
     const workspaceId = target.sessions?.find(r => r.session === session)?.workspace || ''
     const result=await present({view:op,session,task:input.task,material:input.material,anchor:placed(target,input.anchor),owner:target,pageName:target.name,
       openModelsCentre:({focus,register})=>settingsPage.openModelsAuthority({focus,register}),
@@ -1907,10 +2001,10 @@ async function scoped(target,payload,data) {
     }
     return result
   }
-  if (data.operation!=='service' || (!valid && !['list','search','skills','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))) throw failure('DENIED')
+  if (data.operation!=='service' || (!valid && !['list','search','skills','organization','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))) throw failure('DENIED')
   const key='longe:request:'+target.key+':'+session
   if (op==='pending') return JSON.parse(sessionStorage.getItem(key)||'null')
-  if (!['list','search','organize','fork','reference','create','snapshot','draft','attach','detach','attachment','erase','lookup','submit','void','stop','answer','output','compress','reconcile','reattach','skills','files','find','coldReviewStop','attributeDeviation','triageColdReview','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))
+  if (!['list','search','organize','organization','fork','reference','create','snapshot','draft','attach','detach','attachment','erase','lookup','submit','void','stop','answer','output','compress','reconcile','reattach','resourceState','noteReferences','skills','files','find','coldReviewStop','attributeDeviation','triageColdReview','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))
     throw failure('DENIED')
   if (op==='submit' && typeof input.request==='string') {
     const pending=JSON.parse(sessionStorage.getItem(key)||'null')
@@ -1928,13 +2022,22 @@ async function scoped(target,payload,data) {
       if (op==='list') {
         target.sessions=result.sessions
         target.projectTree=result.projectTree
+        target.org={
+          orgRevision:result.orgRevision??0,
+          organizationBroken:!!result.organizationBroken,
+          tags:result.tags||[],
+          groups:result.groups||[]
+        }
+        if (Array.isArray(result.reconciledDetachments) && result.reconciledDetachments.length) {
+          notice(result.reconciledDetachments.map(d=>'已将跨项目会话移出「'+(d.groupName||'会话组')+'」，原有标签已保留。').join(' '))
+        }
         renderNavigation()
         wakeAdopt?.()
         settingsPage?.sync({reason:'sessions'})
       } else if (op==='search' && result.tag===target.searchTag) {
         target.matches=result.matches
         renderNavigation()
-      } else if (['create','draft','attach','detach','erase','submit','fork','organize','answer'].includes(op)) {
+      } else if (['create','draft','attach','detach','erase','submit','fork','organize','organization','answer'].includes(op)) {
         changes.postMessage('sessions')
       } else if (op==='snapshot') {
         target.tutorial=!!result.tutorial
@@ -2058,7 +2161,7 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
       document.addEventListener('pointerdown',()=>notifyPointer(true),{passive:true})
       document.addEventListener('pointerleave',()=>{ lastPointer = 0 },true)
       Object.defineProperty(window,'Longe',{value:Object.freeze({
-        signal:lifetime.signal, checking, startNew:${startNew}, showTutorial:${!checking && preferences.showTutorial},
+        signal:lifetime.signal, checking, theme:'${dark?'dark':'light'}', startNew:${startNew}, showTutorial:${!checking && preferences.showTutorial},
         sendShortcut:'${preferences.sendShortcut==='mod-enter'?'mod-enter':'enter'}',
         chatWidth:'${preferences.chatWidth==='wide'?'wide':'standard'}',
         service:(operation,input={})=>call('service',operation,input),
@@ -2068,6 +2171,8 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
         panel:name=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ panel:name }) }) },
         // S-52. Asks the Host window to offer the agent shells. This page cannot install one or see the outcome.
         desk:name=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ desk:name }) }) },
+        // M6 #229. Explicitly opens an already-installed provider app side pane on user click (never silently).
+        openProvider:key=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ openProvider:key }) }) },
         // S-27. Asks the Host window to check again or to show the details. It can change nothing else.
         storage:action=>call('storage',action),
         focus:()=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ focus:true }) }) },
@@ -2594,6 +2699,12 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
         deskband.addAgent().catch(report)
         return
       }
+      if (typeof data?.openProvider === 'string' && /^[a-f0-9]{64}$/.test(data.openProvider) &&
+          target === homePage() && target === active && !target.expired) {
+        const provider = snapshot?.applications?.find(a => a.key === data.openProvider && a.installation?.state === 'active')
+        if (provider) openApp(provider, true).catch(report)
+        return
+      }
       if (data?.panel && ['files','info','results'].includes(data.panel) && target === homePage() && target === active && !target.expired) {
         rightPanel.openKind(data.panel)
         return
@@ -2716,6 +2827,12 @@ function acceptState(data) {
   wirings.outdated()
   draw()
 }
+// The decision to install a bundled copy, from its preview. Null when that is no longer a first install.
+async function firstInstall({key,bundle}) {
+  const review=await api('preview',bundle)
+  return review.key===key && review.action==='install' && review.revision===0 && review.generation===0 ?
+    {key,change:{action:'install',digest:review.digest,revision:0,generation:0,requestId:nextId()},package:bundle,seal:review.seal} : null
+}
 // D-27. A read-only management visit never asks for installation. Longe prepares
 // only the designated signed package, through the normal preview, trial and receipt.
 async function launchHome() {
@@ -2725,13 +2842,9 @@ async function launchHome() {
     if (home?.action!=='prepare' || outstanding().has(home.key) || connection.unavailable) return
     const item=(await api('catalogue')).find(row=>row.key===home.key)
     if (!item) throw failure('UNAVAILABLE')
-    const review=await api('preview',item.bundle)
-    if (review.key!==home.key || review.action!=='install' || review.revision!==0 || review.generation!==0) {
-      await refresh()
-      return
-    }
-    const change={action:'install',digest:review.digest,revision:0,generation:0,requestId:nextId()}
-    await commit({key:review.key,change,package:item.bundle,seal:review.seal},item.name)
+    const input=await firstInstall(item)
+    if (input) await commit(input,item.name)
+    else await refresh()
   }
   if (snapshot.home?.action==='prepare') {
     // The Host still validates the sealed revision and generation if two browsers race.
@@ -2739,7 +2852,44 @@ async function launchHome() {
     else await prepare()
   }
   const app=homeApp()
-  if (snapshot.home?.action==='open' && app && !connection.unavailable) await openApp(app)
+  if (snapshot.home?.action!=='open' || !app || connection.unavailable) return
+  await openApp(app)
+  // The workbench does not wait for the rest. What went wrong there is on its own row in 应用管理.
+  launchBeside().catch(error => { if (error.code==='UNAUTHORIZED') report(error) })
+}
+// R-44, S-46. The rest of what came with Longe, once the workbench is open. The Host names what may be installed
+// without asking, and names it once. Each goes through the normal preview, trial and receipt. None of it opens a
+// dialog, takes the focus or holds up the page. Nobody confirmed anything, so nothing here is remembered as the
+// owner's unanswered request: the next state says what became of it.
+async function launchBeside() {
+  const wanted=()=>(snapshot.bundled || []).filter(item=>item.prepare).map(item=>item.key)
+  if (!wanted().length) return
+  async function install() {
+    await refresh()
+    const keys=wanted()
+    if (!keys.length || connection.unavailable) return
+    for (const row of (await api('catalogue')).filter(item=>keys.includes(item.key))) {
+      try {
+        const input=await firstInstall(row)
+        if (!input) continue
+        const copy=await api('trial',input)
+        input.trial={stamp:copy.stamp,ready:await runTrial(copy)}
+        if (connection.ended) return
+        unasked.set(row.key,input.change.requestId)
+        await api('actions',input)
+      } catch (error) {
+        // One that cannot be installed stops neither the workbench nor the next one.
+        if (error.code==='UNAUTHORIZED') throw error
+      } finally {
+        unasked.delete(row.key)
+        changes.postMessage('changed')
+        await refresh()
+      }
+    }
+  }
+  // Two windows at once: the second finds it done. Where there is no such lock, the Host refuses the second.
+  if (navigator.locks) await navigator.locks.request('longe:prepare-beside',install)
+  else await install()
 }
 async function start() {
   const params = new URLSearchParams(location.search)
@@ -2816,7 +2966,7 @@ async function openWindow(home) {
   if (!retry.hidden) el('hint').textContent = '正在连接…'
   windowPhase = home ? 'launching' : 'booting'
   try {
-    const [state] = await Promise.all([api('state'),readPreferences(),readRail(),readDeveloper()])
+    const [state] = await Promise.all([api('state'),readPreferences(),readRail(),readRailGroups(),readDeveloper(),remote.refresh()])
     if (connection.ended) return
     // Preparing the home app can take longer than the read. Retire the
     // recovery action before the first launch or it could start a second one.
@@ -2886,7 +3036,9 @@ el('bundled').onclick = el('firstBundled').onclick = async () => {
       await launchHome()
       return
     }
-    available = await api('catalogue')
+    await refresh()
+    const offered = bundledOffers()
+    available = (await api('catalogue')).filter(row => offered.some(item => item.key === row.key))
     if (!available.length) throw failure('UNAVAILABLE')
   } catch(e) {
     if (mutationPhase === 'previewing') mutationPhase = 'idle'
@@ -2902,7 +3054,7 @@ el('bundled').onclick = el('firstBundled').onclick = async () => {
     snapshot.applications.find(app=>app.key===row.key)?.installation ?? {fingerprint:row.keyFingerprint})
   try {
     if (available.length===1) await select(available[0])
-    else modal('随附应用',available.map(row=>button(row.name,()=>select(row),'secondary')))
+    else modal('随附应用',[bundledList(available,select)],[button('取消',close,'secondary')])
   } catch(e) { report(e) }
 }
 el('file').onchange = e => preview(e.target.files[0]).catch(report)
@@ -2950,6 +3102,7 @@ if (!isDetachedWindow) {
     if (event.data==='preferences') { readPreferences();return }
     if (event.data==='developer') { readDeveloper().catch(report);return }
     if (event.data==='rail') { readRail();return }
+    if (event.data==='railGroups') { readRailGroups();return }
     if (event.data==='sessions') { homePage()?.port?.postMessage({selection:{action:'refresh',reason:'sync'}});return }
     pollUsageBadges()
     autoRefresh(true)

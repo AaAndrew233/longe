@@ -11,5 +11,22 @@
     "materials@1",
     "documents@1",
     "models@1"
+  ],
+  "consumes": [
+    {
+      "interface": "ai.longe.skills.library@1",
+      "scope": ["list", "read"],
+      "providers": "one"
+    },
+    {
+      "interface": "longe.resource.read@1",
+      "scope": [
+        "listContainers",
+        "listItems",
+        "readContainer",
+        "readItem"
+      ],
+      "providers": "many"
+    }
   ]
 }

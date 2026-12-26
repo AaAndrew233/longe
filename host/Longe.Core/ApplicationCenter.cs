@@ -23,7 +23,7 @@ public sealed record AppSummary(string Key, string Id, string Name, string[] Cap
     public bool Files { get; init; }
 }
 public sealed record CenterView(string View, AppSummary[] Applications, RuntimeView Runtime,
-    bool PreviousContent, string? Diagnostic, LaunchPlan Home, RetainedHistory[] Histories);
+    bool PreviousContent, string? Diagnostic, LaunchPlan Home, RetainedHistory[] Histories, BundledView[] Bundled);
 // R-16, R-22. The preview also lists each dependency (marking another publisher's), the accepted
 // contract version, who signed it and the experimental interfaces it uses.
 public sealed record Preview(string Key, ApplicationManifest Application, string Publisher, string Fingerprint,
@@ -144,7 +144,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
         var source = VerifiedPackage.Local(label.Identity,trust,bundle != null ? Signer.Bundled : Signer.Local,Facts) with
             { Publisher=bundle?.Publisher ?? VerifiedPackage.LocalPublisher };
         HostService service = null!;
-        var worker = Watch(key,() => service);
+        var worker = Watch(key,label.Identity,() => service);
         service = new HostService(Path.Combine(directory,key),source,runtime,storage,
             package => worker.TryAsync(package.Application!.Worker!));
         var slot = new Slot(label,service,worker);
@@ -303,6 +303,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
                 var handle = await runtime.MountAsync(key,current.Generation!.Value,slot.Service.Active());
                 slot.Runtime = new SlotRuntime.Mounted(handle,null);
                 views.RevokeApp(key, current.Generation!.Value, "generation_changed");
+                OnPackageGenerationChanged?.Invoke(slot.Label.Identity, current.Generation!.Value);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
@@ -349,6 +350,8 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
     /// <summary>R-50, R-52. Notified when an application stops running (disabled, removed, repair, or pending) so
     /// the bundled workbench can cancel any in-flight local-agent turn tied to that shell.</summary>
     public Action<string>? OnPackageStopped { get; set; }
+    /// <summary>M6 #136, R-5. Notified when an application mounts a new generation so stale resource grants expire.</summary>
+    public Action<string, long>? OnPackageGenerationChanged { get; set; }
 
     /// <summary>Workbench R-50. Package ids of the applications running now. Takes no application's Gate, so a
     /// service may ask while its own application is being served.</summary>
@@ -375,14 +378,15 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
                     meta?.Capabilities ?? [],state,lease != null,slot.Problem,lease?.Capabilities.ToArray() ?? [],
                     extensions != null && Directory.Exists(Owner(pair.Key,slot).Store),
                     Statuses(nodes,node.Id,Split(node.Id).Publisher,node.Deps,node.Dev),Dependents(nodes,node.Id),node.Dev)
-                    { Worker=lease == null ? null : slot.Worker.View(),Files=Keeps(pair.Key,state.Data.Saved) });
+                    { Worker=lease == null ? null : slot.Worker.View(),Files=Keeps(slot,state.Data.Saved) });
             }
             catch (Exception error) when (BadFile(error) || error is HostError) { broken = true; }
         }
+        var plan = Plan(summary,broken || unavailable);
         return new CenterView(unavailable ? "diagnostics" : "management",summary.ToArray(),runtime.View(),
-            legacy,unavailable ? "READ_ONLY" : broken ? "PARTIAL" : null,Plan(summary,broken || unavailable),
+            legacy,unavailable ? "READ_ONLY" : broken ? "PARTIAL" : null,plan.Home,
             retired.Where(x=>Directory.Exists(Path.Combine(directory,x.Key,"sessions-v1")))
-                .Select(x=>new RetainedHistory(x.Key,x.Value.Label.Name)).ToArray());
+                .Select(x=>new RetainedHistory(x.Key,x.Value.Label.Name)).ToArray(),plan.Bundled);
     }
 
     private string Seal(string key, string action, string digest, long revision, long generation)
