@@ -142,7 +142,11 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     ResourceGrantMeta? ResourceGrant=null,
     // #228, Host R-58. Ordered URI pointers ONLY (never 600-char card summaries) + monotonic sensitivity watermark.
     string[]? ReferencedUris=null,
-    SensitivityLevel? ReferenceWatermark=null);
+    SensitivityLevel? ReferenceWatermark=null,
+    // D-112, R-8, R-12 (#302). Sanitized provider request & trace ids recorded on attempt end records
+    // (always null for incognito sessions, local agents, and practice models; never sent to models).
+    string? ProviderRequestId=null,
+    string? ProviderTraceId=null);
 internal sealed record MemoryNoticeRecord(
     string Kind,
     string? MemoryId=null,

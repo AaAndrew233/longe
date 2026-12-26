@@ -19,15 +19,25 @@ internal sealed record Turn(string Session,string Task,string Step,Stage Stage,s
     // R-9. Transport-only authorization for the optional cache_control retry. Never model input or history.
     [System.Text.Json.Serialization.JsonIgnore]
     internal Longe.Agent.Core.Ports.SensitivityLevel? CacheRetryWatermark { get; init; }
+    // R-8, R-12, D-112 (#302). Transport-only per-attempt sink populated immediately on HTTP response
+    // headers so cancellations, revocations, or mid-stream faults retain provider ids. Never model input.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal Action<string?,string?>? OnResponseIds { get; init; }
 }
 internal sealed record Completion(string Text,ToolCall[] Calls,Usage Usage,bool NeedsInput=false,
-    [property:System.Text.Json.Serialization.JsonIgnore] string? PrivateReasoning=null);
-internal sealed class ModelError(string code,bool settled=false,TimeSpan? after=null,Usage? usage=null) : Exception(code)
+    [property:System.Text.Json.Serialization.JsonIgnore] string? PrivateReasoning=null,
+    string? ProviderRequestId=null,string? ProviderTraceId=null);
+internal sealed class ModelError(string code,bool settled=false,TimeSpan? after=null,Usage? usage=null,
+    string? providerRequestId=null,string? providerTraceId=null) : Exception(code)
 {
     internal string Code { get; }=code;
     internal bool Settled=>settled;
     internal TimeSpan? RetryAfter=>after;
     internal Usage? Usage=>usage;
+    internal string? ProviderRequestId { get; }=providerRequestId;
+    internal string? ProviderTraceId { get; }=providerTraceId;
+    internal ModelError WithProviderIds(string? requestId,string? traceId)=>
+        new(Code,Settled,RetryAfter,Usage,ProviderRequestId ?? requestId,ProviderTraceId ?? traceId);
 }
 
 internal interface IModel

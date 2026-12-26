@@ -302,6 +302,8 @@ function inspectRow(row){
     summary.push(node('pre',row.instruction))
   }else{
     if(row.kind==='assistant')summary.push(pair('模型',options?.label||row.model))
+    if(row.providerRequestId)summary.push(copyablePair('提供方请求号',row.providerRequestId))
+    if(row.providerTraceId)summary.push(copyablePair('提供方追踪号',row.providerTraceId))
     if(row.code&&!['LOCAL_BYTES','PROVIDER'].includes(row.code))summary.push(pair('原因',causes[row.code]||row.code))
     if(row.retry)summary.push(pair('重试',row.retry))
     summary.push(markdown(row.body||row.text||'无内容'))

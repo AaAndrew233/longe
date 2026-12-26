@@ -63,6 +63,8 @@ internal sealed class ProviderHub : IAsyncDisposable
     private HubLifecycle lifecycle=HubLifecycle.Open;
     private Task? disposeTask;
     private bool IsClosed=>lifecycle!=HubLifecycle.Open;
+    // Optional override for deterministic stream-timeout tests; production uses 15 minutes.
+    internal TimeSpan? StreamTimeout { get; set; }
 
     private string SettingsFile=>Path.Combine(folder,"providers.json");
     private string KeysFile=>Path.Combine(folder,"provider-keys.json");
@@ -885,7 +887,8 @@ internal sealed class ProviderHub : IAsyncDisposable
         return message;
     }
 
-    private async Task<bool> CheckResponseAsync(HttpResponseMessage response,CancellationToken token,bool allowCacheFallback=false)
+    private async Task<bool> CheckResponseAsync(HttpResponseMessage response,CancellationToken token,bool allowCacheFallback=false,
+        ProviderIds ids=default)
     {
         if (response.StatusCode==HttpStatusCode.OK) return false;
         var status=(int)response.StatusCode;
@@ -920,7 +923,8 @@ internal sealed class ProviderHub : IAsyncDisposable
         var delay=response.Headers.RetryAfter;
         var after=delay?.Delta ?? delay?.Date-clock.GetUtcNow();
         // The provider rejected the request before generating anything (DSH normal retry classes).
-        throw new ModelError(code,code is "RATE_LIMIT" or "SERVER" or "TIMEOUT",after);
+        throw new ModelError(code,code is "RATE_LIMIT" or "SERVER" or "TIMEOUT",after,
+            providerRequestId:ids.RequestId,providerTraceId:ids.TraceId);
     }
 
     private static string DiscoveryUrl(ProviderProfile profile)
@@ -1132,15 +1136,20 @@ internal sealed class ProviderHub : IAsyncDisposable
             catch (HttpRequestException) { throw new ModelError("TRANSPORT",true); }
             using (response)
             {
-                var cacheRejected=await CheckResponseAsync(response,timeout.Token,allowFallback).ConfigureAwait(false);
+                // D-112, R-8 (#302). Extract sanitized provider ids immediately on response headers before
+                // status validation or body streaming so errors, disconnects, and cancellations preserve them.
+                var ids=ProviderResponseIds.Extract(call.Route,response);
+                turn.OnResponseIds?.Invoke(ids.RequestId,ids.TraceId);
+                var cacheRejected=await CheckResponseAsync(response,timeout.Token,allowFallback,ids).ConfigureAwait(false);
                 if (cacheRejected)
                 {
                     RememberRejection();
+                    turn.OnResponseIds?.Invoke(null,null);
                     continue;
                 }
                 if (!string.Equals(response.Content.Headers.ContentType?.MediaType,"text/event-stream",StringComparison.OrdinalIgnoreCase))
-                    throw new ModelError("BAD_STREAM");
-                timeout.CancelAfter(TimeSpan.FromMinutes(15));
+                    throw new ModelError("BAD_STREAM",providerRequestId:ids.RequestId,providerTraceId:ids.TraceId);
+                timeout.CancelAfter(StreamTimeout ?? TimeSpan.FromMinutes(15));
                 // R-9. Reasoning and tool fragments are never shown, yet the provider has spent tokens on them.
                 // Once any of it arrived the outcome is unknown, so nothing is sent again by itself.
                 var emitted=false;
@@ -1155,15 +1164,27 @@ internal sealed class ProviderHub : IAsyncDisposable
                         if (sseCacheRejected && !emitted)
                         {
                             RememberRejection();
+                            turn.OnResponseIds?.Invoke(null,null);
                             continue;
                         }
                         streamToRead=replay;
                     }
-                    return messages ? await AnthropicMessagesWire.ReadAsync(streamToRead,display,timeout.Token,Generated).ConfigureAwait(false) :
+                    var reply=messages ? await AnthropicMessagesWire.ReadAsync(streamToRead,display,timeout.Token,Generated).ConfigureAwait(false) :
                         await ChatCompletionsWire.ReadAsync(streamToRead,display,timeout.Token,Generated).ConfigureAwait(false);
+                    return reply with { ProviderRequestId=ids.RequestId,ProviderTraceId=ids.TraceId };
                 }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested && !stop.IsCancellationRequested) { throw new ModelError("TIMEOUT",!emitted); }
-                catch (Exception ex) when (ex is IOException or HttpRequestException) { throw new ModelError("TRANSPORT",!emitted); }
+                catch (ModelError err) when (ids.Any && (err.ProviderRequestId==null || err.ProviderTraceId==null))
+                {
+                    throw err.WithProviderIds(ids.RequestId,ids.TraceId);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested && !stop.IsCancellationRequested)
+                {
+                    throw new ModelError("TIMEOUT",!emitted,providerRequestId:ids.RequestId,providerTraceId:ids.TraceId);
+                }
+                catch (Exception ex) when (ex is IOException or HttpRequestException)
+                {
+                    throw new ModelError("TRANSPORT",!emitted,providerRequestId:ids.RequestId,providerTraceId:ids.TraceId);
+                }
             }
         }
         throw new ModelError("MODEL_ERROR");
