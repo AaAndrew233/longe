@@ -23,7 +23,7 @@ public sealed class SessionOrganizationDeskTests : IAsyncDisposable
 
     private sealed class DiskFull() : IOException("No space left on device", 28);
 
-    private sealed class ScriptModel(params Func<Turn, Completion>[] steps) : IModel
+    internal sealed class ScriptModel(params Func<Turn, Completion>[] steps) : IModel
     {
         private int idx;
         public ModelProfile Profile { get; init; } = new("local-helper", "本地助手", "local", false, 262144, 2048, Dialogue: true);
@@ -99,7 +99,7 @@ public sealed class SessionOrganizationDeskTests : IAsyncDisposable
         }
     }
 
-    private static async Task<string> CreateCompletedSession(AgentDesk desk, string text, string? projectDir = null)
+    internal static async Task<string> CreateCompletedSession(AgentDesk desk, string text, string? projectDir = null)
     {
         var sid = Wire.Id();
         Call(desk, "create", new { session = sid });

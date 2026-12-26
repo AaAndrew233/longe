@@ -1,0 +1,369 @@
+using System.Text.Json;
+using Longe.Agent.Core.Ports;
+using Longe.Agent.Core.References;
+
+namespace Longe.Agent;
+
+// M6 #229, D-92 §4, D-105. Bridges #228's unified longe:// pointer kernel with #136's single-book
+// resource grants for longe://note/<bookId>/<noteId>.
+// Never builds a second parser, never launches a closed pure-page provider, never persists card summaries
+// in Journal, and always collapses unauthorized/revoked/stale/uninstalled refs to indistinguishable (MISSING).
+internal sealed record NoteReferencesInput(string Session);
+
+public sealed partial class AgentDesk
+{
+    // One immutable handoff per submission, never shared by session. No full text survives preload.
+    private sealed record NoteProjection(string GrantId,
+        IReadOnlyDictionary<string, (ReferenceAccessContext Context, ReferenceTargetObject Target)?> Cards);
+
+    // R-7. The read-only resource interface carries no trusted classification label.
+    private const SensitivityLevel NoteSensitivity = SensitivityLevel.Secret;
+
+    private ReferenceRegistry EffectiveReferenceRegistry =>
+        binding.ReferenceRegistry ?? ReferenceRegistry.WithNoteExtension;
+
+    // Active single-book grant usable for @note: listing & longe://note/<bookId>/<noteId> live resolution.
+    private (LiveResourceGrant? Grant, ExternalResourceProvider? Provider) ActiveNoteGrant(Conversation s)
+    {
+        if (s.Archived || s.ReadOnly || s.Incognito) return (null, null);
+        var grant = LatestResourceGrant(s);
+        if (grant == null || grant.Revoked || grant.Ledger.State != GrantState.Approved || Now >= grant.Meta.Until)
+            return (null, null);
+        if (grant.Meta.Executor != "longe" || s.Executor != "longe")
+            return (null, null);
+        var provider = LiveProviderFor(grant.Meta.AppIdentity, grant.Meta.AppKey);
+        if (provider == null || !grant.Matches(provider) || (!provider.Usable && provider.StatusCode != "PROVIDER_STOPPED"))
+            return (null, null);
+        return (grant, provider);
+    }
+
+    private bool IsNoteGrantStillAllowed(string sessionId, string grantId, string bookId, string appIdentity, long appGeneration)
+    {
+        LiveResourceGrant? g;
+        lock (resourceSync)
+        {
+            if (closed || !resourceGrants.TryGetValue(sessionId, out var list)) return false;
+            g = list.LastOrDefault(x => x.Meta.GrantId == grantId);
+            if (g == null || g.Revoked || g.Ledger.State != GrantState.Approved || Now >= g.Meta.Until) return false;
+            if (g.Meta.ResourceId != bookId || g.Meta.AppIdentity != appIdentity || g.Meta.AppGeneration != appGeneration)
+                return false;
+        }
+        var p = LiveProviderFor(appIdentity, g.Meta.AppKey);
+        return g.Matches(p) && p?.Usable == true;
+    }
+
+    private static string ClipCardSummary(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "";
+        var single = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        var runes = single.EnumerateRunes().Take(ReferencePolicy.MaxCardChars - 80).ToArray();
+        return string.Concat(runes.Select(r => r.ToString()));
+    }
+
+    /// <summary>Untrusted workbench @note: picker (S-7, S-8, R-8).
+    /// Lists ONLY items inside the single authorized book A; never enumerates containers or leaks book B.</summary>
+    public async Task<object> NoteReferencesAsync(JsonElement input, CancellationToken token)
+    {
+        var req = input.Input<NoteReferencesInput>();
+        LiveResourceGrant? grant;
+        ExternalResourceProvider? provider;
+        IExternalResourceBridge? bridge;
+        lock (sync)
+        {
+            if (closed) throw new DeskError("DENIED");
+            var s = log.Read(req.Session);
+            bridge = binding.ExternalResources;
+            (grant, provider) = ActiveNoteGrant(s);
+        }
+        if (bridge == null || grant == null || provider == null)
+            return new { status = "missing", items = Array.Empty<object>() };
+        if (!provider.Usable)
+            return new
+            {
+                status = provider.StatusCode is "PROVIDER_STOPPED" ? "PROVIDER_STOPPED" : "missing",
+                providerKey = provider.StatusCode is "PROVIDER_STOPPED" ? provider.AppKey : null,
+                appName = provider.StatusCode is "PROVIDER_STOPPED" ? provider.AppName : null,
+                bookId = provider.StatusCode is "PROVIDER_STOPPED" ? grant.Meta.ResourceId : null,
+                bookName = provider.StatusCode is "PROVIDER_STOPPED" ? grant.Meta.ResourceLabel : null,
+                items = Array.Empty<object>()
+            };
+
+        var grantId = grant.Meta.GrantId;
+        var bookId = grant.Meta.ResourceId;
+        var appIdentity = grant.Meta.AppIdentity;
+        var appGen = grant.Meta.AppGeneration;
+        Func<bool> stillAllowed = () => IsNoteGrantStillAllowed(req.Session, grantId, bookId, appIdentity, appGen);
+        ExternalResourceListResult listed;
+        try
+        {
+            listed = await bridge.ListItemsAsync(provider.AppKey, appGen, bookId, stillAllowed, token)
+                .ConfigureAwait(false);
+        }
+        catch (DeskError err) when (err.Code == "PROVIDER_STOPPED")
+        {
+            lock (sync)
+            {
+                var (current, live) = ActiveNoteGrant(log.Read(req.Session));
+                if (current?.Meta.GrantId != grantId || live?.StatusCode != "PROVIDER_STOPPED")
+                    return new { status = "missing", items = Array.Empty<object>() };
+            }
+            return new
+            {
+                status = "PROVIDER_STOPPED",
+                providerKey = provider.AppKey,
+                appName = provider.AppName,
+                bookId,
+                bookName = grant.Meta.ResourceLabel,
+                items = Array.Empty<object>()
+            };
+        }
+        catch (DeskError)
+        {
+            return new { status = "missing", items = Array.Empty<object>() };
+        }
+        token.ThrowIfCancellationRequested();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        if (!stillAllowed() || listed.Container?.Id != bookId || listed.Items == null ||
+            listed.Items.Any(item => item == null || !ResourceGrantTools.ValidResourceId(item.Id) || !seen.Add(item.Id)))
+            return new { status = "missing", items = Array.Empty<object>() };
+
+        return new
+        {
+            status = "ok",
+            providerKey = provider.AppKey,
+            appName = provider.AppName,
+            bookId = listed.Container.Id,
+            bookName = listed.Container.Name,
+            items = listed.Items.Select(item => new
+            {
+                id = item.Id,
+                title = item.Title,
+                uri = $"longe://note/{listed.Container.Id}/{item.Id}"
+            }).ToArray()
+        };
+    }
+
+    private async Task<(ReferenceAccessContext Context, ReferenceTargetObject Target)?> ResolveOneNoteAsync(
+        Conversation s,
+        ParsedReference reference,
+        SensitivityLevel modelMaxSens,
+        CancellationToken token)
+    {
+        var missingCtx = new ReferenceAccessContext(
+            s.Workspace, s.Id, s.Incognito, modelMaxSens, s.ReferenceWatermark,
+            HasResourceGrant: false, Wiring: WiringAuthState.Revoked,
+            ProviderRun: ProviderRunState.Running, IsPageOnlyProvider: true);
+        var missingTarget = new ReferenceTargetObject(false, "note", s.Workspace, s.Id, false, SensitivityLevel.Public);
+
+        if (reference.Kind != "note" || !reference.IsItemAddress || string.IsNullOrEmpty(reference.ItemId) ||
+            !SensitivityPolicy.AllowsEgress(NoteSensitivity, modelMaxSens))
+            return (missingCtx, missingTarget);
+
+        IExternalResourceBridge? bridge;
+        LiveResourceGrant? grant;
+        ExternalResourceProvider? provider;
+        lock (sync)
+        {
+            bridge = binding.ExternalResources;
+            (grant, provider) = ActiveNoteGrant(s);
+        }
+        // Strictly reject unauthorized bookId, revoked grant, stale gen, or missing wiring with indistinguishable (MISSING)
+        // regardless of whether Shiye pure page is open or closed.
+        if (bridge == null || grant == null || provider == null || grant.Meta.ResourceId != reference.Id)
+            return (missingCtx, missingTarget);
+
+        var activeCtx = new ReferenceAccessContext(
+            s.Workspace, s.Id, s.Incognito, modelMaxSens, s.ReferenceWatermark,
+            HasResourceGrant: true, Wiring: WiringAuthState.Active,
+            ProviderRun: provider.Usable ? ProviderRunState.Running : ProviderRunState.PageClosed,
+            IsPageOnlyProvider: true);
+
+        if (!provider.Usable)
+        {
+            var stoppedTarget = new ReferenceTargetObject(
+                Exists: true, Kind: "note", TargetProject: s.Workspace, TargetSession: s.Id,
+                TargetIncognito: false, Sensitivity: NoteSensitivity,
+                Title: grant.Meta.ResourceLabel, Summary: "");
+            return (activeCtx, stoppedTarget);
+        }
+
+        var grantId = grant.Meta.GrantId;
+        var bookId = grant.Meta.ResourceId;
+        var appIdentity = grant.Meta.AppIdentity;
+        var appGen = grant.Meta.AppGeneration;
+        Func<bool> stillAllowed = () => IsNoteGrantStillAllowed(s.Id, grantId, bookId, appIdentity, appGen);
+        ExternalResourceItemResult fetched;
+        try
+        {
+            fetched = await bridge.ReadItemAsync(provider.AppKey, appGen, bookId, reference.ItemId, stillAllowed, token)
+                .ConfigureAwait(false);
+        }
+        catch (DeskError err) when (err.Code == "PROVIDER_STOPPED")
+        {
+            lock (sync)
+            {
+                var (current, live) = ActiveNoteGrant(log.Read(s.Id));
+                if (current?.Meta.GrantId != grantId || live?.StatusCode != "PROVIDER_STOPPED")
+                    return (missingCtx, missingTarget);
+            }
+            var stoppedCtx = activeCtx with { ProviderRun = ProviderRunState.PageClosed };
+            var stoppedTarget = new ReferenceTargetObject(
+                Exists: true, Kind: "note", TargetProject: s.Workspace, TargetSession: s.Id,
+                TargetIncognito: false, Sensitivity: NoteSensitivity,
+                Title: grant.Meta.ResourceLabel, Summary: "");
+            return (stoppedCtx, stoppedTarget);
+        }
+        catch (DeskError)
+        {
+            return (missingCtx, missingTarget);
+        }
+        // Re-check revocation/generation post-await so late results never leak.
+        token.ThrowIfCancellationRequested();
+        if (!stillAllowed() || fetched.Container?.Id != bookId || fetched.Item?.Id != reference.ItemId)
+            return (missingCtx, missingTarget);
+
+        var summary = ClipCardSummary(fetched.Item.Body);
+        var fullTitle = $"{fetched.Container.Name} / {fetched.Item.Title}";
+        var target = new ReferenceTargetObject(
+            Exists: true, Kind: "note", TargetProject: s.Workspace, TargetSession: s.Id,
+            TargetIncognito: false, Sensitivity: NoteSensitivity,
+            Title: fullTitle, Summary: summary,
+            NextStepHint: "需要完整正文时请通过 Host 结构化只读 resolve 通道按需获取。",
+            Fields: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["bookId"] = fetched.Container.Id,
+                ["bookName"] = fetched.Container.Name,
+                ["noteId"] = fetched.Item.Id,
+                ["noteTitle"] = fetched.Item.Title,
+                ["digest"] = fetched.Digest ?? "",
+                ["content"] = fetched.Item.Body ?? ""
+            });
+        return (activeCtx, target);
+    }
+
+    /// <summary>Async structured read-only resolve endpoint for longe://note/&lt;bookId&gt;/&lt;noteId&gt; and built-in kinds.</summary>
+    public async Task<ReferenceResolveResponse> ResolveReferenceAsync(JsonElement input, CancellationToken token)
+    {
+        var req = input.Input<ResolveReferenceInput>();
+        var parsed = ReferenceParser.ParseUri(req.Uri, EffectiveReferenceRegistry);
+        if (!parsed.Ok || parsed.Reference is not { } reference)
+            return new("missing", ReferencePolicy.MissingPlaceholder);
+        if (reference.Kind != "note")
+        {
+            lock (sync)
+            {
+                if (closed) throw new DeskError("DENIED");
+                return (ReferenceResolveResponse)ResolveReference(req);
+            }
+        }
+        var missing = new ReferenceResolveResponse("missing", ReferencePolicy.MissingPlaceholder);
+        Conversation s;
+        SensitivityLevel modelMax;
+        string grantId;
+        long seq;
+        lock (sync)
+        {
+            if (closed) throw new DeskError("DENIED");
+            if (!Wire.ValidId(req.Session)) return missing;
+            try { s = log.Read(req.Session); }
+            catch (DeskError) { return missing; }
+            var (active, _) = ActiveNoteGrant(s);
+            if (active == null || active.Meta.ResourceId != reference.Id) return missing;
+            grantId = active.Meta.GrantId;
+            seq = s.Seq;
+            modelMax = ReferenceLimit(Resolve(s));
+        }
+        var resolved = await ResolveOneNoteAsync(s, reference, modelMax, token).ConfigureAwait(false);
+        if (resolved is null) return missing;
+        var answer = missing;
+        await binding.AtBoundary(() =>
+        {
+            lock (sync)
+            {
+                if (closed) return;
+                var current = log.Read(s.Id);
+                var (grant, provider) = ActiveNoteGrant(current);
+                if (grant == null || grant.Meta.GrantId != grantId || current.Seq != seq ||
+                    ReferenceLimit(Resolve(current)) != modelMax) return;
+                var response = ReferencePolicy.ToResponse(reference, resolved.Value.Context, resolved.Value.Target, req.Full);
+                if (response.Status == "providerStopped" && provider?.StatusCode == "PROVIDER_STOPPED")
+                    answer = response with { Hint = "拾页未打开，请点击「打开」后再读取。请勿猜测内容。" };
+                if (response.Status != "card" || provider?.Usable != true) return;
+                if (req.Full)
+                {
+                    if (resolved.Value.Target.Fields?.TryGetValue("content", out var body) != true) return;
+                    lock (resourceSync)
+                    {
+                        if (grant.Revoked || grant.Ledger.State != GrantState.Approved) return;
+                        grant.MarkConsumed(current.Seq);
+                    }
+                    response = response with { Content = body };
+                }
+                answer = response;
+            }
+        }, token).ConfigureAwait(false);
+        return answer;
+    }
+
+    /// <summary>Fetch just the cards selected by the common display budgets before the final CAS.</summary>
+    public async Task<object> SubmitWithReferencesAsync(JsonElement input, CancellationToken token)
+    {
+        var req = input.Input<Submission>();
+        Conversation s;
+        string[] uris;
+        SensitivityLevel modelMax;
+        string grantId;
+        lock (sync)
+        {
+            if (closed) throw new DeskError("DENIED");
+            s = log.Read(req.Session);
+            var (grant, _) = ActiveNoteGrant(s);
+            if (grant == null || !Wire.ValidId(req.Request) || string.IsNullOrEmpty(req.Text) || s.Requests.ContainsKey(req.Request) || req.Expected != s.Seq)
+                return Invoke("submit", input, false);
+            grantId = grant.Meta.GrantId;
+            modelMax = ReferenceLimit(Resolve(s));
+            var current = ReferenceContext.ExtractUris(req.Text, EffectiveReferenceRegistry)
+                .Distinct(StringComparer.Ordinal).Take(ReferencePolicy.MaxCurrentTurnCards).ToArray();
+            var prior = ReferenceContext.PriorTurnUris(s).Except(current, StringComparer.Ordinal)
+                .Take(ReferencePolicy.MaxPriorTurnCards);
+            uris = current.Concat(prior).Where(u => u.StartsWith("longe://note/", StringComparison.Ordinal)).ToArray();
+            if (uris.Length == 0) return Invoke("submit", input, false);
+        }
+        var map = new Dictionary<string, (ReferenceAccessContext Context, ReferenceTargetObject Target)?>(StringComparer.Ordinal);
+        foreach (var uri in uris)
+        {
+            token.ThrowIfCancellationRequested();
+            var parsed = ReferenceParser.ParseUri(uri, EffectiveReferenceRegistry);
+            if (!parsed.Ok || parsed.Reference is not { } reference) continue;
+            var resolved = await ResolveOneNoteAsync(s, reference, modelMax, token).ConfigureAwait(false);
+            if (resolved is { } pair) map[uri] = (pair.Context, pair.Target with { Fields = null });
+        }
+        object? accepted = null;
+        await binding.AtBoundary(() =>
+        {
+            lock (sync)
+            {
+                if (closed) throw new DeskError("DENIED");
+                accepted = InvokeWithNotes("submit", input, false, new NoteProjection(grantId, map));
+            }
+        }, token).ConfigureAwait(false);
+        return accepted ?? throw new DeskError("DENIED");
+    }
+
+    private RenderedReferencesBlock BuildReferencesForTurn(Conversation s, string[] currentTurnUris,
+        SensitivityLevel modelMaxSens, NoteProjection? notes)
+    {
+        (ReferenceAccessContext Context, ReferenceTargetObject Target)? Lookup(ParsedReference parsed)
+        {
+            if (parsed.Kind != "note") return binding.ReferenceResolver?.Invoke(parsed);
+            if (notes == null || !notes.Cards.TryGetValue(parsed.Raw, out var lookup) || lookup is not { } card)
+                return null;
+            var (grant, provider) = ActiveNoteGrant(s);
+            if (grant == null || provider == null || grant.Meta.GrantId != notes.GrantId ||
+                grant.Meta.ResourceId != parsed.Id || !card.Context.HasResourceGrant) return null;
+            if (provider.Usable != (card.Context.ProviderRun == ProviderRunState.Running)) return null;
+            return card;
+        }
+        return ReferenceContext.BuildForTurn(s, currentTurnUris, modelMaxSens, Lookup, EffectiveReferenceRegistry);
+    }
+}

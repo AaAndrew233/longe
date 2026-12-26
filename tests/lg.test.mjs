@@ -8,6 +8,7 @@ import { createHmac, randomBytes } from 'node:crypto'
 import { connect, info, root, status, validateEndpoint, tokenFile } from '../tools/lg/client.mjs'
 import { explainCalls, explainWorkers } from '../tools/lg/wiring.mjs'
 import { standIns } from '../tools/lg/desk.mjs'
+import { shiyeSeedData } from '../tools/lg/shiye.mjs'
 
 const record = { port: 19231, instance: '9'.repeat(32) }
 const health = { ok: true, instance: record.instance, environment: 'development' }
@@ -303,6 +304,43 @@ test('why call puts every wiring reason into words and never invents one', () =>
   assert.deepEqual(explainCalls({ readable:true,rows:[row({ reasons:[{ side:'toString',reason:'constructor',items:[] }] })] }).detail,
     [{ side:'toString',reason:'constructor' }])
   assert.equal(explainCalls({ readable:true,rows:[row({})] },'dev.longe.other').code,'INTERFACE_NOT_DECLARED')
+})
+
+// M6 #136, D-105. ./lg data seed shiye previews without writing and generates the pure-page package + dual same-name books.
+// M6 #136, D-105. ./lg data seed shiye previews without writing and needs a profile to sign; seed data keeps two same-name books distinct by opaque ID.
+test('data seed shiye previews without writing and seed data isolates two same-name books', () => {
+  const dir = mkdtempSync(join(tmpdir(),'longe-lg-shiye-'))
+  try {
+    assert.equal(cli(dir,['data','seed','shiye'],0).status,'preview')
+    assert.equal(cli(dir,['data','seed','shiye','extra','--write'],2).code,'USAGE')
+    assert.deepEqual(readdirSync(dir),[])
+    const data = shiyeSeedData()
+    const sameName = data.books.filter(b => b.name === '山谷书店')
+    assert.equal(sameName.length,2)
+    assert.notEqual(sameName[0].id,sameName[1].id)
+    assert.ok(sameName[1].notes.some(n => n.body.includes('SHIYEX-UNAUTH-BETA-99142')))
+  } finally {
+    rmSync(dir,{ recursive:true,force:true })
+  }
+})
+
+// R-59, R-55 (#230, #231). Offline desk guard stub modes and read-only worktree preview command.
+test('desk stand-ins support long, compact90, and orphan modes and worktree preview is read-only offline', t => {
+  const dir = mkdtempSync(join(tmpdir(),'longe-desk-guards-'))
+  t.after(() => rmSync(dir,{ recursive:true,force:true }))
+  assert.equal(cli(dir,['worktree','preview'],3).code,'OFFLINE')
+  assert.equal(cli(dir,['worktree','bad'],2).code,'USAGE')
+  const [codex] = standIns(join(dir,'agents'))
+  writeFileSync(codex+'.mode','long')
+  const longOut = spawnSync(codex,[],{input:'hello-long-payload',encoding:'utf8'})
+  assert.equal(longOut.status,0)
+  assert.equal(readFileSync(codex+'.bytes','utf8').trim(),'18')
+  writeFileSync(codex+'.mode','compact90')
+  const compactOut = spawnSync(codex,[],{input:'',encoding:'utf8'})
+  assert.equal(compactOut.status,0)
+  assert.match(compactOut.stdout,/"sessionUpdate":"usage_update".*"used":90000.*"size":100000/)
+  const scriptText = readFileSync(codex,'utf8')
+  assert.match(scriptText,/orphan\)/)
 })
 
 test('R-6, R-40. why worker says how each background program stands, from the state alone', () => {
