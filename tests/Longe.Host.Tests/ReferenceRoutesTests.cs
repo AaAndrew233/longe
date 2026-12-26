@@ -26,7 +26,7 @@ public sealed partial class CenterScenarios
         var providerLease = await center.OpenAsync(notes);
 
         var registry = ReferenceRegistry.Default.WithExtensions([
-            new ReferenceKindSpec("note", "笔记", "longe://note/", ReferenceScope.Project, "笔记扩展指针", BuiltIn: false)
+            new ReferenceKindSpec("article", "文章", "longe://article/", ReferenceScope.Project, "文章扩展指针", BuiltIn: false)
         ]);
 
         var access = new LocalAccess(home, TimeProvider.System);
@@ -63,6 +63,27 @@ public sealed partial class CenterScenarios
             Assert.Equal("(MISSING)", body.GetProperty("code").GetString());
         }
 
+        // R-59. An absent, incomplete or stale lease reveals exactly the same placeholder.
+        async Task<(HttpStatusCode Status,string Text)> Resolve(object request)
+        {
+            using var message=new HttpRequestMessage(HttpMethod.Post,"/api/references/resolve")
+            {
+                Content=new StringContent(JsonSerializer.Serialize(request),Encoding.UTF8,"application/json")
+            };
+            message.Headers.Authorization=new AuthenticationHeaderValue("Bearer",session);
+            message.Headers.Add("Origin",address);
+            message.Headers.Add("X-Longe-Client","ui");
+            using var response=await client.SendAsync(message);
+            return (response.StatusCode,await response.Content.ReadAsStringAsync());
+        }
+        var denied=await Resolve(new {uri="longe://note/n1"});
+        Assert.Equal(HttpStatusCode.OK,denied.Status);
+        Assert.Equal(denied,await Resolve(new {uri="longe://note/not-there",session="s1",key=tasks}));
+        Assert.Equal(denied,await Resolve(new {uri="longe://note/n1",session="s1",key=tasks,
+            generation=userLease.Generation,token=new string('0',64),full=true}));
+        Assert.Equal(HttpStatusCode.BadRequest,(await Resolve(new {uri="longe://note/n1",modelMaxSensitivity="secret"})).Status);
+        Assert.Equal(HttpStatusCode.BadRequest,(await Resolve(new {uri="longe://note/n1",callerProject="p1"})).Status);
+
         // Shared pure JS parser is served from the explicit allowlist.
         var jsResp = await client.GetAsync("/references.js");
         Assert.Equal(HttpStatusCode.OK, jsResp.StatusCode);
@@ -70,7 +91,7 @@ public sealed partial class CenterScenarios
 
         // Real WiringCenter integration: before confirmation -> indistinguishable (MISSING).
         var bodyReq = new ReferenceRoutes.ResolveBody(
-            Uri: "longe://note/n1",
+            Uri: "longe://article/n1",
             UserKey: tasks, UserGeneration: userLease.Generation,
             ProviderKey: notes, ProviderGeneration: providerLease.Generation,
             Interface: Reading,
@@ -84,7 +105,7 @@ public sealed partial class CenterScenarios
             ProviderRunState.Running);
 
         var beforeConfirmExisting = JsonSerializer.Serialize(ReferenceRoutes.ResolveViaWiring(center, bodyReq, Lookup, registry));
-        var beforeConfirmMissing = JsonSerializer.Serialize(ReferenceRoutes.ResolveViaWiring(center, bodyReq with { Uri = "longe://note/none" }, Lookup, registry));
+        var beforeConfirmMissing = JsonSerializer.Serialize(ReferenceRoutes.ResolveViaWiring(center, bodyReq with { Uri = "longe://article/none" }, Lookup, registry));
         Assert.Equal(beforeConfirmExisting, beforeConfirmMissing);
         Assert.Contains("(MISSING)", beforeConfirmExisting);
 

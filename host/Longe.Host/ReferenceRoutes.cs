@@ -10,7 +10,10 @@ namespace Longe.Host;
 internal static class ReferenceRoutes
 {
     // This wire shape cannot select a provider, project, caller permissions or a trust level.
-    internal sealed record PointerRequest(string? Key, long Generation, string? Token, string? Session, string? Uri, bool Full=false);
+    // R-59. A missing part of the lease is an unprivileged request. Keep strict rejection of
+    // unknown JSON fields (including attempts to supply a scope or sensitivity limit).
+    internal sealed record PointerRequest(string? Key=null, long Generation=0, string? Token=null,
+        string? Session=null, string? Uri=null, bool Full=false);
 
     internal sealed record ResolveBody(
         string? Uri,
@@ -30,7 +33,7 @@ internal static class ReferenceRoutes
         app.MapPost("/api/references/resolve", async (PointerRequest input, HttpRequest request) =>
         {
             if (request.Headers["X-Longe-Client"]!="ui") throw new HostError("DENIED",403);
-            if (input.Key is {Length:>0} key && input.Token is {Length:64} token &&
+            if (input.Key is {Length:>0} key && input.Generation>0 && input.Token is {Length:64} token &&
                 input.Session is {Length:>0} session && input.Uri is {Length:>0} uri)
             {
                 var body=JsonSerializer.SerializeToElement(new {session,uri,full=input.Full});
