@@ -223,7 +223,7 @@ def formal():
     if count != 459:
         raise ValueError("Incomplete Longe vector coverage")
     cases = ET.parse(output("model.trx")).findall(".//{*}UnitTestResult")
-    replayed = [r for r in cases if "HostFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    replayed = [r for r in cases if ".HostFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(replayed) != count:
         raise ValueError(f"Expected one real replay per vector, ran {len(replayed)}")
     workbench = (ROOT / "formal/vectors/workbench-vectors.json").read_bytes()
@@ -269,6 +269,7 @@ def formal():
                                 ("developer-mode-vectors.json", "DeveloperModeFormalVectorTests", 158),
                                 ("local-agent-vectors.json", "LocalAgentFormalVectorTests", 376),
                                 ("wiring-vectors.json", "WiringFormalVectorTests", 274),
+                                ("references-vectors.json", "ReferencesFormalVectorTests", 308),
                                 ("app-worker-vectors.json", "AppWorkerFormalVectorTests", 1209)):
         raw = (ROOT / "formal/vectors" / file).read_bytes()
         rows = json.loads(raw)["vectors"]
@@ -290,6 +291,18 @@ def formal():
     cold_review_runs = [r.attrib["testName"] for r in cases if "ColdReviewFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(cold_review_cases) != 308 or len(cold_review_runs) != len(cold_review_cases) or len(set(cold_review_runs)) != len(cold_review_cases):
         raise ValueError("Incomplete or duplicate cold-review replay")
+    # M6 #136, D-105. External read-only resource grant & one-time receipt decision core.
+    resource_grant = (ROOT / "formal/vectors/resource-grant-vectors.json").read_bytes()
+    resource_grant_cases = json.loads(resource_grant)["vectors"]
+    resource_grant_runs = [r.attrib["testName"] for r in cases if "ResourceGrantFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    if len(resource_grant_cases) != 432 or len(resource_grant_runs) != len(resource_grant_cases) or len(set(resource_grant_runs)) != len(resource_grant_cases):
+        raise ValueError("Incomplete or duplicate resource-grant replay")
+    # D-104 (#242). M13 Team Host isolation, materialization, revocation, zero reverse-RPC, invites & CAS.
+    team_host = (ROOT / "formal/vectors/team-host-vectors.json").read_bytes()
+    team_host_cases = json.loads(team_host)["vectors"]
+    team_host_runs = [r.attrib["testName"] for r in cases if ".TeamHostFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    if len(team_host_cases) != 412 or len(team_host_runs) != len(team_host_cases) or len(set(team_host_runs)) != len(team_host_cases):
+        raise ValueError("Incomplete or duplicate team-host replay")
     # D-88, D-90 (#184). Longe Worker isolation, config, taint and lifecycle decision cores.
     worker_vectors = {}
     for file, cls, expected in (("worker-isolation-vectors.json", "WorkerIsolationFormalVectorTests", 292),
@@ -303,6 +316,19 @@ def formal():
             raise ValueError(f"Incomplete or duplicate replay of {file}")
         worker_vectors[file] = {"vectors": len(rows), "sha256": sha256(raw).hexdigest()}
     worker_total = sum(x["vectors"] for x in worker_vectors.values())
+    # D-106 / F-14 (#261). Session groups & custom tags formal decision core.
+    org_bytes = (ROOT / "formal/vectors/session-organization-vectors.json").read_bytes()
+    org_cases = json.loads(org_bytes)["vectors"]
+    org_runs = [r.attrib["testName"] for r in cases if "SessionOrganizationFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    if len(org_cases) != 140 or len(org_runs) != len(org_cases) or len(set(org_runs)) != len(org_cases):
+        raise ValueError("Incomplete or duplicate session-organization replay")
+    # #228 / R-56 / A-102: shared C#/JS reference parser parity vectors.
+    run(["node", "--test", "--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "references-js.xml"), "tests/references.test.mjs"])
+    run(["python3", "-B", "build/check-results.py", "references-js.xml"])
+    ref_js = len(list(ET.parse(output("references-js.xml")).iter("testcase")))
+    if ref_js < 5:
+        raise ValueError("Missing JS reference parser parity tests")
     rearview = (ROOT / "formal/vectors/rearview-vectors.json").read_bytes()
     rearview_cases = json.loads(rearview)["vectors"]
     rearview_runs = [r.attrib["testName"] for r in cases if "RearviewFormalVectorTests.MatchesLean" in r.attrib["testName"]]
@@ -327,11 +353,15 @@ def formal():
         raise ValueError("Incomplete or duplicate memory-policy replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)
-                               + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + 3),
+                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + 3),
             "collaboration":collab_vectors,
+            "resourceGrantVectors":len(resource_grant_cases), "resourceGrantSha256":sha256(resource_grant).hexdigest(),
+            "referencesJsParity": ref_js,
             "worker":worker_vectors,
             "memoryPolicyVectors":len(memory_policy_cases), "memoryPolicySha256":sha256(memory_policy).hexdigest(),
             "rearviewVectors":len(rearview_cases), "rearviewSha256":sha256(rearview).hexdigest(),
+            "sessionOrganizationVectors":len(org_cases),
+            "sessionOrganizationSha256":sha256(org_bytes).hexdigest(),
             "hostVectors":count,
             "storageVectors":len(storage_inputs), "storageSha256":sha256(storage).hexdigest(),
             "sha256":sha256(vectors).hexdigest(), "workbenchVectors":len(inputs),
@@ -347,6 +377,7 @@ def formal():
             "liupeiReinsVectors":len(reins_cases), "liupeiReinsSha256":sha256(reins).hexdigest(),
             "turnCheckVectors":len(turn_check_cases), "turnCheckSha256":sha256(turn_check).hexdigest(),
             "coldReviewVectors":len(cold_review_cases), "coldReviewSha256":sha256(cold_review).hexdigest(),
+            "teamHostVectors":len(team_host_cases), "teamHostSha256":sha256(team_host).hexdigest(),
             "m4":m4}
 
 
@@ -475,7 +506,30 @@ def browser():
     run(["python3","-B","build/check-results.py","memory-desktop.xml"])
     if len(list(ET.parse(output("memory-desktop.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing M11 desktop memory browser check")
+    # M6 #136, D-105. Shiye Notes pure-page app, same-name isolation, cross-window revoke and lifecycle.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "shiye.xml"),"tests/browser/shiye.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","shiye.xml"])
+    if len(list(ET.parse(output("shiye.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing Shiye Notes browser check")
+    # M6 #229, D-105. Shiye longe://note/<bookId>/<noteId> @note:, PROVIDER_STOPPED and live collapse.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "shiye-pointers.xml"),"tests/browser/shiye-pointers.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","shiye-pointers.xml"])
+    if len(list(ET.parse(output("shiye-pointers.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing Shiye pointer references browser check")
+    # D-106 / F-14 / S-91..S-94 (#261). Session groups, custom tags, preferred target, top bar, @ cross-quoting,
+    # pending intent, detached window, two-window STALE and broken catalog degradation on the prebuilt Host.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "session-groups.xml"),"tests/browser/session-groups.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","session-groups.xml"])
+    if len(list(ET.parse(output("session-groups.xml")).iter("testcase"))) < 2:
+        raise ValueError("Missing D-106 session groups browser checks")
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
+                 "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
                  "agent-liupei-agent-1024","agent-liupei-agent-702",
                  "agent-season-day","agent-season-preview",
                  "agent-rightbar-empty","agent-terminal-start","agent-terminal-sticky","agent-terminal-1360","agent-terminal-702","agent-terminal-suggestion",
@@ -500,6 +554,10 @@ def browser():
                  # D-101. The desk open, folded and at the narrowest width, taking apart, and handing over.
                  "desk-open-1440","desk-line-1440","desk-line-light-320","desk-line-dark-320","desk-apart-1440","desk-apart-390",
                  "desk-shelf-closed","desk-codex-answer","desk-handoff","desk-steward","desk-hint",
+                 # M6 #136. Shiye Notes pure-page UI and trusted single-book grant dialog, light and dark.
+                 "shiye-app-light","shiye-app-dark","shiye-grant-light","shiye-grant-dark",
+                 # M6 #229. Shiye @note: picker, PROVIDER_STOPPED prompt and isolated listing, light and dark.
+                 "shiye-pointers-light","shiye-pointers-dark",
                  # M4, S-19..S-24. Developer mode, packing, dependencies and refusals, light and dark.
                  "developer-dialog-1120","developer-empty-390","developer-preview-1120","developer-refused-1120",
                  "developer-dependencies-1120","developer-dependencies-390","developer-depended-1120","developer-close-1120",
@@ -589,8 +647,10 @@ def browser():
         if sum(case.get("file","").endswith("workbench.test.mjs") and case.get("name","").startswith(prefix)
                for case in cases) < count:
             raise ValueError("Missing workbench entry evidence for " + prefix)
+    evidence["additionalBrowserScenarios"] = {}
     _, evidence["m3BrowserScenarios"] = workbench_evidence.browser_scopes(
-        case.attrib["name"] for case in cases if case.get("file", "").endswith("workbench.test.mjs"))
+        (case.attrib["name"] for case in cases if case.get("file", "").endswith("workbench.test.mjs")),
+        additional=evidence["additionalBrowserScenarios"])
     evidence["workbench"]["cycles"] = cycles["opens"]
     evidence["workbench"]["afterClose"] = {k: cycles[k] for k in ("documents", "listeners", "nodes", "heap")}
     timings = sorted(cycles["openMs"])
