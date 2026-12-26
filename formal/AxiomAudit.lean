@@ -598,3 +598,17 @@ import Formal
 #print axioms Formal.Rearview.full_never_writes
 #print axioms Formal.Rearview.freeze_ignores_local
 #print axioms Formal.Rearview.reference_matches_freeze
+#print axioms Formal.ResourceGrant.bindingsMatch_iff
+#print axioms Formal.ResourceGrant.write_always_denied
+#print axioms Formal.ResourceGrant.cross_resource_always_denied
+#print axioms Formal.ResourceGrant.cross_executor_always_denied
+#print axioms Formal.ResourceGrant.read_requires_approved
+#print axioms Formal.ResourceGrant.consumed_never_reused
+#print axioms Formal.ResourceGrant.revoked_or_expired_never_reads
+#print axioms Formal.ResourceGrant.revoked_never_delivers
+#print axioms Formal.ResourceGrant.stale_generation_never_delivers
+#print axioms Formal.ResourceGrant.deliver_iff
+#print axioms Formal.ResourceGrant.expired_or_rewired_never_delivers
+#print axioms Formal.ResourceGrant.unauthorized_book_never_listed
+#print axioms Formal.ResourceGrant.mismatched_book_never_listed
+#print axioms Formal.ResourceGrant.exposeContainer_iff
