@@ -51,3 +51,25 @@ M9 · [词表](01-glossary.md) · [场景](02-scenarios.md) · [规则](03-rules
 | CA-29 | CR-23 | 影子/异构成本对比账本固定模型（禁静默换源），零真实支出与零虚假收入，按验收通过产出核算总成本（含失败、重跑、监督、人工时间）与工期 | `CollaborationPr3Tests` |
 
 > 注：M9-B 真实狗粮任务（`#68`）、异构外部执行端对接（`#70` 需 M7）、组织涌现与经济闭环实验（`#70`）及工作台面板槽位接线（`#72` UI 槽位）均不在 PR 3 宣称完成。
+
+## M9 07 Lead 协调者验收项（#232）
+
+| 编号 | 规则 | 场景与反例 | 验证方式 |
+| --- | --- | --- | --- |
+| CA-30 | CR-24 | Lead 工具目录物理仅含 5 项协调工具，不含 `write_file`/`edit_file`/`run_command`/`git_push` | Lean 定理 + 向量回放 + `LeadCoordinatorTests` |
+| CA-31 | CR-25 | Lead 传参将子线程设为高于用户天花板（如 `acceptEdits` 下请求 `full`）或未预授外部目的地时被宿主确定性拒绝；放行时生效档位恒为 `min(ceiling, requested)` | Lean 定理 + 向量回放 + `LeadCoordinatorTests` |
+| CA-32 | CR-26 | 两个以上并发写子线程同目录无租约被拒；分配独立托管 Worktree（`#230`）或 `#71` 非重叠路径租约时放行且无 `WorkspaceAudit` 兄弟写入误报 | Lean 定理 + 向量回放 + `LeadCoordinatorTests` |
+| CA-33 | CR-27 | 派发简报在 UI 与 `Journal` 对人可见；`longe://session/<id>` 指针与 ≤ 600 字摘要截断正确；无真实命令与观测结果的口头完工被标为未核验/打回 | `LeadCoordinatorTests` + `lead-legion.test.mjs` |
+| CA-34 | CR-28 | Lead Stop / `#71` 预算熔断 / `#72` 看门狗停机时原子级联取消全部在途子线程（含真实隔离子进程树收割 `#231`）并撤回未决 `needs_you` 审批，保留已完工 `done` 终态 | Lean 定理 + 向量回放 + `LeadCoordinatorTests` |
+| CA-35 | CR-27 | 单条实时分组摘要正确归类「需要你介入 / 已完成 / 进行中 / 级联中止 / 未核验」，并通过离线狗粮拆解 → 派发 → 人工介入审批 → 证据汇总闭环 | `LeadCoordinatorTests` + `lead-legion.test.mjs` |
+
+## M9 09 Legion 常备小队验收项（#233）
+
+| 编号 | 规则 | 场景与反例 | 验证方式 |
+| --- | --- | --- | --- |
+| CA-36 | CR-29 | 项目扫描脚手架仅只读产出预览建议并默认分配异构 `rev`，未经用户确认不生效；词表与权限矩阵清晰区分 `rev`（零历史知情 diff 评审）与 `#68`（独立盲测） | Lean 定理 + 向量回放 + `LegionSquadTests` + `lead-legion.test.mjs` |
+| CA-37 | CR-30 | `relay`/`pincer`/`race`/`cover` 四阵型可用；`race` 开工前按路数向 `#71` 原子预留 N 倍预算（不足即拒），结算后落选 Worktree 交 `#230` 非强制安全清理 | Lean 定理 + 向量回放 + `LegionSquadTests` |
+| CA-38 | CR-31 | 宿主受信层以 `set -o pipefail` 在目标隔离 Worktree 执行冻结命令；工兵口头宣称或 `|| true` 伪绿无效 | Lean 定理 + 向量回放 + `LegionSquadTests` |
+| CA-39 | CR-31 | 合成故障探针修改受保护门禁脚本、测试预期或小队军令配置后，机械 diff 核验强制标「门禁被修改，需人工单审」，绝不自动放行 | Lean 定理 + 向量回放 + `LegionSquadTests` |
+| CA-40 | CR-32 | 「禁止直推 `main`」探针覆盖 `git push origin HEAD:main`、`+HEAD:refs/heads/main`、远端 `HEAD`、`--no-verify`、子脚本封装推送与跨目录写 `.git/config`，全部在执行端确定性阻断 | Lean 定理 + 向量回放 + `LegionSquadTests` |
+| CA-41 | CR-33 | 结算报告从单一 `Journal` 并列呈现宿主客观命令结果、总成本/失败重试开销与用户采纳状态，无军衔或模型自评分 | `LegionSquadTests` + `lead-legion.test.mjs` |

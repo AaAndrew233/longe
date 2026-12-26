@@ -110,6 +110,46 @@ App/项目元数据、任务正文、Agent 产出的技能、知识图谱边及�
 
 用量、耗时和影子成本不得为负数。没有验收通过的产出时，单位成本和单位耗时记为不可计算。授权切换后锁定新的模型与提供方。
 
+## CR-24 Lead 大脑与双手物理分离（要形式化 · #232）
+
+Lead 协调会话的物理工具目录仅保留 `decompose`、`dispatch`、`read_child_status`、`follow_up`、`summarize` 五项协调能力，物理不含 `write_file`、`edit_file`、`run_command` 与 `git_push`。
+
+## CR-25 子线程权限天花板与目的地预授权（要形式化 · #232、R-10、R-22、R-51）
+
+子线程最高 `AccessMode` 权限档位与允许派发的模型/本机执行者列表必须由用户在宿主受信面显式预授。每次 `dispatch` 必须附带对人可见的结构化 `HandoffBrief`；若简报请求档位高于用户预授天花板、目的地不在预授权列表、缺少可见简报或未由 Lead 身份发起，宿主确定性拒绝。放行时实际生效权限恒为 `min(用户预授天花板, 简报声明的收窄档位)`。
+
+## CR-26 并行写工作区隔离（要形式化 · #232、#71、#230）
+
+并行派发两个及以上写子线程时，必须各自运行在独立托管 Git Worktree（`#230`），或持有 `#71` 非重叠路径租约互斥；否则确定性拒绝派发，防止相互覆盖与 `WorkspaceAudit`（D-89 `#177`）误报兄弟子线程写入。
+
+## CR-27 可见简报、指针引用、证据核验与分组摘要（#232、#228）
+
+所有派发简报与子线程事件落入既有 `Journal`，不另造第二套日志。Lead 仅保存 `longe://session/<id>` 双链指针、轻量状态（`starting`/`working`/`needs_you`/`done`/`idle`/`error`/`stopped`/`missing`/`cascade_cancelled`）与 ≤ 600 字末条回复摘要（Unicode 代理安全截断），按需读取而不整段拷贝。缺少真实命令与观测结果的口头完工汇报须标为未核验或打回重验。向用户呈现单条实时更新的分组摘要卡（需要你介入 / 已完成 / 进行中 / 级联中止 / 未核验）。
+
+## CR-28 原子级联中止与进程树收割（要形式化 · #232、#231、#71、#72）
+
+Lead 触发「停止」、`#71` 预算熔断或 `#72` 看门狗无进展停机时，宿主原子地将所有在途子线程（`starting`/`working`/`needs_you`）迁为 `cascade_cancelled`，收割其子进程树（`entireProcessTree: true`，含 M7 外部执行者 `#231`），并撤回所有未决 `needs_you` 审批。已进入 `done` 且带回执的子线程保持 `done`，回执须明确区分已完工有回执与级联中止。
+
+## CR-29 Legion 四角色编制、异构审查官与 `rev` vs 盲测边界（#233、#67、#68）
+
+Legion 小队固定四角色：`cmd`（复用 Lead `#232`）、`eng`（工兵）、`rev`（审查官）、`sco`（只读斥候）。项目扫描脚手架仅只读产出预览建议，存在多个执行者/模型时默认给 `rev` 分配与首位 `eng` 不同的异构执行者/模型；未经用户显式确认绝不生效。`rev` 是**零历史知情代码/diff 评审**（可读 `diff` 与验收判据，结构上强制剥离 `eng` 对话历史与自我辩解），与 `#68` 的独立盲测体验者（`blindTester`，不见 `diff`、只从用户入口实测）明确分离、互不替代。
+
+## CR-30 四阵型显式编排与 `race` N 倍预算/回收（要形式化 · #233、#71、#230）
+
+Legion 支持 `relay`、`pincer`、`race`、`cover` 四种显式阵型。`pincer` 与 `race` 的写路强制独立托管 Worktree。`race` 阵型（路数 `N >= 2`）开工前必须按路数向 `#71` 原子预留 `N * 单路预算`；预算不足或军令未确认时确定性拒绝开工。结算后落选分支 Worktree 交接 `#230` 安全非强制清理（绝不 `--force`，保留本地分支）。
+
+## CR-31 宿主受信层执行冻结验收命令与门禁防篡改（要形式化 · #233、#67、#68、D-89）
+
+最终验收裁决必须由宿主受信层直接以 `set -o pipefail` 在目标隔离 Worktree 独立执行已冻结的验收命令，绝不采信工兵或审查官自跑 `run_command`（含 `|| true`、过滤参数或口头宣称）的回执。结算前机械比对目标 Worktree 相对基线的 diff（含重命名、删除、未跟踪文件与提交历史）：凡触碰受保护门禁脚本、测试预期或小队军令配置者，强制标为「门禁被修改，需人工单审」（`gate_modified_manual_review`），绝不自动判为客观验收通过。
+
+## CR-32 执行端确定性阻断一切远端 `git push`（要形式化 · #233）
+
+小队自动执行期不依赖易绕过的命令字符串黑名单，而是双层确定性阻断：① 路径隔离层锁死工兵进程与工具作用域于所属托管 Worktree，禁止写入父仓工作目录、父 `.git` 与 `.git/config`；② 通过受控 Git 配置（`GIT_CONFIG_COUNT` + `pushInsteadOf` 覆盖全部协议与绝对路径、`core.hooksPath` 含恒拒 `pre-push` 钩子、`GIT_SSH_COMMAND`、`GIT_ASKPASS`、`credential.helper` 与受控 `git` 垫片）确定性阻断一切远端 `git push`（覆盖 `HEAD:main`、`+HEAD:refs/heads/main`、远端 `HEAD`、`--no-verify` 与子脚本封装推送）。合并与推送一律留给用户采纳之后。
+
+## CR-33 客观战绩核算与反游戏化（#233、#70）
+
+小队结算报告仅源自单一权威 `Journal`，将宿主客观验证结论、总成本（含失败重试、监督与评审开销）和用户采纳状态并列呈现；不引入游戏化军衔或模型自评分。在 M9-B 真实狗粮对照单 Agent 完成前，对外标注「机制已验（离线/合成）、真实狗粮对照未验」。
+
 ## 规则与形式化模型映射
 
 | 规则 | Lean 模型 | C# 决策实现 |
@@ -117,3 +157,4 @@ App/项目元数据、任务正文、Agent 产出的技能、知识图谱边及�
 | CR-1、CR-2、CR-3、CR-4 | `formal/Formal/WorkOwnership.lean` | `WorkOwnershipDecisions`（`WorkItemOwnership.cs`） |
 | CR-5、CR-6 | `formal/Formal/WorkOwnership.lean` | `CrossRoleBudgetDecisions`（`CrossRoleBudgetLedger.cs`） |
 | CR-7、CR-8、CR-9、CR-10、CR-11 | `formal/Formal/CharterGate.lean` | `CharterGateDecisions`（`ExecutableCharterGate.cs`） |
+| CR-24、CR-25、CR-26、CR-28、CR-30、CR-31、CR-32 | `formal/Formal/LeadLegion.lean` | `LeadLegionDecisions`（`LeadCoordinator.cs`） |
