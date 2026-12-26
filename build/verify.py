@@ -139,7 +139,10 @@ def unit():
                 "A33_HandoffSharesEventInputsWithDsh",
                 "A33_HandoffReloadsTheTrustedFileAndRestoresAfterFailure",
                 "R33_Usage_route_enforces_ui_client_lease_size_limit_and_revocation",
-                "A64_OnlyTheOwnersWindowConfirmsAndOnlyItsOwnPagesReachTheSocket"}
+                "A64_OnlyTheOwnersWindowConfirmsAndOnlyItsOwnPagesReachTheSocket",
+                "A106_A107_A108_A109_A110_ReplaceableModuleLifecycleAndNotifications",
+                "A111_TerminalTakeoverIsHardRefusedBeforeConfirmation",
+                "A112_EmbeddedModuleViewsEnforceTripleLivenessAndPerAppQuota"}
     actual = {row.attrib["testName"].split(".")[-1] for row in records
               if row.attrib["testName"].startswith("Longe.Host.Tests.CenterScenarios.")}
     if required - actual:
@@ -180,7 +183,8 @@ def workbench():
                   "NavigationTests", "SkillTests", "AttemptTests", "LiupeiTests", "LiupeiHarnessTests",
                   "HarnessProtocolTests", "DialogueTests", "ProjectToolsTests", "ProjectBrowserTests",
                   "AttachmentTests", "ShellCompletionTests", "UsageProviderTests", "UsageRuntimeTests",
-                  "UsageLinkTests", "RequisiteVarietyProbesTests", "DesktopMemoryTests", "DesktopMemoryQueryPlanTests"):
+                  "UsageLinkTests", "RequisiteVarietyProbesTests", "DesktopMemoryTests", "DesktopMemoryQueryPlanTests",
+                  "WorkbenchModuleResetTests"):
         if not any(("." + suite + ".") in name for name in names):
             raise ValueError(f"Missing workbench suite: {suite}")
     counts = {}
@@ -270,7 +274,8 @@ def formal():
                                 ("local-agent-vectors.json", "LocalAgentFormalVectorTests", 376),
                                 ("wiring-vectors.json", "WiringFormalVectorTests", 274),
                                 ("references-vectors.json", "ReferencesFormalVectorTests", 308),
-                                ("app-worker-vectors.json", "AppWorkerFormalVectorTests", 1209)):
+                                ("app-worker-vectors.json", "AppWorkerFormalVectorTests", 1209),
+                                ("workbench-modules-vectors.json", "WorkbenchModulesFormalVectorTests", 220)):
         raw = (ROOT / "formal/vectors" / file).read_bytes()
         rows = json.loads(raw)["vectors"]
         runs = [r.attrib["testName"] for r in cases if f"{cls}.MatchesLean" in r.attrib["testName"]]
@@ -528,6 +533,13 @@ def browser():
     run(["python3","-B","build/check-results.py","session-groups.xml"])
     if len(list(ET.parse(output("session-groups.xml")).iter("testcase"))) < 2:
         raise ValueError("Missing D-106 session groups browser checks")
+    # M5 #135, D-71, R-61..R-64, A-106..A-112. Replaceable workbench modules and terminal hard refusal.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "workbench-modules.xml"),"tests/browser/workbench-modules.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","workbench-modules.xml"])
+    if len(list(ET.parse(output("workbench-modules.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing M5 replaceable workbench modules browser check")
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
                  "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
                  "agent-liupei-agent-1024","agent-liupei-agent-702",
@@ -558,6 +570,8 @@ def browser():
                  "shiye-app-light","shiye-app-dark","shiye-grant-light","shiye-grant-dark",
                  # M6 #229. Shiye @note: picker, PROVIDER_STOPPED prompt and isolated listing, light and dark.
                  "shiye-pointers-light","shiye-pointers-dark",
+                 # M5 #135. Replaceable workbench models module view (zero-secret fixture), light and dark at 1120 and 390.
+                 *(f"m5-models-replaced{tone}-{width}" for tone in ("","-dark") for width in (1120,390)),
                  # M4, S-19..S-24. Developer mode, packing, dependencies and refusals, light and dark.
                  "developer-dialog-1120","developer-empty-390","developer-preview-1120","developer-refused-1120",
                  "developer-dependencies-1120","developer-dependencies-390","developer-depended-1120","developer-close-1120",
@@ -866,7 +880,10 @@ result = {
                      "physical offline test", "live model acceptance", "Windows-specific behavior", "full DSH equivalence",
                      "Longe Worker on a live PostgreSQL database",
                      "optional semantic vector enhancement against live external embedding clouds",
-                     "a real Codex, Claude Code or pi program with an account"],
+                     "a real Codex, Claude Code or pi program with an account",
+                     "secret-custody outbound proxy for third-party workbench module replacements (D-71 point 5)",
+                     "opening terminal replacement (workbench R-23 / open question 31)",
+                     "cross-app model invocation interface (M8 writing app / D-71 point 4)"],
     "steps": steps,
 }
 result["outsideScope"].extend(directory_exclusions().values())

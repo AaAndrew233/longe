@@ -40,6 +40,11 @@ try
         var (desk,deskLease)=services.BorrowWorkbenchDesk();
         using (deskLease) desk?.ResourceGenerationChanged(appIdentity,generation);
     };
+    center.OnWorkbenchModuleChanged=(interfaceName,providerKey,isOwn,reason)=>
+    {
+        var (desk,deskLease)=services.BorrowWorkbenchDesk();
+        using (deskLease) desk?.WorkbenchModuleChanged(interfaceName,providerKey,isOwn,reason);
+    };
     access.BindViewLiveness(center.IsViewLive);
     await center.StartAsync();
     rearview.Mark(bootTrail, RearviewWaypoint.HostBoot,

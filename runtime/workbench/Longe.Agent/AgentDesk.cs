@@ -119,6 +119,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
     private readonly Dictionary<string,Job> active=[];
     private readonly HashSet<Task> workers=[];
     private readonly object sync=new();
+    private readonly HashSet<string> modelReselectPending=new(StringComparer.Ordinal);
+    private long usageModuleEpoch;
     private DeskState deskState=DeskState.Open;
     private Task? disposeTask;
     private bool closed=>deskState!=DeskState.Open;
@@ -329,6 +331,60 @@ public sealed partial class AgentDesk : IAsyncDisposable
         }
         StopResourcesForPackage(packageId);
     }
+
+    /// <summary>M5 #135, R-63, D-71. Called when the effective answering provider of a replaceable workbench module
+    /// changes (takeover, manual switch, revoke, disable, repair or uninstall). Never touches built-in settings or secrets (D-17).</summary>
+    public void WorkbenchModuleChanged(string interfaceName,string? providerKey,bool isOwn,string reason)
+    {
+        _=(providerKey,isOwn,reason);
+        lock (sync)
+        {
+            if (closed) return;
+            if (interfaceName=="longe.workbench.usage@1")
+            {
+                usageModuleEpoch++;
+                return;
+            }
+            if (interfaceName!="longe.workbench.models@1") return;
+            foreach (var job in active.Values.ToArray())
+                Cancel(job,"MODULE_CHANGED");
+            CancelAllColdReviews();
+            foreach (var id in log.List())
+            {
+                try
+                {
+                    var s=log.Read(id);
+                    if (s.Tutorial || s.ReadOnly) continue;
+                    modelReselectPending.Add(s.Id);
+                    if (access.TryGetValue(s.Id,out var view)) view.WithdrawExternal();
+                    // Persist model reset on idle unarchived sessions so restart also requires explicit reselection.
+                    if (!s.Archived && !active.ContainsKey(s.Id) && s.Model.Length>0)
+                    {
+                        log.Append(s,new Note("route","模型配置提供方已切换，请重新选择模型",
+                            Model:"",References:[],Effort:"",Code:"MODULE_CHANGED"));
+                    }
+                }
+                catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException) { }
+            }
+        }
+    }
+
+    /// <summary>M5 #135, R-63. Whether a session must reselect its model before submitting again.</summary>
+    public bool IsModelReselectRequired(string sessionId)
+    {
+        lock (sync)
+        {
+            if (modelReselectPending.Contains(sessionId)) return true;
+            try
+            {
+                var s=log.Read(sessionId);
+                return !s.Tutorial && s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="route")?.Item.Code=="MODULE_CHANGED";
+            }
+            catch (DeskError) { return false; }
+        }
+    }
+
+    public long UsageModuleEpoch { get { lock (sync) return usageModuleEpoch; } }
 
     private object Create(CreateInput request)
     {
@@ -613,6 +669,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
             instructions=BuildInstructionHealth(s,job,chosen),
             skillCriteria=SkillLinkage.Project(s),
             coldReviews=ProjectColdReviews(s),
+            modelReselectRequired=!s.Tutorial && (modelReselectPending.Contains(s.Id) ||
+                s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="route")?.Item.Code=="MODULE_CHANGED"),
             normsCheckups=ProjectNormsCheckups(s),
             memory=ProjectMemorySummaryForSnapshot(s),
             resources=s.Resources.Values.ToArray(),
@@ -814,6 +872,11 @@ public sealed partial class AgentDesk : IAsyncDisposable
             executorOk && optionsOk && (input.Skill==null)==(skill==null) && methodOk && carryPlanOk &&
             // R-35 §4 (D-46). 六辔 Agent may take one of the semantic skills; the per-request kernel still may not.
             (executor=="liupei" || method==null || skill==null);
+        // M5 #135, R-63 (workbench R-10, R-21). New submissions require explicit model reselection after provider change.
+        if (prior==null && !retire && !s.Tutorial &&
+            (modelReselectPending.Contains(s.Id) ||
+             s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="route")?.Item.Code=="MODULE_CHANGED"))
+            throw new DeskError("MODEL_RESELECT_REQUIRED");
         var result=Decisions.Request(state,prior?.Fingerprint==fingerprint,valid,s.Busy || active.ContainsKey(s.Id),retire);
         switch (result)
         {

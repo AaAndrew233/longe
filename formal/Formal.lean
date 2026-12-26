@@ -56,3 +56,5 @@ import Formal.SessionOrganization
 import Formal.SessionOrganizationVectors
 import Formal.TeamHost
 import Formal.TeamHostVectors
+import Formal.WorkbenchModules
+import Formal.WorkbenchModulesVectors

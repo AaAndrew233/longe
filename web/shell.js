@@ -1123,6 +1123,20 @@ function savePreferences(patch) {
 
 // R-31, R-36. Application pages here that open or want interfaces share one connection.
 const wiring = createWiring({ session: () => token, ended: () => connection.ended || !token, changed: () => { if (!isDetachedWindow) wirings.soon() } })
+// M5 #135, R-61..R-64. Cached read-only ownership snapshot of the three workbench modules.
+let workbenchModules = { available: false, moduleEpoch: 0, modules: [] }
+async function refreshWorkbenchModules() {
+  if (isDetachedWindow || connection.ended) return workbenchModules
+  try {
+    const next = await api('workbench/modules')
+    if (next && Array.isArray(next.modules)) workbenchModules = next
+  } catch (error) {
+    if (error.code === 'UNAUTHORIZED') throw error
+  }
+  settingsPage?.sync({ reason: 'state' })
+  return workbenchModules
+}
+
 // S-28 to S-38. The owner's side: what is wired, why it does not work now, and every decision about it.
 const wirings = createWirings({ api, node, button, icon, rows, modal, close, notice, report, message, permissions,
   publisherOf: fingerprint => publisherOf(fingerprint),
@@ -1134,6 +1148,7 @@ const wirings = createWirings({ api, node, button, icon, rows, modal, close, not
   announce: () => changes.postMessage('changed'),
   onChange() {
     if (current === 'library' && !connection.ended && snapshot) renderWirings()
+    refreshWorkbenchModules().catch(() => {})
     settingsPage?.sync({reason:'state'})
   },
   async exclusive(work) {
@@ -1270,6 +1285,26 @@ const settingsPage=createSettingsPage({
     if (!lease) return null
     return { leaseKey:`${lease.key}:${lease.generation}`, call:callUsage }
   },
+  getWorkbenchModule:kind=>workbenchModules.modules?.find(m=>m.kind===kind) || null,
+  openAppByKey:key=>{
+    const app=snapshot?.applications?.find(a=>a.key===key)
+    if (app) return openApp(app).catch(report)
+  },
+  openModuleView:async ({kind,providerKey,hostAppKey,consentSerial})=>{
+    const openedView=await api('views',{appKey:providerKey,objectKind:'module',objectId:kind,hostAppKey,consentSerial})
+    const viewId=openedView.view.viewId
+    try {
+      await api('views/'+encodeURIComponent(viewId)+'/attach',{})
+      const page=await api('open/'+encodeURIComponent(providerKey))
+      return { viewId, html:page.html, version:page.version }
+    } catch (error) {
+      await api('views/'+encodeURIComponent(viewId)+'/close',{reason:'window_closed'}).catch(()=>{})
+      throw error
+    }
+  },
+  closeModuleView:viewId=>{
+    if (viewId && !connection.ended) api('views/'+encodeURIComponent(viewId)+'/close',{reason:'window_closed'}).catch(()=>{})
+  },
   activateUsagePolling:()=>{
     usageActivated=true
     if (!usagePollTimer) usagePollTimer=setInterval(pollUsageBadges,60000)
@@ -1359,7 +1394,10 @@ const settingsPage=createSettingsPage({
   },
   refreshState:()=>refresh().catch(report),
   onOpenChange:(open,tab)=>{
-    if (open) hideRailTooltip()
+    if (open) {
+      hideRailTooltip()
+      refreshWorkbenchModules().catch(()=>{})
+    }
     el('openSettings').setAttribute('aria-expanded',String(open && tab!=='appearance' && tab!=='usage'))
     el('arrange').setAttribute('aria-expanded',String(open && tab==='appearance'))
     el('openUsage').setAttribute('aria-expanded',String(open && tab==='usage'))

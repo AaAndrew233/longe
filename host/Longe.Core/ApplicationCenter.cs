@@ -223,6 +223,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
                 }
             }
             lock (crossApp) GiveDefaults();
+            ObserveWorkbenchModules("startup", notify: false);
         }
         finally
         {
@@ -265,6 +266,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
                 catch (Exception error) when (BadFile(error) || error is HostError or InvalidOperationException) { }
             }
             lock (crossApp) GiveDefaults();
+            ObserveWorkbenchModules("startup", notify: false);
         }
         finally { resuming.Release(); }
     }
@@ -317,6 +319,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
             Supervise(key,slot);
             // R-34, R-36. A re-enabled taker or changed generation ends any in-flight call that is no longer valid.
             lock (crossApp) SweepFlights();
+            ObserveWorkbenchModules("lifecycle");
         }
     }
 
@@ -653,6 +656,33 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
             if (request.ObjectId != request.AppKey || !string.IsNullOrEmpty(request.Workspace))
                 throw new HostError("BAD_INPUT", 400);
         }
+        else if (request.ObjectKind == "module")
+        {
+            if (request.ObjectId is not ("models" or "usage") || !string.IsNullOrEmpty(request.Workspace) ||
+                string.IsNullOrEmpty(request.HostAppKey) || request.ConsentSerial is not { } serial)
+                throw new HostError("BAD_INPUT", 400);
+            var hostSlot = Resolve(request.HostAppKey);
+            var hostState = hostSlot.Service.State();
+            var hostLease = CurrentLease(request.HostAppKey, hostSlot, hostState) ?? throw new HostError("NO_APP");
+            var expectedIface = request.ObjectId == "models" ? WorkbenchModuleRules.ModelsInterface : WorkbenchModuleRules.UsageInterface;
+            lock (crossApp)
+            {
+                if (wiring == null) throw new HostError("WIRING_MISSING", 409);
+                var consent = wiring.Consents.FirstOrDefault(c => c.Serial == serial);
+                if (consent == null || consent.Interface != expectedIface ||
+                    Key(consent.User) != request.HostAppKey || Key(consent.Provider) != request.AppKey)
+                    throw new HostError("WIRING_MISSING", 409);
+                var userNode = Side(consent.User, provider: false);
+                var providerNode = Side(consent.Provider, provider: true);
+                if (!Wiring.Live(userNode, providerNode, consent) || Wiring.Widened(userNode, providerNode, consent))
+                    throw new HostError("WIRING_ENDED", 409);
+                if (providerNode.State != "active" || providerNode.Pending)
+                    throw new HostError("PROVIDER_STOPPED", 409);
+            }
+            var modName = meta?.Name ?? slot.Label.Name;
+            return views.Register(request.AppKey, modName, request.ObjectKind, request.ObjectId,
+                "", lease.Info.Generation, null, request.HostAppKey, hostLease.Info.Generation, serial);
+        }
         else if (request.ObjectKind is "session" or "tools" or "review")
         {
             if (!lease.Capabilities.Contains("sessions@1")) throw new HostError("DENIED", 403);
@@ -666,7 +696,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
     public ViewSummary AttachView(string viewId)
     {
         if (unavailable) throw new HostError("READ_ONLY");
-        var (view, outcome) = views.Attach(viewId, LiveGeneration);
+        var (view, outcome) = views.Attach(viewId, LiveGeneration, ModuleViewStillAlive);
         return outcome switch
         {
             ViewOutcome.Accepted or ViewOutcome.AlreadyActive => view,
@@ -680,7 +710,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
     public ViewSummary VerifyView(string viewId)
     {
         if (unavailable) throw new HostError("READ_ONLY");
-        var (view, outcome) = views.Check(viewId, LiveGeneration);
+        var (view, outcome) = views.Check(viewId, LiveGeneration, ModuleViewStillAlive);
         return outcome switch
         {
             ViewOutcome.Accepted => view,

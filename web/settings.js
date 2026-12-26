@@ -245,6 +245,10 @@ export function createSettingsPage(ctx) {
   let pendingModelsSession = null // { resolve, focus } when opened from composer authority picker
   let usageHandle = null
   let usageLeaseKey = ''
+  let activeModuleView = null
+  let moduleViewEpoch = 0
+  let renderedProvidersModKey = ''
+  let renderedUsageModKey = ''
   let terminalConfig = null
   let terminalLoading = false
   let terminalPending = 0
@@ -553,18 +557,30 @@ export function createSettingsPage(ctx) {
     }
   }
 
+  function closeActiveModuleView() {
+    moduleViewEpoch++
+    const current = activeModuleView
+    activeModuleView = null
+    if (current?.viewId) ctx.closeModuleView?.(current.viewId)
+  }
+
   function unmountHeavyTabs(keepTab = null) {
     if (keepTab !== 'providers' && providersHandle) {
       const h = providersHandle
       providersHandle = null
       providersLeaseKey = ''
+      renderedProvidersModKey = ''
       h.close(true)
     }
     if (keepTab !== 'usage' && usageHandle) {
       const h = usageHandle
       usageHandle = null
       usageLeaseKey = ''
+      renderedUsageModKey = ''
       h.close()
+    }
+    if (activeModuleView && (keepTab !== (activeModuleView.kind === 'models' ? 'providers' : 'usage'))) {
+      closeActiveModuleView()
     }
     if (keepTab !== 'help' && isEmbeddedHelpOpen()) {
       unmountEmbeddedHelp()
@@ -1111,7 +1127,116 @@ export function createSettingsPage(ctx) {
     )
   }
 
+  function moduleKeyOf(mod) {
+    if (!mod) return ''
+    return [mod.status, mod.own ? 'own' : 'ext', mod.provider?.key || '', mod.idle?.key || '', mod.consentSerial ?? '', mod.moduleEpoch ?? 0].join(':')
+  }
+
+  function makeFallbackBanner(kind, mod) {
+    const label = kind === 'models' ? '模型配置' : '用量与额度'
+    const banner = node('div', null, 'spModuleBanner')
+    const copy = node('div', null, 'spModuleBannerCopy')
+    const extra = kind === 'models' ? ' 如曾在会话里选定模型，请回到会话重新选择（R-10、R-21）。' : ''
+    copy.append(
+      node('strong', '已自动回到工作台自带的「' + label + '」'),
+      node('p', '接替应用「' + mod.idle.name + '」当前未运行（已停用或需修复）。工作台原有设置与密钥完好保留，未交给接替应用（D-17）。' + extra)
+    )
+    banner.append(copy, actionBtn('管理接线', () => selectTab('apps'), 'secondary'))
+    return banner
+  }
+
+  function renderModuleReplacement(kind, mod) {
+    const tabId = kind === 'models' ? 'providers' : 'usage'
+    const label = kind === 'models' ? '模型配置' : '用量与额度'
+    const pageTitle = kind === 'models' ? '模型提供方' : '用量与额度'
+    const pageDesc = kind === 'models'
+      ? '管理模型来源、密钥连接与智能路由策略。'
+      : '查看 13 家平台的配额窗口、重置倒计时与余额告警。'
+    const modKey = moduleKeyOf(mod)
+    if (activeModuleView?.kind === kind && activeModuleView.modKey === modKey) return
+    unmountHeavyTabs(null)
+    if (kind === 'models') renderedProvidersModKey = modKey
+    else renderedUsageModKey = modKey
+
+    const banner = node('div', null, 'spModuleBanner')
+    const copy = node('div', null, 'spModuleBannerCopy')
+    const providerName = mod.provider?.name || '接替应用'
+    copy.append(
+      node('strong', '「' + label + '」当前由「' + providerName + '」接替'),
+      node('p', '接替的只是界面与配置；工作台自带的设置与密钥原样保留，绝不会交给接替应用（D-17）。停用或卸载后自动回到工作台自带。')
+    )
+    const actions = node('div', null, 'spModuleBannerActions')
+    if (mod.status === 'stopped' && mod.provider?.key) {
+      actions.append(actionBtn('打开接替应用', () => {
+        close()
+        ctx.openAppByKey?.(mod.provider.key)
+      }, 'secondary'))
+    }
+    actions.append(actionBtn('换回工作台自带', () => selectTab('apps'), 'secondary'))
+    banner.append(copy, actions)
+
+    const slot = node('div', null, 'spModuleSlot')
+    slot.dataset.moduleSlot = kind
+    slot.dataset.moduleStatus = mod.status
+
+    if (mod.status !== 'replaced' || !mod.provider?.key || !ctx.openModuleView) {
+      const box = node('div', null, 'spEmptyState')
+      const iconBox = node('div', null, 'spEmptyIcon')
+      iconBox.append(svgUse(kind === 'models' ? 'models' : 'usage'))
+      box.append(
+        iconBox,
+        node('h3', mod.status === 'reconfirm' ? '接线正在等待重新确认' : '接替应用「' + providerName + '」当前未打开'),
+        node('p', mod.status === 'reconfirm'
+          ? '请在「应用管理」中核对并重新确认接线，或换回工作台自带模块。'
+          : '打开「' + providerName + '」页面即可显示其界面，也可随时在「应用管理」换回工作台自带。')
+      )
+      slot.replaceChildren(box)
+      contentEl.replaceChildren(pageHeader(pageTitle, pageDesc), banner, slot)
+      return
+    }
+
+    const loading = node('p', '正在加载接替应用视图…', 'spInfoValue muted')
+    slot.replaceChildren(loading)
+    contentEl.replaceChildren(pageHeader(pageTitle, pageDesc), banner, slot)
+
+    const turn = ++moduleViewEpoch
+    ctx.openModuleView({
+      kind,
+      providerKey: mod.provider.key,
+      hostAppKey: mod.hostAppKey,
+      consentSerial: mod.consentSerial
+    }).then(opened => {
+      if (turn !== moduleViewEpoch || !isOpen || activeTab !== tabId) {
+        if (opened?.viewId) ctx.closeModuleView?.(opened.viewId)
+        return
+      }
+      activeModuleView = { viewId: opened.viewId, kind, modKey }
+      const frame = document.createElement('iframe')
+      frame.className = 'spModuleFrame'
+      frame.title = providerName + ' · ' + label
+      // D-71 point 8, R-64. Strictly opaque sandbox without allow-same-origin, Host API, or secrets.
+      frame.setAttribute('sandbox', 'allow-scripts')
+      frame.setAttribute('referrerpolicy', 'no-referrer')
+      frame.dataset.moduleViewId = opened.viewId
+      frame.dataset.moduleProvider = mod.provider.packageId || mod.provider.key
+      frame.srcdoc = opened.html
+      slot.replaceChildren(frame)
+    }).catch(error => {
+      if (turn !== moduleViewEpoch || !isOpen || activeTab !== tabId) return
+      const errBox = node('div', null, 'spEmptyState')
+      errBox.append(
+        node('h3', '暂时无法打开接替视图'),
+        node('p', error?.code === 'UNAVAILABLE'
+          ? '该应用当前打开的活动视图已达上限（每应用配额 8 个），请先关闭多余视图。'
+          : '接替应用视图未就绪，可在「应用管理」查看状态或换回工作台自带。')
+      )
+      slot.replaceChildren(errBox)
+    })
+  }
+
   function renderProviders({ focusProvider = null } = {}) {
+    const mod = ctx.getWorkbenchModule?.('models')
+    if (mod && !mod.own) return renderModuleReplacement('models', mod)
     const bridge = ctx.getModelsBridge()
     if (!bridge) {
       unmountHeavyTabs(null)
@@ -1134,20 +1259,28 @@ export function createSettingsPage(ctx) {
       )
       contentEl.replaceChildren(
         pageHeader('模型提供方', '管理模型来源、密钥连接与智能路由策略。'),
+        ...(mod?.status === 'fallback' && mod.idle ? [makeFallbackBanner('models', mod)] : []),
         box
       )
       return
     }
     const key = bridge.leaseKey
-    if (providersHandle && providersLeaseKey === key) {
+    const modKey = moduleKeyOf(mod)
+    if (providersHandle && providersLeaseKey === key && renderedProvidersModKey === modKey) {
       if (focusProvider) providersHandle.focusRoute(focusProvider)
       return
     }
     unmountHeavyTabs(null)
     contentEl.replaceChildren()
     providersLeaseKey = key
+    renderedProvidersModKey = modKey
+    if (mod?.status === 'fallback' && mod.idle) {
+      contentEl.append(makeFallbackBanner('models', mod))
+    }
+    const host = node('div', null, 'spModuleBuiltinHost')
+    contentEl.append(host)
     providersHandle = mountCentre({
-      container: contentEl,
+      container: host,
       call: bridge.call,
       explain: bridge.explain,
       focus: focusProvider,
@@ -1156,6 +1289,8 @@ export function createSettingsPage(ctx) {
   }
 
   function renderUsage() {
+    const mod = ctx.getWorkbenchModule?.('usage')
+    if (mod && !mod.own) return renderModuleReplacement('usage', mod)
     const bridge = ctx.getUsageBridge()
     if (!bridge) {
       unmountHeavyTabs(null)
@@ -1178,18 +1313,26 @@ export function createSettingsPage(ctx) {
       )
       contentEl.replaceChildren(
         pageHeader('用量与额度', '查看 13 家平台的配额窗口、重置倒计时与余额告警。'),
+        ...(mod?.status === 'fallback' && mod.idle ? [makeFallbackBanner('usage', mod)] : []),
         box
       )
       return
     }
     const key = bridge.leaseKey
-    if (usageHandle && usageLeaseKey === key) return
+    const modKey = moduleKeyOf(mod)
+    if (usageHandle && usageLeaseKey === key && renderedUsageModKey === modKey) return
     unmountHeavyTabs(null)
     contentEl.replaceChildren()
     usageLeaseKey = key
+    renderedUsageModKey = modKey
+    if (mod?.status === 'fallback' && mod.idle) {
+      contentEl.append(makeFallbackBanner('usage', mod))
+    }
+    const host = node('div', null, 'spModuleBuiltinHost')
+    contentEl.append(host)
     ctx.activateUsagePolling?.()
     usageHandle = openUsage({
-      container: contentEl,
+      container: host,
       call: bridge.call,
       openModels: () => selectTab('providers'),
       onSummary: snap => {
@@ -1343,8 +1486,11 @@ export function createSettingsPage(ctx) {
       })
     }, 'secondary', 'refresh')
 
+    const lockNote = node('p', '终端暂不开放接替（须先修订工作台 R-23，见待裁定 31），始终使用工作台自带的受信终端。', 'spModuleLockNote')
+
     contentEl.replaceChildren(
       pageHeader('终端', '配置项目右侧栏终端的默认 Shell、显示字号与行内自动补全。', [refreshBtn]),
+      lockNote,
       section('终端环境', envCard),
       assistSection
     )
@@ -2802,12 +2948,14 @@ export function createSettingsPage(ctx) {
       }
       if (activeTab === 'providers') {
         const bridge = ctx.getModelsBridge()
-        if (!bridge || bridge.leaseKey !== providersLeaseKey) renderProviders()
+        const modKey = moduleKeyOf(ctx.getWorkbenchModule?.('models'))
+        if (!bridge || bridge.leaseKey !== providersLeaseKey || modKey !== renderedProvidersModKey) renderProviders()
         return
       }
       if (activeTab === 'usage') {
         const bridge = ctx.getUsageBridge()
-        if (!bridge || bridge.leaseKey !== usageLeaseKey) renderUsage()
+        const modKey = moduleKeyOf(ctx.getWorkbenchModule?.('usage'))
+        if (!bridge || bridge.leaseKey !== usageLeaseKey || modKey !== renderedUsageModKey) renderUsage()
         return
       }
       if (activeTab === 'help') {

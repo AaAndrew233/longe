@@ -114,9 +114,13 @@ public static class Admission
     /// <summary>M4-25 is open: no experimental interface is registered yet.</summary>
     public static readonly IReadOnlyCollection<string> Registered = [];
 
-    /// <summary>R-29, D-64 third point, D-105. Formal interfaces named by Longe itself.</summary>
+    /// <summary>R-29, D-64 third point, D-105, D-71. Formal interfaces named by Longe itself.</summary>
     public const string ResourceReadInterface = "longe.resource.read@1";
-    public static readonly IReadOnlyCollection<string> Interfaces = [ResourceReadInterface];
+    public const string WorkbenchModelsInterface = "longe.workbench.models@1";
+    public const string WorkbenchUsageInterface = "longe.workbench.usage@1";
+    public const string WorkbenchTerminalInterface = "longe.workbench.terminal@1";
+    public static readonly IReadOnlyCollection<string> Interfaces =
+        [ResourceReadInterface, WorkbenchModelsInterface, WorkbenchUsageInterface, WorkbenchTerminalInterface];
 
     public static readonly IReadOnlyList<Declaration> Order =
         [Declaration.Patches, Declaration.Replaces, Declaration.Assembly, Declaration.Sensors,
@@ -176,6 +180,9 @@ public static class Admission
     /// whether or not developer mode is on.</summary>
     public static bool WorkerAllowed(PackageFacts p) => !p.Worker || p.Signer == Signer.Bundled;
 
+    /// <summary>R-62, D-71 third point. Terminal replacement is closed until workbench R-23 is revised.</summary>
+    public static bool TerminalTakeoverAllowed(PackageFacts p) => !p.Supersedes.Contains(WorkbenchTerminalInterface);
+
     private static bool Distinct(IReadOnlyList<string> names) =>
         names.Distinct(StringComparer.Ordinal).Count() == names.Count;
 
@@ -212,7 +219,9 @@ public static class Admission
         var middle = FormalCheck(host, p);
         if (middle.Accepted == null) return middle;
         if (!ExperimentalAllowed(host, p.Experimental)) return AdmissionVerdict.Reject("UNSUPPORTED_PERMISSION");
-        return WorkerAllowed(p) ? middle : AdmissionVerdict.Reject("WORKER_NOT_ALLOWED");
+        if (!WorkerAllowed(p)) return AdmissionVerdict.Reject("WORKER_NOT_ALLOWED");
+        return TerminalTakeoverAllowed(p) ? middle :
+            AdmissionVerdict.Reject("TERMINAL_TAKEOVER_FORBIDDEN", [WorkbenchTerminalInterface]);
     }
 
     /// <summary>R-15 (update). An upgrade or restore keeps the data version implied by the contract.</summary>

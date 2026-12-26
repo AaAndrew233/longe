@@ -353,6 +353,7 @@ public sealed partial class AgentDesk
             else providers?.Remember(input.Model);
         }
         view.ApplyRoute(grant,s.Seq,references);
+        modelReselectPending.Remove(s.Id);
         if (model is GroupModel && input.Model!=previousModel) freshGroups.Add(s.Id);
         else if (input.Model!=previousModel) freshGroups.Remove(s.Id);
         return new {s.Seq,grant.Revision,snapshot=snapshot.ToStamp()};
