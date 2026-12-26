@@ -177,10 +177,33 @@ internal static class WorkerRuntime
 {
     internal const string File = "runtime.json";
 
+    // R-41 / D-99. A standalone (unpackaged) publish has no dotnet muxer. A
+    // sibling worker apphost loads this exact self-contained runtime. Never
+    // discover a worker via PATH, the current directory, or an app's own files.
+    internal static (string Starter, byte[] Settings)? Published(string executable, string runtime)
+    {
+        if (!Path.IsPathFullyQualified(executable) || !Path.IsPathFullyQualified(runtime)) return null;
+        var host = new FileInfo(executable);
+        if (host is not { Exists:true, LinkTarget:null, Name:"Longe.Host",
+            Directory: { Exists:true, LinkTarget:null } root } ||
+            Path.TrimEndingDirectorySeparator(runtime) != root.FullName) return null;
+        foreach (var name in new[] { "Longe.Host.dll", "libhostfxr.dylib", "libcoreclr.dylib",
+            "System.Private.CoreLib.dll", "Longe.BundledWorker", "Longe.BundledWorker.dll",
+            "Longe.BundledWorker.runtimeconfig.json", "Longe.BundledWorker.deps.json" })
+            if (new FileInfo(Path.Combine(root.FullName,name)) is not { Exists:true, LinkTarget:null }) return null;
+        if (new FileInfo(Path.Combine(root.FullName,"Longe.BundledWorker.runtimeconfig.dev.json"))
+            is not { Exists:false, LinkTarget:null }) return null;
+        return (Path.Combine(root.FullName,"Longe.BundledWorker"),"""{"longeWorker":1}"""u8.ToArray());
+    }
+
     /// <summary>The <c>dotnet</c> that belongs to this runtime and the settings a worker starts with. Null when
     /// this Longe did not come with one.</summary>
     internal static (string Starter, byte[] Settings)? Current()
     {
+        if (OperatingSystem.IsMacOS() && Environment.ProcessPath is { } executable &&
+            Path.GetFileName(executable) == "Longe.Host" && Path.GetDirectoryName(executable) ==
+            Path.TrimEndingDirectorySeparator(RuntimeEnvironment.GetRuntimeDirectory()))
+            return Published(executable, RuntimeEnvironment.GetRuntimeDirectory());
         // <root>/shared/Microsoft.NETCore.App/<version>/
         var runtime = new DirectoryInfo(RuntimeEnvironment.GetRuntimeDirectory());
         if (runtime is not { Parent: { Name:"Microsoft.NETCore.App",Parent: { Name:"shared",Parent: { } root } } }) return null;

@@ -280,10 +280,11 @@ class ProductionPipeTests(unittest.TestCase):
                 self.assertEqual(state["home"]["action"], "management")
                 self.assertEqual(state["diagnostic"], "READ_ONLY")
                 self.assertEqual(state["bundled"], [])
+                self.assertEqual(http_json(port, "GET", "/api/shelf", headers=headers), (200, []))
                 self.assertFalse(http_json(port, "GET", "/api/remote", headers=headers)[1]["enabled"])
                 for path in ("rail", "rail/groups", "preferences", "developer", "catalogue", "storage"):
                     self.assertEqual(http_json(port, "GET", "/api/" + path, headers=headers)[0], 200)
-                for path in ("preferences", "actions", "storage/recheck", "service", "rail/groups", "team/join", "remote/enabled"):
+                for path in ("preferences", "actions", "storage/recheck", "service", "rail/groups", "team/join", "remote/enabled", "shelf"):
                     code, body = http_json(port, "POST", "/api/" + path, {}, headers=headers)
                     self.assertEqual((code, body["code"]), (403, "READ_ONLY"))
 

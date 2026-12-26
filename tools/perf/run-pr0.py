@@ -255,17 +255,25 @@ def open_ui_headers(base_url: str, owner_key: str) -> dict[str, str]:
 
 
 def install_bundled_workbench(base_url: str, ui_headers: dict) -> tuple[str, int]:
+    return install_bundled_fixture(base_url, ui_headers, "ai.longe.workbench")
+
+
+def install_bundled_fixture(base_url: str, ui_headers: dict, package_id: str) -> tuple[str, int]:
+    # Synthetic preparation only. Do not charge a new auto-install to the shell
+    # side or claim that this fixture setup has exercised the page trial.
+    if package_id not in ("ai.longe.workbench", "ai.longe.skills"):
+        raise ValueError("Unexpected fixture package")
     catalogue = http_json(f"{base_url}/api/catalogue", headers=ui_headers)
     if not catalogue:
         raise RuntimeError("Bundled catalogue is empty")
     entries = [entry for entry in catalogue
-               if json.loads(entry["bundle"]["manifest"])["packageId"] == "ai.longe.workbench"]
+               if json.loads(entry["bundle"]["manifest"])["packageId"] == package_id]
     if len(entries) != 1:
-        raise RuntimeError("Expected one signed bundled workbench")
+        raise RuntimeError(f"Expected one signed package for {package_id}")
     entry = entries[0]
-    wb_key = str(entry["key"])
+    package_key = str(entry["key"])
     state = http_json(f"{base_url}/api/state", headers=ui_headers)
-    existing = [a for a in state.get("applications", []) if a.get("key") == wb_key]
+    existing = [a for a in state.get("applications", []) if a.get("key") == package_key]
     if not existing or existing[0].get("installation", {}).get("state") != "active":
         preview = http_json(f"{base_url}/api/preview", method="POST", headers=ui_headers, body=entry["bundle"])
         decision = {
@@ -284,10 +292,13 @@ def install_bundled_workbench(base_url: str, ui_headers: dict) -> tuple[str, int
         decision["trial"] = {"stamp": trial["stamp"], "ready": True}
         receipt = http_json(f"{base_url}/api/actions", method="POST", headers=ui_headers, body=decision)
         if receipt.get("phase") != "applied":
-            raise RuntimeError(f"Failed to install bundled workbench: {receipt}")
+            code = str(receipt.get("code") or "")
+            if not re.fullmatch("[A-Z_]{1,48}", code):
+                code = "INVALID_RECEIPT"
+            raise RuntimeError(f"Failed to install signed fixture {package_id}: {code}")
         state = http_json(f"{base_url}/api/state", headers=ui_headers)
     app_count = len(state.get("applications", []))
-    return wb_key, app_count
+    return package_key, app_count
 
 
 def ensure_workbench_installed(host_dll: Path, profile_dir: Path, owner_key: str, env: dict[str, str]) -> tuple[str, int]:

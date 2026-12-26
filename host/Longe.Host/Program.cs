@@ -100,6 +100,9 @@ try
         empty.MapGet("/api/remote", () => Results.Json(RemoteAccessState.Default));
         empty.MapGet("/api/developer", () => Results.Json(new DeveloperModeView(false, false, [], null)));
         empty.MapGet("/api/catalogue", () => Results.Json(Array.Empty<object>()));
+        // The desk requests this when it applies preferences, before it learns
+        // that this --apps window has no profile. Do not discover local agents.
+        empty.MapGet("/api/shelf", () => Results.Json(Array.Empty<object>()));
         empty.MapGet("/api/storage", () => Results.Json(new StorageHealthSnapshot(StorageStatus.Unknown,
             null, null, null, "none", null, false, true, 0, 0, "READ_ONLY")));
         await LocalServer.RunWithPipeAsync(empty, access, shellPipe!, (frame, _) =>

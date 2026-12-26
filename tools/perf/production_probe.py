@@ -74,7 +74,12 @@ def template_profile(fixture: Path, template: Path, command: list[str]) -> tuple
     with direct(template, lambda home: HELPERS["PipeSession"](home, command=command)) as data:
         _, first, _, setup_ms, setup_bytes = data
         base, headers = open_ui(PR0, first)
-        key, apps = PR0.install_bundled_workbench(base, headers)
+        key, _ = PR0.install_bundled_workbench(base, headers)
+        skills, apps = PR0.install_bundled_fixture(base, headers, "ai.longe.skills")
+        state = PR0.http_json(f"{base}/api/state", headers=headers)
+        active = {item.get("key") for item in state["applications"] if item.get("installation", {}).get("state") == "active"}
+        if apps != 2 or key == skills or active != {key, skills} or any(row.get("prepare") for row in state["bundled"]):
+            raise RuntimeError("The shared P0/P1 profile must already have both bundled apps active")
     # No owner keys, development publisher profiles or application installs are copied.
     target = profile / "workbench-sessions-v1"
     origin = fixture / "desktop-profile" / target.name
