@@ -13,7 +13,7 @@ using Xunit;
 
 namespace Longe.Host.Tests;
 
-// #228, Host R-51..R-54, A-102, A-104. Real WiringCenter + LocalServer structured reference resolve tests.
+// #228, Host R-56..R-59, A-102, A-104. Real WiringCenter + LocalServer structured reference resolve tests.
 public sealed partial class CenterScenarios
 {
     [Fact]

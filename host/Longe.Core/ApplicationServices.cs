@@ -16,7 +16,9 @@ public sealed record ServiceBinding(AppOwner Owner, long Generation, string Dige
     // may use them, and only for the workbench it bundles. Never sessions or grants.
     public IReadOnlyList<AppOwner> Earlier { get; init; }=[];
 }
-public sealed record BundledPackage(byte[] PublicKey, string Publisher, SignedBundle Bundle, bool Home=false);
+// R-37. Program is the archive of the worker the signed manifest names. It is not part of the bundle.
+public sealed record BundledPackage(byte[] PublicKey, string Publisher, SignedBundle Bundle, bool Home=false,
+    byte[]? Program=null);
 public sealed record LaunchPlan(string? Key, string Action);
 public sealed record RetainedHistory(string Key, string Name);
 
@@ -41,6 +43,8 @@ public interface IScopedServices : IAsyncDisposable
     Task<string?> SuggestAsync(string grant, string line, CancellationToken token) => Task.FromResult<string?>(null);
     // D-43 / R-33. Read-only provider usage queries run outside the slot gate after generation and capability checks.
     Task<object> UsageAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
+    // M6 #136. Trusted owner-only container listing runs outside the slot gate so waiting on a provider page never deadlocks.
+    Task<object> ResourceContainersAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
 }
 
 // Version 1 remains the original two-method draft API. No implicit fallthrough.
@@ -59,6 +63,7 @@ internal static class ServiceProtocol
             [(false, "list")] = "sessions@1",
             [(false, "search")] = "sessions@1",
             [(false, "reference")] = "sessions@1",
+            [(true, "resolveReference")] = "sessions@1",
             [(false, "organize")] = "sessions@1",
             [(false, "fork")] = "sessions@1",
             [(false, "create")] = "sessions@1",
@@ -78,9 +83,14 @@ internal static class ServiceProtocol
             [(false, "reconcile")] = "agent@1",
             [(false, "skills")] = "agent@1",
             [(false, "reattach")] = "agent@1",
+            [(false, "resourceState")] = "agent@1",
             [(false, "coldReviewStop")] = "agent@1",
             [(false, "attributeDeviation")] = "agent@1",
             [(false, "triageColdReview")] = "agent@1",
+            [(false, "memoryList")] = "agent@1",
+            [(false, "memorySave")] = "agent@1",
+            [(false, "memoryDelete")] = "agent@1",
+            [(false, "memoryMaintain")] = "agent@1",
             [(false, "files")] = "materials@1",
             [(false, "find")] = "materials@1",
             [(true, "review")] = "agent@1",
@@ -92,6 +102,11 @@ internal static class ServiceProtocol
             [(true, "hostVerify")] = "agent@1",
             [(true, "normsCheckupPreview")] = "agent@1",
             [(true, "normsCheckupStart")] = "agent@1",
+            [(true, "resourceProviders")] = "agent@1",
+            [(true, "resourceContainers")] = "agent@1",
+            [(true, "resourceGrant")] = "agent@1",
+            [(true, "resourceRevoke")] = "agent@1",
+            [(true, "resourceStatus")] = "agent@1",
             [(true, "project")] = "materials@1",
             [(true, "folder")] = "materials@1",
             [(true, "material")] = "materials@1",
@@ -126,7 +141,7 @@ public sealed partial class ApplicationCenter
     {
         var facts = Facts();
         var bundled = extensions?.Included.FirstOrDefault(p => p.Bundle == bundle);
-        if (bundled != null) return VerifiedPackage.Inspect(bundle,bundled.PublicKey,Signer.Bundled,facts);
+        if (bundled != null) return Complete(bundled,facts);
         // R-22. This profile's development key is trusted only while developer mode is on. Otherwise
         // the signature is simply untrusted, and the answer does not mention the mode.
         byte[] key;
@@ -140,7 +155,7 @@ public sealed partial class ApplicationCenter
     {
         try
         {
-            var package = VerifiedPackage.Inspect(p.Bundle,p.PublicKey,Signer.Bundled,Facts());
+            var package = Complete(p,Facts());
             return (object?)new { key=Key(package.Owner), name=package.Application!.Name, package.Version,
                 package.KeyFingerprint, p.Publisher, p.Bundle };
         }
@@ -243,6 +258,13 @@ public sealed partial class ApplicationCenter
     {
         if (call.Operation != "usage") throw new HostError("DENIED",403);
         return await await EnterAsync(call,true,scope => scope.UsageAsync(call.Input,token));
+    }
+
+    // M6 #136. Trusted container listing runs outside slot.Gate after identity/generation/capability checks.
+    public async Task<object> ResourceContainersAsync(ServiceRequest call, CancellationToken token)
+    {
+        if (call.Operation != "resourceContainers") throw new HostError("DENIED",403);
+        return await await EnterAsync(call,true,scope => scope.ResourceContainersAsync(call.Input,token));
     }
 
     private async Task<T> EnterAsync<T>(ServiceRequest call, bool trusted, Func<IScopedServices,T> action)

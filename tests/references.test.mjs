@@ -9,11 +9,11 @@ import {
   stripLocalCorrelationFields
 } from '../web/references.js'
 
-// #228, Host R-51, A-102. Shared JSON parity vector suite matching C# ReferenceProtocolTests.
+// #228, Host R-56, A-102. Shared JSON parity vector suite matching C# ReferenceProtocolTests.
 const fixture = JSON.parse(readFileSync(new URL('../contracts/reference-parser-vectors.json', import.meta.url), 'utf8'))
 const extended = createReferenceRegistry(fixture.extensions)
 
-test('R-51 / A-102: built-in 7 kinds and immutable extension registry', () => {
+test('R-56 / A-102: built-in 7 kinds and immutable extension registry', () => {
   assert.deepEqual(
     BUILTIN_KINDS.map(k => k.kind),
     ['session', 'message', 'file', 'project', 'memory', 'rearview', 'app']
@@ -22,7 +22,7 @@ test('R-51 / A-102: built-in 7 kinds and immutable extension registry', () => {
   assert.throws(() => createReferenceRegistry([{ kind: 'rearview', publicOnly: false }]))
 })
 
-test('R-51 / A-102: URI cases match shared parity vectors', () => {
+test('R-56 / A-102: URI cases match shared parity vectors', () => {
   for (const c of fixture.uriCases) {
     const reg = c.useExtensions ? extended : undefined
     const res = parseReferenceUri(c.input, reg)
@@ -37,7 +37,7 @@ test('R-51 / A-102: URI cases match shared parity vectors', () => {
   }
 })
 
-test('R-51 / A-102: inline token cases match shared parity vectors', () => {
+test('R-56 / A-102: inline token cases match shared parity vectors', () => {
   for (const c of fixture.inlineCases) {
     const reg = c.useExtensions ? extended : undefined
     const res = parseInlineReferences(c.input, reg)
@@ -57,7 +57,7 @@ test('R-51 / A-102: inline token cases match shared parity vectors', () => {
   }
 })
 
-test('R-51: label length counts Unicode code points without splitting surrogate pairs', () => {
+test('R-56: label length counts Unicode code points without splitting surrogate pairs', () => {
   const ok = parseInlineReferences(`@[${'🔖'.repeat(200)}](longe://memory/m1)`)
   const bad = parseInlineReferences(`@[${'🔖'.repeat(201)}](longe://memory/m1)`)
   assert.equal(ok.tokens.length, 1)
@@ -66,19 +66,19 @@ test('R-51: label length counts Unicode code points without splitting surrogate 
   assert.equal(bad.rejected[0].error, 'LABEL_TOO_LONG')
 })
 
-test('R-51 / #225: rearview strips local correlation columns', () => {
+test('R-56 / #225: rearview strips local correlation columns', () => {
   const stripped = stripLocalCorrelationFields({
-    bucket: '2026-12-25T10',
-    kind: 'wiring',
-    code: 'OK',
-    receipt: 'ok',
+    minute: '2026-12-25T10:40Z',
+    id: 'abcdef012345',
+    chain: 'app_wire->reference',
+    mark: '✓',
     sessionId: 'secret-session',
     operationId: 'secret-op'
   })
   assert.deepEqual(stripped, {
-    bucket: '2026-12-25T10',
-    kind: 'wiring',
-    code: 'OK',
-    receipt: 'ok'
+    minute: '2026-12-25T10:40Z',
+    id: 'abcdef012345',
+    chain: 'app_wire->reference',
+    mark: '✓'
   })
 })

@@ -1,6 +1,6 @@
 namespace Longe.Agent.Core.References;
 
-// #228, Host R-55, T-66. Pure single-writer logical slotId resolver mirroring Formal.References.resolveSlot.
+// #228, Host R-60, T-72. Pure single-writer logical slotId resolver mirroring Formal.References.resolveSlot.
 // Preserves S-11 / S-12 append-only immutable Journal hash chain: never mutates Entry.Seq and NEVER
 // crosses a Fork to another sessionId.
 
@@ -13,7 +13,7 @@ public sealed record JournalSlotEvent(
 
 public static class ReferenceSlotResolver
 {
-    /// <summary>R-55. Resolve a logical slot strictly within <paramref name="targetSessionId"/>,
+    /// <summary>R-60. Resolve a logical slot strictly within <paramref name="targetSessionId"/>,
     /// ignoring retry/attemptFailed events and compaction seq shifts.</summary>
     public static JournalSlotEvent? Resolve(
         string targetSessionId,
@@ -33,7 +33,7 @@ public static class ReferenceSlotResolver
         return null;
     }
 
-    /// <summary>R-55. Derive deterministic logical turn slot projections from an immutable
+    /// <summary>R-60. Derive deterministic logical turn slot projections from an immutable
     /// single-chain session log without writing or rewriting any Journal entry.</summary>
     public static IReadOnlyList<JournalSlotEvent> ProjectSession(
         string sessionId,

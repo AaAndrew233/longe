@@ -13,7 +13,15 @@ public sealed record AppLabel(string Identity, string Name);
 // and whether it relies on developer mode. Observations for the owner, never a credential.
 public sealed record AppSummary(string Key, string Id, string Name, string[] Capabilities,
     HostState Installation, bool Running, string? Problem, string[] AvailableCapabilities, bool HasSessions=false,
-    DependencyStatus[]? Dependencies=null, DependencyIssue[]? Dependents=null, bool Developer=false);
+    DependencyStatus[]? Dependencies=null, DependencyIssue[]? Dependents=null, bool Developer=false)
+{
+    // R-38, R-40. Its worker, while it is enabled and brings one.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public WorkerView? Worker { get; init; }
+    // R-43. It has files of its own to export, also after it was disabled or uninstalled.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Files { get; init; }
+}
 public sealed record CenterView(string View, AppSummary[] Applications, RuntimeView Runtime,
     bool PreviousContent, string? Diagnostic, LaunchPlan Home, RetainedHistory[] Histories);
 // R-16, R-22. The preview also lists each dependency (marking another publisher's), the accepted
@@ -36,7 +44,7 @@ public sealed record VoidRequest(string Key, Command Change);
 public sealed record TrialPage(string Stamp, string Html, string[] Capabilities, string? Text, long Revision);
 public sealed record OpenedApplication(string Key, string Html, string Version, long Generation,
     string Token, string[] Capabilities,
-    // R-31. It opens or wants interfaces, so its page takes part in wiring.
+    // R-31, R-39. It opens or wants interfaces, or brings a worker, so its page takes part in calls.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     bool Wired = false);
 public sealed record AppCall(string Key, long Generation, string Token, string Operation, DraftEdit? Edit = null);
@@ -44,7 +52,7 @@ public sealed record AppCall(string Key, long Generation, string Token, string O
 // S-1..S-9. One process lease, independent application journals. The directory is a projection,
 // not a second database. A slow trial or unreadable slot must not block any other identity.
 public sealed partial class ApplicationCenter(string home, HostRuntime runtime, IApplicationServices? extensions = null,
-    StorageHealth? storage = null) : IAsyncDisposable
+    StorageHealth? storage = null, RearviewLedger? rearview = null) : IAsyncDisposable
 {
     private enum CenterPhase { Created, Starting, Running, Disposing, Disposed }
 
@@ -58,11 +66,13 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
         internal static readonly Disposed Gone = new();
     }
 
-    private sealed class Slot(AppLabel label, HostService service)
+    private sealed class Slot(AppLabel label, HostService service, AppWorker worker)
     {
         internal AppLabel Label { get; } = label;
         internal HostService Service { get; } = service;
+        internal AppWorker Worker { get; } = worker;
         internal SemaphoreSlim Gate { get; } = new(1,1);
+        internal SemaphoreSlim Exporting { get; } = new(1,1);
         private SlotRuntime runtimeState = SlotRuntime.Empty;
 
         internal SlotRuntime Runtime
@@ -133,7 +143,11 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
         // local development key, trusted only while developer mode is on.
         var source = VerifiedPackage.Local(label.Identity,trust,bundle != null ? Signer.Bundled : Signer.Local,Facts) with
             { Publisher=bundle?.Publisher ?? VerifiedPackage.LocalPublisher };
-        var slot = new Slot(label,new HostService(Path.Combine(directory,key),source,runtime,storage));
+        HostService service = null!;
+        var worker = Watch(key,() => service);
+        service = new HostService(Path.Combine(directory,key),source,runtime,storage,
+            package => worker.TryAsync(package.Application!.Worker!));
+        var slot = new Slot(label,service,worker);
         if (!slots.TryAdd(key,slot)) throw new HostError("CONFLICT");
         return slot;
     }
@@ -269,6 +283,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
             bool live = current.State == "active" && current.Pending == null;
             if (live && slot.Runtime is SlotRuntime.Mounted { Handle.IsActive:true } &&
                 runtime.Lookup(key)?.Info.Generation == current.Generation) return;
+            Quiesce(slot);
             await UnmountSlotAsync(slot,SlotRuntime.Empty);
             if (!live)
             {
@@ -288,6 +303,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
                 var handle = await runtime.MountAsync(key,current.Generation!.Value,slot.Service.Active());
                 slot.Runtime = new SlotRuntime.Mounted(handle,null);
                 views.RevokeApp(key, current.Generation!.Value, "generation_changed");
+                OnPackageGenerationChanged?.Invoke(slot.Label.Identity, current.Generation!.Value);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
@@ -298,6 +314,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
         }
         finally
         {
+            Supervise(key,slot);
             // R-34, R-36. A re-enabled taker or changed generation ends any in-flight call that is no longer valid.
             lock (crossApp) SweepFlights();
         }
@@ -333,6 +350,8 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
     /// <summary>R-50, R-52. Notified when an application stops running (disabled, removed, repair, or pending) so
     /// the bundled workbench can cancel any in-flight local-agent turn tied to that shell.</summary>
     public Action<string>? OnPackageStopped { get; set; }
+    /// <summary>M6 #136, R-5. Notified when an application mounts a new generation so stale resource grants expire.</summary>
+    public Action<string, long>? OnPackageGenerationChanged { get; set; }
 
     /// <summary>Workbench R-50. Package ids of the applications running now. Takes no application's Gate, so a
     /// service may ask while its own application is being served.</summary>
@@ -358,7 +377,8 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
                 summary.Add(new AppSummary(pair.Key,slot.Label.Identity.Split('@')[0],meta?.Name ?? slot.Label.Name,
                     meta?.Capabilities ?? [],state,lease != null,slot.Problem,lease?.Capabilities.ToArray() ?? [],
                     extensions != null && Directory.Exists(Owner(pair.Key,slot).Store),
-                    Statuses(nodes,node.Id,Split(node.Id).Publisher,node.Deps,node.Dev),Dependents(nodes,node.Id),node.Dev));
+                    Statuses(nodes,node.Id,Split(node.Id).Publisher,node.Deps,node.Dev),Dependents(nodes,node.Id),node.Dev)
+                    { Worker=lease == null ? null : slot.Worker.View(),Files=Keeps(pair.Key,state.Data.Saved) });
             }
             catch (Exception error) when (BadFile(error) || error is HostError) { broken = true; }
         }
@@ -514,6 +534,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
                 started = slot.Service.ApplyAsync(cmd,selected,activation ? VerifyTrial : null,(action,candidate) =>
                     CrossCheck(slot)(action,candidate) ??
                     AcceptTakeover(slot.Label.Identity,action,candidate,input.Takeover,out rows),Committing(() => rows));
+            Quiesce(slot);
             var result = await started;
             await SynchronizeAsync(input.Key,slot);
             return result;
@@ -568,7 +589,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
             var active = slot.Service.Active();
             var lease = CurrentLease(key,slot,slot.Service.State()) ?? throw new HostError("NO_APP");
             return new OpenedApplication(key,active.Html,active.Version,lease.Info.Generation,lease.Token,
-                lease.Capabilities.ToArray(),lease.Provides.Count + lease.Consumes.Count > 0);
+                lease.Capabilities.ToArray(),lease.Provides.Count + lease.Consumes.Count > 0 || lease.Worker != null);
         }
         finally { slot.Gate.Release(); }
     }
@@ -727,10 +748,16 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
                     all = slots.Values.ToArray();
                     slots.Clear();
                 }
+                // R-38. Every worker is asked at once, so they stop side by side. Longe is gone after they are.
+                foreach (var slot in all) slot.Worker.Follow(0,null);
                 foreach (var slot in all)
                 {
                     await slot.Gate.WaitAsync();
-                    try { await UnmountSlotAsync(slot,SlotRuntime.Gone); }
+                    try
+                    {
+                        await UnmountSlotAsync(slot,SlotRuntime.Gone);
+                        await slot.Worker.DisposeAsync();
+                    }
                     finally
                     {
                         slot.Gate.Release();
