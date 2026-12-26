@@ -343,6 +343,7 @@ internal sealed class Journal(string root, string identity, TimeProvider clock,
                         e.Item.Todos,e.Item.Questions,e.Item.Attachments,
                         e.Item.Generation,e.Item.Capability,e.Item.Provenance,
                         e.Item.Artifacts,e.Item.Checkpoint,e.Item.Executor,e.Item.MethodOptions,e.Item.Liupei,
+                        e.Item.ReferencedUris,e.Item.ReferenceWatermark,
                         e.Item.AnnouncedAction
                     })
                 };
