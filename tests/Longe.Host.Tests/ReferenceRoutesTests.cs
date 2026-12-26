@@ -61,6 +61,7 @@ public sealed partial class CenterScenarios
             Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
             var body = JsonDocument.Parse(await resp.Content.ReadAsStringAsync()).RootElement;
             Assert.Equal("(MISSING)", body.GetProperty("code").GetString());
+            Assert.False(body.TryGetProperty("content", out _));
         }
 
         // R-59. An absent, incomplete or stale lease reveals exactly the same placeholder.
@@ -119,6 +120,7 @@ public sealed partial class CenterScenarios
             Assert.Equal("PROVIDER_STOPPED", stopped.Code);
             Assert.Equal("open", stopped.Action);
             Assert.Null(stopped.Content);
+            Assert.False(JsonSerializer.SerializeToElement(stopped, JsonSerializerOptions.Web).TryGetProperty("content", out _));
 
             // Stale provider generation collapses immediately to (MISSING).
             var staleGen = ReferenceRoutes.ResolveViaWiring(
@@ -134,6 +136,7 @@ public sealed partial class CenterScenarios
                 Assert.Equal("card", ok.Status);
                 Assert.Equal("OK", ok.Code);
                 Assert.Equal("标题", ok.Title);
+                Assert.Equal("正文", JsonSerializer.SerializeToElement(ok, JsonSerializerOptions.Web).GetProperty("content").GetString());
 
                 // Revoke wiring -> immediate collapse back to (MISSING).
                 center.RevokeWiring(Between(center, tasks, notes));

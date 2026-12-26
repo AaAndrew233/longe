@@ -172,7 +172,10 @@ public sealed partial class AgentDesk : IAsyncDisposable
         return original.Export();
     }
 
-    public object Invoke(string operation,JsonElement input,bool trusted)
+    public object Invoke(string operation,JsonElement input,bool trusted)=>
+        InvokeWithNotes(operation,input,trusted,null);
+
+    private object InvokeWithNotes(string operation,JsonElement input,bool trusted,NoteProjection? notes)
     {
         // D-88, R-1. Authorize every invocation against the Port 6 default-deny operation whitelist
         // instead of relying on an opaque boolean gate alone.
@@ -203,7 +206,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
                     (false,"attachment")=>ReadAttachment(input.Input<AttachmentRef>()),
                     (false,"erase")=>Erase(input.Input<EraseInput>()),
                     (false,"lookup")=>Lookup(input.Input<RequestRef>()),
-                    (false,"submit" or "void")=>Submit(input.Input<Submission>(),operation=="void"),
+                    (false,"submit" or "void")=>Submit(input.Input<Submission>(),operation=="void",notes),
                     (false,"stop")=>Stop(input.Input<StopInput>()),
                     (false,"answer")=>Answer(input.Input<AnswerInput>()),
                     (false,"output")=>Output(input.Input<OutputInput>()),
@@ -648,7 +651,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         };
     }
 
-    private object Submit(Submission input,bool retire)
+    private object Submit(Submission input,bool retire,NoteProjection? notes)
     {
         var s=log.Read(input.Session);
         Wire.RequireId(input.Request);
@@ -775,12 +778,13 @@ public sealed partial class AgentDesk : IAsyncDisposable
             (project!=null || !string.IsNullOrEmpty(userInstructionsDir))
             ? PinnedInstructions.Discover(project?.Root,userInstructionsDir,effectiveMaxInput)
             : null;
-        var referencedUris=ReferenceContext.ExtractUris(input.Text,binding.ReferenceRegistry);
+        var referencedUris=ReferenceContext.ExtractUris(input.Text,EffectiveReferenceRegistry);
         var modelMaxSens=ReferenceLimit(model);
         if (s.ReferenceWatermark>modelMaxSens) throw new DeskError("WATERMARK_EXCEEDED");
-        var referencesBlock=ReferenceContext.BuildForTurn(s,referencedUris,modelMaxSens,binding.ReferenceResolver,binding.ReferenceRegistry);
+        var referencesBlock=BuildReferencesForTurn(s,referencedUris,modelMaxSens,notes);
         var job=new Job(s,Wire.Id(),grant,model,snapshot,input.Text,input.Write,editor.Revision,skill,method,project,files,executor,methodOptions,graphInputs,pinnedInstructions,carriedPlan,memoryToolsEnabled,referencesBlock)
         {
+            Notes=notes,
             PreTurnWatermark=s.WatermarkLevel,
             TurnHadExternalOrToolOutput=HasExternalOrToolContext(s,files) || referencesBlock.Entries.Any(e=>e.Status==ReferenceOutcomeStatus.Card)
         };
@@ -841,8 +845,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var cap=ReferenceLimit(job.Model);
         if (s.ReferenceWatermark>cap) throw new DeskError("WATERMARK_EXCEEDED");
         if (job.ReferencesBlock is not {BlockText.Length:>0} frozen) return;
-        var current=ReferenceContext.BuildForTurn(s,ReferenceContext.ExtractUris(job.Question,binding.ReferenceRegistry),
-            cap,binding.ReferenceResolver,binding.ReferenceRegistry);
+        var current=BuildReferencesForTurn(s,ReferenceContext.ExtractUris(job.Question,EffectiveReferenceRegistry),
+            cap,job.Notes);
         if (!string.Equals(current.BlockText,frozen.BlockText,StringComparison.Ordinal) ||
             current.UpdatedWatermark>s.ReferenceWatermark)
             throw new DeskError("REVOKED");
@@ -857,7 +861,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         try { s=log.Read(input.Session); }
         catch (DeskError) { return missing; }
         if (s.Archived || s.ReadOnly) return missing;
-        var parsed=ReferenceParser.ParseUri(input.Uri,binding.ReferenceRegistry);
+        var parsed=ReferenceParser.ParseUri(input.Uri,EffectiveReferenceRegistry);
         if (!parsed.Ok || parsed.Reference is not { } reference) return missing;
         var limit=ReferenceLimit(Resolve(s));
         if (reference.IsSlotAddress)

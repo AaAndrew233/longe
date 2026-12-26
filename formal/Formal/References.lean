@@ -35,6 +35,7 @@ inductive RefKind where
   | memory
   | rearview
   | app
+  | note
   | ext
   deriving DecidableEq, Repr
 
@@ -46,7 +47,7 @@ inductive RefScope where
   deriving DecidableEq, Repr
 
 def kindScope : RefKind → RefScope
-  | .session | .message => .session
+  | .session | .message | .note => .session
   | .file | .project | .memory | .ext => .project
   | .rearview | .app => .global
 
@@ -106,6 +107,7 @@ def scopeAllowed (ctx : AccessCtx) (obj : TargetObj) : Bool :=
     if ctx.callerIncognito then sameSession else sameProject
   | .memory | .file | .project =>
     if ctx.callerIncognito then false else sameProject
+  | .note => !ctx.callerIncognito && !obj.targetIncognito && sameSession && sameProject
   | .rearview => true
   | .app | .ext => sameProject
 
@@ -224,6 +226,15 @@ theorem cross_project_collapses_to_missing (ctx : AccessCtx) (obj : TargetObj)
     simp only [beq_eq_false_iff_ne.mpr hDiffSess, beq_eq_false_iff_ne.mpr hProj]
     cases hInc : obj.targetIncognito <;> cases hK : obj.kind <;> cases hC : ctx.callerIncognito <;>
       simp_all
+  simp [resolveRef, isAuthorized, hScope]
+
+/-- 拾页 R-8。即使项目、接线和资源回执均有效，也不能从另一会话读取原会话的笔记。 -/
+theorem note_other_session_is_missing (ctx : AccessCtx) (obj : TargetObj)
+    (hNote : obj.kind = .note)
+    (hDiffSess : ctx.callerSession ≠ obj.targetSession) :
+    resolveRef ctx obj = .missing := by
+  have hScope : scopeAllowed ctx obj = false := by
+    simp [scopeAllowed, hNote, hDiffSess]
   simp [resolveRef, isAuthorized, hScope]
 
 /-- R-59. 无痕目标对象绝不可被其他 `sessionId` 引用，一律坍缩为 `(MISSING)`。 -/

@@ -618,6 +618,7 @@ import Formal
 #print axioms Formal.References.unauthorized_indistinguishable
 #print axioms Formal.References.provider_stopped_requires_active_auth
 #print axioms Formal.References.cross_project_collapses_to_missing
+#print axioms Formal.References.note_other_session_is_missing
 #print axioms Formal.References.incognito_target_isolated_across_sessions
 #print axioms Formal.References.incognito_caller_blocks_private_kinds
 #print axioms Formal.References.over_watermark_never_emits_card

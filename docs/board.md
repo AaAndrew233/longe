@@ -368,7 +368,7 @@
 
 ### host/F-15　统一双链指针引用协议
 
-**已实现**　#228　统一双链指针引用协议（`longe://<kind>/<id>`）：无 IO 纯解析器（C# 与 `web/references.js` 共用对拍向量）、`<referenced_objects>` 实时水位门与 `Journal` 只存引用、`PROVIDER_STOPPED` vs `(MISSING)` 边界与单写者 `slotId` 寻址；292 条 Lean 向量回放一致（D-110 已裁定跨项目公开四列）。
+**已实现**　#228　统一双链指针引用协议（`longe://<kind>/<id>`）：无 IO 纯解析器（C# 与 `web/references.js` 共用对拍向量）、`<referenced_objects>` 实时水位门与 `Journal` 只存引用、`PROVIDER_STOPPED` vs `(MISSING)` 边界与单写者 `slotId` 寻址；308 条 Lean 向量覆盖授权与笔记隔离（D-110 已裁定跨项目公开四列）。
 
 [场景](../semantics/host/02-scenarios.md) · [规则](../semantics/host/03-rules.md) · [进度原文](../semantics/host/progress.md)
 

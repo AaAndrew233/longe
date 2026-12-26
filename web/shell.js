@@ -1919,7 +1919,7 @@ async function scoped(target,payload,data) {
   if (data.operation!=='service' || (!valid && !['list','search','skills','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))) throw failure('DENIED')
   const key='longe:request:'+target.key+':'+session
   if (op==='pending') return JSON.parse(sessionStorage.getItem(key)||'null')
-  if (!['list','search','organize','fork','reference','create','snapshot','draft','attach','detach','attachment','erase','lookup','submit','void','stop','answer','output','compress','reconcile','reattach','resourceState','skills','files','find','coldReviewStop','attributeDeviation','triageColdReview','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))
+  if (!['list','search','organize','fork','reference','create','snapshot','draft','attach','detach','attachment','erase','lookup','submit','void','stop','answer','output','compress','reconcile','reattach','resourceState','noteReferences','skills','files','find','coldReviewStop','attributeDeviation','triageColdReview','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))
     throw failure('DENIED')
   if (op==='submit' && typeof input.request==='string') {
     const pending=JSON.parse(sessionStorage.getItem(key)||'null')
@@ -2077,6 +2077,8 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
         panel:name=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ panel:name }) }) },
         // S-52. Asks the Host window to offer the agent shells. This page cannot install one or see the outcome.
         desk:name=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ desk:name }) }) },
+        // M6 #229. Explicitly opens an already-installed provider app side pane on user click (never silently).
+        openProvider:key=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ openProvider:key }) }) },
         // S-27. Asks the Host window to check again or to show the details. It can change nothing else.
         storage:action=>call('storage',action),
         focus:()=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ focus:true }) }) },
@@ -2601,6 +2603,12 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
       if (data?.rail === 'search' && target === homePage() && target === active && !target.expired) return findSessions()
       if (data?.desk === 'agents' && target === homePage() && target === active && !target.expired) {
         deskband.addAgent().catch(report)
+        return
+      }
+      if (typeof data?.openProvider === 'string' && /^[a-f0-9]{64}$/.test(data.openProvider) &&
+          target === homePage() && target === active && !target.expired) {
+        const provider = snapshot?.applications?.find(a => a.key === data.openProvider && a.installation?.state === 'active')
+        if (provider) openApp(provider, true).catch(report)
         return
       }
       if (data?.panel && ['files','info','results'].includes(data.panel) && target === homePage() && target === active && !target.expired) {
