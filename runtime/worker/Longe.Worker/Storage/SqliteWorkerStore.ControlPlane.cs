@@ -203,7 +203,7 @@ public sealed partial class SqliteWorkerStore
         cmd.CommandText = """
             SELECT decision_id, session_id, tenant_id, origin_client_app_id, account_id,
                    tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc
+                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc, screen_tool_reply
             FROM decisions
             WHERE tenant_id = $tid AND account_id = $aid
             ORDER BY created_at_utc DESC, decision_id ASC
@@ -227,7 +227,7 @@ public sealed partial class SqliteWorkerStore
         cmd.CommandText = """
             SELECT decision_id, session_id, tenant_id, origin_client_app_id, account_id,
                    tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc
+                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc, screen_tool_reply
             FROM decisions
             WHERE session_id = $sid
             ORDER BY created_at_utc ASC, decision_id ASC
@@ -375,7 +375,7 @@ public sealed partial class SqliteWorkerStore
                 select.CommandText = """
                     SELECT decision_id, session_id, tenant_id, origin_client_app_id, account_id,
                            tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                           idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc
+                           idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc, screen_tool_reply
                     FROM decisions
                     WHERE tenant_id = $tid AND account_id = $aid AND status = 'unknown'
                     ORDER BY created_at_utc ASC, decision_id ASC
@@ -410,7 +410,7 @@ public sealed partial class SqliteWorkerStore
                 WHERE status = 'executing'
                 RETURNING decision_id, session_id, tenant_id, origin_client_app_id, account_id,
                           tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                          idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc
+                          idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc, screen_tool_reply
                 """;
             cmd.Parameters.AddWithValue("$now", FormatUtc(clock.GetUtcNow()));
             var changed = new List<WorkerDecisionRecord>();
@@ -1295,6 +1295,14 @@ public sealed partial class SqliteWorkerStore
     // Databases written before #237 (R-14) added profile phishing-defense policy columns.
     private static async Task UpgradeAgentProfilesAsync(SqliteConnection conn, CancellationToken ct)
     {
+        await using var cards = conn.CreateCommand();
+        cards.CommandText = "SELECT COUNT(*) FROM pragma_table_info('decisions') WHERE name = 'screen_tool_reply'";
+        if ((long)(await cards.ExecuteScalarAsync(ct).ConfigureAwait(false))! == 0)
+        {
+            cards.CommandText = "ALTER TABLE decisions ADD COLUMN screen_tool_reply INTEGER NOT NULL DEFAULT 1";
+            await cards.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
         foreach (var table in new[] { "agent_profiles", "profile_revisions" })
         {
             await using var probeMode = conn.CreateCommand();
@@ -1336,7 +1344,8 @@ public sealed partial class SqliteWorkerStore
             CreatedAtUtc: ParseUtc(reader.GetString(12)),
             AuthGeneration: reader.GetInt64(13),
             LateResultJson: reader.IsDBNull(14) ? null : reader.GetString(14),
-            UpdatedAtUtc: ParseUtc(reader.GetString(15)));
+            UpdatedAtUtc: ParseUtc(reader.GetString(15)))
+        { ScreenToolReply = reader.GetInt64(16) != 0 };
 
     private static WorkerSkillPackageRecord ReadSkillPackage(SqliteDataReader reader) =>
         new(

@@ -147,7 +147,12 @@ public sealed record WorkerDecisionRecord(
     DateTimeOffset CreatedAtUtc,
     long AuthGeneration = 1,
     string? LateResultJson = null,
-    DateTimeOffset? UpdatedAtUtc = null);
+    DateTimeOffset? UpdatedAtUtc = null)
+{
+    // R-14. Never accept this boundary from the owner, the model or the tool.
+    // Legacy pending cards have no proof that screening was disabled.
+    internal bool ScreenToolReply { get; init; } = true;
+}
 
 public sealed record WorkerAuditLogRecord(
     string AuditId,

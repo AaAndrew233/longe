@@ -1959,16 +1959,13 @@ public sealed class WorkerSessionService(
                         {
                             var rawFailText = pmcpOutcome.Value?.RawText ?? pmcpOutcome.ErrorMessage ?? "个人 MCP 调用被拦截";
                             var failMsg = $"错误：{pmcpOutcome.ErrorMessage ?? "个人 MCP 调用被拦截"}（{pmcpOutcome.ErrorCode}）";
-                            if (pmcpOutcome.ErrorCode == "PERSONAL_MCP_TOOL_ERROR")
-                            {
-                                failMsg = await ScreenToolOutputAsync(
-                                    await RefreshDefenseAsync().ConfigureAwait(false), session, principal.Principal.AccountId, taskId, step, call.ToolName,
-                                    rawFailText, failMsg, accepted.Profile.ProfileId, effectiveTextRev).ConfigureAwait(false);
-                            }
+                            failMsg = await ScreenToolOutputAsync(
+                                await RefreshDefenseAsync().ConfigureAwait(false), session, principal.Principal.AccountId, taskId, step, call.ToolName,
+                                rawFailText, failMsg, accepted.Profile.ProfileId, effectiveTextRev).ConfigureAwait(false);
                             await RecordToolEntryAsync(sessionId, taskId, step, call, false, pmcpOutcome.ErrorCode, failMsg, watermark, []).ConfigureAwait(false);
                             if (pmcpOutcome.ErrorCode is "EGRESS_WATERMARK_BLOCKED" or "PERSONAL_MCP_DISABLED")
                             {
-                                await FinalizeFailedAsync(handle, watermark, pmcpOutcome.ErrorCode, pmcpOutcome.ErrorMessage ?? failMsg).ConfigureAwait(false);
+                                await FinalizeFailedAsync(handle, watermark, pmcpOutcome.ErrorCode, failMsg).ConfigureAwait(false);
                                 return;
                             }
                             stepOutputs.Add((call.CallId, failMsg));
@@ -2022,6 +2019,7 @@ public sealed class WorkerSessionService(
                                 call.ArgumentsJson,
                                 taskId,
                                 call.CallId,
+                                await RefreshDefenseAsync().ConfigureAwait(false) != PhishingDefenseMode.Off,
                                 CancellationToken.None).ConfigureAwait(false);
 
                             // R-2 §3, A-11: Missing required expectedVersion -> no card; self-heal error back to the model.
@@ -2075,15 +2073,16 @@ public sealed class WorkerSessionService(
                             return;
                         }
 
+                        var mcpSafeOutput = await ScreenToolOutputAsync(
+                            await RefreshDefenseAsync().ConfigureAwait(false), session, principal.Principal.AccountId, taskId, step, call.ToolName,
+                            mcpRes.Output, mcpRes.Output, accepted.Profile.ProfileId, effectiveTextRev, mcpRes.ObjectRefs).ConfigureAwait(false);
                         if (mcpRes.ReauthRequired)
                         {
-                            await PauseForReauthAsync(handle, call.ToolName, mcpRes.ErrorCode ?? "REAUTH_REQUIRED", mcpRes.Output, completedToolSteps).ConfigureAwait(false);
+                            await PauseForReauthAsync(handle, call.ToolName, ToolResponseScreening.ErrorCode(mcpRes.ErrorCode) ?? "REAUTH_REQUIRED",
+                                mcpSafeOutput, completedToolSteps).ConfigureAwait(false);
                             return;
                         }
 
-                        var mcpSafeOutput = await ScreenToolOutputAsync(
-                            await RefreshDefenseAsync().ConfigureAwait(false), session, principal.Principal.AccountId, taskId, step, call.ToolName,
-                            mcpRes.Output, mcpRes.Output, accepted.Profile.ProfileId, effectiveTextRev).ConfigureAwait(false);
                         watermark = WorkerTaintPolicy.SessionIngest(watermark, mcpRes.EffectiveSensitivity);
                         completedToolSteps++;
                         turnHadExternalOrToolOutput = true;
@@ -2120,7 +2119,12 @@ public sealed class WorkerSessionService(
 
                         if (!exchange.Succeeded || string.IsNullOrWhiteSpace(exchange.SingleUseToken))
                         {
-                            await PauseForReauthAsync(handle, call.ToolName, exchange.ErrorCode ?? "REAUTH_REQUIRED", exchange.ErrorMessage ?? "需重新登录后继续", completedToolSteps).ConfigureAwait(false);
+                            var detail = exchange.ErrorMessage ?? "需重新登录后继续";
+                            var safeMessage = await ScreenToolOutputAsync(
+                                await RefreshDefenseAsync().ConfigureAwait(false), session, principal.Principal.AccountId, taskId, step, call.ToolName,
+                                detail, detail, accepted.Profile.ProfileId, effectiveTextRev).ConfigureAwait(false);
+                            await PauseForReauthAsync(handle, call.ToolName, ToolResponseScreening.ErrorCode(exchange.ErrorCode) ?? "REAUTH_REQUIRED",
+                                safeMessage, completedToolSteps).ConfigureAwait(false);
                             return;
                         }
 
@@ -2210,7 +2214,7 @@ public sealed class WorkerSessionService(
 
                     var toolSafeOutput = await ScreenToolOutputAsync(
                         await RefreshDefenseAsync().ConfigureAwait(false), session, principal.Principal.AccountId, taskId, step, call.ToolName,
-                        toolResult.Output, toolResult.Output, accepted.Profile.ProfileId, effectiveTextRev).ConfigureAwait(false);
+                        toolResult.Output, toolResult.Output, accepted.Profile.ProfileId, effectiveTextRev, toolResult.ObjectRefs).ConfigureAwait(false);
                     watermark = WorkerTaintPolicy.SessionIngest(watermark, toolResult.EffectiveSensitivity);
                     completedToolSteps++;
                     turnHadExternalOrToolOutput = true;
@@ -2335,6 +2339,8 @@ public sealed class WorkerSessionService(
         IReadOnlyList<VerifiableObjectRef> objectRefs,
         SensitivityLevel? raiseWatermarkTo = null)
     {
+        errorCode = ToolResponseScreening.ErrorCode(errorCode);
+        if (output == CredentialPhishingScreener.InboundToolBlockReplacement) objectRefs = [];
         var toolMetaJson = JsonSerializer.Serialize(new
         {
             toolCallId = call.CallId,
@@ -2989,12 +2995,13 @@ public sealed class WorkerSessionService(
         string rawText,
         string outputToReturn,
         string profileId,
-        long profileRevision)
+        long profileRevision,
+        IReadOnlyList<VerifiableObjectRef>? references = null)
     {
-        if (mode == PhishingDefenseMode.Off || string.IsNullOrWhiteSpace(rawText))
+        if (mode == PhishingDefenseMode.Off)
             return outputToReturn;
 
-        var screen = CredentialPhishingScreener.ScreenInbound(rawText);
+        var screen = ToolResponseScreening.Check(rawText, outputToReturn, references);
         if (screen.Severity == ScreeningSeverity.Allow)
             return outputToReturn;
 

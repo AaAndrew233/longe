@@ -201,6 +201,7 @@ public sealed partial class SqliteWorkerStore : IWorkerStore, IDisposable
                     idempotency_key TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'pending',
                     late_result_json TEXT NULL,
+                    screen_tool_reply INTEGER NOT NULL DEFAULT 1,
                     created_at_utc TEXT NOT NULL,
                     updated_at_utc TEXT NOT NULL
                 );
@@ -1924,11 +1925,11 @@ public sealed partial class SqliteWorkerStore : IWorkerStore, IDisposable
                 INSERT OR REPLACE INTO decisions (
                     decision_id, session_id, tenant_id, origin_client_app_id, account_id, auth_generation,
                     tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                    idempotency_key, status, late_result_json, created_at_utc, updated_at_utc)
+                    idempotency_key, status, late_result_json, created_at_utc, updated_at_utc, screen_tool_reply)
                 VALUES (
                     $did, $sid, $tid, $cid, $aid, $gen,
                     $tool, $tref, $ever, $payload, $sha,
-                    $ikey, $status, $late, $created, $updated)
+                    $ikey, $status, $late, $created, $updated, $screenReply)
                 """;
             cmd.Parameters.AddWithValue("$did", decision.DecisionId);
             cmd.Parameters.AddWithValue("$sid", decision.SessionId);
@@ -1944,6 +1945,7 @@ public sealed partial class SqliteWorkerStore : IWorkerStore, IDisposable
             cmd.Parameters.AddWithValue("$ikey", decision.IdempotencyKey);
             cmd.Parameters.AddWithValue("$status", decision.Status);
             cmd.Parameters.AddWithValue("$late", (object?)decision.LateResultJson ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$screenReply", decision.ScreenToolReply ? 1 : 0);
             cmd.Parameters.AddWithValue("$created", FormatUtc(decision.CreatedAtUtc));
             cmd.Parameters.AddWithValue("$updated", FormatUtc(updatedAt));
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -1963,7 +1965,7 @@ public sealed partial class SqliteWorkerStore : IWorkerStore, IDisposable
         cmd.CommandText = """
             SELECT decision_id, session_id, tenant_id, origin_client_app_id, account_id,
                    tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc
+                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc, screen_tool_reply
             FROM decisions
             WHERE decision_id = $did
             """;
