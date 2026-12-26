@@ -25,6 +25,7 @@ import Formal.RearviewVectors
 import Formal.ResourceGrantVectors
 import Formal.ReferencesVectors
 import Formal.SessionOrganizationVectors
+import Formal.TeamHostVectors
 
 /-!
 向量生成入口：`lake exe vectors [输出目录]`，不给目录时写到 `vectors/`。
@@ -39,7 +40,7 @@ def manifest : List Formal.VectorFile :=
     Formal.Wiring.vectorFile, Formal.AppWorker.vectorFile, Formal.LocalAgent.vectorFile,
     Formal.MemoryPolicy.vectorFile, Formal.WorkOwnership.vectorFile, Formal.CharterGate.vectorFile,
     Formal.Rearview.vectorFile, Formal.ResourceGrant.vectorFile, Formal.References.vectorFile,
-    Formal.SessionOrganization.vectorFile ]
+    Formal.SessionOrganization.vectorFile, Formal.TeamHost.vectorFile ]
 
 def main (args : List String) : IO Unit :=
   Formal.writeVectorFiles (System.FilePath.mk (args.head?.getD "vectors")) manifest

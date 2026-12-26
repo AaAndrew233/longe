@@ -54,3 +54,5 @@ import Formal.References
 import Formal.ReferencesVectors
 import Formal.SessionOrganization
 import Formal.SessionOrganizationVectors
+import Formal.TeamHost
+import Formal.TeamHostVectors
