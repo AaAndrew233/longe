@@ -253,6 +253,10 @@ async function chooseExcerpt(row){
   const current=session,position=input.selectionStart,draft=input.value
   const data=await call('reference',{session,source:row.session})
   if(aborted||session!==current||input.value!==draft)throw Error('STALE')
+  const dest=state.external?(state.destination||state.label||'所选在线模型'):
+    (isLocalAgent(activeAgentId())?activeAgent().label:(state.label||'当前模型'))
+  const crossWs=(row.workspace||'')!==(state.workspace||'')
+  const scopeNote=crossWs?node('p','来源：同组 · '+(row.workspace?projectTitle(row):'未绑定项目')+'（仅插入你手选的原文片段，不共享项目目录权限）。','secondary'):null
   const choices=data.items.map(item=>{
     const label=item.kind==='accepted'?'你':item.kind==='plan'?'计划':'Agent'
     const choice=node('details',null,'excerpt')
@@ -264,7 +268,11 @@ async function chooseExcerpt(row){
     choice.append(node('summary','#'+item.seq+' '+label+' · '+item.text.slice(0,42)),node('pre',item.text),insert)
     return choice
   })
-  modal('从对话引用',[node('p',choices.length?'选择原文插入草稿，发送时会随任务交给所选模型。':'这段对话没有可供交接的内容。'),...choices],null)
+  modal('从对话引用',[
+    node('p',choices.length?'选择原文插入草稿；发送时将随当前会话发往「'+dest+'」，发送前可随时修改或删除。':'这段对话没有可供交接的内容。'),
+    ...(scopeNote?[scopeNote]:[]),
+    ...choices
+  ],null)
 }
 function commands(){
   const local=isLocalAgent(activeAgentId())
@@ -286,7 +294,8 @@ function commands(){
   ]
 }
 let pickIndex=0,choices=[],optionNodes=[],suggestDismissedValue=null
-function closeSuggestions(dismiss=false){
+function closeSuggestions(dismiss=false,redraw=false){
+  if(!redraw)forgetLibrary()
   if(dismiss)suggestDismissedValue=input.value
   $('suggestions').hidden=true
   $('suggestions').replaceChildren()
@@ -299,18 +308,68 @@ function highlightChoice(){
   input.setAttribute('aria-activedescendant',optionNodes[pickIndex]?.id||'')
   optionNodes[pickIndex]?.scrollIntoView({block:'nearest'})
 }
+let noteRefState=null,noteRefBusy=false,noteRefSeq=0
+function loadNoteRefs(){
+  if(!session||noteRefBusy)return
+  noteRefBusy=true
+  const seq=++noteRefSeq,sid=session
+  call('noteReferences',{session:sid}).then(res=>{
+    if(aborted||session!==sid||seq!==noteRefSeq)return
+    noteRefState={session:sid,seq,data:res}
+    noteRefBusy=false
+    if(document.activeElement===input&&suggestDismissedValue!==input.value)suggestions(true)
+  }).catch(()=>{
+    if(seq!==noteRefSeq)return
+    noteRefState={session:sid,seq,data:{status:'missing',items:[]}}
+    noteRefBusy=false
+  })
+}
+function noteChoices(rawTerm){
+  const q=rawTerm.slice(5).toLocaleLowerCase()
+  const rows=[]
+  if(!noteRefState||noteRefState.session!==session){
+    loadNoteRefs()
+    return [['正在读取授权笔记…','仅限当前会话已授权的单本笔记',()=>{}]]
+  }
+  const d=noteRefState.data||{status:'missing',items:[]}
+  if(d.status==='PROVIDER_STOPPED'){
+    const label=d.appName||'拾页'
+    rows.push([`${label.replace(/笔记$/,'')}未打开`,'点击「打开」后再引用（不会后台静默启动）',()=>{
+      noteRefState=null
+      if(d.providerKey&&Longe.openProvider)Longe.openProvider(d.providerKey)
+      toast(`已请求打开「${label}」，就绪后请重新输入 @note:`)
+    }])
+    return rows
+  }
+  if(d.status!=='ok'||!(d.items||[]).length){
+    rows.push(['当前会话未授权可引用笔记','点击授权单个只读笔记本',()=>present('resourceGrant')])
+    return rows
+  }
+  const matched=d.items.filter(it=>(it.title+' '+it.id).toLocaleLowerCase().includes(q))
+  for(const it of matched){
+    const safeLabel=String(it.title||'无标题').replace(/[\[\]\\]/g,m=>'\\'+m).replace(/[\r\n]/g,' ')
+    const short=it.id.length>8?it.id.slice(-6):it.id
+    rows.push([it.title||it.id,`${d.bookName||'已授权笔记本'} · #${short}`,()=>{
+      insertText(`@[${safeLabel}](${it.uri}) `)
+    }])
+  }
+  if(!rows.length)rows.push(['没有匹配的笔记',`${d.bookName||'已授权笔记本'} 内无匹配条目`,()=>{}])
+  return rows
+}
 function suggestions(update){
   const menu=$('suggestions'),held=update===true&&pickIndex?optionNodes[pickIndex]?.textContent:null
-  closeSuggestions()
-  if(composing||aborted||input.readOnly||pending||input.selectionStart!==input.selectionEnd)return
+  closeSuggestions(false,true)
+  if(composing||aborted||input.readOnly||pending||input.selectionStart!==input.selectionEnd)return forgetLibrary()
   const end=input.selectionStart,prior=input.value.slice(0,end)
   const command=prior.match(/^\s*\/([^\s@]{0,120})$/u)
   const trigger=command?{sign:'/',term:command[1],lead:1}:atTrigger(prior)
-  if(!trigger)return
+  if(trigger?.sign!=='/')forgetLibrary()
+  if(!trigger){noteRefState=null;return}
+  if(!update&&trigger.sign==='@'&&trigger.term.toLocaleLowerCase().startsWith('note:'))noteRefState=null
   menu.classList.toggle('slash',trigger.sign==='/')
   const term=trigger.term.toLocaleLowerCase(),start=end-trigger.term.length-trigger.lead
   const revision=input.value
-  const addOption=({display,subtitle,action})=>{
+  const addOption=({display,subtitle,action,source})=>{
     const i=choices.length
     const run=guard(async drill=>{
       closeSuggestions()
@@ -321,6 +380,10 @@ function suggestions(update){
     const choice=button(display,run)
     choice.id='choice-'+i;choice.setAttribute('role','option');choice.tabIndex=-1
     choice.replaceChildren(node('span',display),node('small',subtitle))
+    if(source){
+      choice.title=source+' · '+display
+      choice.classList.add('fromLibrary')
+    }
     choice.onpointerdown=e=>e.preventDefault()
     menu.append(choice)
     optionNodes.push(choice)
@@ -328,6 +391,7 @@ function suggestions(update){
   }
   if(trigger.sign==='/'){
     if(!catalog)loadSkills().then(()=>{if(!aborted&&document.activeElement===input&&suggestDismissedValue!==input.value)suggestions(true)}).catch(()=>{})
+    const library=slashLibrary()
     const query=term==='files'?'file':term
     const rank=(key,label,desc)=>{
       if(!query)return 1
@@ -345,6 +409,12 @@ function suggestions(update){
         score:rank(item.id,item.label,item.description),
         action:()=>{pick(item);input.focus({preventScroll:true})}
       }))}]:[]),
+      {heading:'技能库',items:(library?.items||[]).map(item=>{
+        const source='技能库 · '+(item.version||'未标版本')
+        return {display:'/'+item.label,source,subtitle:source+' · '+skillSummary(item),
+          score:rank(item.label,item.label,item.description),
+          action:()=>{pick(item);input.focus({preventScroll:true})}}
+      })},
       {heading:'指令',items:commands().map(([name,subtitle,action])=>({
         display:'/'+name,subtitle,
         score:rank(name,name==='file'?'files':'',subtitle),
@@ -364,15 +434,52 @@ function suggestions(update){
       }
       if(total>=30)break
     }
-    if(!choices.length)return
+    if(library?.loading){
+      const waiting=node('div','正在读取技能库…','suggestHead')
+      waiting.setAttribute('role','status')
+      menu.append(waiting)
+    }
+    if(!choices.length){menu.hidden=!library?.loading;return}
+  }else if(term.startsWith('note:')){
+    const match=noteChoices(trigger.term).slice(0,30)
+    if(!match.length)return
+    for(const [title,subtitle,action] of match)addOption({display:title,subtitle,action})
   }else{
+    // D-106 / R-56. Mirror SessionOrganizationRules.CanReference: same workspace OR
+    // same live group (when healthy) across unbound <-> bound project; pin same-group siblings first.
+    const curRow=session?directory.find(r=>r.session===session):null
+    const curGroupId=curRow?.groupId||null
+    const curWs=state.workspace||''
+    const tagMap=new Map(orgState.tags.map(t=>[t.id,t.name]))
+    const canQuote=r=>{
+      if(r.broken||r.archived||r.readOnly||r.session===session||r.tutorial!==!!state.tutorial||!r.boundary)return false
+      if(r.workspace===curWs)return true
+      return !orgState.organizationBroken&&!!curGroupId&&r.groupId===curGroupId&&((r.workspace==='')!==(curWs===''))
+    }
+    noteRefState=null
+    // A bare @ in a group starts with its siblings, even beside file and @note: entries.
+    // The explicit @note: path above never searches sessions.
+    const same=[],others=[]
+    const matches=([a,b])=>(a+' '+b).toLocaleLowerCase().includes(term)
+    for(const r of directory){
+      if(!canQuote(r))continue
+      const sibling=!orgState.organizationBroken&&!!curGroupId&&r.groupId===curGroupId
+      const crossWs=r.workspace!==curWs
+      const tNames=(r.tagIds||[]).map(tid=>tagMap.get(tid)).filter(Boolean).slice(0,2).join('、')
+      const aName=r.agent&&localNames[r.agent]?localNames[r.agent]:''
+      const subtitle=sibling
+        ?['同组',crossWs?(r.workspace?projectTitle(r):'未绑定项目'):'',tNames,aName].filter(Boolean).join(' · ')
+        :'对话摘录'
+      const choices=sibling?same:others
+      if(choices.length<30&&matches([r.title,subtitle]))choices.push([r.title,subtitle,()=>chooseExcerpt(r)])
+      if(same.length===30)break
+    }
     const list=[
-      ...directory.filter(r=>!r.broken&&!r.archived&&!r.readOnly&&r.session!==session&&
-        r.workspace===(state.workspace||'')&&r.tutorial===!!state.tutorial&&r.boundary)
-        .map(r=>[r.title,'对话摘录',()=>chooseExcerpt(r)]),
+      ['@note:','引用当前会话已授权的单本笔记',()=>{insertText('@note:');suggestions()}],
+      ...others,
       ...(!state.bound&&!state.tutorial?[['添加项目…','关联项目目录后可引用文件',()=>addProject(true)]]:[])
     ]
-    const match=[...fileChoices(trigger.term),...list.filter(([a,b])=>(a+' '+b).toLocaleLowerCase().includes(term))].slice(0,30)
+    const match=[...same,...fileChoices(trigger.term),...list.filter(matches)].slice(0,30)
     if(!match.length)return
     for(const [title,subtitle,action] of match)addOption({display:title,subtitle,action})
   }

@@ -306,12 +306,15 @@ public sealed class ResourceGrantTests : IDisposable
         Assert.False(afterUninstall.GetProperty("usable").GetBoolean());
     }
 
-    [Fact]
-    public async Task R54_归档后恢复不得复活旧回执和待确认书目()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task R54_归档后恢复不得复活旧回执和待确认书目(bool wholeGroup)
     {
         var bridge = new MockBridge();
-        await using var desk = new AgentDesk(Binding(bridge), [new PracticeModel()], workspaceTools: false);
-        var sid = NewSession(desk);
+        var local=new SessionOrganizationDeskTests.ScriptModel(_=>new Completion("收到。",[],new(1,1)));
+        await using var desk = new AgentDesk(Binding(bridge), [new PracticeModel(),local], workspaceTools: false);
+        var sid = wholeGroup ? await SessionOrganizationDeskTests.CreateCompletedSession(desk,"成员一") : NewSession(desk);
         JsonElement Confirm(string choice) => Call(desk, "resourceGrant", new
         {
             session = sid, providerKey = bridge.AppKey, choice, resourceId = "bk_alpha", resourceLabel = "山谷书店"
@@ -321,7 +324,21 @@ public sealed class ResourceGrantTests : IDisposable
         foreach (var action in new[] { "archive", "restore" })
         {
             var expected = Call(desk, "snapshot", new { session = sid }).GetProperty("seq").GetInt64();
-            Call(desk, "organize", new { session = sid, action, expected });
+            if (wholeGroup && action=="archive")
+            {
+                var second=await SessionOrganizationDeskTests.CreateCompletedSession(desk,"成员二");
+                var sessions=new[]{sid,second};
+                var created=Call(desk,"organization",new {action="createGroup",expectedOrgRevision=0L,name="待归档",sessions});
+                var archived=Call(desk,"organization",new {
+                    action="archiveGroup",expectedOrgRevision=created.GetProperty("orgRevision"),
+                    groupId=created.GetProperty("group").GetProperty("id"),
+                    members=sessions.Select(id=>new {
+                        session=id,expected=Call(desk,"snapshot",new {session=id}).GetProperty("seq").GetInt64()
+                    }).ToArray()
+                });
+                Assert.Equal(2,archived.GetProperty("archived").GetArrayLength());
+            }
+            else Call(desk, "organize", new { session = sid, action, expected });
             var state = Call(desk, "resourceState", new { session = sid });
             Assert.False(state.GetProperty("usable").GetBoolean());
             Assert.Equal("revoked", state.GetProperty("status").GetString());

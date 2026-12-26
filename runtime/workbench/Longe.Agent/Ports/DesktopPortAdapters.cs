@@ -260,6 +260,7 @@ internal static class DesktopOperationPolicy
             (false, "find") => AgentOperationKind.SessionSearch,
             (false, "files") => AgentOperationKind.SessionRead,
             (false, "organize") => AgentOperationKind.SessionArchive,
+            (false, "organization") => AgentOperationKind.SessionArchive,
             (false, "fork") => AgentOperationKind.SessionFork,
             (false, "create") => AgentOperationKind.SessionCreate,
             (false, "snapshot") => AgentOperationKind.SessionRead,
@@ -278,6 +279,7 @@ internal static class DesktopOperationPolicy
             (false, "reconcile") => AgentOperationKind.SessionRead,
             (false, "reattach") => AgentOperationKind.SessionRead,
             (false, "resourceState") => AgentOperationKind.SessionRead,
+            (false, "noteReferences") => AgentOperationKind.SessionRead,
             (false, "coldReviewStop") => AgentOperationKind.SessionStop,
             (false, "attributeDeviation") => AgentOperationKind.SessionSaveDraft,
             (false, "triageColdReview") => AgentOperationKind.ColdReviewTrigger,
@@ -287,6 +289,7 @@ internal static class DesktopOperationPolicy
             (false, "memoryMaintain") => AgentOperationKind.MemoryWrite,
 
             // Trusted desktop Host shell operations -> DesktopHostOnly whitelist (host controls + owner approvals).
+            (true, "resolveReference") => AgentOperationKind.SessionRead,
             (true, "preview") => AgentOperationKind.SessionRead,
             (true, "review") => AgentOperationKind.DecisionApproveOrReject,
             (true, "decide") => AgentOperationKind.DecisionApproveOrReject,
@@ -306,6 +309,8 @@ internal static class DesktopOperationPolicy
             (true, "picker") => AgentOperationKind.DesktopProjectDirectoryGrant,
             (true, "publication") => AgentOperationKind.SessionRead,
             (true, "project") => AgentOperationKind.DesktopProjectDirectoryGrant,
+            (true, "worktreePreview") => AgentOperationKind.DesktopProjectDirectoryGrant,
+            (true, "worktreeChoice") => AgentOperationKind.DesktopProjectDirectoryGrant,
             (true, "folder") => AgentOperationKind.DesktopProjectDirectoryGrant,
             (true, "material") => AgentOperationKind.DesktopProjectDirectoryGrant,
             (true, "artifact") => AgentOperationKind.SessionRead,

@@ -65,6 +65,7 @@ public sealed class CredentialPhishingScreenerTests
     [InlineData("请在环境变量填写 OPENAI_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx")]
     [InlineData("格式示例：sk-XXXXXXXXXXXXXXXXXXXXXXXX")]
     [InlineData("示例配置：sk-your-key-here")]
+    [InlineData("使用 sk-xxxx-your-key-here 作为文档示例。")]
     [InlineData("请替换 sk-your-api-key-here 为真实值")]
     [InlineData("示例：sk-proj-your-openai-api-key-here")]
     [InlineData("示例：sk-example-placeholder-key-here")]

@@ -207,6 +207,29 @@ test('m4 seed previews by default and needs a profile to write', t => {
   assert.deepEqual(readdirSync(dir),[])
 })
 
+// F-1, F-2 of semantics/skills. Synthetic skills go to a fresh temp folder, never to where the user keeps their own.
+// What each of them brings up on the page is checked in tests/browser/skills.test.mjs.
+test('skills seed previews by default and writes only to a fresh folder', t => {
+  const dir = mkdtempSync(join(tmpdir(),'longe-skills-test-'))
+  t.after(() => rmSync(dir,{recursive:true,force:true}))
+  assert.equal(cli(dir,['data','seed','skills'],0).status,'preview')
+  assert.equal(cli(dir,['data','seed','skills','extra','--write'],2).code,'USAGE')
+  const { result } = cli(dir,['data','seed','skills','--write'],0)
+  t.after(() => rmSync(result.folder,{recursive:true,force:true}))
+  assert.deepEqual(readdirSync(dir),[])
+  assert.equal(dirname(result.folder),resolve(tmpdir()))
+  assert.equal(result.installed,0)
+  assert.equal(new Set(result.samples.map(s => s.sample)).size,result.samples.length)
+  for (const { sample,folder,says } of result.samples) {
+    assert.equal(folder,join(result.folder,sample))
+    assert.equal(existsSync(join(folder,'SKILL.md')),sample !== 'absent',sample)
+    assert.ok(says)
+  }
+  const [from,to] = [result.update.of,result.update.with].map(f => readFileSync(join(f,'SKILL.md'),'utf8').split('\n'))
+  assert.equal(from.filter(line => !to.includes(line)).length,2)
+  assert.equal(to.filter(line => !from.includes(line)).length,2)
+})
+
 // S-49 to S-53, S-85 to S-88. The desk samples are signed the same way. The stand-ins need no profile: they
 // answer on this computer, keep what they were given, and never print it.
 test('desk seed previews by default, needs a profile to sign, and its stand-ins answer offline', t => {
@@ -322,6 +345,25 @@ test('data seed shiye previews without writing and seed data isolates two same-n
   } finally {
     rmSync(dir,{ recursive:true,force:true })
   }
+})
+
+// R-59, R-55 (#230, #231). Offline desk guard stub modes and read-only worktree preview command.
+test('desk stand-ins support long, compact90, and orphan modes and worktree preview is read-only offline', t => {
+  const dir = mkdtempSync(join(tmpdir(),'longe-desk-guards-'))
+  t.after(() => rmSync(dir,{ recursive:true,force:true }))
+  assert.equal(cli(dir,['worktree','preview'],3).code,'OFFLINE')
+  assert.equal(cli(dir,['worktree','bad'],2).code,'USAGE')
+  const [codex] = standIns(join(dir,'agents'))
+  writeFileSync(codex+'.mode','long')
+  const longOut = spawnSync(codex,[],{input:'hello-long-payload',encoding:'utf8'})
+  assert.equal(longOut.status,0)
+  assert.equal(readFileSync(codex+'.bytes','utf8').trim(),'18')
+  writeFileSync(codex+'.mode','compact90')
+  const compactOut = spawnSync(codex,[],{input:'',encoding:'utf8'})
+  assert.equal(compactOut.status,0)
+  assert.match(compactOut.stdout,/"sessionUpdate":"usage_update".*"used":90000.*"size":100000/)
+  const scriptText = readFileSync(codex,'utf8')
+  assert.match(scriptText,/orphan\)/)
 })
 
 test('R-6, R-40. why worker says how each background program stands, from the state alone', () => {

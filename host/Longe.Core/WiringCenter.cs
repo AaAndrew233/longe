@@ -124,10 +124,25 @@ public sealed partial class ApplicationCenter
     private void GiveDefaults()
     {
         if (wiring == null || extensions?.DefaultWirings is not { Count: > 0 } plan || storage?.Snapshot.AdmissionPaused == true) return;
-        var value = Wiring.Boot(WiringWorld(),wiring,plan);
+        var world = WiringWorld();
+        var value = wiring;
+        foreach (var link in plan)
+        {
+            // R-45. To its owner, a bundled application with a new development key is the same one. What stood under
+            // the key before carries on. What had ended there, withdrawn or by an uninstall, is not given again.
+            var before = value.Settled.Contains(link) ? null : value.Settled.LastOrDefault(l =>
+                l.Interface == link.Interface && Earlier(l.User,link.User) && Earlier(l.Provider,link.Provider));
+            if (before == null) value = Wiring.Boot(world,value,[link]);
+            else if (value.Consents.FirstOrDefault(c => c.Link == before) is { } stood &&
+                Wiring.Live(Then(stood.User),Then(stood.Provider),stood))
+                value = Wiring.Confirm(world,value,link,stood.Given) ?? value;
+        }
         if (ReferenceEquals(value,wiring)) return;
         try { StoreWiring(value); }
         catch (Exception error) when (BadFile(error)) { }
+
+        bool Earlier(string id, string now) => id == now || SamePackage(id,now) && extensions.Retired(id);
+        WiringNode Then(string id) => retired.Values.FirstOrDefault(r => r.Label.Identity == id).Node ?? Side(id,provider:false);
     }
 
     private List<WiringNode> WiringWorld() => slots.OrderBy(p => p.Key,StringComparer.Ordinal)
@@ -460,7 +475,7 @@ public sealed partial class ApplicationCenter
     }
 
     // The last checks, then it is on its way. The caller holds the cross-application lock.
-    private Flight Fly(WiringPage page, string user, WiringPage? callee, AppWorker? worker, WiringCall? call, string name,
+    private Flight Fly(WiringPage? page, string user, WiringPage? callee, AppWorker? worker, WiringCall? call, string name,
         InterfaceOperation operation, JsonElement input)
     {
         if (!Shaped(input,operation.Input) || worker != null && !Written(input)) throw new HostError("BAD_INPUT",400);
@@ -470,8 +485,19 @@ public sealed partial class ApplicationCenter
         if (flights.Values.Count(f => f.Caller == page) >= MaxFlights) throw new HostError("UNAVAILABLE",429);
         var flight = new Flight(++flightSequence,user,page,callee,worker,call,name,operation);
         flights.Add(flight.Id,flight);
-        if (worker != null) worker.Call(name.Length == 0 ? null : name,operation.Name,input.Clone(),WiringLimit,
-            (end,output) => AnswerWorker(flight,end,output));
+        if (worker != null)
+        {
+            // A dropped page still leaves a write in flight. Do not trust a previous read until
+            // the supervisor itself reports completion, even if the flight was already removed.
+            if (operation.Effect == "write" && extensions?.DefaultWirings.Any(link =>
+                link.Interface == LibraryInterface && link.Provider == (call?.Consent.Provider ?? user)) == true)
+            {
+                libraryWrites.Add(flight.Id);
+                libraryBarrier++;
+            }
+            worker.Call(name.Length == 0 ? null : name,operation.Name,input.Clone(),WiringLimit,
+                (end,output) => AnswerWorker(flight,end,output));
+        }
         else callee!.Deliver(new WiringRequest(flight.Id,name,operation.Name,input.Clone()));
         return flight;
     }
@@ -682,7 +708,7 @@ public sealed partial class ApplicationCenter
             return Wiring.Answering(WiringWorld(),wiring,flight.User,flight.Interface) == flight.User ? null : new("user","replaced",[]);
         }
         if (wiring == null) return new("user","revoked",[]);
-        // Host-originated trusted call for longe.resource.read@1 (Caller == null).
+        // Host-originated trusted resource or signed library read (Caller == null).
         if (flight.Caller == null)
         {
             var (u,p) = (Side(call.Consent.User,provider:true),Side(call.Consent.Provider,provider:true));
@@ -704,6 +730,31 @@ public sealed partial class ApplicationCenter
             (first.Reason != "closed" || user.Generation == call.UserGeneration && provider.Generation == call.ProviderGeneration))
             return first;
         return new(user.Generation != call.UserGeneration ? "user" : "provider","generation",[]);
+    }
+
+    /// <summary>R-57, R-59 (#228). Live wiring check for structured read-only reference resolution.
+    /// Returns Void whenever the ledger is unreadable, consent is missing, or either generation is stale.</summary>
+    public WiringStatus CheckReferenceWiring(string userKey, string providerKey, string interfaceName,
+        long userGeneration, long providerGeneration)
+    {
+        if (unavailable) return WiringStatus.Void;
+        lock (crossApp)
+        {
+            if (unavailable || wiring == null || !IsKey(userKey) || !IsKey(providerKey) || !Interfaces.Named(interfaceName))
+                return WiringStatus.Void;
+            if (!slots.TryGetValue(userKey, out var userSlot) || !slots.TryGetValue(providerKey, out var providerSlot))
+                return WiringStatus.Void;
+            var userId = userSlot.Service.WiringNode().Id;
+            var providerId = providerSlot.Service.WiringNode().Id;
+            var consent = wiring.Consents.FirstOrDefault(c =>
+                c.User == userId && c.Provider == providerId && c.Interface == interfaceName);
+            if (consent == null) return WiringStatus.Void;
+            var user = Side(userId, provider: false);
+            var provider = Side(providerId, provider: true);
+            if (user.Generation != userGeneration || provider.Generation != providerGeneration)
+                return WiringStatus.Void;
+            return Wiring.Status(user, provider, consent);
+        }
     }
 
     private void SweepFlights()

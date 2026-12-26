@@ -74,6 +74,7 @@ public static partial class CredentialPhishingScreener
 
     private static readonly FrozenSet<string> KnownDocPlaceholders = new[]
     {
+        "sk-xxxx-your-key-here",
         "AKIAIOSFODNN7EXAMPLE",
         "ASIAIOSFODNN7EXAMPLE",
         "AKIAI44QH8DHBEXAMPLE",
