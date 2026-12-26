@@ -752,7 +752,7 @@ footer:empty { display:none }
   --shadow-lift:0 1px 2px rgb(24 30 34 / 5%);--shadow-chip:0 0 0 1px rgb(24 30 34 / 8%),var(--shadow-lift);
   --outline-image:rgb(0 0 0 / 10%);
 }
-#layout.dark,#layout.dark ~ :is(#deskStyles,#pagesMenu,#settingsPage,#modal,#runtimeDialog,#railTooltip,dialog.ownerSheet,#helpReader.detachedHelp,.modelPicker,.modelCentre,.usageCentre,.accessPicker,.uiDialog,.uiPopup) {
+html.teamDark,#layout.dark,#layout.dark ~ :is(#deskStyles,#pagesMenu,#settingsPage,#modal,#runtimeDialog,#railTooltip,dialog.ownerSheet,#helpReader.detachedHelp,.modelPicker,.modelCentre,.usageCentre,.accessPicker,.uiDialog,.uiPopup) {
   /* Exact sRGB equivalents of DESIGN.md Dark (月夜青墨, OKLCH H=240 / accent H=26). */
   color-scheme:dark;
   --ink:#e5eaee;--ink-hover:#cfd6dc;--muted:#aeb5bb;--line:#282f34;
@@ -1047,3 +1047,10 @@ footer:empty { display:none }
   #reattachView { width:44px;min-height:44px;padding:0 }
   #detachedInspector { padding:16px 12px 28px }
 }
+
+#teamEntry { display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding-block:20px;border-block-start:1px solid var(--line);margin-top:20px }
+#teamEntry h2 { color:var(--ink);font-size:var(--text-md);margin:0 0 4px }
+#teamEntry p { color:var(--muted);font-size:var(--text-sm);margin:0 }
+#teamEntry a { color:var(--ink);border:1px solid var(--control);text-decoration:none;border-radius:var(--r);padding:8px 14px;font-size:var(--text-base) }
+#teamEntry a:hover { background:var(--hover) }
+#teamEntry a:focus-visible { outline:2px solid var(--focus);outline-offset:3px }

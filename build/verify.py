@@ -499,6 +499,16 @@ def browser():
     run(["python3","-B","build/check-results.py","desk.xml"])
     if len(list(ET.parse(output("desk.xml")).iter("testcase"))) < 5:
         raise ValueError("Missing desk and local Agent checks")
+    # A-15 / D-104. Distinct ledgers and two real loopback hosts, including the no-model path.
+    for result, script, minimum in (("team-ledger.xml","tests/team-ledger.test.mjs",6),
+                                    ("team.xml","tests/browser/team.test.mjs",2)):
+        run(["node","--test","--test-reporter=junit","--test-reporter-destination=" + str(OUT / result),script],
+            env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+        run(["python3","-B","build/check-results.py",result])
+        if len(list(ET.parse(output(result)).iter("testcase"))) < minimum:
+            raise ValueError("Missing local/team isolation checks")
+    for image in ("team-dual-light", "team-dual-dark", "team-public-390", "team-private-390", "team-no-model"):
+        output(image + ".png")
     # M11 / D-102 (#215). Desktop unified memory dialog, dual-track notices, consolidation & archive restore.
     run(["node","--test","--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "memory-desktop.xml"),"tests/browser/memory-desktop.test.mjs"],

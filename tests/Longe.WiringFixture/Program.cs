@@ -29,6 +29,8 @@ await using var app = LocalServer.Create(access,DevelopmentProfile.Port(home),he
 WiringRoutes.Map(app,access,center);
 AppWorkerRoutes.Map(app,center);
 DeskRoutes.Map(app,center);
+await using var teams = args is ["--team-tests", "local" or "none"]
+    ? new TestTeamDesk(args[1] == "local").Open(app, home) : null;
 var (settings,rail) = (new ShellSettings(home),new RailSettings(home));
 app.MapGet("/api/state",() => Results.Json(center.State()));
 app.MapGet("/api/storage",() => Results.Json(health.Snapshot));
