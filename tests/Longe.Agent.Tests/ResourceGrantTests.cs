@@ -307,6 +307,31 @@ public sealed class ResourceGrantTests : IDisposable
     }
 
     [Fact]
+    public async Task R54_归档后恢复不得复活旧回执和待确认书目()
+    {
+        var bridge = new MockBridge();
+        await using var desk = new AgentDesk(Binding(bridge), [new PracticeModel()], workspaceTools: false);
+        var sid = NewSession(desk);
+        JsonElement Confirm(string choice) => Call(desk, "resourceGrant", new
+        {
+            session = sid, providerKey = bridge.AppKey, choice, resourceId = "bk_alpha", resourceLabel = "山谷书店"
+        }, true);
+        Assert.True(Confirm(await Choice(desk, sid)).GetProperty("usable").GetBoolean());
+        var pending = await Choice(desk, sid);
+        foreach (var action in new[] { "archive", "restore" })
+        {
+            var expected = Call(desk, "snapshot", new { session = sid }).GetProperty("seq").GetInt64();
+            Call(desk, "organize", new { session = sid, action, expected });
+            var state = Call(desk, "resourceState", new { session = sid });
+            Assert.False(state.GetProperty("usable").GetBoolean());
+            Assert.Equal("revoked", state.GetProperty("status").GetString());
+        }
+        Assert.Equal("STALE", Assert.Throws<DeskError>(() => Confirm(pending)).Code);
+        Assert.True(Confirm(await Choice(desk, sid)).GetProperty("usable").GetBoolean());
+        Assert.Equal(0, bridge.ReadCalls);
+    }
+
+    [Fact]
     public async Task R54_ConfirmationRequiresDisplayedBookOriginalConsentAndUnexpiredSingleUseChoice()
     {
         var bridge = new MockBridge();

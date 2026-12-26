@@ -379,7 +379,7 @@ public sealed partial class AgentDesk
             prov == null ? "void" :
             !sameGen ? "stale" :
             !prov.Usable ? "stopped" : "approved";
-        var usable = state == "approved" && sameGen && prov!.Usable && latest.Meta.Executor == s.Executor;
+        var usable = !s.Archived && !s.ReadOnly && state == "approved" && sameGen && prov!.Usable && latest.Meta.Executor == s.Executor;
         return new
         {
             hasGrant = true, hasProviders, usable, status = state,
