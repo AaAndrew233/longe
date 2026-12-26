@@ -51,13 +51,27 @@ def tools():
 
 # Only the workbench browser suite shares scenario names across milestones.
 # Keep W15's exact offline set, including the prohibition on claiming physical T18.
-def browser_scopes(names):
+# Host S-56 and workbench S-90 are unrelated to the older workbench S-56.
+# Only the named scenarios belong to these suites. A typo, mixed milestone or
+# future case must still fail until an owner for its evidence is registered.
+ADDITIONAL_CASES = {
+    "S-56 / explicit public trail pointer uses the active signed workbench and leaves the draft intact": "host/S-56",
+    "S-90 / retained branch, ignored files and per-session recovery after paused cleanup": "workbench/S-90",
+}
+
+
+def browser_scopes(names, *, additional=None):
     # M2 scenarios are S-1 to S-19. M3 starts at S-20 (semantic design S-20, S-21; 六辔 S-33 to S-35; 六辔 Agent S-58 to S-62;
     # token usage S-63 to S-65; 六辔 Agent plain-language tasks S-66 to S-76).
     # S-36 to S-57 (未发送会话, 智能路由, D-33 tools, project tools, terminal, project files, attachments) joined after M2 closed.
     m2, m3 = [], Counter()
     entry = {"S-20", "S-21"}
     for name in names:
+        if name in ADDITIONAL_CASES:
+            if additional is not None:
+                key = ADDITIONAL_CASES[name]
+                additional[key] = additional.get(key, 0) + 1
+            continue
         scenarios = set(re.findall(r'(?<!\w)S-\d+', name))
         later = {s for s in scenarios if int(s[2:]) >= 20}
         if not later:
@@ -68,6 +82,8 @@ def browser_scopes(names):
             raise ValueError("Mixed or unknown semantic design scenarios: " + name)
     if not entry <= set(m3):
         raise ValueError("Missing S-20 or S-21 browser evidence")
+    if additional is not None and additional != {key: 1 for key in ADDITIONAL_CASES.values()}:
+        raise ValueError("Missing or repeated Host pointer / worktree evidence")
     return m2, dict(sorted(m3.items()))
 
 
