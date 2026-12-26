@@ -310,6 +310,28 @@ A 和 B 处于相同代次。持有 A 的调用凭据不能读写 B，也不能�
 
 M2/M10 单写者会话内部维持单链不可变 `Entry.Seq = 1..N`。用户引用 `longe://session/<sessionId>/slot/<slotId>` 时，同一 `sessionId` 内发生 `retry`、`attemptFailed` 或上下文压缩导致的序号偏移不改变该槽位定位；点击分叉生成全新 `sessionId` 后，原 `sessionId` 的槽位引用绝不自动跳向子会话，原日志单链哈希不变量零破坏。
 
+## F-16 原生桌面外壳、正式档案与更新
+里程碑：M12
+依赖：F-1, F-6, F-10
+
+### S-59 正式档案与开发档案并行且隔离
+
+用户在同一台 Mac 上同时打开调试版（开发档案）和正式桌面版（正式档案）。两边各自使用独立目录、独立锁文件和独立钥匙串分区，正式版由系统分配回环随机端口，不写 `owner.key` 和 `endpoint.json`，`/health` 与 `/api/whoami` 不再报告 `development`。正式档案标记与 `.longe-dev-v1` 硬互斥；目录已存在但损坏、权限不对或格式版本更新时，只给只读诊断并提示升级，不当成新用户重新初始化（S-1、D-103 §9 #3）。
+
+### S-60 外壳双匿名管道交接与全双工控制
+
+桌面外壳以干净环境白名单和 `posix_spawn` 拉起 `longe-host`，仅继承两条匿名管道。Host 启动后立刻对两个描述符置 `FD_CLOEXEC`，终端与工具子进程拿不到。Host 监听就绪后写出一行 JSON 交接（`port`、`instance`、`version`、`ticket`），不落盘也不进环境变量或命令行；外壳校验 `version` 一致。此后双方经带 `id`、`kind`（`request`、`response`、`event`）和单帧字节上限的行协议通信，页面调用 `/api/picker` 弹目录选择的同时，外壳可并发换票、查在办任务或通知关窗而不死锁。外壳退出使输入管道 EOF，Host 优雅停机并释放 `host.lock`。
+
+### S-61 偏好全量迁出 `localStorage` 与首帧主题衔接
+
+在 WebKit 不落盘存储（`WKWebsiteDataStore.nonPersistent()`）下，每次冷启动 `localStorage` 都为空。栏位、栏宽与右侧栏宽度全部迁入宿主本机用户档案（`/api/preferences`），清空浏览器存储后仍完整恢复；`shell.js` 不再读写 `longe:theme`、`longe:dark` 兜底，改为衔接外壳在首帧注入的主题标记，深色模式下冷启动不先闪白再切暗。
+
+两个窗口从同一偏好开始。先在一个窗口用键盘调宽右侧栏，再在旧窗口连续调整。旧版本保存被拒绝时，旧窗口显示已确认的尺寸并告知用户，不用新版本号重发排队中的旧设置。窄屏覆盖式右侧栏不能改写桌面宽度。
+
+### S-62 生产守卫与终端补全不被误杀
+
+正式版在运行时显式拒绝开发档案标记、调试参数、调试请求头、`lg` 挑战/票据/HTTP 停机路由和开发证书，并配有自动化负例回归。与此同时，右侧栏用户终端在用户的 `.zshrc` 带有 `LONGE_DEV_HOME` 或 `DOTNET_ENVIRONMENT=Development` 时调用 `longe-host _ suggest <目录>`（S-48），因该子命令无监听、无档案读取，仍正常工作。
+
 ## F-17 个人桌面远端接入
 里程碑：M13
 依赖：F-4

@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 
+from worker_evidence import check_robustness
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = ["PostgresWorkflowTests", "M10RobustnessTests", "ProfileAndAccountAuthorityTests",
            "PersonalMemoryClientIsolationTests", "PersonalMemoryProvenanceTests", "AccountLifecycleTests",
@@ -40,6 +42,9 @@ def check(directory):
     names = {r.attrib["testName"] for r in records}
     if not records or any(r.get("outcome") != "Passed" for r in records):
         raise SystemExit("PostgreSQL tests missing or incomplete")
+    check_robustness(names)
+    if not any(n.endswith(".PostgresWorkflowTests.A21_RealHttpEntriesIndependentReadsCasAndOffboarding") for n in names):
+        raise SystemExit("Missing PostgreSQL HTTP, CAS or offboarding evidence")
     for suite in suites:
         if not any("." + suite + "." in name for name in names):
             raise SystemExit("Missing PostgreSQL suite " + suite)

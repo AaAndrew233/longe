@@ -15,6 +15,7 @@ from xml.etree import ElementTree as ET
 from cordis_storage import directory_exclusions
 from local_run import check_context, local_context
 import workbench_evidence
+import worker_evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "artifacts/verification"
@@ -126,11 +127,12 @@ def unit():
         raise ValueError(f"Missing background program cases: {sorted(set(range(80, 91)) - set(programs))}, {len(programs)}")
     # Host F-13, R-44 and R-45. What came with Longe, on real installations: A-91 to A-94.
     bundled = [int(found[1]) for name in names if (found := re.search(r"\.CenterScenarios\.A(9[1-4])_", name))]
-    if set(bundled) != set(range(91, 95)) or len(bundled) < 21:
+    if set(bundled) != set(range(91, 95)) or len(bundled) < 23:
         raise ValueError(f"Missing bundled application cases: {sorted(set(range(91, 95)) - set(bundled))}, {len(bundled)}")
     if sum(".RearviewTests.R5" in row.attrib["testName"] for row in records) < 9:
         raise ValueError("Missing Rearview receipt, storage or freeze tests")
-    required = {"D27_PreviousMainIsRetiredButTheCurrentWorkbenchIsLive",
+    required = {"A91_ThisBuildBringsTheWorkbenchAndAWorkingSkillLibrary",
+                "D27_PreviousMainIsRetiredButTheCurrentWorkbenchIsLive",
                 "S21_CatalogueSignatureBindsTheExactPackage",
                 "S21_OtherApplicationDoesNotInheritTheWorkbenchSkills",
                 "T16_UpgradeAndReinstallKeepWorkButNeverCarryAuthorityAcrossLeases",
@@ -217,19 +219,32 @@ def workbench():
                          "maxEstimatedInput": max(x["bound"] for x in hops)}}
 
 
+def check_host_replay(rows, cases):
+    # Preserve the 459 existing Host cases and require each bundled companion decision.
+    beside = {(home, state, trusted) for home in ("prepare", "open", "management")
+              for state in ("fresh", "active", "disabled", "removed", "repair", "unreadable")
+              for trusted in (False, True)}
+    choices = [v for v in rows if v["op"] == "beside"]
+    if (len(rows) != 459 + len(beside) or len(choices) != len(beside) or
+            {(v["home"], v["state"], v["trusted"]) for v in choices} != beside):
+        raise ValueError("Incomplete Longe vector coverage")
+    prefix = "Formal.Replay.Tests.HostFormalVectorTests.MatchesLean"
+    expected = {f'{prefix}(op: "{v["op"]}", name: "{v["name"]}")' for v in rows}
+    runs = [r.attrib["testName"] for r in cases if r.attrib["testName"].startswith(prefix + "(")]
+    if len(expected) != len(rows) or len(runs) != len(rows) or set(runs) != expected:
+        raise ValueError("Expected one real replay per distinct Host vector")
+
+
 def formal():
     env = dict(os.environ, LONGE_FORMAL_REPORT=str(OUT / "model.trx"))
     env.pop("FORMAL_VECTORS_DIR", None)
     env.pop("FORMAL_GATE_REPLAY_TESTS", None)
     run(["bash","formal/gate/formal-gate.sh"], env=env)
     vectors = (ROOT / "formal/vectors/host-vectors.json").read_bytes()
-    count = len(json.loads(vectors)["vectors"])
-    if count != 459:
-        raise ValueError("Incomplete Longe vector coverage")
+    host_rows = json.loads(vectors)["vectors"]
+    count = len(host_rows)
     cases = ET.parse(output("model.trx")).findall(".//{*}UnitTestResult")
-    replayed = [r for r in cases if ".HostFormalVectorTests.MatchesLean" in r.attrib["testName"]]
-    if len(replayed) != count:
-        raise ValueError(f"Expected one real replay per vector, ran {len(replayed)}")
+    check_host_replay(host_rows, cases)
     workbench = (ROOT / "formal/vectors/workbench-vectors.json").read_bytes()
     inputs = json.loads(workbench)["vectors"]
     runs = [r.attrib["testName"] for r in cases if "WorkbenchFormalVectorTests.MatchesLean" in r.attrib["testName"]]
@@ -405,12 +420,7 @@ def worker():
     for marker in ("A17_PersonalMcpGovernance", "PersonalMcpProxyAndSizeCapTests", "LiupeiExecutorTests", "UnifiedMemoryUpgradeTests", "SqliteQueryPlanTests"):
         if not any(marker in name for name in names):
             raise ValueError(f"Missing worker case: {marker}")
-    for marker in ("A21_BuildOfferedTools_", "A21_InFlightToolTightening_", "A21_CompactSession_",
-                   "A21_CompactionRefusesStaleGenerationPartitionAndSequenceWithoutPartialWrite",
-                   "A21_MemoryAndInterviewRecheckWhileAwaitingModel", "A21_HttpRoutedModelClient_"):
-        expected = 2 if marker.startswith(("A21_MemoryAndInterview", "A21_Http")) else 1
-        if sum(".M10RobustnessTests." + marker in n for n in names) != expected:
-            raise ValueError("Missing Worker safety probe " + marker)
+    worker_evidence.check_robustness(names)
     # #236. Keep the optional large-store probe buildable against production APIs on every host.
     run(["dotnet", "build", "tools/perf/Longe.PerfHarness", "--nologo", "-m:1"])
     # S-14 / A-18, A-19, A-20 & M11 Worker memory UI. Runs on the node_modules the browser lane installed.
@@ -419,8 +429,9 @@ def worker():
     run(["python3", "-B", "build/check-results.py", "worker-embed.xml"])
     embed = len(list(ET.parse(output("worker-embed.xml")).iter("testcase")))
     embed_names = {r.get("name", "") for r in ET.parse(output("worker-embed.xml")).iter("testcase")}
-    if embed < 18 or sum(name.startswith("A-21 / ") for name in embed_names) != 3:
-        raise ValueError("Missing Worker embed browser check, receipt, revocation or reconnect")
+    worker_evidence.check_embed(embed_names)
+    if embed < 22:
+        raise ValueError("Missing Worker embed browser check")
     run(["node", "--test", "--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "worker-memory-m11.xml"), "tests/browser/worker-memory-m11.test.mjs"])
     run(["python3", "-B", "build/check-results.py", "worker-memory-m11.xml"])
@@ -455,6 +466,8 @@ def browser():
         raise ValueError("Missing strict loopback tests")
     run(["npm","ci","--prefer-offline","--ignore-scripts","--no-audit","--no-fund"],
         cwd=ROOT/"tests/browser")
+    run(["python3", "-B", "tests/browser/production_entry.py"])
+    run(["python3", "-B", "tests/browser/production_layout.py"])
     # #146: the main browser suite combines entry, connection and workbench tests (57+ cases)
     # and exceeds 900s under concurrent load; give this call 1800s and record its elapsed time.
     main_suite_start = time.monotonic()
@@ -696,6 +709,9 @@ def browser():
     for name, expected_count in (("entry.test.mjs",8), ("workbench.test.mjs",33), ("connection.test.mjs",3)):
         if sum(case.get("file","").endswith(name) for case in cases) < expected_count:
             raise ValueError("Missing browser suite: " + name)
+    if sum(case.get("file","").endswith("entry.test.mjs") and case.get("name","").startswith("A-108 /")
+           for case in cases) != 1:
+        raise ValueError("Missing initial desktop appearance evidence")
     for prefix, count in (("#226 /", 1), ("S-26 / #225 ", 1), ("D-27 /", 2), ("D-28 /", 2), ("D-29 /", 2), ("D-33 /", 1), ("S-44 S-38 /", 1), ("D-35 S-37 /", 1), ("S-40 S-41 S-43 /", 1), ("S-40 /", 1), ("S-37 /", 1), ("S-45 S-46 S-49 /", 1), ("S-47 S-48 S-49 /", 1), ("S-50 S-51 /", 1), ("S-51 S-52 S-53 /", 1), ("S-54 S-55 S-56 S-57 /", 1), ("S-58 S-59 S-60 S-61 S-62 /", 1), ("S-63 S-64 S-65 /", 1), ("S-66 S-72 S-76 /", 1), ("S-20 S-21 /", 1), ("S-21 /", 1)):
         if sum(case.get("file","").endswith("workbench.test.mjs") and case.get("name","").startswith(prefix)
                for case in cases) < count:
