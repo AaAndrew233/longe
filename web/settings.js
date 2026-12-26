@@ -62,6 +62,7 @@ const SEARCH_CATALOG = [
   { id: 'about-host', tab: 'about', title: '关于 Longe Host', section: '关于', keywords: '版本 修订 关于 宿主 version about' },
   { id: 'storage', tab: 'about', title: '存储健康', section: '存储健康', keywords: '磁盘 硬盘 空间 存储 已满 写满 暂停 重新检查 disk storage' },
   { id: 'storage-cleanup', tab: 'about', title: '存储清理与体检', section: '存储清理与体检', keywords: '清理 磁盘 空间 产物 缓存 释放 体检 自动回收 cleanup audit artifacts' },
+  { id: 'rearview', tab: 'about', title: '倒后镜诊断快照', section: '倒后镜诊断快照', keywords: '倒后镜 足迹 诊断 导出 快照 排查 rearview freeze' },
   { id: 'about-runtime', tab: 'about', title: '运行状态与宿主服务', section: '运行状态', keywords: '运行状态 宿主 服务 插件 实例 刷新 健康 health runtime' }
 ]
 
@@ -581,7 +582,7 @@ export function createSettingsPage(ctx) {
     if (changed) {
       mainEl.scrollTop = 0
       if (activeTab !== 'apps') { appsNotice = ''; appsNoticeBad = false; paintAppsNotice() }
-      if (activeTab === 'about') storageOverviewPhase = 'idle'
+      if (activeTab === 'about') { storageOverviewPhase = 'idle'; rearviewSummaryPhase = 'idle' }
     }
     renderActiveTab({ focusProvider, helpTopic, helpGap, focusHelp, resetScroll: changed })
   }
@@ -1323,7 +1324,7 @@ export function createSettingsPage(ctx) {
         const glyph = ctx.glyph(app)
         const meta = node('div', null, 'spAppMeta')
         const caption = st.state === 'removed'
-          ? (!st.data.readable ? '无法读取已保存的内容' : st.data.saved ? '已保存的内容仍在本机' : '尚无内容')
+          ? (!st.data.readable ? '无法读取已保存的内容' : ctx.canExportApp(app) ? '已保存的内容仍在本机' : '尚无内容')
           : [st.publisher, st.version].filter(Boolean).join(' · ')
         // T-32, T-37. The same marks beside the name as on the main list.
         const name = node('div', null, 'spAppName')
@@ -1338,7 +1339,7 @@ export function createSettingsPage(ctx) {
         const pill = node('span', statusText, 'spPill ' + statusTone)
 
         const actions = node('div', null, 'spAppActions')
-        if (st.state === 'removed' && st.data.readable && st.data.saved) {
+        if (st.state === 'removed' && ctx.canExportApp(app)) {
           actions.append(actionBtn('导出数据', () => ctx.exportApp(app), 'secondary'))
         }
         if (waiting) {
@@ -1742,7 +1743,7 @@ export function createSettingsPage(ctx) {
 
     // 1. Overview breakdown (no flicker, tabular-nums)
     const breakdownText = ov
-      ? `受控产物 ${detailedSize(ov.artifactsBytes)} · 附件 ${detailedSize(ov.attachmentsBytes)} · 练习副本 ${detailedSize(ov.practiceBytes)} · 会话与回执 ${detailedSize(ov.sessionsAndReceiptsBytes)}`
+      ? `受控产物 ${detailedSize(ov.artifactsBytes)} · 附件 ${detailedSize(ov.attachmentsBytes)} · 练习副本 ${detailedSize(ov.practiceBytes)} · 会话与回执 ${detailedSize(ov.sessionsAndReceiptsBytes)} · 倒后镜足迹 ${detailedSize(ov.rearviewBytes || 0)}`
       : '正在统计 Longe 本机档案占用…'
     const totalControl = node('div', null, 'spCleanupOverviewVal')
     totalControl.append(node('span', ov ? detailedSize(ov.totalBytes) : '—', 'spInfoValue spNums'))
@@ -1970,8 +1971,173 @@ export function createSettingsPage(ctx) {
     old.replaceChildren(...next.childNodes)
   }
 
+  // R-54, R-55 (#225). Shared 4-column plain-text freeze exporter for D-67 settings "运行状态与关于".
+  // Preview and downloaded file use the exact same bytes (no sessionId/operationId, minute timestamps only).
+  let rearviewSummary = null, rearviewSummaryPhase = 'idle', rearviewSummaryEpoch = 0
+  let rearviewSnapshot = null, rearviewPreviewOpen = false, rearviewLoading = false, rearviewMessage = '', rearviewError = false
+
+  function refreshRearviewSummary(force = false) {
+    if (!ctx.getRearviewSummary) return
+    if (!force && (rearviewSummaryPhase === 'loading' || rearviewSummaryPhase === 'loaded')) return
+    rearviewSummaryPhase = 'loading'
+    if (force) paintRearview()
+    const epoch = ++rearviewSummaryEpoch
+    ctx.getRearviewSummary().then(
+      data => {
+        if (epoch !== rearviewSummaryEpoch) return
+        rearviewSummary = data
+        rearviewSummaryPhase = 'loaded'
+        paintRearview()
+      },
+      () => {
+        if (epoch !== rearviewSummaryEpoch) return
+        rearviewSummaryPhase = 'failed'
+        rearviewSummary = null
+        paintRearview()
+      }
+    )
+  }
+
+  async function loadRearviewFreeze(downloadAfter) {
+    if (rearviewLoading || !ctx.getRearviewFreeze) return
+    if (downloadAfter && !rearviewSnapshot?.lines) return
+    rearviewLoading = true
+    rearviewError = false
+    paintRearview()
+    try {
+      // Freeze once. A new event between review and download needs a new preview.
+      const snap = downloadAfter ? rearviewSnapshot : await ctx.getRearviewFreeze()
+      if (typeof snap?.text !== 'string' || !Number.isSafeInteger(snap.lines) || snap.lines < 0 ||
+          new TextEncoder().encode(snap.text).length !== snap.bytes) throw new Error('invalid snapshot')
+      rearviewSnapshot = snap
+      if (snap.lines === 0) {
+        rearviewPreviewOpen = true
+        rearviewMessage = '当前还没有可导出的系统足迹。'
+      } else {
+        rearviewPreviewOpen = true
+        if (downloadAfter) {
+          const blob = new Blob([snap.text], { type: 'text/plain;charset=utf-8' })
+          const url = URL.createObjectURL(blob)
+          const a = document.createElement('a')
+          a.href = url
+          a.download = 'longe-rearview-freeze.txt'
+          document.body.append(a)
+          a.click()
+          a.remove()
+          setTimeout(() => URL.revokeObjectURL(url), 1000)
+          rearviewMessage = `已开始下载预览中的 ${snap.lines} 条足迹（${detailedSize(snap.bytes)}）。`
+        } else {
+          rearviewMessage = `已载入冻结快照（${snap.lines} 条 · ${detailedSize(snap.bytes)}）。`
+        }
+      }
+      refreshRearviewSummary(true)
+    } catch {
+      rearviewError = true
+      if (!downloadAfter) {
+        rearviewSnapshot = null
+        rearviewPreviewOpen = false
+      }
+      rearviewMessage = downloadAfter ? '下载没有开始，请重试。' : '暂时无法读取诊断快照，请重新预览。'
+    } finally {
+      rearviewLoading = false
+      paintRearview()
+    }
+  }
+
+  function rearviewSection() {
+    const unavailable = ctx.isUnavailable()
+    const sum = rearviewSummary
+    const paused = !!sum?.paused || !!ctx.getStorage()?.admissionPaused
+
+    const refreshBtn = actionBtn('刷新统计', () => refreshRearviewSummary(true), 'secondary', 'refresh', 'settingsRearviewRefresh')
+    refreshBtn.disabled = unavailable || rearviewSummaryPhase === 'loading'
+    refreshBtn.setAttribute('aria-busy', String(rearviewSummaryPhase === 'loading'))
+
+    const rows = [
+      row({
+        title: '记录范围与隐私',
+        hint: '只在本机记录处理步骤和结果，不会自动上传。✓ 表示完成，? 表示结果未知，! 表示失败。'
+      }),
+      row({
+        title: '账本占用',
+        kv: true,
+        control: node('span', sum
+          ? `${detailedSize(sum.totalBytes)} / ${detailedSize(sum.capBytes)}`
+          : '—', 'spInfoValue spNums')
+      }),
+      row({
+        title: '足迹计数',
+        kv: true,
+        control: node('span', sum
+          ? `共 ${sum.entryCount + sum.openCount} 条（✓ ${sum.okCount} · ? ${sum.unknownCount} · ! ${sum.failedCount}）`
+          : rearviewSummaryPhase === 'failed' ? '统计读取失败，请刷新' : '正在读取…', 'spInfoValue spNums')
+      })
+    ]
+    if (paused) {
+      rows.push(row({
+        title: '写入状态',
+        hint: '存储处于暂停保护或磁盘写入受限状态，倒后镜已静默停写；预览与导出仍照常可用。',
+        control: node('span', '已静默停写', 'spPill warn')
+      }))
+    }
+
+    const actions = node('div', null, 'spRearviewActions')
+    const previewBtn = node('button', rearviewLoading ? '读取中…' : '预览诊断快照', 'secondary')
+    previewBtn.type = 'button'
+    previewBtn.id = 'settingsRearviewPreview'
+    previewBtn.disabled = unavailable || rearviewLoading
+    previewBtn.onclick = () => loadRearviewFreeze(false)
+    const exportBtn = node('button', '导出诊断快照', 'primary')
+    exportBtn.type = 'button'
+    exportBtn.id = 'settingsRearviewExport'
+    exportBtn.disabled = unavailable || rearviewLoading || !rearviewSnapshot?.lines
+    exportBtn.onclick = () => loadRearviewFreeze(true)
+    actions.append(previewBtn, exportBtn)
+
+    const bodyNodes = [...rows]
+    const foot = node('div', null, 'spRearviewFoot')
+    foot.append(
+      node('p', '先预览再导出。文件仅含时间（UTC，精确到分钟）、足迹编号、处理步骤和结果，不含会话或操作编号。', 'spCleanupHint'),
+      actions
+    )
+    bodyNodes.push(foot)
+
+    if (rearviewPreviewOpen && rearviewSnapshot) {
+      const pre = node('pre', rearviewSnapshot.lines === 0
+        ? '当前还没有可导出的系统足迹。'
+        : rearviewSnapshot.text, 'spRearviewPreview')
+      pre.id = 'settingsRearviewText'
+      pre.tabIndex = 0
+      pre.setAttribute('aria-label', '冻结快照公开四列预览')
+      bodyNodes.push(pre)
+    }
+
+    const msg = node('p', rearviewMessage, 'spSectionDesc spRearviewMessage' + (rearviewError ? ' bad' : ''))
+    msg.setAttribute('role', 'status')
+
+    const sec = section('倒后镜诊断快照', [card(...bodyNodes), msg], { action: refreshBtn })
+    sec.dataset.settingId = 'rearview'
+    return sec
+  }
+
+  function paintRearview() {
+    if (!isOpen || activeTab !== 'about') return
+    const old = contentEl.querySelector('[data-setting-id="rearview"]')
+    if (!old) return
+    const focusedId = old.contains(document.activeElement) ? document.activeElement?.id : null
+    const next = rearviewSection()
+    const said = old.querySelector('.spRearviewMessage')
+    const say = next.querySelector('.spRearviewMessage').textContent
+    said.className = next.querySelector('.spRearviewMessage').className
+    next.querySelector('.spRearviewMessage').replaceWith(said)
+    old.replaceChildren(...next.childNodes)
+    if (said.textContent !== say) said.textContent = say
+    if (focusedId) old.querySelector('#' + CSS.escape(focusedId))?.focus({ preventScroll: true })
+  }
+
   function renderAbout() {
     refreshStorageOverview()
+    refreshRearviewSummary()
     const snap = ctx.getSnapshot()
     const unavailable = ctx.isUnavailable()
     const r = snap?.runtime
@@ -2070,7 +2236,8 @@ export function createSettingsPage(ctx) {
       section('关于 Longe', aboutCard),
       section('运行概览', card(...runtimeRows)),
       storageSection(),
-      storageCleanupSection()
+      storageCleanupSection(),
+      rearviewSection()
     ]
 
     if (r?.services?.length) {
@@ -2159,7 +2326,7 @@ export function createSettingsPage(ctx) {
     paintAppsNotice()
     prefMessage = ''
     prefMessageBad = false
-    if (tab === 'about') storageOverviewPhase = 'idle'
+    if (tab === 'about') { storageOverviewPhase = 'idle'; rearviewSummaryPhase = 'idle' }
     if (ctx.getPreferences().revision < 0) ctx.reloadPreferences?.()
     selectTab(tab, { focusProvider, helpTopic, helpGap, focusHelp: focusHelp || tab === 'help' })
     updateNavBadges()

@@ -82,7 +82,8 @@ public sealed partial class AgentDesk
         string executor="longe",LiupeiOptions? methodOptions=null,
         IReadOnlyDictionary<string,(SourceStamp Stamp,string Text)>? graphInputs=null,
         PinnedInstructionsSnapshot? pinnedInstructions=null,
-        ProjectPlanRecord? activePlan=null)
+        ProjectPlanRecord? activePlan=null,
+        bool memoryToolsEnabled=false)
     {
         internal readonly Conversation Session=s;
         internal readonly string Id=id;
@@ -103,6 +104,14 @@ public sealed partial class AgentDesk
         internal readonly ProjectTools? Project=project;
         internal readonly string Executor=executor;
         internal readonly LiupeiOptions? MethodOptions=methodOptions;
+        internal readonly bool MemoryToolsEnabled=memoryToolsEnabled;
+        internal Longe.Agent.Core.Memory.MemoryProjectionResult? MemoryProjection;
+        internal HistoryItem[] PreTurnHistoryRows=[];
+        internal long TurnStartSeq;
+        internal Longe.Agent.Core.Ports.SensitivityLevel PreTurnWatermark;
+        internal long AcceptedUserSeq;
+        internal int TurnProposalCount;
+        internal bool TurnHadExternalOrToolOutput;
         internal ProjectPlanRecord? ActivePlan=activePlan;
         internal WorkspaceSnapshot? WorkspaceBefore;
         // R-13. Offline skills only explain the manual steps, even with a preselected target.
@@ -123,6 +132,8 @@ public sealed partial class AgentDesk
         internal int ConsecutiveToolErrors;
         internal readonly CancellationTokenSource Cancel=new();
         internal Task Cleanup=Task.CompletedTask;
+        // R-51..R-55 (#225). Local Rearview correlation handle; never sent to models or written to Journal.
+        internal string? RearviewId;
         internal readonly StringBuilder Visible=new();
         internal int Frame;
         internal string Step="";
@@ -158,7 +169,7 @@ public sealed partial class AgentDesk
             new(Session.Id,Id,Step,Stage,Question,
             [new("system",SystemInstruction()),..(overrideMessages ?? Messages.ToArray())],
             TurnSources,Stage==Stage.Propose ? Grant.TargetId : null,
-            Contracts.Tools(Stage,Grant,Method,UsesDialogue,ActiveProject,ExtraGraphStamps.Length>0,Executor,ActivePlan!=null,Snapshot.ExternalTools),
+            Contracts.Tools(Stage,Grant,Method,UsesDialogue,ActiveProject,ExtraGraphStamps.Length>0,Executor,ActivePlan!=null,MemoryToolsEnabled,Snapshot.ExternalTools),
             Skill==null ? null : Contracts.Use(Skill),Method,Executor,Snapshot.ExternalTools);
 
         // R-40. Only the tools of the move the program allows this round.
@@ -178,9 +189,12 @@ public sealed partial class AgentDesk
 
     private void SetHistory(Job job,HistoryItem[] rows)
     {
+        job.PreTurnHistoryRows=rows;
+        job.MemoryProjection=ProjectMemoryForJob(job);
         job.Messages.Clear();
-        job.Messages.AddRange(ContextView.Lines(rows));
-        job.Messages.Add(new("user",job.Question,Files:job.Files));
+        job.Messages.AddRange(BuildHistoryLinesWithMemorySnapshots(
+            rows,job.MemoryProjection,job.Question,job.Files,
+            tagSourceSeq:job.MemoryToolsEnabled,currentAcceptedSeq:job.AcceptedUserSeq,session:job.Session));
         Materialize(job);
         job.HistoryPrefixCount=job.Messages.Count;
     }
@@ -248,6 +262,7 @@ public sealed partial class AgentDesk
 
     private async Task DriveAsync(Job job)
     {
+        job.RearviewId=binding.Trace.Begin("turn",job.Session.Id,job.Id);
         try
         {
             if (job.Project!=null && !job.Project.ProbesOnly && job.Executor=="longe")
@@ -307,11 +322,13 @@ public sealed partial class AgentDesk
                 if (reply.Calls.Length>0) binding.Space.RequireChange();
                 if (reply.Calls.Any(c=>ProjectTools.Known(c.Name)))
                 {
+                    job.TurnHadExternalOrToolOutput=true;
                     // Verify admitted only tools of this turn. A question or a proposal never has company.
                     if (await WorkAsync(job,turn,reply).ConfigureAwait(false)) left=steps;
                     continue;
                 }
-                if (reply.Calls.Length>0 && reply.Calls.All(c=>c.Name is Contracts.Read or Contracts.Graph or Contracts.Harness or Dialogue.Todo or ResourceGrantPolicy.ToolName))
+                if (reply.Calls.Length>0 && reply.Calls.All(c=>c.Name is Contracts.Read or Contracts.Graph or Contracts.Harness or Dialogue.Todo or ResourceGrantPolicy.ToolName ||
+                    Longe.Agent.Memory.DesktopMemoryTools.Known(c.Name)))
                 {
                     await ReadAsync(job,turn,reply).ConfigureAwait(false);
                     continue;
@@ -423,6 +440,7 @@ public sealed partial class AgentDesk
                     }
                     else
                     {
+                        binding.Trace.Mark(job.RearviewId,"turn",RearviewMark.Ok);
                         Move(job,JobSignal.Finish,"answer",reply.Text,unresolved ? "NEEDS_INPUT" : null);
                         return;
                     }
@@ -509,9 +527,21 @@ public sealed partial class AgentDesk
                         TimeoutException=>"EXPIRED", _=>"INTERRUPTED"
                     };
                     // Host R-27. Paused storage is not a failure of the task. It waits for the user to check it.
-                    if (code==StorageRules.Code) Move(job,JobSignal.Interrupt,"interrupt","本机存储已暂停保护，这次执行没有继续。",code,s.RecoveredDocument());
-                    else if (s.Phase==JobState.Accepted) Move(job,JobSignal.Interrupt,"interrupt",code:code);
-                    else Move(job,JobSignal.Fail,"failed","执行中断。",code,s.RecoveredDocument());
+                    if (code==StorageRules.Code)
+                    {
+                        binding.Trace.Mark(job.RearviewId,"turn",RearviewMark.Unknown);
+                        Move(job,JobSignal.Interrupt,"interrupt","本机存储已暂停保护，这次执行没有继续。",code,s.RecoveredDocument());
+                    }
+                    else if (s.Phase==JobState.Accepted)
+                    {
+                        binding.Trace.Mark(job.RearviewId,"turn",RearviewMark.Unknown);
+                        Move(job,JobSignal.Interrupt,"interrupt",code:code);
+                    }
+                    else
+                    {
+                        binding.Trace.Mark(job.RearviewId,"turn",RearviewMark.Failed);
+                        Move(job,JobSignal.Fail,"failed","执行中断。",code,s.RecoveredDocument());
+                    }
                 }
                 catch (Exception e) when (e is not OutOfMemoryException) { s.MarkBroken(); }
             }
@@ -563,7 +593,12 @@ public sealed partial class AgentDesk
                     }
                 }
                 catch (Exception e) when (e is not OutOfMemoryException) { s.MarkBroken(); }
-                finally { if (active.TryGetValue(s.Id,out var current) && ReferenceEquals(current,job)) active.Remove(s.Id); }
+                finally
+                {
+                    binding.Trace.Finish(job.RearviewId);
+                    job.RearviewId=null;
+                    if (active.TryGetValue(s.Id,out var current) && ReferenceEquals(current,job)) active.Remove(s.Id);
+                }
             }
             job.Cancel.Dispose();
         }
@@ -687,7 +722,10 @@ public sealed partial class AgentDesk
             if (job.Messages[i].PrivateReasoning!=null)
                 job.Messages[i]=job.Messages[i] with {PrivateReasoning=null};
         job.Snapshot=ResolveSnapshot(job.Model,job.Grant,job.Write,ReadEditor(),job.Method,job.Project,
-            job.GraphInputs is {Count:>0},job.Executor,job.Case!=null);
+            job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled);
+        // M11 R-1 §2 / R-4 §3 / D-107 #1: Re-evaluate desktop EgressTrustLevel & unified live eviction gate on failover
+        // without duplicating job.Question or wiping in-turn assistant/tool messages!
+        ReprojectMemoryOnHandover(job);
         log.Append(job.Session,new Note("retry",handover,job.Id,Code:"SOURCE_SWITCH",Generation:binding.Generation));
     }
 
@@ -747,7 +785,7 @@ public sealed partial class AgentDesk
                         {
                             // D-45. Refresh the tool catalog digest when live access mode switches between Plan and writable modes.
                             var refreshed=ResolveSnapshot(job.Model,job.Grant,job.Write,ReadEditor(),job.Method,job.Project,
-                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null);
+                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled);
                             if (refreshed.ToolCatalogDigest!=job.Snapshot.ToolCatalogDigest)
                                 job.Snapshot=refreshed;
                         }
@@ -818,6 +856,7 @@ public sealed partial class AgentDesk
                     log.Append(job.Session,new Note("settled",Task:job.Id,Step:step,
                         Usage:reply.Usage,Code:job.Snapshot.External ? "PROVIDER" : "LOCAL_BYTES",
                         Timing:Measured(),Generation:binding.Generation));
+                    binding.Trace.Mark(job.RearviewId,job.Model is LocalAgent ? "local_agent" : "provider",RearviewMark.Ok);
                     phase=AttemptPhase.Settled;
                     job.Visible.Clear();
                     return new GenerateOutcome(turn!,reply,callErrors);
@@ -841,6 +880,7 @@ public sealed partial class AgentDesk
                     log.Append(job.Session,new Note("attemptFailed",visible,job.Id,
                         Code:err.Code,Step:step,Usage:reply?.Usage ?? err.Usage,Timing:Measured(),
                         Generation:binding.Generation));
+                    binding.Trace.Mark(job.RearviewId,job.Model is LocalAgent ? "local_agent" : "provider",RearviewMark.Failed);
                     phase=AttemptPhase.Failed;
                     job.Visible.Clear();
                     if (delay==null) throw;
@@ -883,6 +923,8 @@ public sealed partial class AgentDesk
         {
             if (s.Task!=job.Id || s.ReadOnly || !s.Busy) return;
             var close=Decisions.Abandon(sent,reply!=null || failure is ModelError,job.Cancel.IsCancellationRequested);
+            var wp=job.Model is LocalAgent ? "local_agent" : "provider";
+            binding.Trace.Mark(job.RearviewId,wp,close==AttemptClose.Failed ? RearviewMark.Failed : RearviewMark.Unknown);
             var guarded=closed || View(s).Grant.Revision!=job.Grant.Revision;
             var text=Decisions.KeepsText(close,guarded) ? job.Visible.ToString() : "";
             var usage=reply?.Usage ?? (failure as ModelError)?.Usage;
@@ -930,8 +972,9 @@ public sealed partial class AgentDesk
         var all=reply.Calls.Select((c,i)=>(Call:c,Key:turn.Step+"/"+i+"/"+c.Id)).ToArray();
         var notes=all.Where(c=>c.Call.Name==Dialogue.Todo).Select(c=>(c.Call,c.Key,Items:Dialogue.Todos(c.Call))).ToArray();
         var externalCalls=all.Where(c=>c.Call.Name==ResourceGrantPolicy.ToolName).ToArray();
+        var memCalls=all.Where(c=>Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).ToArray();
         // Project tools of the same step follow in WorkAsync, under the same assistant message.
-        var calls=all.Where(c=>c.Call.Name!=Dialogue.Todo && c.Call.Name!=ResourceGrantPolicy.ToolName && !ProjectTools.Known(c.Call.Name)).Select(c=>(c.Call,Id:Contracts.Parse<Contracts.ReadArgs>(c.Call).MaterialId,
+        var calls=all.Where(c=>c.Call.Name!=Dialogue.Todo && c.Call.Name!=ResourceGrantPolicy.ToolName && !ProjectTools.Known(c.Call.Name) && !Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).Select(c=>(c.Call,Id:Contracts.Parse<Contracts.ReadArgs>(c.Call).MaterialId,
             c.Key,Graph:c.Call.Name==Contracts.Graph,Harness:c.Call.Name==Contracts.Harness)).ToArray();
         lock (sync)
         {
@@ -966,7 +1009,13 @@ public sealed partial class AgentDesk
                 log.Append(job.Session,new Note("toolResult",text,job.Id,Step:note.Key,Generation:binding.Generation));
                 job.Messages.Add(new("tool",text,Correlation:note.Call.Id));
             }
+            foreach (var mc in memCalls)
+            {
+                log.Append(job.Session,new Note("tool",mc.Call.Name,job.Id,Step:mc.Key,Code:mc.Call.Name,Generation:binding.Generation));
+                log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:mc.Key,Generation:binding.Generation));
+            }
         }
+        if (externalCalls.Length>0 || calls.Length>0 || all.Any(c=>ProjectTools.Known(c.Call.Name))) job.TurnHadExternalOrToolOutput=true;
         // M6 #136. Execute single-resource read-only tool calls with strict pre- & post-await checks.
         foreach (var ext in externalCalls)
         {
@@ -986,6 +1035,15 @@ public sealed partial class AgentDesk
                     job.Messages.Add(new("tool",output,Correlation:ext.Call.Id));
                     if (!failed) job.ReceivedEvidence=true;
                 }
+            }
+        }
+        foreach (var mc in memCalls)
+        {
+            var memResult=await ExecuteDesktopMemoryToolAsync(job,mc.Call,mc.Key).ConfigureAwait(false);
+            lock (sync)
+            {
+                Check(job);
+                job.Messages.Add(new("tool",memResult,Correlation:mc.Call.Id));
             }
         }
         if (calls.Length==0) return;
@@ -1030,7 +1088,12 @@ public sealed partial class AgentDesk
                 if (!stoppingOnly) Check(job);
                 for (int i=0;i<calls.Length;i++)
                 {
-                    if (!tasks[i].IsCompletedSuccessfully) continue;
+                    if (!tasks[i].IsCompletedSuccessfully)
+                    {
+                        binding.Trace.Mark(job.RearviewId,"tool_read",tasks[i].IsFaulted ? RearviewMark.Failed : RearviewMark.Unknown);
+                        continue;
+                    }
+                    binding.Trace.Mark(job.RearviewId,"tool_read",RearviewMark.Ok);
                     var (source,item,fact)=tasks[i].Result;
                     var call=calls[i];
                     if (source.Id!=call.Id || !job.PendingTools.Contains(call.Key))

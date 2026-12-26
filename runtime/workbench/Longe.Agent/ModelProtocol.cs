@@ -55,13 +55,18 @@ internal static class Contracts
     // read_resource is offered only to Longe Agent when an active, unconsumed, matching single-resource grant is frozen on the turn.
     internal static string[] Tools(Stage stage,AccessGrant grant,MethodStamp? method=null,bool dialogue=false,
         ProjectTools? project=null,bool extraGraph=false,string executor="longe",bool hasActivePlan=false,
-        ExternalToolCapability[]? externalResources=null)=>[
+        bool memoryTools=false,ExternalToolCapability[]? externalResources=null)=>[
         ..grant.Materials.Length>0 ? new[]{Read} : Array.Empty<string>(),
         ..executor=="longe" && externalResources is { Length:>0 } ? new[]{ResourceGrantPolicy.ToolName} : Array.Empty<string>(),
         ..executor=="liupei" && (extraGraph || grant.Materials.Any(m=>!m.Source.Instruction)) ? new[]{Harness} : Array.Empty<string>(),
         ..executor=="longe" && method!=null && (extraGraph || grant.Materials.Any(m=>!m.Source.Instruction)) ? new[]{Graph} : Array.Empty<string>(),
         ..stage==Stage.Propose && grant.Target!=null ? new[]{Propose} : Array.Empty<string>(),
         ..executor=="longe" && dialogue ? new[]{Dialogue.Todo,Dialogue.Ask} : Array.Empty<string>(),
+        ..executor=="longe" && dialogue && memoryTools ? new[]{
+            Longe.Agent.Memory.DesktopMemoryTools.SaveMemory,
+            Longe.Agent.Memory.DesktopMemoryTools.ProposeMemory,
+            Longe.Agent.Memory.DesktopMemoryTools.SearchPastSessions
+        } : Array.Empty<string>(),
         ..executor=="longe" && dialogue && project!=null && !project.ProbesOnly && project.Mode==AccessMode.Plan ? new[]{ProjectPlan.Tool} : Array.Empty<string>(),
         ..executor=="longe" && dialogue && project!=null && !project.ProbesOnly && hasActivePlan ? new[]{ProjectPlan.AmendTool} : Array.Empty<string>(),
         ..executor=="longe" ? project?.Offered ?? [] : []
@@ -307,6 +312,10 @@ internal static class Contracts
                 if (turn.Executor!="longe") errors[call.Id]="错误：当前执行者无权调用外部只读资源工具。";
                 else if (!ResourceGrantTools.TryParse(call,out _,out var err)) errors[call.Id]="错误："+err;
             }
+            else if (Longe.Agent.Memory.DesktopMemoryTools.Known(call.Name))
+            {
+                if (!Longe.Agent.Memory.DesktopMemoryTools.TryValidate(call,out var err)) errors[call.Id]="错误："+err;
+            }
             else if (ProjectTools.Known(call.Name))
             {
                 if (!ProjectTools.TryVerify(call,out var err)) errors[call.Id]="错误："+err;
@@ -384,6 +393,10 @@ internal static class Contracts
             {
                 if (turn.Executor!="longe" || !ResourceGrantTools.TryParse(call,out _,out _))
                     throw new ModelError(turn.Executor!="longe" ? "DENIED" : "INVALID_TOOL_ARGUMENTS",true);
+            }
+            else if (Longe.Agent.Memory.DesktopMemoryTools.Known(call.Name))
+            {
+                if (!Longe.Agent.Memory.DesktopMemoryTools.TryValidate(call,out _)) throw new ModelError("INVALID_TOOL_ARGUMENTS",true);
             }
             else if (ProjectTools.Known(call.Name)) ProjectTools.Verify(call);
             else throw new ModelError("DENIED",true);
