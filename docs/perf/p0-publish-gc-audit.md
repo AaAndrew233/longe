@@ -1,37 +1,49 @@
-# M12 P0 发布构型对比、裁剪告警清点与 R2R 验收报告（macOS arm64）
+# macOS arm64 的正式 Host 发布构型与大库实测
 
-[PR-0 真实 M11 大库基线（#248）](pr0-m11-macos-arm64.md) · [桌面客户端规划](../desktop-app-plan.md) · [项目裁定](../../semantics/decisions.md)
+[PR-0 的 M11 大库](pr0-m11-macos-arm64.md) · [桌面客户端规划](../desktop-app-plan.md) · [项目裁定](../../semantics/decisions.md)
 
-> 测量环境：`macOS 26.6.2`（`25G83`，Darwin arm64），`Apple Swift 6.3.3`，`.NET SDK 10.0.100`，零容器（D-20）。
-> 对比方法：`dotnet publish host/Longe.Host/Longe.Host.csproj -c Release -r osx-arm64 --self-contained`，每次启动使用独立临时正式档案（`--production --shell-pipe`），通过 `/usr/bin/footprint -p <pid>` 读取真实 `phys_footprint`（不使用 `ps rss`）。原始临时目录与 JSON 已清理、未入仓。
+## 结论与取舍
 
-## 1. 原 P0 空档案下的 R2R 与 GC 构型对比（各 5 轮）
+一期保留 ReadyToRun（R2R）与 Workstation GC。它在这组测试中读取完整列表后的 Host 物理足迹中位数为 **130.5 MiB**。R2R 与 Server GC 为 **240.7 MiB**。前者的首次交接仍用了 **4,748.4 ms**，从启动到拿齐 2,048 个会话共 **5,711.0 ms**。不能用后续三轮的交接时间代表首次启动。
 
-| 构型 | 产物体积 | `T0 → T2` Min / p50 / Max (ms) | `phys_footprint` T2 p50 | `phys_footprint` `/api/state` 后 p50 | 备注 |
-| --- | ---: | ---: | ---: | ---: | --- |
-| `jit-server-datas`（现状对照） | 118.30 MB | 312.25 / **338.48** / 6,937.36 | 61.0 MB | 83.0 MB | max 含新二进制首次系统核对开销 |
-| `r2r-server-datas` | 125.65 MB | 218.90 / **255.36** / 4,017.69 | 68.0 MB | 91.0 MB | 较 JIT 净增 **+8.0 MB** 物理足迹 |
-| `r2r-workstation`（**选用**） | 125.65 MB | 237.63 / **260.96** / 3,915.36 | 64.0 MB | **83.0 MB** | 较 Server GC+DATAS 省 **−8.0 MB**（−8.8%），T2 较 JIT 快 **−77.5 ms**（−22.9%） |
-| `r2r-workstation-conserve9`（`DOTNET_GCConserveMemory=9`） | 125.65 MB | 223.19 / **227.01** / 254.07 | 64.0 MB | 83.0 MB | 无冷二进制尖峰；常驻足迹与默认工作站 GC 一致 |
+ConserveMemory=9 复用同一个 R2R 工作站构建，开始测量时该二进制已经运行过。它的首次记录不能作为另一份新发布二进制的冷启动对照。它在读取完整列表后占用的内存也高于工作站默认值，未改为默认配置。
 
-本表记录原 P0 空档案发布构型。T0 是请求创建 Host 进程，T2 是父进程收到完整的匿名管道交接行。PR-0 的旧探针以 HTTP 就绪为终点，Debug 构建和夹具内容均不同。两组数字不能用来计算提速比例。系统核验可能影响首轮，原样本没有逐轮记录，最大值保留但不能代表首轮。
+## 可复核的同一批数据
 
-[#248 的 M11 复测](pr0-m11-macos-arm64.md) 使用 2,048 个会话、24,576 个事件、2,048 条记忆。就绪后列表请求单独用时 671–709 ms，约占就绪后 HTTP 探针用时的 91.6%–93.2%。空档案交接时间没有覆盖窗口显示、输入可编辑、完整列表可用或稳定内存。应以同一合成档案、同一发布构型的外壳和直接启动分别复测。
+Apple M4 Pro，macOS 26.6.2（25G83），.NET 10，Release、自包含、osx-arm64。运行时基线为 `67eeabeb`，当时的脚本与主题改动随后记录为 `302a4fb7`，树为 `923f637195fe8b4f4af0611aa22ffe993194627c`。测量时这些改动尚未提交。这里只记录该候选的结果。每组 4 次，共 16 次，全部返回 2,048 个互不相同的会话。
 
-## 2. `PublishTrimmed` 告警清点（不放松仓库 `TreatWarningsAsErrors`）
+在隔离目录中用正式交接票据安装随附工作台。生成种子 42 的 2,048 个会话、24,576 条事件和 2,048 条 M11 SQLite 记忆。只复制合成会话目录到档案模板，每轮复制同一模板并轮换构型执行顺序。准备模板的独立 Host 交接为 569.385 ms，未计入四组。合成目录 SHA-256 为 `250119b9cadd7473abfeda5d17a895a5e88820bfbde3ac6e222e5a40212c103d`。
 
-命令：`dotnet publish -c Release -r osx-arm64 --self-contained -p:PublishTrimmed=true -p:TrimMode=partial -p:TreatWarningsAsErrors=false -p:PublishReadyToRun=false`。
+T0 为内核记录的 Host 进程创建时刻，T2 为父进程收到完整匿名管道交接行。收到交接后实际换票，打开工作台，再通过服务接口读取列表。列表返回列从 T0 起算，列表请求列只计服务请求。从进程读取 `phys_footprint`，不以 RSS 替代。这里没有启动原生窗口，不报告 T1、可点击时刻或输入可用的 T3。
 
-- 退出码：`0`（共 **547** 条 `IL*` 裁剪告警，不能在当前 `TreatWarningsAsErrors=true` 下直接开启）。
-- 按告警码分布：`IL2026: 475`（86.8%）、`IL2070: 24`、`IL2075: 20`、`IL2104: 13`、`IL2072: 8`、`IL2067: 6`、`IL2077: 1`。
-- 按来源工程分布：`Longe.Host.csproj: 402`、`Longe.Agent.csproj: 61`、`Cordis.Loader.csproj: 49`、`Longe.Agent.Core.csproj: 22`、`Longe.Core.csproj: 11`、`Cordis.csproj: 2`。
-- 代表性根因：`System.Text.Json.JsonSerializer` 无源生成上下文的反射重载（`Cordis/VolatileRef.cs`、`Longe.Agent.Core/CoreAgentEngine.cs`、`Longe.Agent.Core/Liupei/KernelWire.cs`、`Cordis.Loader/VolatileConfig.cs`）与 Minimal API 反射绑定。
-- 结论：P0–P3 暂不开 `PublishTrimmed`，留待 P4（`#239`）统一推进 `JsonSerializerContext` 与 `Cordis.Loader` 静态化。
+每格依次为首轮、中位数、最大值。耗时单位为毫秒，容量单位为 MiB。
 
-## 3. R2R 发布产物入口复跑
+| 发布构型 | 发布目录 | T0 → T2 | T0 → 列表返回 | 列表请求 | 交接时足迹 | 列表返回后足迹 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| jit-server-datas | 121.31 | 7173.0 / 339.8 / 7173.0 | 8104.7 / 1311.4 / 8104.7 | 786.4 / 812.8 / 851.4 | 86.1 / 84.8 / 86.1 | 227.4 / 235.6 / 245.1 |
+| r2r-server-datas | 130.60 | 4413.2 / 352.9 / 4413.2 | 5381.4 / 1350.8 / 5381.4 | 823.4 / 838.2 / 887.7 | 92.5 / 90.8 / 92.5 | 240.4 / 240.7 / 241.5 |
+| r2r-workstation | 130.60 | 4748.4 / 283.0 / 4748.4 | 5711.0 / 1144.7 / 5711.0 | 792.9 / 742.5 / 792.9 | 71.0 / 70.1 / 71.8 | 133.5 / 130.5 / 133.5 |
+| r2r-workstation-conserve9 | 130.60 | 223.7 / 234.3 / 284.2 | 1122.4 / 1167.8 / 1259.5 | 770.3 / 800.0 / 839.0 | 67.0 / 67.0 / 67.1 | 138.8 / 141.4 / 141.6 |
 
-在 `r2r-workstation/Longe.Host` 上直接复跑 `LONGE_HOST_BIN=<r2r>/Longe.Host python3 -B -m unittest tests.host.test_production_pipes -v`：
+### 每次观测
 
-- 结果：**`Ran 5 tests in 4.662s` — `OK`**（覆盖交接、版本/格式校验、`PROFILE_TOO_NEW` 只读保护、`.longe-dev-v1` 互斥、调试参数/头/`lg` 路由负例、`/api/picker` 与换票/关窗并发交错、超长帧拒收、父管道 EOF 优雅停机与锁释放、子终端 `FD_CLOEXEC` inode 核验、并行开发档案隔离，以及带 `LONGE_DEV_HOME` / `DOTNET_ENVIRONMENT=Development` 下 `longe-host _ suggest <dir>` 正常返回）。
+| 发布构型 | 四次交接（ms） | 四次列表返回（ms） | 四次列表返回后足迹（MiB） |
+| --- | --- | --- | --- |
+| jit-server-datas | 7173.0, 297.1, 355.8, 323.8 | 8104.7, 1171.4, 1319.0, 1303.8 | 227.4, 236.4, 245.1, 234.8 |
+| r2r-server-datas | 4413.2, 250.4, 242.3, 455.5 | 5381.4, 1101.4, 1219.8, 1481.8 | 240.4, 241.0, 238.3, 241.5 |
+| r2r-workstation | 4748.4, 226.1, 264.2, 301.8 | 5711.0, 1084.7, 1110.9, 1178.6 | 133.5, 130.3, 130.6, 130.5 |
+| r2r-workstation-conserve9 | 223.7, 223.3, 245.0, 284.2 | 1122.4, 1126.8, 1208.8, 1259.5 | 138.8, 141.2, 141.6, 141.6 |
 
-复跑命令：`python3 -B tools/perf/p0_publish_gc_audit.py`。
+首轮是本次新发布或首次执行该配置的记录，没有重启系统或安装真实更新。没有独立证据判断首轮额外等待的成因。本批测试样本较少，仅作为选型依据。
+
+## 原 P0 与 PR-0 记录的用途
+
+旧空档案下 R2R 与工作站 GC 的交接中位数为 260.96 ms，最大 3,915.36 ms。原探针从请求创建进程开始计时，没有逐轮记录。更早 PR-0 的 Debug 大夹具以 HTTP 就绪结束。[#248 的 M11 复测](pr0-m11-macos-arm64.md) 列表耗时 671–709 ms，占就绪后 HTTP 探针的 91.6%–93.2%。这三个测法的构型、起点、终点和档案不同，不能据此计算提速比例。
+
+## 原生入口与裁剪审计
+
+- R2R 发布产物重跑正式管道 7 项全部通过，包括空应用管理入口、正式与开发档案并行、调试参数和过新档案拒绝、换票与选择器并发、文件伪装管道、超长帧、父端 EOF、终端子进程不继承文件描述符及开发环境中的 `_ suggest`。
+- 另用本机 Chromium 验证启动主题在模块加载及偏好返回前后的表现，并回归多窗口草稿、调整尺寸和独立停止。两项通过。原生外壳首帧需在 WebKit 单独复核。
+- 在 `TreatWarningsAsErrors=true` 下另做部分裁剪，命令退出 1，记录 29 条不同的 IL2026 诊断。遇错中止，数量不能当作全量告警。当前构型保持未裁剪，原生 AOT 另行验收。早期报告中的宽松告警计数不作为本次通过依据。
+
+复跑命令为 `python3 -B tools/perf/p0_publish_gc_audit.py --runs 4`。运行需要本机共享验证锁。原始报告留在仓库之外，不提交临时档案或运行产物。

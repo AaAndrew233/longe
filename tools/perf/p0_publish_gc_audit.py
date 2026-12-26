@@ -64,7 +64,8 @@ def audit(work: Path, runs: int) -> dict:
     profile, key, metadata = template_profile(fixture, work / "template", ["dotnet", str(bootstrap / "Longe.Host.dll")])
     print("Synthetic production profile", metadata, flush=True)
     report = {"fixture": metadata, "revision": subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(), "configs": {}}
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+        "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT)), "configs": {}}
     configs = {
         "jit-server-datas": (False, True),
         "r2r-server-datas": (True, True),
