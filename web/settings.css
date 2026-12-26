@@ -869,5 +869,12 @@ button.spRowAction svg { width:16px;height:16px;color:var(--muted);flex:none }
   background:var(--soft);color:var(--ink);font-family:var(--font-mono);font-size:var(--text-xs);
   line-height:var(--leading-ui);overflow:auto;max-height:220px;white-space:pre;font-variant-numeric:tabular-nums;
 }
+.spTrailReference { display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 18px 14px }
+.spTrailReference input {
+  flex:1 1 16ch;min-width:0;max-width:100%;padding:8px 10px;border:1px solid var(--line);
+  border-radius:var(--r);background:var(--soft);color:var(--ink);font-family:var(--font-mono);
+  font-size:var(--text-sm);line-height:var(--leading-ui)
+}
+.spTrailReference input[readonly],.spTrailReference .spCleanupHint { flex-basis:100% }
 .spRearviewMessage:empty { display:none }
 .spRearviewMessage.bad { color:var(--red) }

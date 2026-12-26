@@ -279,6 +279,8 @@ public sealed partial class AgentDesk
     private object CurrentFolder(SessionInput input)
     {
         var s=log.Read(input.Session);
+        if (!s.Archived && NeedsWorktreeChoice(s)==null &&
+            TryResolveManagedWorktree(s,out var resolved,out _)) return new {root=resolved};
         if (!TryGetPresentWorkspace(s.Workspace,s.Tutorial,out var root)) return new {};
         try
         {
