@@ -3,6 +3,8 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Longe.Agent.Core.Ports;
+using Longe.Agent.Core.References;
 using Longe.LocalStorage;
 
 namespace Longe.Agent;
@@ -14,6 +16,9 @@ public sealed record DeskBinding(string Identity, string Store, long Generation,
 {
     internal IStorageGate Space=>Storage ?? OpenStorage.Instance;
     public IStorageGate? Storage { get; init; }
+    // R-51..R-55 (#225). Optional closed-vocabulary local Rearview sink; never enters model context.
+    internal IRearviewSink Trace=>Rearview ?? NullRearviewSink.Instance;
+    public IRearviewSink? Rearview { get; init; }
     // D-83, #153. Explicitly owner-authorized user-level instruction directory from Host trusted settings.
     // Null/empty means unconfigured; AgentDesk never reads env vars or scans ~/.claude / ~/.agents.
     public Func<string?>? UserInstructionsDir { get; init; }
@@ -21,6 +26,12 @@ public sealed record DeskBinding(string Identity, string Store, long Generation,
     // desk. Only the Host fills these in, and only for the bundled workbench.
     public Func<IReadOnlyCollection<string>>? RunningApps { get; init; }
     public Func<string?>? Steward { get; init; }
+    // M6 #136, D-105. Host-trusted bridge for longe.resource.read@1 wired providers.
+    public IExternalResourceBridge? ExternalResources { get; init; }
+    // #228, Host R-56..R-59. Optional structured reference resolver, extension registry, and model sensitivity cap.
+    public ReferenceRegistry? ReferenceRegistry { get; init; }
+    public Func<ParsedReference, (ReferenceAccessContext Context, ReferenceTargetObject Target)?>? ReferenceResolver { get; init; }
+    public Func<string, bool, SensitivityLevel>? ModelMaxSensitivity { get; init; }
 }
 // R-8, D-41, D-59. Only the Host names this place, and only for the workbench bundled with it. Earlier lists
 // the partitions the same bundled workbench used under older development signatures.
@@ -121,7 +132,28 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     HostVerifyRecord? HostVerify=null,
     ColdReviewMeta? ColdReviewMeta=null,
     DeviationAttributionRecord? Deviation=null,
-    ColdReviewTriageRecord? Triage=null);
+    ColdReviewTriageRecord? Triage=null,
+    // M11 (#215), R-1, R-4. Reference-only memory snapshots & metadata notices (NEVER stores memory prose in .events!).
+    bool? Incognito=null,
+    Longe.Agent.Core.Ports.SensitivityLevel? Watermark=null,
+    Longe.Agent.Core.Memory.MemorySnapshotRef[]? MemorySnapshot=null,
+    MemoryNoticeRecord? MemoryNotice=null,
+    // M6 #136, D-71 §7, D-105. Opaque metadata for single-resource grants (never stores note bodies).
+    ResourceGrantMeta? ResourceGrant=null,
+    // #228, Host R-58. Ordered URI pointers ONLY (never 600-char card summaries) + monotonic sensitivity watermark.
+    string[]? ReferencedUris=null,
+    SensitivityLevel? ReferenceWatermark=null);
+internal sealed record MemoryNoticeRecord(
+    string Kind,
+    string? MemoryId=null,
+    string? CandidateId=null,
+    long? SourceSeq=null,
+    string? Category=null,
+    string? ScopeKind=null,
+    string? ScopeId=null,
+    string? SensitivityLevel=null,
+    string? SourceOriginKind=null,
+    int? SkippedCount=null);
 internal sealed record HostVerifyRecord(string Command,int? ExitCode,bool TimedOut,bool Failed,string Duration);
 internal sealed record ColdReviewCitation(string Path,bool Verified,string Reason,string? Quote=null);
 internal sealed record ColdReviewMeta(string OriginKind,string OriginLabel,bool SameOrigin,
@@ -149,6 +181,13 @@ internal sealed class Conversation(string id)
     internal bool Pinned { get; private set; }
     internal bool Unread { get; private set; }
     internal bool Archived { get; private set; }
+    // M11 (#215): Single-session incognito mode, monotonic watermark, user-controlled cross-project search,
+    // reference-only memory snapshots, and latest compaction summary boundary for dedup reset.
+    internal bool Incognito { get; private set; }
+    internal Longe.Agent.Core.Ports.SensitivityLevel WatermarkLevel { get; private set; } = Longe.Agent.Core.Ports.SensitivityLevel.Public;
+    internal bool CrossProjectArchiveSearch { get; private set; }
+    internal List<Longe.Agent.Core.Memory.MemorySnapshotRecord> MemorySnapshots { get; } = [];
+    internal long? LastSummarySeq { get; private set; }
     // R-22, D-36, D-40. The owner's choice for this conversation (default: ask). A branch keeps it.
     internal AccessMode Mode { get; private set; }=AccessMode.Ask;
     internal bool Named { get; private set; }
@@ -171,6 +210,8 @@ internal sealed class Conversation(string id)
     internal DocumentFact? Document { get; private set; }
     // T-98 (#156). Active frozen project plan contract (reference + Turn Check comparison baseline).
     internal ProjectPlanRecord? ActiveProjectPlan { get; private set; }
+    // #228, Host R-58. Monotonic sensitivity watermark raised when high-sensitivity reference cards are injected.
+    internal SensitivityLevel ReferenceWatermark { get; private set; } = SensitivityLevel.Public;
     internal bool Busy => Phase is JobState.Accepted or JobState.Running or JobState.Waiting or JobState.Stopping;
     internal bool Torn { get; private set; }
     internal bool Broken { get; private set; }
@@ -275,12 +316,17 @@ internal sealed class Conversation(string id)
             "plan" or "read"=>AccessMode.Plan, "ask"=>AccessMode.Ask,
             "acceptEdits"=>AccessMode.AcceptEdits, _=>AccessMode.Full
         };
+        if (note.ReferenceWatermark is { } wm)
+            ReferenceWatermark=SensitivityPolicy.Raise(ReferenceWatermark,wm);
         if (note.Kind=="agent") Executor=note.Code ?? "longe";
         // D-27. Older records used the local script implicitly. No new conversation does.
         if (note.Kind=="created")
         {
             Model=note.Model ?? "practice";
             Tutorial=Model=="practice";
+            Incognito=note.Incognito==true;
+            if (note.Watermark.HasValue)
+                WatermarkLevel=Longe.Agent.Core.Ports.SensitivityPolicy.Raise(WatermarkLevel,note.Watermark.Value);
             Origin=note.Origin;
             if (Origin!=null)
             {
@@ -291,10 +337,19 @@ internal sealed class Conversation(string id)
         else if (frame.Seq<=Origin?.Through)
         {
             // S-1, S-17. An inherited prefix is evidence, never a request, grant, effect or live draft.
+            if (note.Watermark.HasValue)
+                WatermarkLevel=Longe.Agent.Core.Ports.SensitivityPolicy.Raise(WatermarkLevel,note.Watermark.Value);
+            if (note.Kind=="summary") LastSummarySeq=frame.Seq;
+            if (note.Kind==Longe.Agent.Core.Memory.MemorySnapshotCodec.PinnedSnapshotEntryKind && note.MemorySnapshot is {Length:>0})
+                MemorySnapshots.Add(new(frame.Seq,Longe.Agent.Core.Memory.MemorySnapshotKind.Pinned,note.MemorySnapshot));
+            else if (note.Kind==Longe.Agent.Core.Memory.MemorySnapshotCodec.RecallSnapshotEntryKind && note.MemorySnapshot is {Length:>0})
+                MemorySnapshots.Add(new(frame.Seq,Longe.Agent.Core.Memory.MemorySnapshotKind.Recall,note.MemorySnapshot));
             Events.Add(frame);
             Head=hash;
             return;
         }
+        if (note.Watermark.HasValue)
+            WatermarkLevel=Longe.Agent.Core.Ports.SensitivityPolicy.Raise(WatermarkLevel,note.Watermark.Value);
         switch (note.Kind)
         {
             case "rename": Title=note.Text; Named=true; break;
@@ -304,6 +359,14 @@ internal sealed class Conversation(string id)
             case "read": Unread=false; break;
             case "archive": Archived=true; break;
             case "restore": Archived=false; break;
+            case "summary": LastSummarySeq=frame.Seq; break;
+            case "memoryScope": CrossProjectArchiveSearch=note.Text=="cross"; break;
+            case Longe.Agent.Core.Memory.MemorySnapshotCodec.PinnedSnapshotEntryKind when note.MemorySnapshot is {Length:>0}:
+                MemorySnapshots.Add(new(frame.Seq,Longe.Agent.Core.Memory.MemorySnapshotKind.Pinned,note.MemorySnapshot));
+                break;
+            case Longe.Agent.Core.Memory.MemorySnapshotCodec.RecallSnapshotEntryKind when note.MemorySnapshot is {Length:>0}:
+                MemorySnapshots.Add(new(frame.Seq,Longe.Agent.Core.Memory.MemorySnapshotKind.Recall,note.MemorySnapshot));
+                break;
         }
         if (note.Workspace != null)
         {

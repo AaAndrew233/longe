@@ -28,7 +28,7 @@ internal sealed record HarvesterReport(
     string PlatformNote);
 
 /// <summary>
-/// R-54 (#231). POSIX process-tree baseline diff + independent PGID killpg Stop harvester.
+/// R-59 (#231). POSIX process-tree baseline diff + independent PGID killpg Stop harvester.
 /// Tracks newly created process groups (pgid != executorPgid) during a turn so that even if an
 /// intermediate shell exits and reparents grandchildren to PPID=1, Stop reaps the entire group cleanly.
 /// Validates process start time (&gt;= turnStartedAt floored to seconds) and current UID against PID wrap.
@@ -47,7 +47,11 @@ internal sealed class AcpTurnProcessHarvester : IDisposable
     private readonly Lock _gate = new();
     private readonly Dictionary<int, ProcessSnapshotEntry> _baseline = new();
     private readonly HashSet<int> _trackedPgids = [];
-    private readonly HashSet<int> _trackedPids = [];
+    private readonly Dictionary<int, ProcessSnapshotEntry> _observed = [];
+    private ProcessSnapshotEntry? _executor;
+    private long _generation;
+    private bool _armed;
+    private bool _stopping;
     private int _executorPgid;
     private DateTimeOffset _turnStartedFloorUtc;
     private Timer? _sampler;
@@ -75,37 +79,50 @@ internal sealed class AcpTurnProcessHarvester : IDisposable
         {
             _baseline.Clear();
             _trackedPgids.Clear();
-            _trackedPids.Clear();
+            _observed.Clear();
             _turnStartedFloorUtc = floor;
-            _executorPgid = table.FirstOrDefault(p => p.Pid == _executorPid)?.Pgid ?? 0;
+            _executor = table.FirstOrDefault(p => p.Pid == _executorPid && p.Uid == _currentUid);
+            _executorPgid = _executor?.Pgid ?? 0;
+            _sampler?.Dispose();
+            _sampler = null;
+            _active = false;
+            _stopping = false;
+            _armed = _executorPgid > 1;
+            var generation = ++_generation;
+            if (!_armed) return;
             foreach (var desc in CollectDescendants(table, _executorPid))
                 _baseline[desc.Pid] = desc;
             _active = true;
-            _sampler?.Dispose();
-            _sampler = new Timer(_ => SampleOnce(), null, TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(100));
+            _sampler = new Timer(_ => SampleOnce(generation), null, TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(100));
         }
     }
 
-    internal void SampleOnce()
+    private void SampleOnce(long generation)
     {
         if (!IsSupportedPlatform) return;
         lock (_gate)
         {
-            if (!_active) return;
+            if (!_active || _generation != generation) return;
         }
         var table = CaptureProcessTable();
         lock (_gate)
         {
-            if (!_active) return;
+            if (!_active || _generation != generation) return;
             RecordNewGroupsLocked(table);
         }
     }
 
-    internal void EndTurn()
+    internal void BeginStop()
+    {
+        lock (_gate) _stopping = _armed;
+    }
+
+    internal void EndTurn(bool completed = true)
     {
         lock (_gate)
         {
             _active = false;
+            if (completed && !_stopping) _armed = false;
             _sampler?.Dispose();
             _sampler = null;
         }
@@ -120,26 +137,30 @@ internal sealed class AcpTurnProcessHarvester : IDisposable
         DateTimeOffset turnFloor;
         Dictionary<int, ProcessSnapshotEntry> baselineCopy;
         HashSet<int> trackedPgids;
-        HashSet<int> trackedPids;
+        Dictionary<int, ProcessSnapshotEntry> observed;
 
         lock (_gate)
         {
             _active = false;
             _sampler?.Dispose();
             _sampler = null;
+            if (!_armed || _executor == null)
+                return new HarvesterReport(true, [], [], 0, 0, [], "no_verified_turn");
+            _armed = false;
             var latest = CaptureProcessTable();
             RecordNewGroupsLocked(latest);
             executorPgid = _executorPgid;
             turnFloor = _turnStartedFloorUtc;
             baselineCopy = new Dictionary<int, ProcessSnapshotEntry>(_baseline);
             trackedPgids = [.. _trackedPgids];
-            trackedPids = [.. _trackedPids];
+            observed = new(_observed);
         }
 
+        var trackedPids = observed.Keys.ToHashSet();
         var initial = CaptureProcessTable();
         var plan = EvaluateTargets(
             initial, _executorPid, executorPgid, _currentUid, turnFloor,
-            baselineCopy.Keys.ToHashSet(), trackedPgids, trackedPids);
+            baselineCopy.Keys.ToHashSet(), trackedPgids, trackedPids, observed);
 
         var killedPgids = new List<int>();
         var killedPids = new List<int>();
@@ -160,11 +181,11 @@ internal sealed class AcpTurnProcessHarvester : IDisposable
             var deadline = Environment.TickCount64 + Math.Max(50, (long)_gracePeriod.TotalMilliseconds);
             while (Environment.TickCount64 < deadline && !cancellation.IsCancellationRequested)
             {
-                await Task.Delay(25, cancellation).ConfigureAwait(false);
+                await Task.Delay(25, CancellationToken.None).ConfigureAwait(false);
                 var checkTable = CaptureProcessTable();
                 var remaining = EvaluateTargets(
                     checkTable, _executorPid, executorPgid, _currentUid, turnFloor,
-                    baselineCopy.Keys.ToHashSet(), trackedPgids, trackedPids);
+                    baselineCopy.Keys.ToHashSet(), trackedPgids, trackedPids, observed);
                 if (remaining.TargetPgids.Length == 0 && remaining.TargetPids.Length == 0)
                     break;
             }
@@ -173,7 +194,7 @@ internal sealed class AcpTurnProcessHarvester : IDisposable
             var afterGrace = CaptureProcessTable();
             var survivorsPlan = EvaluateTargets(
                 afterGrace, _executorPid, executorPgid, _currentUid, turnFloor,
-                baselineCopy.Keys.ToHashSet(), trackedPgids, trackedPids);
+                baselineCopy.Keys.ToHashSet(), trackedPgids, trackedPids, observed);
 
             foreach (var pgid in survivorsPlan.TargetPgids)
             {
@@ -193,7 +214,7 @@ internal sealed class AcpTurnProcessHarvester : IDisposable
         var finalTable = CaptureProcessTable();
         var finalRemaining = EvaluateTargets(
             finalTable, _executorPid, executorPgid, _currentUid, turnFloor,
-            baselineCopy.Keys.ToHashSet(), trackedPgids, trackedPids);
+            baselineCopy.Keys.ToHashSet(), trackedPgids, trackedPids, observed);
         var survivingPids = finalTable
             .Where(p => finalRemaining.TargetPids.Contains(p.Pid) || finalRemaining.TargetPgids.Contains(p.Pgid))
             .Select(p => p.Pid)
@@ -221,12 +242,18 @@ internal sealed class AcpTurnProcessHarvester : IDisposable
         DateTimeOffset turnStartedFloorUtc,
         IReadOnlySet<int> baselinePids,
         IReadOnlySet<int> trackedPgids,
-        IReadOnlySet<int> trackedPids)
+        IReadOnlySet<int> trackedPids,
+        IReadOnlyDictionary<int, ProcessSnapshotEntry>? observed = null)
     {
         var skippedBaseline = 0;
         var skippedWrap = 0;
         var currentDescendants = CollectDescendants(table, executorPid).Select(p => p.Pid).ToHashSet();
 
+        // A PGID is not an identity. Once all observed members have exited this can
+        // be a completely unrelated process group, even for the same UID and turn.
+        bool Verified(ProcessSnapshotEntry candidate) => observed != null
+            ? observed.TryGetValue(candidate.Pid, out var previous) && SameProcess(previous, candidate)
+            : trackedPids.Contains(candidate.Pid) || currentDescendants.Contains(candidate.Pid);
         var candidatePgids = new HashSet<int>();
         foreach (var pgid in trackedPgids)
             if (pgid > 1 && pgid != executorPgid)
@@ -254,7 +281,7 @@ internal sealed class AcpTurnProcessHarvester : IDisposable
                     groupUnsafe = true;
                     continue;
                 }
-                if (m.Uid != currentUid || m.StartedAtUtc < turnStartedFloorUtc)
+                if (m.Uid != currentUid || m.StartedAtUtc < turnStartedFloorUtc || !Verified(m))
                 {
                     skippedWrap++;
                     groupUnsafe = true;
@@ -274,7 +301,7 @@ internal sealed class AcpTurnProcessHarvester : IDisposable
                 foreach (var m in members)
                 {
                     if (m.Pid == executorPid || baselinePids.Contains(m.Pid) || IsResidentInfra(m.Executable)) continue;
-                    if (m.Uid != currentUid || m.StartedAtUtc < turnStartedFloorUtc) continue;
+                    if (m.Uid != currentUid || m.StartedAtUtc < turnStartedFloorUtc || !Verified(m)) continue;
                     individualPids.Add(m.Pid);
                 }
             }
@@ -291,7 +318,7 @@ internal sealed class AcpTurnProcessHarvester : IDisposable
                 skippedBaseline++;
                 continue;
             }
-            if (proc.Uid != currentUid || proc.StartedAtUtc < turnStartedFloorUtc)
+            if (proc.Uid != currentUid || proc.StartedAtUtc < turnStartedFloorUtc || !Verified(proc))
             {
                 skippedWrap++;
                 continue;
@@ -312,28 +339,20 @@ internal sealed class AcpTurnProcessHarvester : IDisposable
         return false;
     }
 
+    private static bool SameProcess(ProcessSnapshotEntry before, ProcessSnapshotEntry after) =>
+        before.Pid == after.Pid && before.Pgid == after.Pgid && before.Uid == after.Uid &&
+        before.StartedAtUtc == after.StartedAtUtc && before.Executable == after.Executable;
+
     private void RecordNewGroupsLocked(IReadOnlyList<ProcessSnapshotEntry> table)
     {
+        if (_executor is not { } executor || !table.Any(p => SameProcess(executor, p))) return;
         foreach (var desc in CollectDescendants(table, _executorPid))
         {
             if (_baseline.ContainsKey(desc.Pid) || IsResidentInfra(desc.Executable)) continue;
             if (desc.Uid != _currentUid || desc.StartedAtUtc < _turnStartedFloorUtc) continue;
-            _trackedPids.Add(desc.Pid);
+            _observed.TryAdd(desc.Pid, desc);
             if (desc.Pgid > 1 && desc.Pgid != _executorPgid)
                 _trackedPgids.Add(desc.Pgid);
-        }
-
-        // Also catch newly spawned grandchildren whose intermediate parent already exited between ticks,
-        // as long as their PGID is already tracked.
-        foreach (var proc in table)
-        {
-            if (_trackedPgids.Contains(proc.Pgid) && proc.Pgid != _executorPgid
-                && proc.Pid != _executorPid && !_baseline.ContainsKey(proc.Pid)
-                && !IsResidentInfra(proc.Executable)
-                && proc.Uid == _currentUid && proc.StartedAtUtc >= _turnStartedFloorUtc)
-            {
-                _trackedPids.Add(proc.Pid);
-            }
         }
     }
 
@@ -418,13 +437,15 @@ internal sealed class AcpTurnProcessHarvester : IDisposable
             psi.Environment["LANG"] = "C";
             using var proc = Process.Start(psi);
             if (proc == null) return [];
-            var stdout = proc.StandardOutput.ReadToEnd();
+            var stdout = proc.StandardOutput.ReadToEndAsync();
+            var stderr = proc.StandardError.ReadToEndAsync();
             if (!proc.WaitForExit(3000))
             {
                 try { proc.Kill(); } catch { }
                 return [];
             }
-            return proc.ExitCode == 0 ? ParsePsOutput(stdout) : [];
+            _ = stderr.GetAwaiter().GetResult();
+            return proc.ExitCode == 0 ? ParsePsOutput(stdout.GetAwaiter().GetResult()) : [];
         }
         catch
         {

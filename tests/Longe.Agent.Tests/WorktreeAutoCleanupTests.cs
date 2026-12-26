@@ -23,6 +23,7 @@ public sealed class WorktreeAutoCleanupTests : IDisposable
         public WorktreeGitResult ListWorktrees(string parentRoot) { Calls.Add($"list:{parentRoot}"); return inner.ListWorktrees(parentRoot); }
         public WorktreeGitResult SymbolicRefHead(string worktreePath) { Calls.Add($"head:{worktreePath}"); return inner.SymbolicRefHead(worktreePath); }
         public WorktreeGitResult BranchExists(string parentRoot, string branchName) { Calls.Add($"branch:{branchName}"); return inner.BranchExists(parentRoot, branchName); }
+        public bool IsClean(string w) => inner.IsClean(w);
         public WorktreeGitResult RemoveNonForced(string parentRoot, string worktreePath) { Calls.Add($"remove:{worktreePath}"); return inner.RemoveNonForced(parentRoot, worktreePath); }
         public WorktreeGitResult AddExistingBranch(string parentRoot, string worktreePath, string branchName) { Calls.Add($"add:{branchName}"); return inner.AddExistingBranch(parentRoot, worktreePath, branchName); }
     }
@@ -168,6 +169,86 @@ public sealed class WorktreeAutoCleanupTests : IDisposable
         Assert.False(outcome2.Removed);
         Assert.Equal(WorktreeBlockReason.DirtyOrRefused, outcome2.Reason);
         Assert.Equal("uncommitted change\n", File.ReadAllText(Path.Combine(wt, "feature.txt")));
+    }
+
+    [Theory]
+    [InlineData("ignored")]
+    [InlineData("skip-worktree")]
+    [InlineData("assume-unchanged")]
+    [InlineData("different-id")]
+    [InlineData("new-branch")]
+    public void R55_AmbiguousOrHiddenStateIsProtectedOnPreviewAndCleanup(string mode)
+    {
+        var (parent, wt, branch) = CreateRepoWithWorktree();
+        var now = DateTimeOffset.UtcNow;
+        var entry = new ManagedWorktreeEntry(WorktreeAutoCleanup.ComputeWorkspaceId(wt), wt,
+            WorktreeAutoCleanup.ComputeWorkspaceId(parent), parent, branch, now.AddHours(-2));
+        var ctx = new WorktreeEvaluationContext(now, TimeSpan.FromHours(1), [], [], [], []);
+        var file = Path.Combine(wt, "feature.txt");
+        switch (mode)
+        {
+            case "ignored":
+                File.AppendAllText(Path.Combine(parent, ".git", "info", "exclude"), "\n*.private\n");
+                file = Path.Combine(wt, "draft.private");
+                File.WriteAllText(file, "ignored fixture");
+                break;
+            case "different-id":
+                entry = entry with { WorkspaceId = Wire.Id() };
+                break;
+            case "new-branch":
+                Assert.Equal(0, Git(wt, "switch", "-c", "other").Code);
+                break;
+            default:
+                Assert.Equal(0, Git(wt, "update-index", "--" + mode, "feature.txt").Code);
+                File.WriteAllText(file, "local edits");
+                break;
+        }
+        var before = File.ReadAllText(file);
+        Assert.False(WorktreeAutoCleanup.Evaluate(entry, ctx).Eligible);
+        var recording = new RecordingGitRunner(new GitWorktreeRunner());
+        Assert.False(WorktreeAutoCleanup.CleanOne(entry, ctx, runner: recording).Removed);
+        Assert.DoesNotContain(recording.Calls, c => c.StartsWith("remove:", StringComparison.Ordinal));
+        Assert.Equal(before, File.ReadAllText(file));
+    }
+
+    [Fact]
+    public async Task R55_IndependentParentChoicePerSession_AndRevocationStillWins()
+    {
+        var (parent, wt, branch) = CreateRepoWithWorktree();
+        var ws = WorktreeAutoCleanup.ComputeWorkspaceId(wt);
+        var parentWs = WorktreeAutoCleanup.ComputeWorkspaceId(parent);
+        var model = new FakeProjectModel();
+        await using var t = new TestSession([model]);
+        var first = Wire.Id();
+        var second = Wire.Id();
+        foreach (var id in new[] { first, second })
+        {
+            t.Call("create", new { session = id });
+            t.Id = id;
+            t.Call("project", new { session = id, expected = t.Snapshot().GetProperty("seq").GetInt64(), root = wt }, owner: true);
+            t.Call("organize", new { session = id, expected = t.Seq, action = "archive" });
+        }
+        t.Desk.RegisterManagedWorktree(new(ws, wt, parentWs, parent, branch, DateTimeOffset.UtcNow.AddHours(-2)));
+        var outcome = t.Desk.CleanManagedWorktree(ws, [], TimeSpan.FromHours(1), now: DateTimeOffset.UtcNow.AddHours(2));
+        Assert.True(outcome.Removed, outcome.Message);
+        t.Id = first;
+        t.Call("organize", new { session = first, expected = t.Seq, action = "restore" });
+        var snapshot = t.Snapshot();
+        Assert.DoesNotContain(parent, snapshot.GetRawText());
+        Assert.DoesNotContain(wt, snapshot.GetRawText());
+        Assert.Equal("DENIED", Assert.Throws<DeskError>(() => t.Call("worktreePreview",
+            new { session = first }, owner: false)).Code);
+        Assert.Equal(parentWs, t.Call("worktreePreview", new { session = first }, owner: true)
+            .GetProperty("parentWorkspace").GetString());
+        t.Call("worktreeChoice", new { session = first, expected = t.Seq, choice = "parent" }, owner: true);
+        t.Route(model.Profile.Id, []);
+        t.Id = second;
+        t.Call("organize", new { session = second, expected = t.Seq, action = "restore" });
+        t.Route(model.Profile.Id, []);
+        Assert.Equal("WORKTREE_CLEANED", Assert.Throws<DeskError>(() => t.Send("不应使用另一个会话已同意的目录")).Code);
+        t.Id = first;
+        t.Call("revoke", new { session = first }, owner: true);
+        Assert.Equal("FOLDER", Assert.Throws<DeskError>(() => t.Send("目录已撤权")).Code);
     }
 
     [Fact]

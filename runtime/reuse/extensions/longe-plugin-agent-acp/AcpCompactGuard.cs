@@ -28,7 +28,7 @@ internal sealed record AcpMaintenanceTrace(
     string ReceiptKind);
 
 /// <summary>
-/// R-54 (#231). Tracks usage_update.used vs window size and triggers proactive compaction before the next
+/// R-59 (#231). Tracks usage_update.used vs window size and triggers proactive compaction before the next
 /// turn once used &gt;= window * 0.9. Prefers /compact or /compress when advertised; otherwise falls back to
 /// controlled new-session rebuild with dual-budget replay from authorized history only. Never forges a
 /// user message bubble in the Journal; emits honest adapter maintenance traces for capability receipts (#63).
@@ -70,6 +70,7 @@ internal sealed class AcpCompactGuard
             }
             else if (string.Equals(kind, "available_commands_update", StringComparison.Ordinal))
             {
+                _commands.Clear();
                 CollectCommandsLocked(update["availableCommands"] ?? update["commands"]);
             }
         }
@@ -93,14 +94,14 @@ internal sealed class AcpCompactGuard
     internal bool NeedsCompaction()
     {
         lock (_gate)
-            return _window > 0 && _used * 10 >= _window * 9;
+            return _window > 0 && _used >= _window - _window / 10;
     }
 
     internal AcpCompactDecision Decide(bool preferRebuild = false)
     {
         lock (_gate)
         {
-            if (_window <= 0 || _used * 10 < _window * 9)
+            if (_window <= 0 || _used < _window - _window / 10)
                 return new(AcpCompactActionKind.None, null, _used, _window);
 
             if (!preferRebuild)

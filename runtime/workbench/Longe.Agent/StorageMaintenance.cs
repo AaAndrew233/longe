@@ -16,7 +16,8 @@ public sealed record StorageLiveSession(
     StorageAttachmentEntry[] SentAttachments,
     string[] LiveArtifactIds,
     string[] AllArtifactIds,
-    bool Damaged=false);
+    bool Damaged=false,
+    string[]? CompanionFiles=null);
 
 public sealed record StorageAttachmentEntry(string Id,string Name,long Size);
 
@@ -50,14 +51,18 @@ public sealed partial class AgentDesk
         }
     }
 
+    // The original .events workspace never changes. A choice is scoped to exactly one
+    // session, and expires when that session is archived again or access is withdrawn.
+    private bool ChoseParent(Conversation s,ManagedWorktreeEntry entry) =>
+        entry.ParentConsentSessions?.TryGetValue(s.Id,out var accepted)==true &&
+        accepted>0 && accepted<=s.Seq &&
+        !s.Events.Any(e=>e.Seq>accepted && e.Item.Kind is "archive" or "revoke");
+
     private ManagedWorktreeEntry? NeedsWorktreeChoice(Conversation s)
     {
-        if (s.Workspace.Length==0) return null;
+        if (s.Workspace.Length==0 || !workspaces.ContainsKey((s.Workspace,false))) return null;
         var wt=managedWorktrees.FindByWorkspace(s.Workspace);
-        if (wt==null) return null;
-        // Also catch a worktree removed externally while the Host was paused or restarted.
-        if (wt.CleanedAt!=null) return wt.ResumeTarget=="parent" ? null : wt;
-        return null;
+        return wt?.CleanedAt!=null && !ChoseParent(s,wt) ? wt : null;
     }
 
     private bool TryResolveManagedWorktree(Conversation s,out string root,out string effectiveWorkspace)
@@ -66,20 +71,29 @@ public sealed partial class AgentDesk
         effectiveWorkspace="";
         var wt=managedWorktrees.FindByWorkspace(s.Workspace);
         if (wt==null) return false;
-        if (wt.CleanedAt!=null)
+        if (!workspaces.ContainsKey((s.Workspace,false))) throw new DeskError("FOLDER");
+        if (ChoseParent(s,wt))
         {
-            if (wt.ResumeTarget!="parent") throw new DeskError("WORKTREE_CLEANED");
             root=WorktreeAutoCleanup.Normalize(wt.ParentRootPath);
-            effectiveWorkspace=wt.EffectiveWorkspaceId ?? wt.ParentWorkspaceId;
-            return true;
+            effectiveWorkspace=wt.ParentWorkspaceId;
         }
-        if (wt.EffectiveRootPath!=null && wt.EffectiveWorkspaceId!=null)
+        else if (wt.CleanedAt!=null) throw new DeskError("WORKTREE_CLEANED");
+        else if (wt.EffectiveWorkspaceId!=null)
         {
-            root=WorktreeAutoCleanup.Normalize(wt.EffectiveRootPath);
+            root=WorktreeAutoCleanup.Normalize(wt.WorktreePath);
             effectiveWorkspace=wt.EffectiveWorkspaceId;
-            return true;
         }
-        return false;
+        else return false;
+        if (!WorktreeAutoCleanup.TrustedRoot(root,effectiveWorkspace)) throw new DeskError("FOLDER");
+        return true;
+    }
+
+    private object WorktreePreview(SessionInput input)
+    {
+        var s=log.Read(Wire.RequireId(input.Session));
+        if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
+        var wt=NeedsWorktreeChoice(s) ?? throw new DeskError("STALE");
+        return new {s.Seq,parentWorkspace=wt.ParentWorkspaceId,parentRoot=wt.ParentRootPath,branch=wt.BranchName};
     }
 
     private object ChooseWorktreeResume(WorktreeChoiceInput input)
@@ -87,19 +101,20 @@ public sealed partial class AgentDesk
         var s=log.Read(Wire.RequireId(input.Session));
         Fresh(s,input.Expected);
         if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
-        var wt=managedWorktrees.FindByWorkspace(s.Workspace) ?? throw new DeskError("BAD_INPUT");
-        if (wt.CleanedAt==null) throw new DeskError("STALE");
+        if (s.Busy || IsSessionBusy(s.Id)) throw new DeskError("BUSY");
+        var wt=NeedsWorktreeChoice(s) ?? throw new DeskError("STALE");
+        if (!WorktreeAutoCleanup.TrustedRoot(wt.ParentRootPath,wt.ParentWorkspaceId)) throw new DeskError("FOLDER");
         switch (input.Choice)
         {
             case "rebuild":
                 if (!WorktreeAutoCleanup.RebuildFromBranch(wt,managedWorktrees))
                     throw new DeskError("WORKTREE_REBUILD_FAILED");
                 var rebuilt=managedWorktrees.FindByWorkspace(s.Workspace)!;
-                workspaces[(rebuilt.EffectiveWorkspaceId ?? rebuilt.WorkspaceId,false)]=
-                    new(WorktreeAutoCleanup.Normalize(rebuilt.WorktreePath),WorkspaceAvailability.Present);
+                Remember(rebuilt.EffectiveWorkspaceId ?? rebuilt.WorkspaceId,WorktreeAutoCleanup.Normalize(rebuilt.WorktreePath));
                 return new {ok=true,choice="rebuild",branch=rebuilt.BranchName,path=rebuilt.WorktreePath};
             case "parent":
-                WorktreeAutoCleanup.ConfirmSwitchToParent(wt,managedWorktrees);
+                var consent=new Dictionary<string,long>(wt.ParentConsentSessions ?? [],StringComparer.Ordinal) {[s.Id]=s.Seq};
+                managedWorktrees.Upsert(wt with {ParentConsentSessions=consent});
                 return new {ok=true,choice="parent",parentWorkspace=wt.ParentWorkspaceId};
             default:
                 throw new DeskError("BAD_INPUT");
@@ -141,8 +156,9 @@ public sealed partial class AgentDesk
             if (entry==null)
                 return new(workspaceId,"","",false,true,WorktreeBlockReason.NotManaged,0,"未找到托管工作树登记。",[]);
             ctx=BuildWorktreeContextLocked(activeTerminalFolders,quietPeriod,now ?? Now);
+            // Keep new work, restores, and changes to this binding out of the removal window.
+            return WorktreeAutoCleanup.CleanOne(entry,ctx,managedWorktrees,runner,persistMetadata);
         }
-        return WorktreeAutoCleanup.CleanOne(entry,ctx,managedWorktrees,runner,persistMetadata);
     }
 
     private WorktreeEvaluationContext BuildWorktreeContextLocked(
@@ -259,7 +275,7 @@ public sealed partial class AgentDesk
                 try
                 {
                     var s=log.Read(id);
-                    list.Add(ProjectLiveSession(s,IsSessionBusy(id)));
+                    list.Add(ProjectLiveSession(s,IsSessionBusy(id),log.DirectoryPath));
                 }
                 catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException)
                 {
@@ -321,7 +337,7 @@ public sealed partial class AgentDesk
         }
     }
 
-    private static StorageLiveSession ProjectLiveSession(Conversation s,bool isActive)
+    private static StorageLiveSession ProjectLiveSession(Conversation s,bool isActive,string directoryPath)
     {
         var revokeSeq=Math.Max(s.Origin?.RedactedThrough ?? 0,
             s.Events.LastOrDefault(e=>e.Item.Kind=="revoke")?.Seq ?? 0);
@@ -338,6 +354,8 @@ public sealed partial class AgentDesk
             .Select(a=>a.ArtifactId)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
+        var companion=File.Exists(Path.Combine(directoryPath,ActiveWorkSidecar.FileName(s.Id)))
+            ? new[]{ActiveWorkSidecar.FileName(s.Id)} : Array.Empty<string>();
         return new StorageLiveSession(
             s.Id,
             s.ListTitle,
@@ -349,7 +367,8 @@ public sealed partial class AgentDesk
             sent.Select(f=>f.Id).ToArray(),
             sent.Select(f=>new StorageAttachmentEntry(f.Id,f.Name,f.Size)).ToArray(),
             liveArtifacts,
-            allArtifacts);
+            allArtifacts,
+            CompanionFiles:companion);
     }
 
     // Read-only fallback when the workbench AgentDesk is not currently bound in Host memory.
@@ -364,8 +383,8 @@ public sealed partial class AgentDesk
         {
             try
             {
-                var s=reader.Read(id);
-                list.Add(ProjectLiveSession(s,false));
+                    var s=reader.Read(id);
+                    list.Add(ProjectLiveSession(s,false,storeDirectory));
             }
             catch
             {

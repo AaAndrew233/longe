@@ -75,10 +75,12 @@
       "projects": [
         "Longe.Meeting.Contracts",
         "Longe.Session.Projection",
-        "longe-plugin-meeting"
+        "longe-plugin-meeting",
+        "Longe.Meeting.Worker"
       ],
       "tests": {
-        "Longe.Meeting.Tests": 14
+        "Longe.Meeting.Tests": 14,
+        "Longe.Meeting.Worker.Tests": 3
       }
     },
     "novel": {
@@ -192,16 +194,16 @@
     },
     "extensions/longe-plugin-agent-acp/AcpClientRuntime.cs": {
       "upstream": "1e8c860832226f3374893bef184f2ab9a3e23a5bba7c73199b9bb34066ffb6a7",
-      "reason": "#125：session/request_permission 按对方 options[].kind（allow_once/reject_once）选 optionId、缺失时回 cancelled；同时复用 NativeMcpConfiguration 对更新、审批详情与错误统一脱敏; M7 01 (#231, R-54): integrate POSIX process-tree/PGID Stop harvester, dual-budget replay, and 90% window compact guard within runtime/reuse/",
-      "local": "b68ea433d7df8aa92a4c46c428d3da109aeffd1750847702a8e14a330270ecbb"
+      "reason": "#125：session/request_permission 按对方 options[].kind（allow_once/reject_once）选 optionId、缺失时回 cancelled；同时复用 NativeMcpConfiguration 对更新、审批详情与错误统一脱敏; M7 01 (#231, R-59): integrate POSIX process-tree/PGID Stop harvester, dual-budget replay, and 90% window compact guard within runtime/reuse/",
+      "local": "66078218a62b7c27dad61df13434f7e8019d0e812e56dd588bb6e13714a2bc7c"
     },
     "extensions/longe-plugin-agent-acp/AcpHostCallbacks.cs": {
       "upstream": "6511b002e321c84cab296a362058a084aee758f501466f82476310da37f064b9"
     },
     "extensions/longe-plugin-agent-acp/AgentAcpOptions.cs": {
       "upstream": "7c96d0ef2380ab59b1ff576a90d8941fecd9d670fa8e51ee58e1a1eff505fd82",
-      "local": "487110205f3f0a4b73c2393c61bdaace44dfc1e7193e8e667d0bb2e320a6241e",
-      "reason": "M7 01 (#231, R-54): integrate POSIX process-tree/PGID Stop harvester, dual-budget replay, and 90% window compact guard within runtime/reuse/"
+      "local": "01b86b17e2ecae3ecd2d69be5196c1c7dd3fa4b2769b82c608a0c7e3621cf024",
+      "reason": "M7 01 (#231, R-59): integrate POSIX process-tree/PGID Stop harvester, dual-budget replay, and 90% window compact guard within runtime/reuse/"
     },
     "extensions/longe-plugin-agent-acp/AgentAcpPlugin.cs": {
       "upstream": "bfe6abff06e2361ddac5849e81b8d32fbdd37aa05c1e4922fecb216fcacef26e"
@@ -1952,7 +1954,7 @@
     },
     "tests/Longe.ExternalAgentProviders.Fakes/FakeAcpAgent.cs": {
       "upstream": "d550db4281206482a4c70369b676657f0758cbfcb273ddd6c8af9ead911242e8",
-      "reason": "#125：假 ACP 审批选项改为自定义编号 proceed_once/decline_once，并新增无匹配选项与 MCP 请求头回显两个测试场景; M7 01 (#231, R-54): integrate POSIX process-tree/PGID Stop harvester, dual-budget replay, and 90% window compact guard within runtime/reuse/",
+      "reason": "#125：假 ACP 审批选项改为自定义编号 proceed_once/decline_once，并新增无匹配选项与 MCP 请求头回显两个测试场景; M7 01 (#231, R-59): integrate POSIX process-tree/PGID Stop harvester, dual-budget replay, and 90% window compact guard within runtime/reuse/",
       "local": "43f583d1e2da886aafd82f7671bcef3ea266e680659113b9529a6b9d7c4fb4cb"
     },
     "tests/Longe.ExternalAgentProviders.Fakes/FakeClaudeCli.cs": {
@@ -2429,8 +2431,16 @@
   },
   "added": {
     "Longe.Reuse.slnx": {
-      "sha256": "8f06801fa35f18fbcf4d5591c7dfe2d3a4b061b49b8cc0fe560085c691ff062f",
+      "sha256": "4e490f015947cfb5a567327a9d0cfd515fde909d6cb9ec9a5e3137bbdf8ce68b",
       "reason": "复用批次独立解决方案（与宿主隔离），加入 sandbox 与 office-to-pdf 工程"
+    },
+    "src/Longe.Meeting.Worker/Longe.Meeting.Worker.csproj": {
+      "sha256": "8bdb0876be52033bd00cb9f7ab1340749c09624dbbe21df7bc0391bccb53e111",
+      "reason": "M8 第一步的边界验证（D-72 第一点、D-99）：会议测试应用的后台程序，只编译投影折叠那一份源文件，不带旧插件外壳和 Cordis"
+    },
+    "src/Longe.Meeting.Worker/Program.cs": {
+      "sha256": "1db394c7496459a19db6b79da148efa858156eb4a9d34924b351ada3e287d0a7",
+      "reason": "M8 第一步的边界验证（D-72 第一点、D-99）：一层薄的适配，把会议事件记在私有目录里，用迁入的折叠算出会议现状。只供测试，不随产品附带"
     },
     "tests/Longe.DurableTasks.Tests/ExplicitHomeTests.cs": {
       "sha256": "c91a615cd9b862ff0d8f82faded49a6d74f8355cad3ac69b49de5fa14098049b",
@@ -2439,6 +2449,14 @@
     "tests/Longe.DurableTasks.Tests/Longe.DurableTasks.Tests.csproj": {
       "sha256": "97b8afabf2ebd692ab225b41f04f6ade1cf123c33b732828c5c9d92b35400961",
       "reason": "旧仓持久任务测试原在 Longe.PluginExtensions.Tests，单独成工程，只引用本批工程"
+    },
+    "tests/Longe.Meeting.Worker.Tests/BoundaryTests.cs": {
+      "sha256": "fce9d730a60d411206e749b7ce2cdaa8fba3ff919d24a0d4d2f92f3744ec18ef",
+      "reason": "M8 第一步的边界验证（D-72 第一点、D-99）：真实的宿主核心、签名包和进程，核对会议的程序集不进 Longe 的进程、结束后台程序不影响别的应用、导出不拉起它"
+    },
+    "tests/Longe.Meeting.Worker.Tests/Longe.Meeting.Worker.Tests.csproj": {
+      "sha256": "c478a0cc94698dfae9c9b35f5e14870bec517a046f0b5b58ebfe9704ff3cb6ac",
+      "reason": "M8 第一步的边界验证（D-72 第一点、D-99）：只引用 host/Longe.Core，不引用会议的程序集，好核对 Longe 的进程里实际加载了什么"
     },
     "tests/Longe.Novel.Export.Tests/UnconfiguredRootTests.cs": {
       "sha256": "94450f8e9a895a1c055ebd12f252de7840c88514483c086d31611cad5893bbf6",
@@ -2529,20 +2547,20 @@
       "reason": "新增：#122 与技能库 R-1 的反例。库目录、导出记录目录拒绝空白和相对路径，本机发现在主目录不是绝对路径时不留相对的根；换回旧仓原文件时其中 4 条失败，并在当前目录下建出目录"
     },
     "extensions/longe-plugin-agent-acp/AcpReplayBudget.cs": {
-      "sha256": "899dd7bcc10e40b65de382baadae33606399ebab36e5d431c21112680ada75ea",
-      "reason": "M7 01 (#231, R-54): self-contained token (25%) + UTF-8 byte dual-budget replay truncator for ACP session rebuilds inside runtime/reuse/"
+      "sha256": "046039aa627c148ff5aaf0cfe3419fdc6b48cca3db4e5ded70bcd6f0d9082f19",
+      "reason": "M7 01 (#231, R-59): self-contained token (25%) + UTF-8 byte dual-budget replay truncator for ACP session rebuilds inside runtime/reuse/"
     },
     "extensions/longe-plugin-agent-acp/AcpTurnProcessHarvester.cs": {
-      "sha256": "d4344abca50db319df3416a2b0147b9df2a79bfeeddf62aa353bd42d23c67437",
-      "reason": "M7 01 (#231, R-54): POSIX process-tree baseline diff + independent PGID killpg Stop harvester with UID/start-time PID-wrap guards"
+      "sha256": "720847de1edb493d578023adf227eac32f69675f6b3a85671f251dcaeee2f152",
+      "reason": "M7 01 (#231, R-59): POSIX process-tree baseline diff + independent PGID killpg Stop harvester with UID/start-time PID-wrap guards"
     },
     "extensions/longe-plugin-agent-acp/AcpCompactGuard.cs": {
-      "sha256": "346fc3d09e7abf3e4e43149c16430646103e549e1c13bb3ea9c89c250e269e16",
-      "reason": "M7 01 (#231, R-54): 90% context-window proactive compaction guard (/compact, /compress, bounded rebuild) without forged user bubbles"
+      "sha256": "a1fb8a345b6833591026c7b49e60e67fad2169572c8b8bca288f8b5b633339fd",
+      "reason": "M7 01 (#231, R-59): 90% context-window proactive compaction guard (/compact, /compress, bounded rebuild) without forged user bubbles"
     },
     "tests/Longe.ExternalAgentProviders.Tests/AcpGuardsTests.cs": {
-      "sha256": "29157a11b782c8715004da624af3e10b05e6d5e7a86c95b98c5e23a96c161d52",
-      "reason": "M7 01 (#231, R-54): unit and live POSIX tests for AcpTurnProcessHarvester, AcpCompactGuard, and dual-budget authorized replay"
+      "sha256": "cd37a2315228e48e32d9c336a43d62285be32780544cd58055afe9e0ef515fe0",
+      "reason": "M7 01 (#231, R-59): unit and live POSIX tests for AcpTurnProcessHarvester, AcpCompactGuard, and dual-budget authorized replay"
     }
   },
   "lean": {

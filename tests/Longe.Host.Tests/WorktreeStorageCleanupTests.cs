@@ -44,6 +44,7 @@ public sealed class WorktreeStorageCleanupTests : IAsyncDisposable
         public WorktreeGitResult ListWorktrees(string p) { Interlocked.Increment(ref ListCalls); return inner.ListWorktrees(p); }
         public WorktreeGitResult SymbolicRefHead(string w) => inner.SymbolicRefHead(w);
         public WorktreeGitResult BranchExists(string p, string b) => inner.BranchExists(p, b);
+        public bool IsClean(string w) => inner.IsClean(w);
         public WorktreeGitResult RemoveNonForced(string p, string w) => inner.RemoveNonForced(p, w);
         public WorktreeGitResult AddExistingBranch(string p, string w, string b) => inner.AddExistingBranch(p, w, b);
     }

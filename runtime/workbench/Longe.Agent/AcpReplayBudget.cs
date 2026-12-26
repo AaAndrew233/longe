@@ -2,7 +2,7 @@ using System.Text;
 
 namespace Longe.Agent;
 
-// R-54 (#231). Dual-budget replay truncation (token share + UTF-8 bytes) for local external
+// R-59 (#231). Dual-budget replay truncation (token share + UTF-8 bytes) for local external
 // executors (both short-lived CLI LocalAgents.Prompt and long-lived ACP session rebuilds).
 // Strictly keeps the latest user message intact, trims older oversized tool outputs first,
 // then drops earliest whole user-message groups without tearing tool call/result pairs.
@@ -75,7 +75,7 @@ internal static class AcpReplayBudget
         return Math.Max(floorBytes, remaining);
     }
 
-    // R-54 (#231). Builds a bounded replay strictly from ContextView.Authorized, guaranteeing zero
+    // R-59 (#231). Builds a bounded replay strictly from ContextView.Authorized, guaranteeing zero
     // leakage of revoked messages, D-39 erased attachment bytes, or D-85/D-89 cold-review records.
     internal static AcpReplayResult BuildFromAuthorized(
         Conversation session,
@@ -131,63 +131,72 @@ internal static class AcpReplayBudget
                 break;
             }
         }
-        if (latestIndex < 0 && sanitized.Count > 0) latestIndex = sanitized.Count - 1;
-
-        var historySlice = latestIndex > 0 ? sanitized.Take(latestIndex).ToList() : [];
-        var latestSlice = latestIndex >= 0 ? sanitized.Skip(latestIndex).ToList() : [];
-
-        // Partition history into atomic user-message groups that never tear tool call/result pairs.
-        var groups = GroupByUserBoundary(historySlice);
-
-        bool FitsCurrent(out string rendered, out int tokens, out int promptBytes, out int historyBytes)
+        // Group first, including the last question. A user interjection between an open call
+        // and its result cannot be used as a cut point. Keep that entire group intact.
+        var groups = GroupByUserBoundary(sanitized);
+        var protectedGroup = groups.Count;
+        long tokens = 0;
+        long bytes = 0;
+        var index = 0;
+        for (var g = 0; g < groups.Count; g++)
         {
-            var merged = Flatten(groups, latestSlice);
-            rendered = RenderPrompt(includeHeaderInPrompt ? header : "", merged, latestIndex >= 0 ? merged.Count - latestSlice.Count : -1);
-            tokens = merged.Sum(EstimateTokens);
-            promptBytes = Wire.Utf8.GetByteCount(rendered);
-            historyBytes = includeHeaderInPrompt ? Math.Max(0, promptBytes - headerBytes) : promptBytes;
-            return tokens <= tokenBudget && historyBytes <= historyByteBudget;
+            foreach (var line in groups[g])
+            {
+                var latest = index++ == latestIndex;
+                if (latest) protectedGroup = g;
+                tokens += EstimateTokens(line);
+                bytes += WriteLine(null, line, latest);
+            }
         }
+        bool Fits() => tokens <= tokenBudget && bytes <= historyByteBudget;
 
+        // Track deltas instead of rendering every prefix. Preserve the original oldest-first
+        // clipping order, and only drop whole groups if clipping was insufficient.
         var trimmedTools = 0;
+        for (var g = 0; g < protectedGroup && !Fits(); g++)
+        {
+            var group = groups[g];
+            for (var m = 0; m < group.Count && !Fits(); m++)
+            {
+                var item = group[m];
+                if (item.Role != "tool") continue;
+                var rawBytes = Wire.Utf8.GetByteCount(item.Content);
+                if (rawBytes <= cfg.MaxToolOutputBytes) continue;
+                var clipped = ClipUtf8WithMarker(item.Content, cfg.ClippedToolOutputBytes, rawBytes);
+                if (Wire.Utf8.GetByteCount(clipped) >= rawBytes) continue;
+                var shorter = item with { Content = clipped };
+                tokens += EstimateTokens(shorter) - EstimateTokens(item);
+                bytes += WriteLine(null, shorter, false) - WriteLine(null, item, false);
+                group[m] = shorter;
+                trimmedTools++;
+            }
+        }
         var droppedGroups = 0;
         var droppedMessages = 0;
-
-        var fits = FitsCurrent(out var prompt, out var estTokens, out var totalBytes, out _);
-        if (!fits)
+        while (droppedGroups < protectedGroup && !Fits())
         {
-            // Pass 1: Trim oversized tool outputs in older groups (oldest first), leaving latest message untouched.
-            for (var g = 0; g < groups.Count && !fits; g++)
+            foreach (var item in groups[droppedGroups++])
             {
-                var grp = groups[g];
-                for (var m = 0; m < grp.Count && !fits; m++)
-                {
-                    var item = grp[m];
-                    if (item.Role != "tool") continue;
-                    var rawBytes = Wire.Utf8.GetByteCount(item.Content);
-                    if (rawBytes <= cfg.MaxToolOutputBytes) continue;
-                    var clipped = ClipUtf8WithMarker(item.Content, cfg.ClippedToolOutputBytes, rawBytes);
-                    if (clipped == item.Content) continue;
-                    grp[m] = item with { Content = clipped };
-                    trimmedTools++;
-                    fits = FitsCurrent(out prompt, out estTokens, out totalBytes, out _);
-                }
+                tokens -= EstimateTokens(item);
+                bytes -= WriteLine(null, item, false);
+                droppedMessages++;
             }
         }
 
-        if (!fits)
+        var kept = new Line[sanitized.Count - droppedMessages];
+        var text = new StringBuilder(includeHeaderInPrompt ? header : "");
+        index = 0;
+        for (var g = droppedGroups; g < groups.Count; g++)
         {
-            // Pass 2: Drop earliest whole user-message groups until budget fits or only latest remains.
-            while (groups.Count > 0 && !fits)
+            foreach (var line in groups[g])
             {
-                droppedMessages += groups[0].Count;
-                groups.RemoveAt(0);
-                droppedGroups++;
-                fits = FitsCurrent(out prompt, out estTokens, out totalBytes, out _);
+                WriteLine(text, line, index + droppedMessages == latestIndex);
+                kept[index++] = line;
             }
         }
-
-        var kept = Flatten(groups, latestSlice).ToArray();
+        var prompt = text.ToString();
+        var totalBytes = Wire.Utf8.GetByteCount(prompt);
+        var estTokens = checked((int)tokens);
         return new AcpReplayResult(
             prompt,
             kept,
@@ -199,7 +208,7 @@ internal static class AcpReplayBudget
             droppedGroups,
             trimmedTools,
             excludedErased,
-            LatestExceededBudget: !fits);
+            LatestExceededBudget: !Fits());
     }
 
     private static (Line Clean, int ErasedCount) SanitizeErasedAttachments(Line line, Func<string, bool>? isErased)
@@ -260,40 +269,48 @@ internal static class AcpReplayBudget
         return groups;
     }
 
-    private static List<Line> Flatten(List<List<Line>> groups, List<Line> latest)
+    // One definition of the format for both counting and emitting. Measuring an old
+    // message never allocates a full copy of its text or of the conversation.
+    private static long WriteLine(StringBuilder? output, Line line, bool latest)
     {
-        var list = new List<Line>(groups.Sum(g => g.Count) + latest.Count);
-        foreach (var grp in groups) list.AddRange(grp);
-        list.AddRange(latest);
-        return list;
-    }
-
-    private static string RenderPrompt(string header, List<Line> lines, int latestStart)
-    {
-        var text = new StringBuilder(header);
-        for (var i = 0; i < lines.Count; i++)
+        long bytes = 0;
+        void Write(string value)
         {
-            var line = lines[i];
-            var files = (line.Files ?? []).Where(f => !f.Stamp.Image && f.Data is { Length: > 0 }).ToArray();
-            var hasCalls = line.Calls is { Length: > 0 };
-            if (line.Content.Length == 0 && files.Length == 0 && !hasCalls) continue;
-
-            var isLatest = latestStart >= 0 && i == latestStart && line.Role == "user";
-            var label = isLatest ? "用户这次说：" : line.Role switch
-            {
-                "user" => "用户之前说：",
-                "assistant" => "之前的答复：",
-                _ => "之前的工具输出："
-            };
-            text.Append('\n').Append(label);
-            if (line.Content.Length > 0) text.Append('\n').Append(line.Content).Append('\n');
-            if (hasCalls)
-                foreach (var call in line.Calls!)
-                    text.Append("\n[工具调用 ").Append(call.Name).Append("]\n");
-            foreach (var file in files)
-                text.Append("\n附件「").Append(file.Stamp.Name).Append("」：\n").Append(SafeUtf8(file.Data!)).Append('\n');
+            if (output is null) bytes += Wire.Utf8.GetByteCount(value);
+            else output.Append(value);
         }
-        return text.ToString();
+        var files = line.Files ?? [];
+        if (line.Content.Length == 0 && line.Calls is not { Length: > 0 } &&
+            !files.Any(f => !f.Stamp.Image && f.Data is { Length: > 0 })) return 0;
+
+        Write(latest && line.Role == "user" ? "\n用户这次说：" : line.Role switch
+        {
+            "user" => "\n用户之前说：",
+            "assistant" => "\n之前的答复：",
+            _ => "\n之前的工具输出："
+        });
+        if (line.Content.Length > 0)
+        {
+            Write("\n");
+            Write(line.Content);
+            Write("\n");
+        }
+        foreach (var call in line.Calls ?? [])
+        {
+            Write("\n[工具调用 ");
+            Write(call.Name);
+            Write("]\n");
+        }
+        foreach (var file in files)
+        {
+            if (file.Stamp.Image || file.Data is not { Length: > 0 } data) continue;
+            Write("\n附件「");
+            Write(file.Stamp.Name);
+            Write("」：\n");
+            Write(SafeUtf8(data));
+            Write("\n");
+        }
+        return bytes;
     }
 
     private static string ClipUtf8WithMarker(string value, int targetBytes, int originalBytes)
@@ -301,18 +318,14 @@ internal static class AcpReplayBudget
         var marker = $"\n…（已裁剪旧工具输出，原 {originalBytes} 字节）";
         var markerBytes = Wire.Utf8.GetByteCount(marker);
         var keepBytes = Math.Max(0, targetBytes - markerBytes);
-        var sb = new StringBuilder();
-        var used = 0;
+        var end = 0;
         foreach (var rune in value.EnumerateRunes())
         {
-            var runeText = rune.ToString();
-            var size = Wire.Utf8.GetByteCount(runeText);
-            if (used + size > keepBytes) break;
-            sb.Append(runeText);
-            used += size;
+            if (rune.Utf8SequenceLength > keepBytes) break;
+            keepBytes -= rune.Utf8SequenceLength;
+            end += rune.Utf16SequenceLength;
         }
-        sb.Append(marker);
-        return sb.ToString();
+        return string.Concat(value.AsSpan(0,end), marker);
     }
 
     private static string SafeUtf8(byte[] data)

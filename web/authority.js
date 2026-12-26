@@ -40,7 +40,11 @@ const errors={
   POPUP_BLOCKED:'系统阻止了打开新窗口。你可以继续在当前窗口审阅。',
   SAME_ORIGIN:'所选复核模型与作者同源（同模型或同家族），请先明确勾选确认同源复核。',
   NO_TURN:'没有可供核对的轮次或规范文件。',
-  AGENT_AWAY:'这位 Agent 现在不在案头上，请先把它装上或启用。'
+  AGENT_AWAY:'这位 Agent 现在不在案头上，请先把它装上或启用。',
+  PROVIDER_STOPPED:'提供该资料的应用页面尚未打开。请先在案头或应用管理中打开它的页面，再重试。',
+  WIRING_MISSING:'尚未接线或接线已作废。请先在应用管理中确认与该应用的接线。',
+  WIRING_RECONFIRM:'这条接线需要重新确认。请先在应用管理中处理。',
+  WIRING_ENDED:'授权或应用版本在读取期间已变化，结果未交付。'
 }
 export const explain=e=>errors[e?.code||e]||'这次操作未能确认。请关闭后检查会话记录。'
 function group(...children){
@@ -203,7 +207,7 @@ export async function present(request) {
           ? await openModelsCentre({call,explain,register,focus})
           : await centre({call,explain,register,focus})):
         view==='access'?await chooseAccess({call,explain,register,session,anchor,snapshot:request.snapshot}):
-        view==='worktree'?await chooseWorktree({call,explain,register,session,snapshot:request.snapshot}):
+        view==='worktree'?await chooseWorktree({call,explain,register,session}):
         await show({...request,view,register})
       next=result?.view?result:null
       if(!next)return result
@@ -216,47 +220,23 @@ export async function present(request) {
 
 // R-55 (#230). Explicit two-choice prompt before unarchived writes may run on a cleaned managed worktree.
 // Never silently falls back to the parent repository directory (main).
-function chooseWorktree({call,explain,register,session,snapshot}){
+function chooseWorktree({call,explain,register,session}){
   return new Promise(resolve=>{
     const dlg=node('dialog',null,'spConfirmDialog')
-    dlg.setAttribute('aria-label','原隔离工作树已清理')
+    const title='原隔离工作树已清理'
+    dlg.setAttribute('aria-label',title)
+    const h=node('h3',title)
+    const status=node('p','正在核对保留的分支…','spCleanupStatus')
+    status.setAttribute('role','status')
     const problem=node('p',null,'spCleanupStatus bad')
     problem.setAttribute('role','alert')
     problem.hidden=true
-    const load=async()=>{
-      const snap=await snapshot(0)
-      const info=snap?.worktreeCleaned
-      if(!info){finish(false);return}
-      const h=node('h3','原隔离工作树已清理')
-      const p=node('p',`保留分支「${info.branch||'（未命名）'}」仍在父项目中。为避免直接写入父项目主目录，请选择继续方式：`)
-      const foot=node('div',null,'spConfirmFoot')
-      const cancel=node('button','暂不决定','secondary')
-      cancel.type='button'
-      const switchBtn=node('button','确认切换到父项目当前目录','secondary')
-      switchBtn.type='button'
-      const rebuildBtn=node('button','从保留分支重建隔离工作树','primary')
-      rebuildBtn.type='button'
-      const run=async choice=>{
-        problem.hidden=true
-        cancel.disabled=switchBtn.disabled=rebuildBtn.disabled=true
-        try{
-          await call('worktreeChoice',{session,expected:snap.seq,choice})
-          finish(true)
-        }catch(err){
-          problem.textContent=explain(err)
-          problem.hidden=false
-          cancel.disabled=switchBtn.disabled=rebuildBtn.disabled=false
-        }
-      }
-      cancel.onclick=()=>finish(false)
-      rebuildBtn.onclick=()=>run('rebuild')
-      switchBtn.onclick=()=>run('parent')
-      foot.append(cancel,switchBtn,rebuildBtn)
-      dlg.replaceChildren(h,p,problem,foot)
-      // Default focus stays on rebuild (isolated branch), never silent parent main.
-      rebuildBtn.focus({preventScroll:true})
-    }
-    let settled=false
+    const foot=node('div',null,'spConfirmFoot')
+    const cancel=node('button','暂不决定','secondary')
+    const switchBtn=node('button','确认切换到父项目当前目录','secondary')
+    const rebuildBtn=node('button','从保留分支重建隔离工作树','primary')
+    for(const b of [cancel,switchBtn,rebuildBtn])b.type='button'
+    let settled=false,waiting=false
     const finish=val=>{
       if(settled)return
       settled=true
@@ -265,14 +245,52 @@ function chooseWorktree({call,explain,register,session,snapshot}){
       dlg.remove()
       resolve(val)
     }
-    dlg.addEventListener('cancel',e=>{e.preventDefault();finish(false)})
-    dlg.addEventListener('click',e=>{if(e.target===dlg)finish(false)})
+    const report=err=>{
+      if(settled)return
+      problem.textContent=explain(err)
+      problem.hidden=false
+    }
+    const load=async()=>{
+      const info=await call('worktreePreview',{session})
+      if(settled)return
+      status.textContent='重建后可以在分支「'+info.branch+'」继续。切换到父项目后，本会话可以直接修改 '+info.parentRoot+' 下的文件。'
+      const run=async choice=>{
+        if(waiting||settled)return
+        waiting=true
+        problem.hidden=true
+        cancel.disabled=switchBtn.disabled=rebuildBtn.disabled=true
+        dlg.setAttribute('aria-busy','true')
+        const selected=choice==='parent'?switchBtn:rebuildBtn
+        const label=selected.textContent
+        selected.textContent=choice==='parent'?'正在切换…':'正在重建…'
+        try{
+          await call('worktreeChoice',{session,expected:info.seq,choice})
+          finish(true)
+        }catch(err){
+          waiting=false
+          selected.textContent=label
+          dlg.removeAttribute('aria-busy')
+          cancel.disabled=switchBtn.disabled=rebuildBtn.disabled=false
+          report(err)
+          selected.focus({preventScroll:true})
+        }
+      }
+      rebuildBtn.onclick=()=>run('rebuild')
+      switchBtn.onclick=()=>run('parent')
+      foot.append(switchBtn,rebuildBtn)
+      rebuildBtn.focus({preventScroll:true})
+    }
+    cancel.onclick=()=>{if(!waiting)finish(false)}
+    foot.append(cancel)
+    dlg.append(h,status,problem,foot)
+    dlg.addEventListener('cancel',e=>{e.preventDefault();if(!waiting)finish(false)})
+    dlg.addEventListener('click',e=>{if(e.target===dlg&&!waiting)finish(false)})
     document.body.append(dlg)
     dlg.showModal()
     register(()=>finish(false))
     load().catch(err=>{
-      problem.textContent=explain(err)
-      problem.hidden=false
+      status.textContent='无法核对原工作树，已保留草稿。'
+      report(err)
     })
   })
 }
@@ -1167,7 +1185,140 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
       })
     ])
   }
+  // M6 #136, D-68, D-71 §7, D-105. App-agnostic trusted approval view for any provider of longe.resource.read@1.
+  async function resourceGrant(){
+    resetViewClass()
+    const infoData=await call('resourceProviders',{session})
+    const providers=infoData.providers||[]
+    const hasModel=!!infoData.modelLabel
+    const modelNote=!hasModel
+      ? '当前会话尚未选择模型，请先选择模型后再授权。已交给外部模型的内容无法追回。'
+      : infoData.externalModel
+        ? `当前模型「${infoData.modelLabel}」为外部模型。已交给外部模型的内容无法追回。`
+        : `当前模型「${infoData.modelLabel}」为本机模型；若后续发往外部模型，已交给外部模型的内容无法追回。`
+    if(!providers.length){
+      page('授权外部只读资料',[
+        node('p','当前没有已接线的只读资源应用（longe.resource.read@1）。请先在应用管理中安装并确认接线。','ownerNote'),
+        node('p','打开外部应用或浏览条目绝不会自动授权给 Agent。','ownerNote')
+      ],[back()])
+      return
+    }
+    let chosenProvider=providers[0]
+    let chosenContainer=null, choice=null, listRequest=0
+    const publisher=info('发布者指纹',chosenProvider.publisher)
+    let containers=[]
+    let loadError=''
+    const containerArea=node('section')
+    containerArea.setAttribute('aria-live','polite')
+    const confirmBtn=commit('授权只读一次','resourceGrant',()=>{
+      if(!chosenProvider||!chosenContainer||!choice||!hasModel)throw {code:'BAD_INPUT'}
+      return {
+        session,
+        providerKey:chosenProvider.appKey,choice,
+        resourceId:chosenContainer.id,
+        resourceLabel:chosenContainer.name,
+        executor:infoData.executor||'longe'
+      }
+    })
+    confirmBtn.disabled=true
+    function renderContainers(){
+      containerArea.textContent=''
+      containerArea.append(node('h3','选择一本笔记，只读一次'))
+      if(loadError){
+        containerArea.append(node('p',loadError,'ownerWarning'))
+        confirmBtn.disabled=true
+        return
+      }
+      if(!containers.length){
+        containerArea.append(node('p','该应用中目前没有已保存的容器或笔记本。未保存草稿不会出现在此处。','ownerNote'))
+        confirmBtn.disabled=true
+        return
+      }
+      const counts=new Map()
+      for(const c of containers)counts.set(c.name,(counts.get(c.name)||0)+1)
+      const list=node('div',null,'ownerLines')
+      for(const c of containers){
+        const label=node('label',null,'ownerItem')
+        const radio=node('input')
+        radio.type='radio';radio.name='resourceContainer';radio.value=c.id
+        radio.checked=chosenContainer?.id===c.id
+        radio.onchange=()=>{chosenContainer=c;confirmBtn.disabled=!hasModel||!choice}
+        const dup=counts.get(c.name)>1?' · 同名区分':''
+        label.classList.add('resourceChoice')
+        const text=node('span')
+        text.append(node('strong',c.name+' · '+c.itemCount+' 条'+dup),node('small','编号 '+c.id))
+        label.append(radio,text)
+        list.append(label)
+      }
+      containerArea.append(list)
+      confirmBtn.disabled=!hasModel||!chosenContainer||!choice
+    }
+    async function loadContainers(){
+      const request=++listRequest, provider=chosenProvider
+      publisher.lastElementChild.textContent=provider.publisher
+      chosenContainer=null
+      choice=null
+      containers=[]
+      loadError=''
+      confirmBtn.disabled=true
+      containerArea.textContent=''
+      containerArea.append(node('p','正在读取已保存的容器清单…','ownerNote'))
+      try{
+        const res=await call('resourceContainers',{session,providerKey:provider.appKey,stamp:provider.stamp})
+        if(closed||request!==listRequest)return
+        if(res.provider?.appKey!==provider.appKey||res.provider?.appIdentity!==provider.appIdentity||
+            res.provider?.appGeneration!==provider.appGeneration||!res.choice)throw {code:'STALE'}
+        choice=res.choice
+        containers=res.containers||[]
+      }catch(e){
+        if(closed||request!==listRequest)return
+        loadError=explain(e)
+      }
+      renderContainers()
+    }
+    const provArea=node('section')
+    provArea.append(node('h3','选择提供资料的应用'))
+    const provList=node('div',null,'ownerLines')
+    for(const [idx,p] of providers.entries()){
+      const label=node('label',null,'ownerItem')
+      label.classList.add('resourceChoice')
+      const radio=node('input')
+      radio.type='radio';radio.name='resourceProvider';radio.value=p.appKey;radio.checked=idx===0
+      radio.onchange=()=>{chosenProvider=p;loadContainers()}
+      const st=p.usable?'页面已就绪':p.statusCode==='PROVIDER_STOPPED'?'页面未打开':p.statusCode
+      label.append(radio,node('span',`${p.appName}（${p.appIdentity.split('@')[0]} · 代次 ${p.appGeneration} · ${st}）`))
+      provList.append(label)
+    }
+    provArea.append(provList)
+    const rows=[
+      provArea,
+      publisher,
+      info('授权范围','仅当前会话的 Longe Agent 可读取所选资料一次，30 分钟内有效。'),
+      node('p',modelNote+' 撤回授权会立刻阻止新的读取并丢弃尚未交付的旧结果。','ownerWarning'),
+      containerArea
+    ]
+    page('授权外部只读资料',rows,[back(),confirmBtn])
+    await loadContainers()
+  }
+  async function resourceRevoke(){
+    resetViewClass()
+    const st=await call('resourceStatus',{session})
+    if(!st.hasGrant){
+      page('外部只读资料授权',[node('p','当前会话没有外部只读资源授权。','ownerNote')],[back()])
+      return
+    }
+    const statusText={approved:'可用（未消费）',consumed:'已消费（一次性回执已用尽）',revoked:'已撤回',stale:'已失效（应用代次已变化）',void:'已失效（接线已断开）',stopped:'提供方未打开',expired:'已过期'}[st.status]||st.status
+    page('撤回外部只读资料授权',[
+      info('提供方',`${st.appName}（代次 ${st.appGeneration}）`),
+      info('已授权容器',`${st.resourceLabel}（${st.resourceId}）`),
+      info('当前状态',statusText),
+      node('p','撤回后，新的读取立即被拒，在途读取返回的迟到结果也不会交付。已交给外部模型的内容无法追回。','ownerWarning')
+    ],[
+      back(),
+      commit('撤回授权','resourceRevoke',()=>({session,grantId:st.grantId}))
+    ])
+  }
   // Not awaited: a view closed during its first read is over at once, however long that read takes.
-  run(({agent,materials,editor,review,publication,project,material:showMaterial,file:projectFile,export:exportSession,coldReview,hostVerify,normsCheckup})[view],true)
+  run(({agent,materials,editor,review,publication,project,material:showMaterial,file:projectFile,export:exportSession,coldReview,hostVerify,normsCheckup,resourceGrant,resourceRevoke})[view],true)
   return result
 }

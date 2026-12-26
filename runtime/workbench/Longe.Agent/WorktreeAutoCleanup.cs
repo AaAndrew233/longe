@@ -21,7 +21,8 @@ public sealed record ManagedWorktreeEntry(
     string ResumeTarget = "prompt",
     bool IsManagedByLonge = true,
     string? EffectiveWorkspaceId = null,
-    string? EffectiveRootPath = null);
+    string? EffectiveRootPath = null,
+    Dictionary<string, long>? ParentConsentSessions = null);
 
 public enum WorktreeBlockReason
 {
@@ -49,6 +50,7 @@ public interface IGitWorktreeRunner
     WorktreeGitResult ListWorktrees(string parentRoot);
     WorktreeGitResult SymbolicRefHead(string worktreePath);
     WorktreeGitResult BranchExists(string parentRoot, string branchName);
+    bool IsClean(string worktreePath);
     WorktreeGitResult RemoveNonForced(string parentRoot, string worktreePath);
     WorktreeGitResult AddExistingBranch(string parentRoot, string worktreePath, string branchName);
 }
@@ -75,6 +77,8 @@ internal sealed class GitWorktreeRunner : IGitWorktreeRunner
         psi.ArgumentList.Add("core.fsmonitor=false");
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add("core.hooksPath=/dev/null");
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add("core.untrackedCache=false");
         foreach (var arg in args) psi.ArgumentList.Add(arg);
         psi.Environment.Clear();
         foreach (var name in SafeEnv)
@@ -82,6 +86,8 @@ internal sealed class GitWorktreeRunner : IGitWorktreeRunner
                 psi.Environment[name] = value;
         psi.Environment["LC_ALL"] = "C";
         psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        psi.Environment["GIT_OPTIONAL_LOCKS"] = "0";
+        psi.Environment["GIT_NO_LAZY_FETCH"] = "1";
         try
         {
             using var process = Process.Start(psi);
@@ -104,7 +110,7 @@ internal sealed class GitWorktreeRunner : IGitWorktreeRunner
     }
 
     public WorktreeGitResult ListWorktrees(string parentRoot) =>
-        Run(parentRoot, "worktree", "list", "--porcelain");
+        Run(parentRoot, "worktree", "list", "--porcelain", "-z");
 
     public WorktreeGitResult SymbolicRefHead(string worktreePath) =>
         Run(worktreePath, "symbolic-ref", "--quiet", "HEAD");
@@ -112,12 +118,26 @@ internal sealed class GitWorktreeRunner : IGitWorktreeRunner
     public WorktreeGitResult BranchExists(string parentRoot, string branchName) =>
         Run(parentRoot, "show-ref", "--verify", "--quiet", "refs/heads/" + branchName);
 
+    public bool IsClean(string worktreePath)
+    {
+        // A normal worktree remove happily deletes ignored files. Also distrust index flags
+        // that can hide tracked edits from status. NUL records keep path bytes out of parsing.
+        var flags = Run(worktreePath, "ls-files", "-v", "-z");
+        if (flags.ExitCode != 0 || flags.StdOut.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+            .Any(record => !record.StartsWith("H ", StringComparison.Ordinal))) return false;
+        var status = Run(worktreePath, "status", "--porcelain=v1", "-z", "--untracked-files=normal",
+            "--ignored=matching", "--ignore-submodules=none");
+        return status.ExitCode == 0 && status.StdOut.Length == 0;
+    }
+
     // R-55: STRICTLY non-forced. Never pass --force or -f.
     public WorktreeGitResult RemoveNonForced(string parentRoot, string worktreePath) =>
-        Run(parentRoot, "worktree", "remove", worktreePath);
+        IsClean(worktreePath)
+            ? Run(parentRoot, "worktree", "remove", "--", worktreePath)
+            : new WorktreeGitResult(-1, "", "unverified worktree");
 
     public WorktreeGitResult AddExistingBranch(string parentRoot, string worktreePath, string branchName) =>
-        Run(parentRoot, "worktree", "add", worktreePath, branchName);
+        Run(parentRoot, "worktree", "add", "--", worktreePath, branchName);
 }
 
 public sealed record WorktreeSessionSnapshot(
@@ -183,7 +203,10 @@ public sealed class ManagedWorktreeStore
                 }
                 var raw = Wire.Read(path, 2 * 1024 * 1024);
                 var loaded = JsonSerializer.Deserialize<List<ManagedWorktreeEntry>>(raw, Wire.Json);
-                memory = loaded ?? [];
+                memory = loaded?.Where(e => e is { IsManagedByLonge: true } &&
+                    !string.IsNullOrWhiteSpace(e.WorkspaceId) && !string.IsNullOrWhiteSpace(e.ParentWorkspaceId) &&
+                    !string.IsNullOrWhiteSpace(e.BranchName) && Path.IsPathFullyQualified(e.WorktreePath ?? "") &&
+                    Path.IsPathFullyQualified(e.ParentRootPath ?? "")).ToList() ?? [];
                 return memory.ToArray();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or DeskError)
@@ -197,7 +220,19 @@ public sealed class ManagedWorktreeStore
     public ManagedWorktreeEntry? FindByWorkspace(string workspaceId)
     {
         if (string.IsNullOrEmpty(workspaceId)) return null;
-        return Load().FirstOrDefault(e => string.Equals(e.WorkspaceId, workspaceId, StringComparison.Ordinal));
+        var entry = Load().FirstOrDefault(e => e.WorkspaceId == workspaceId ||
+            (e.EffectiveWorkspaceId == workspaceId && e.EffectiveRootPath == WorktreeAutoCleanup.Normalize(e.WorktreePath)));
+        if (entry is not { CleanedAt: null }) return entry;
+        // Cleanup under STORAGE_PAUSED cannot depend on writing a second file. An old registry
+        // plus a missing directory also occurs after an interrupted cleanup. Ask again on restart.
+        try
+        {
+            if (LocalPathProbe.InspectKind(entry.WorktreePath) == null)
+                return entry with { CleanedAt = entry.LastSessionActivityAt ?? entry.CreatedAt, ParentConsentSessions = [] };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+        return entry;
+
     }
 
     public void Upsert(ManagedWorktreeEntry entry, bool persist = true)
@@ -208,8 +243,8 @@ public sealed class ManagedWorktreeStore
             var idx = list.FindIndex(e => string.Equals(e.WorkspaceId, entry.WorkspaceId, StringComparison.Ordinal));
             if (idx >= 0) list[idx] = entry;
             else list.Add(entry);
-            memory = list;
             if (persist) SaveLocked(list);
+            memory = list;
         }
     }
 
@@ -218,8 +253,8 @@ public sealed class ManagedWorktreeStore
         lock (gate)
         {
             var list = entries.ToList();
-            memory = list;
             if (persist) SaveLocked(list);
+            memory = list;
         }
     }
 
@@ -278,6 +313,11 @@ public static class WorktreeAutoCleanup
         if (LocalPathProbe.InspectKind(wtPath) != LocalPathEntryKind.Directory)
             return Deny(entry, WorktreeBlockReason.MissingOnDisk, "工作树目录已不在磁盘上。");
 
+        if (!TrustedRoot(parentPath, entry.ParentWorkspaceId) ||
+            !TrustedRoot(wtPath, entry.EffectiveWorkspaceId ?? entry.WorkspaceId) ||
+            !TrustedLink(parentPath, wtPath))
+            return Deny(entry, WorktreeBlockReason.NotRegisteredInParent, "父项目或工作树的目录身份与登记不符，跳过。");
+
         var listed = runner.ListWorktrees(parentPath);
         if (listed.ExitCode != 0)
             return Deny(entry, WorktreeBlockReason.GitInspectFailed, "无法读取父项目工作树列表，保守跳过。");
@@ -289,7 +329,7 @@ public static class WorktreeAutoCleanup
             return Deny(entry, WorktreeBlockReason.DamagedSessionPresent, "存在不可读会话日志，无法确认归档状态，保守跳过。");
 
         var linked = context.Sessions
-            .Where(s => string.Equals(s.WorkspaceId, entry.WorkspaceId, StringComparison.Ordinal))
+            .Where(s => s.WorkspaceId == entry.WorkspaceId || s.WorkspaceId == entry.EffectiveWorkspaceId)
             .ToArray();
         foreach (var session in linked)
         {
@@ -314,7 +354,7 @@ public static class WorktreeAutoCleanup
         if (!headRef.StartsWith(headsPrefix, StringComparison.Ordinal) || headRef.Length <= headsPrefix.Length)
             return Deny(entry, WorktreeBlockReason.DetachedHead, "HEAD 未指向具名本地分支，跳过。");
         var branchName = headRef[headsPrefix.Length..];
-        if (runner.BranchExists(parentPath, branchName).ExitCode != 0)
+        if (branchName != entry.BranchName || runner.BranchExists(parentPath, branchName).ExitCode != 0)
             return Deny(entry, WorktreeBlockReason.BranchMissing, "本地分支不存在，保守跳过。");
 
         // Check 5: No active TerminalHub (D-42) or running tool using this worktree as cwd (or subdir).
@@ -325,6 +365,9 @@ public static class WorktreeAutoCleanup
             if (IsSameOrChild(folder, wtPath))
                 return Deny(entry, WorktreeBlockReason.TerminalOrToolBusy, "仍有运行中工具占用该工作树目录，跳过。", branchName);
 
+        if (!runner.IsClean(wtPath))
+            return Deny(entry, WorktreeBlockReason.DirtyOrRefused,
+                "有本地改动、未跟踪或被忽略的文件，或无法确认工作树状态。已保留。", branchName);
         var bytes = MeasureDirectoryBytes(wtPath);
         return new WorktreeEvaluation(entry, true, WorktreeBlockReason.Eligible, branchName, bytes,
             $"可安全清理（保留分支 {branchName}）。");
@@ -349,6 +392,13 @@ public static class WorktreeAutoCleanup
         var beforeBytes = check.EstimatedBytes;
 
         // STRICTLY non-forced removal. Dirty or untracked files are refused natively by Git.
+        if (!TrustedRoot(parentPath, entry.ParentWorkspaceId) ||
+            !TrustedRoot(wtPath, entry.EffectiveWorkspaceId ?? entry.WorkspaceId) ||
+            !TrustedLink(parentPath, wtPath) ||
+            runner.SymbolicRefHead(wtPath) is not { ExitCode: 0 } head ||
+            head.StdOut.Trim() != "refs/heads/" + entry.BranchName)
+            return new(entry.WorkspaceId, entry.WorktreePath, entry.BranchName, false, true,
+                WorktreeBlockReason.GitInspectFailed, 0, "工作树状态发生变化，已保留。", []);
         var removed = runner.RemoveNonForced(parentPath, wtPath);
         if (removed.ExitCode != 0)
             return new(entry.WorkspaceId, entry.WorktreePath, check.CurrentBranch ?? entry.BranchName,
@@ -356,7 +406,7 @@ public static class WorktreeAutoCleanup
                 "工作树含未提交修改、未跟踪文件或被 Git 拒绝，已原样保留。", []);
 
         var rehomed = context.Sessions
-            .Where(s => string.Equals(s.WorkspaceId, entry.WorkspaceId, StringComparison.Ordinal))
+            .Where(s => s.WorkspaceId == entry.WorkspaceId || s.WorkspaceId == entry.EffectiveWorkspaceId)
             .Select(s => s.SessionId)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
@@ -366,7 +416,8 @@ public static class WorktreeAutoCleanup
             BranchName = branch,
             CleanedAt = context.Now,
             ParentRehomedSessionIds = rehomed,
-            ResumeTarget = "prompt"
+            ResumeTarget = "prompt",
+            ParentConsentSessions = []
         };
         store?.Upsert(updated, persist: persistMetadata);
         return new(entry.WorkspaceId, entry.WorktreePath, branch, true, false, WorktreeBlockReason.Eligible,
@@ -390,13 +441,19 @@ public static class WorktreeAutoCleanup
             return false;
         var wtPath = Normalize(entry.WorktreePath);
         var parentPath = Normalize(entry.ParentRootPath);
-        if (LocalPathProbe.InspectKind(parentPath) != LocalPathEntryKind.Directory) return false;
+        if (!entry.IsManagedByLonge || !TrustedRoot(parentPath, entry.ParentWorkspaceId) ||
+            !TrustedParent(wtPath) || LocalPathProbe.InspectKind(wtPath) != null ||
+            entry.BranchName.StartsWith('-') || entry.BranchName.Any(char.IsControl)) return false;
         if (runner.BranchExists(parentPath, entry.BranchName).ExitCode != 0) return false;
         if (runner.AddExistingBranch(parentPath, wtPath, entry.BranchName).ExitCode != 0) return false;
         var newWorkspaceId = ComputeWorkspaceId(wtPath);
+        if (!TrustedRoot(wtPath, newWorkspaceId) || !TrustedLink(parentPath, wtPath) ||
+            runner.SymbolicRefHead(wtPath) is not { ExitCode: 0 } head ||
+            head.StdOut.Trim() != "refs/heads/" + entry.BranchName) return false;
         store.Upsert(entry with
         {
             CleanedAt = null,
+            LastSessionActivityAt = DateTimeOffset.UtcNow,
             ResumeTarget = "prompt",
             EffectiveWorkspaceId = newWorkspaceId,
             EffectiveRootPath = wtPath
@@ -404,18 +461,53 @@ public static class WorktreeAutoCleanup
         return true;
     }
 
-    public static void ConfirmSwitchToParent(
-        ManagedWorktreeEntry entry,
-        ManagedWorktreeStore store,
-        bool persistMetadata = true)
+    internal static bool TrustedRoot(string path, string workspace)
     {
-        var parentPath = Normalize(entry.ParentRootPath);
-        store.Upsert(entry with
+        try
         {
-            ResumeTarget = "parent",
-            EffectiveWorkspaceId = entry.ParentWorkspaceId,
-            EffectiveRootPath = parentPath
-        }, persist: persistMetadata);
+            var full = Normalize(path);
+            return ProjectFile.RootPath(full) == full && ComputeWorkspaceId(full) == workspace;
+        }
+        catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TrustedParent(string path)
+    {
+        try
+        {
+            return Path.GetDirectoryName(path) is { } parent && ProjectFile.RootPath(parent) == parent;
+        }
+        catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TrustedLink(string parent, string tree)
+    {
+        // Never run Git in a replacement directory, a nested unrelated repository, or
+        // a worktree whose .git file now redirects to an unrelated project.
+        try
+        {
+            var link = Path.Combine(tree, ".git");
+            var data = Wire.Utf8.GetString(Wire.Read(link, 8192)).TrimEnd('\n', '\r');
+            if (!data.StartsWith("gitdir: ", StringComparison.Ordinal) ||
+                !Path.IsPathFullyQualified(data[8..])) return false;
+            var admin = Normalize(data[8..]);
+            if (Path.GetDirectoryName(admin) != Path.Combine(parent, ".git", "worktrees")) return false;
+            LocalPathProbe.RequireOwnerControlledDirectoryChain(admin);
+            var reverse = Wire.Utf8.GetString(Wire.Read(Path.Combine(admin, "gitdir"), 8192)).TrimEnd('\n', '\r');
+            var common = Wire.Utf8.GetString(Wire.Read(Path.Combine(admin, "commondir"), 8192)).TrimEnd('\n', '\r');
+            return Path.IsPathFullyQualified(reverse) && Normalize(reverse) == link && common == "../.." &&
+                LocalPathProbe.InspectKind(Path.Combine(admin, "locked")) == null;
+        }
+        catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
     }
 
     private static WorktreeEvaluation Deny(
@@ -449,18 +541,19 @@ public static class WorktreeAutoCleanup
         if (string.IsNullOrWhiteSpace(candidate) || !Path.IsPathFullyQualified(candidate)) return false;
         var normCandidate = Normalize(candidate);
         var normRoot = Normalize(root);
-        return string.Equals(normCandidate, normRoot, StringComparison.Ordinal) ||
-               normCandidate.StartsWith(normRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        var comparison = OperatingSystem.IsMacOS() || OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return string.Equals(normCandidate, normRoot, comparison) ||
+               normCandidate.StartsWith(normRoot + Path.DirectorySeparatorChar, comparison);
     }
 
     internal static HashSet<string> ParseRegisteredWorktrees(string porcelainOutput)
     {
         var paths = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var rawLine in porcelainOutput.Split('\n'))
+        foreach (var rawLine in porcelainOutput.Split('\0'))
         {
-            var line = rawLine.TrimEnd('\r');
-            if (!line.StartsWith("worktree ", StringComparison.Ordinal)) continue;
-            var value = line["worktree ".Length..].Trim();
+            if (!rawLine.StartsWith("worktree ", StringComparison.Ordinal)) continue;
+            var value = rawLine["worktree ".Length..];
             if (value.Length > 0 && Path.IsPathFullyQualified(value))
                 paths.Add(Normalize(value));
         }

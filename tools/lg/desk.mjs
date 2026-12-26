@@ -19,7 +19,7 @@ case "$(cat "$here/$me.mode" 2>/dev/null)" in
   old) echo "error: unexpected argument '--ignore-rules' found PRIVATE-WORDS" >&2; exit 2;;
   slow) sleep 300 & echo $! > "$here/$me.child"; wait;;
   orphan)
-    # R-54 (#231): spawn an intermediate subshell in its own process group that starts a grandchild
+    # R-59 (#231): spawn an intermediate subshell in its own process group that starts a grandchild
     # sleep and exits immediately, leaving a PPID=1 orphan grandchild inside that PGID.
     python3 -c 'import os, subprocess, sys, time
 mid_file, grand_file = sys.argv[1], sys.argv[2]
@@ -79,7 +79,7 @@ export function deskSeed() {
       start:{ PATH:agents + delimiter + '$PATH',command:'./lg up --open --write' },
       // S-53. One conversation for each. The third one brings the reminder.
       say:['写周报，12月10日','写周报，12月17日','写周报，12月24日'],installed:0,
-      // S-89 (#231). Offline stand-in fixtures for guard regression (zero real accounts, zero network).
+      // S-95 (#231). Offline stand-in fixtures for guard regression (zero real accounts, zero network).
       guardModes:['slow','orphan','long','compact90'] }
   } catch (error) {
     rmSync(folder,{ recursive:true,force:true })

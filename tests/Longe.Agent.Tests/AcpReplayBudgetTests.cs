@@ -2,14 +2,57 @@ using Longe.Agent;
 
 namespace Longe.Agent.Tests;
 
-// R-54, S-89 (#231). Dual-budget replay (25% token share + UTF-8 bytes) for LocalAgents.Prompt and ACP rebuilds.
+// R-59, S-95 (#231). Dual-budget replay (25% token share + UTF-8 bytes) for LocalAgents.Prompt and ACP rebuilds.
 public sealed class AcpReplayBudgetTests
 {
     private static Turn MakeTurn(params Line[] messages) =>
         new(Wire.Id(), Wire.Id(), "1/1/" + Wire.Id(), Stage.Answer, "", messages, [], null, []);
 
+
     [Fact]
-    public void R54_Token25PercentBudget_DropsOldestUserGroupsAndKeepsLatestVerbatim()
+    public void R59_NewQuestionInsideToolPairDoesNotSplitThePair()
+    {
+        var result=AcpReplayBudget.Fit("",[
+            new("user",new string('历',300)),new("assistant","已完成"),
+            new("user","读一下"),new("assistant","",Calls:[new("id","read","{}")]),
+            new("user","只读"),new("tool","内容",Correlation:"id")],
+            new(ContextWindowTokens:32));
+        Assert.Equal(1,result.DroppedUserGroups);
+        Assert.Equal(4,result.KeptMessages.Length);
+        Assert.True(result.LatestExceededBudget);
+        Assert.Contains("用户这次说：\n只读",result.Prompt);
+        Assert.Contains("[工具调用 read]",result.Prompt);
+        Assert.Contains("内容",result.Prompt);
+    }
+
+    [Fact]
+    public void R59_TrimLongReplayOnceWithoutRerenderingEveryPrefix()
+    {
+        const int turns=384;
+        var old=new List<Line>(turns*2+1);
+        for (int i=0;i<turns;i++)
+        {
+            old.Add(new("user",$"第{i}轮 · 复核"));
+            old.Add(new("assistant",new string('甲',96)));
+        }
+        const string latest="新问题 🪷";
+        old.Add(new("user",latest));
+        AcpReplayResult Replay()=>AcpReplayBudget.Fit("",old,new(ContextWindowTokens:128));
+        _ = Replay();
+        var baseline=GC.GetAllocatedBytesForCurrentThread();
+        var result=Replay();
+        var allocated=GC.GetAllocatedBytesForCurrentThread()-baseline;
+        Assert.Equal(turns,result.DroppedUserGroups);
+        Assert.Equal(2*turns,result.DroppedMessages);
+        Assert.Equal(latest,Assert.Single(result.KeptMessages).Content);
+        Assert.Equal(System.Text.Encoding.UTF8.GetByteCount(result.Prompt),result.Utf8Bytes);
+        Assert.False(result.LatestExceededBudget);
+        Console.WriteLine($"384 groups, replay allocated {allocated:N0} bytes");
+        Assert.True(allocated < 4*1024*1024,$"Replay allocated {allocated:N0} bytes for {turns} groups");
+    }
+
+    [Fact]
+    public void R59_Token25PercentBudget_DropsOldestUserGroupsAndKeepsLatestVerbatim()
     {
         var opts = new AcpReplayBudgetOptions(ContextWindowTokens: 1000, HistoryTokenShare: 0.25, MaxUtf8Bytes: 128 * 1024);
         Assert.Equal(250, opts.TokenBudget);
@@ -35,7 +78,7 @@ public sealed class AcpReplayBudgetTests
     }
 
     [Fact]
-    public void R54_Utf8ByteBudget_DeductsSystemPromptWithFloor_AndNeverTruncatesLatestQuestion()
+    public void R59_Utf8ByteBudget_DeductsSystemPromptWithFloor_AndNeverTruncatesLatestQuestion()
     {
         var opts = new AcpReplayBudgetOptions(
             ContextWindowTokens: 200_000,
@@ -62,7 +105,7 @@ public sealed class AcpReplayBudgetTests
     }
 
     [Fact]
-    public void R54_TrimsOldOversizedToolOutputBeforeDroppingUserGroups_AndKeepsToolPairsIntact()
+    public void R59_TrimsOldOversizedToolOutputBeforeDroppingUserGroups_AndKeepsToolPairsIntact()
     {
         var opts = new AcpReplayBudgetOptions(
             ContextWindowTokens: 20_000,
@@ -96,7 +139,7 @@ public sealed class AcpReplayBudgetTests
     }
 
     [Fact]
-    public void R54_WhenStillOverBudget_DropsWholeToolPairGroupWithoutTearing()
+    public void R59_WhenStillOverBudget_DropsWholeToolPairGroupWithoutTearing()
     {
         var opts = new AcpReplayBudgetOptions(
             ContextWindowTokens: 400,
@@ -127,7 +170,7 @@ public sealed class AcpReplayBudgetTests
     }
 
     [Fact]
-    public void R54_BuildFromAuthorized_ExcludesRevokeColdReviewAndErasedAttachments()
+    public void R59_BuildFromAuthorized_ExcludesRevokeColdReviewAndErasedAttachments()
     {
         var conv = new Conversation(Wire.Id());
         var now = DateTimeOffset.UtcNow;
@@ -177,7 +220,7 @@ public sealed class AcpReplayBudgetTests
     }
 
     [Fact]
-    public void R54_LocalAgentsPrompt_UsesDualBudgetAndNeverChopsLatestQuestion()
+    public void R59_LocalAgentsPrompt_UsesDualBudgetAndNeverChopsLatestQuestion()
     {
         var oversizedOld = new string('超', 70_000); // > 200 KB UTF-8
         var latest = "用户最后一句绝对不能截断-FINAL-SENTINEL";
@@ -192,5 +235,12 @@ public sealed class AcpReplayBudgetTests
         Assert.DoesNotContain(oversizedOld, prompt);
         Assert.EndsWith("用户这次说：\n" + latest + "\n", prompt);
         Assert.True(Wire.Utf8.GetByteCount(prompt) <= 160 * 1024);
+    }
+
+    [Fact]
+    public void R59_WithoutSystemPrefixDoesNotDropTheOnlyQuestion()
+    {
+        var prompt=LocalAgent.Prompt(MakeTurn(new Line("user","只有这一句")));
+        Assert.EndsWith("用户这次说：\n只有这一句\n",prompt);
     }
 }

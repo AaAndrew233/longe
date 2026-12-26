@@ -106,18 +106,17 @@ internal sealed class LocalAgent(LocalAgents.Kind kind,Func<IReadOnlyCollection<
         "HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","NO_PROXY","http_proxy","https_proxy","all_proxy","no_proxy",
         "CODEX_HOME","CLAUDE_CONFIG_DIR","PI_CODING_AGENT_DIR"];
 
-    // R-54 (#231). Dual-budget replay (25% token share + 160 KB UTF-8 bytes) keeping the latest
+    // R-59 (#231). Dual-budget replay (25% token share + 160 KB UTF-8 bytes) keeping the latest
     // user message verbatim, trimming old oversized tool outputs first, and dropping earliest whole
     // user-message boundaries so long histories never blow the external CLI window.
     internal static string Prompt(Turn turn, AcpReplayBudgetOptions? options = null)
     {
-        var past = turn.Messages.Skip(1).ToArray();
         var systemReserve = turn.Messages.Length > 0 && turn.Messages[0].Role == "system"
             ? Wire.Utf8.GetByteCount(AcpReplayBudget.LocalAgentHeader) + Wire.Utf8.GetByteCount(turn.Messages[0].Content)
             : Wire.Utf8.GetByteCount(AcpReplayBudget.LocalAgentHeader);
         return AcpReplayBudget.Fit(
             AcpReplayBudget.LocalAgentHeader,
-            past,
+            turn.Messages,
             options ?? new AcpReplayBudgetOptions(ContextWindowTokens: 200_000),
             includeHeaderInPrompt: true,
             systemPromptReserveBytes: systemReserve).Prompt;

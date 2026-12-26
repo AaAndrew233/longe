@@ -4,7 +4,7 @@ using LongePlugins.AgentAcp;
 
 namespace LongeExternalAgentProvidersTests;
 
-// R-54, S-89 (#231). POSIX process-tree baseline + orphan grandchild PGID killpg reaping,
+// R-59, S-95 (#231). POSIX process-tree baseline + orphan grandchild PGID killpg reaping,
 // PID-wrap guards (startTime + UID), 90% window proactive compaction guard (/compact, /compress,
 // and bounded dual-budget new-session rebuild with zero forged user bubbles).
 public sealed class AcpGuardsTests
@@ -38,6 +38,77 @@ public sealed class AcpGuardsTests
             if (!p.HasExited) p.Kill(entireProcessTree: true);
         }
         catch { }
+    }
+
+
+    [Fact]
+    public void R59_TrimLongReplayOnceWithoutRerenderingEveryPrefix()
+    {
+        const int turns=384;
+        var old=new List<AcpReplayMessage>(turns*2+1);
+        for (int i=0;i<turns;i++)
+        {
+            old.Add(new("user",$"第{i}轮 · 复核"));
+            old.Add(new("assistant",new string('甲',96)));
+        }
+        const string latest="新问题 🪷";
+        AcpReplayOutcome Replay()=>AcpReplayBudget.Build("",old,latest,new(ContextWindowTokens:128));
+        _ = Replay();
+        var baseline=GC.GetAllocatedBytesForCurrentThread();
+        var result=Replay();
+        var allocated=GC.GetAllocatedBytesForCurrentThread()-baseline;
+        Assert.Equal(turns,result.DroppedUserGroups);
+        Assert.Equal(2*turns,result.DroppedMessages);
+        Assert.Equal(latest,Assert.Single(result.KeptMessages).Content);
+        Assert.Equal(System.Text.Encoding.UTF8.GetByteCount(result.Prompt),result.Utf8Bytes);
+        Assert.False(result.LatestExceededBudget);
+        Console.WriteLine($"384 groups, replay allocated {allocated:N0} bytes");
+        Assert.True(allocated < 4*1024*1024,$"Replay allocated {allocated:N0} bytes for {turns} groups");
+    }
+
+    [Fact]
+    public void R59_压缩门槛不溢出且撤销命令后只能重建()
+    {
+        var guard = new AcpCompactGuard();
+        var window = long.MaxValue;
+        var limit = window - window / 10;
+        guard.RecordUsage(limit - 1, window);
+        Assert.False(guard.NeedsCompaction());
+        guard.AdvertiseCommand("/compact");
+        guard.RecordUsage(limit, window);
+        Assert.True(guard.NeedsCompaction());
+        Assert.Equal(AcpCompactActionKind.SendCommand, guard.Decide().Kind);
+        guard.ObserveUpdate("available_commands_update", new System.Text.Json.Nodes.JsonObject
+        {
+            ["availableCommands"] = new System.Text.Json.Nodes.JsonArray()
+        });
+        Assert.Equal(AcpCompactActionKind.RebuildSession, guard.Decide().Kind);
+    }
+
+    [Fact]
+    public void R59_重放预算精确计入中文分隔符且跨组工具成对保留()
+    {
+        AcpReplayMessage[] history =
+        [
+            new("user", "甲"),
+            new("assistant", "待处理", OpenCallIds:["call"]),
+            new("user", "处理中"),
+            new("tool", new string('舟', 4096)+"🌙", ToolCallId:"call"),
+            new("user", "近期")
+        ];
+        const string latest = "原样保留 🌒";
+        var trimmed = AcpReplayBudget.Build("",history,latest,new(MaxUtf8Bytes:2000));
+        Assert.Equal(1, trimmed.TrimmedToolOutputs);
+        Assert.Equal(0, trimmed.DroppedMessages);
+        Assert.Equal(System.Text.Encoding.UTF8.GetByteCount(trimmed.Prompt), trimmed.Utf8Bytes);
+        Assert.DoesNotContain("�",trimmed.Prompt);
+        var clipped = AcpReplayBudget.Build("",history,latest,new(MaxUtf8Bytes:trimmed.Utf8Bytes-1));
+        Assert.Equal(4, clipped.DroppedMessages);
+        Assert.Equal(1, clipped.DroppedUserGroups);
+        Assert.Equal("近期",clipped.KeptMessages[0].Content);
+        Assert.Equal(latest,clipped.KeptMessages[^1].Content);
+        Assert.Equal(System.Text.Encoding.UTF8.GetByteCount(clipped.Prompt),clipped.Utf8Bytes);
+        Assert.Equal(clipped.KeptMessages.Sum(m=>4+AcpReplayBudget.EstimateTokens(m.Content)),clipped.EstimatedTokens);
     }
 
     [Fact]
@@ -83,6 +154,25 @@ public sealed class AcpGuardsTests
         Assert.DoesNotContain(401, plan.TargetPids);
         Assert.True(plan.SkippedBaselineCount >= 3);
         Assert.True(plan.SkippedWrapGuardCount >= 2);
+    }
+
+    [Fact]
+    public void ReusedIdsAndUnexpectedGroupMembersNeverReceiveSignals()
+    {
+        var start = DateTimeOffset.UtcNow;
+        var owned = new ProcessSnapshotEntry(200, 100, 200, 501, start, "fixture");
+        var observed = new Dictionary<int, ProcessSnapshotEntry> { [200] = owned };
+        HarvestPlan Targets(params ProcessSnapshotEntry[] table) =>
+            AcpTurnProcessHarvester.EvaluateTargets(table, 100, 100, 501, start,
+                new HashSet<int>(), new HashSet<int>{200}, new HashSet<int>{200}, observed);
+        var orphan = owned with { Ppid = 1 };
+        var reused = Targets(orphan with { StartedAtUtc = start.AddSeconds(1) });
+        Assert.Empty(reused.TargetPgids);
+        Assert.Empty(reused.TargetPids);
+        var mixed = Targets(orphan, orphan with { Pid = 201 });
+        Assert.Empty(mixed.TargetPgids);
+        Assert.Equal([200], mixed.TargetPids);
+        Assert.Equal([200], Targets(orphan).TargetPgids);
     }
 
     [Fact]
@@ -205,22 +295,36 @@ public sealed class AcpGuardsTests
             new("assistant", "recent reply")
         };
 
+        string? owner = null;
+        var requests = 0;
         var runtime = new AcpClientRuntime(
             "fake-acp", "fake-acp",
             FakeHarness.Argv("fake-acp", "compact-rebuild"),
             FakeHarness.Runtime,
             new FakeHarness.RecordingApprovalBridge(),
-            new AgentAcpOptions { ContextWindowTokens = 1000, MaxReplayUtf8Bytes = 1024 },
-            new Dictionary<string, string>(),
-            authorizedHistoryProvider: () => authorized);
+            new AgentAcpOptions
+            {
+                ContextWindowTokens = 1000,
+                MaxReplayUtf8Bytes = 1024,
+                AuthorizedHistory = id =>
+                {
+                    Assert.Equal(owner, id);
+                    requests++;
+                    return authorized;
+                }
+            },
+            new Dictionary<string, string>());
 
         var session = await runtime.StartSessionAsync(FakeHarness.Spec());
+        owner = session.Id;
         try
         {
             var first = await CollectAsync(runtime.PromptAsync(session, "first"));
             var firstPid = first.First(u => u.Text?.StartsWith("pid:", StringComparison.Ordinal) == true).Text;
 
+            Assert.Equal(0, requests);
             var second = await CollectAsync(runtime.PromptAsync(session, "LATEST-QUESTION"));
+            Assert.Equal(1, requests);
             var trace = Assert.Single(second, u =>
                 u.Kind == ExternalAgentUpdateKind.Status &&
                 u.Payload?["sessionUpdate"]?.GetValue<string>() == "acp_maintenance");
@@ -231,6 +335,8 @@ public sealed class AcpGuardsTests
             var seen = second.First(u => u.Text?.StartsWith("seen:", StringComparison.Ordinal) == true).Text!;
             Assert.DoesNotContain("REVOKED-SECRET", seen);
             Assert.DoesNotContain("COLD-REVIEW-SECRET", seen);
+            Assert.DoesNotContain("erased attachment", seen);
+            Assert.Contains("已删除的附件内容已略去", seen);
             Assert.Contains("RECENT-AUTH-OK", seen);
             Assert.Contains("LATEST-QUESTION", seen);
 

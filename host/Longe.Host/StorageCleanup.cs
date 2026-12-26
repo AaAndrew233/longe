@@ -57,6 +57,7 @@ internal sealed record StorageOverview(
     int DefaultRetentionDays,
     int AutoRetentionDays,
     StorageLastCleanup? LastCleanup,
+    long RearviewBytes=0,
     long WorktreesBytes=0,
     int WorktreesCount=0,
     int WorktreesEligibleCount=0,
@@ -234,6 +235,7 @@ internal sealed class StorageCleaner : IAsyncDisposable
         var (attBytes,attCount)=MeasureFlatFiles(Path.Combine(store,"attachments"),".bin",nonEmptyOnly:true);
         var (pracBytes,pracCount)=MeasurePractice(store);
         var sessionsBytes=MeasureSessionsAndReceipts(store);
+        var rearviewBytes=RearviewLedger.MeasureBytes(home);
         var prefs=SafeReadPrefs();
         var last=Volatile.Read(ref memoryLastCleanup) ?? (prefs is {LastCleanupAt:{} at,LastCleanupBytes:{} b}
             ? new StorageLastCleanup(at,b,0,0,"manual") : null);
@@ -245,7 +247,7 @@ internal sealed class StorageCleaner : IAsyncDisposable
         var wtBytes=wtAll.Sum(w=>w.SizeBytes);
 
         return new StorageOverview(
-            artBytes+attBytes+pracBytes+sessionsBytes,
+            artBytes+attBytes+pracBytes+sessionsBytes+rearviewBytes+wtBytes,
             artBytes,artCount,softCapBytes,artBytes>=softCapBytes,
             attBytes,attCount,
             pracBytes,pracCount,
@@ -255,6 +257,7 @@ internal sealed class StorageCleaner : IAsyncDisposable
             DefaultRetentionDays,
             DefaultAutoRetentionDays,
             last,
+            rearviewBytes,
             WorktreesBytes:wtBytes,
             WorktreesCount:wtAll.Length,
             WorktreesEligibleCount:quick.Result.WorktreesEligibleCount,

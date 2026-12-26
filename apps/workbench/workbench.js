@@ -55,7 +55,8 @@ const noteLabels={accepted:'你',answer:'Longe Agent',plan:'拟定计划',declin
   interrupt:'上次执行已中断',stopped:'已终止',route:'模型',revoke:'授权',summary:'历史摘录',receipt:'发布回执',
   covenant:'约定卡',covenantAccepted:'已接受约定卡',covenantReturned:'退回约定卡的意见',
   projectPlanReview:'计划契约草案',projectPlanAccepted:'已接受计划契约',reviseProjectPlan:'修改计划的意见',
-  projectPlanAmendReview:'计划契约修订草案',projectPlanAmended:'已批准契约修订',reviseProjectPlanAmend:'修改契约修订的意见'}
+  projectPlanAmendReview:'计划契约修订草案',projectPlanAmended:'已批准契约修订',reviseProjectPlanAmend:'修改契约修订的意见',
+  memorySaved:'个人记忆',memoryProposed:'建议记住',memoryNotice:'记忆提示'}
 const stepLabels={accepted:'任务与来源',answer:'答复',plan:'拟定计划',approvedPlan:'接受计划',revisePlan:'继续修改计划',question:'提问',answered:'回答',access:'访问模式',erased:'删除附件内容',actionReview:'等待批准',actionApproved:'已批准操作',actionDenied:'已拒绝操作',declined:'未采纳',published:'已发布',
   route:'切换模型',revoke:'已撤回授权',running:'开始任务',modelIntent:'准备模型请求',dispatch:'发出请求',settled:'用量',
   tool:'工具请求',toolStarted:'开始读取',modelInterrupted:'请求已中断',review:'文档提案',confirmed:'已记录文档决定',toolResult:'材料来源',toolInterrupted:'读取已中断',approved:'已批准',intent:'准备写入',
@@ -65,7 +66,9 @@ const stepLabels={accepted:'任务与来源',answer:'答复',plan:'拟定计划'
   projectPlanAmendReview:'提议修订计划契约',projectPlanAmended:'批准契约修订',reviseProjectPlanAmend:'修改契约修订',
   workspaceDiff:'工作区真实改动对账',hostVerifyResult:'宿主独立复验',deviationAttribution:'偏离人工归因',
   coldReviewIntent:'独立冷复核请求',coldReviewRead:'冷复核外发读取',coldReviewResult:'独立冷复核结果',coldReviewFailed:'独立冷复核中断',coldReviewTriage:'冷复核消项',
-  normsCheckupIntent:'规范冷体检请求',normsCheckupResult:'规范冷体检结果',normsCheckupFailed:'规范冷体检中断'}
+  normsCheckupIntent:'规范冷体检请求',normsCheckupResult:'规范冷体检结果',normsCheckupFailed:'规范冷体检中断',
+  memorySaved:'个人记忆直存',memoryProposed:'提交建议记住',memoryNotice:'记忆水位提示',
+  pinned_memory_snapshot:'置顶记忆快照',memory_recall_snapshot:'动态召回快照'}
 const id=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')
 const msg=e=>causes[e?.message||e]||'无法确认结果。请保留当前输入，在应用管理中核对。'
 function node(name,text,cls){
@@ -76,6 +79,8 @@ function node(name,text,cls){
 }
 const call=(operation,value)=>Longe.service(operation,value)
 let session,state,through=0,version=0,edits=0,dirty=false,conflict=false,composing=false,aborted=false
+// #226: Single monotonic ledger unifying #record rows, #live stream, and SendKey (pending.request).
+const ledger=createThreadStateLedger()
 let pending,presenting,applying=false,sending=false,opening=false,saving,refreshing,saveTimer,timer,pinned=true
 let continuePlanSeq=null
 function setContinuePlan(seq){
@@ -227,6 +232,7 @@ function actions(){
   $('model').disabled=locked||spacePaused()||state.readOnly||state.busy||!!pending
   $('clearSkill').disabled=locked||state.readOnly||state.busy||!!pending
   if($('clearPlanCarry'))$('clearPlanCarry').disabled=locked||state.readOnly||state.busy||!!pending
+  if($('clearResource'))$('clearResource').disabled=locked||state.readOnly||!!pending
   $('confirm').disabled=locked||!!pending
   $('agent').disabled=locked||state.readOnly||state.busy||!!pending
   $('permissions').disabled=isLocalAgent(activeAgentId())||locked||spacePaused()||state.readOnly||!!pending
@@ -262,10 +268,12 @@ function render(){
   $('agentSlot').hidden=!has
   renderAgent()
   renderSkill()
+  renderResourceChip()
   if(first&&!s.tutorial&&!s.readOnly&&!catalog)loadSkills().then(()=>{if(!aborted)renderSkillSuggestions()}).catch(()=>{})
-  $('intro').hidden=$('scope').hidden=has
-  $('tabs').hidden=$('thread').hidden=first
-  document.body.classList.toggle('newSession',first)
+  $('intro').hidden=$('scope').hidden=has||!!pending
+  $('tabs').hidden=first
+  $('thread').hidden=first&&!pending
+  document.body.classList.toggle('newSession',first&&!pending)
   updatePlaceholder()
   $('explanation').hidden=!s.tutorial
   $('explanation').textContent=s.tutorial?'练习核对会议室决议，已自动准备好本机练习材料。':''
@@ -283,6 +291,8 @@ function render(){
   $('streamTitle').textContent=activeAgent().label
   $('live').hidden=!s.busy||!s.stream
   $('stream').textContent=s.stream
+  if(s.busy&&s.stream)ledger.writeLiveDelta(s.stream,{mode:'replace',key:s.attempt||'live',afterSeq:through})
+  else if(!s.busy&&ledger.getLiveState().active)ledger.clearLive()
   let label,reason,taskAction
   if(s.orphan||!s.busy&&s.unresolved.length){
     reason=s.orphan?'上次任务已中断，核对不会继续执行。':'原操作的结果待核对，不会重写。'
@@ -310,6 +320,7 @@ function render(){
   $('confirm').onclick=taskAction?guard(taskAction):null
   actions()
   renderMode()
+  syncMemoryHeader()
   if(pinned&&view==='chat')latest()
 }
 // The choice belongs to this conversation. After a restart or a changed provider it must be confirmed again.
@@ -331,6 +342,7 @@ function blank() {
   skill=null
   setContinuePlan(null)
   sideVersion=''
+  ledger.applySnapshot([],{reason:'reset'})
   Longe.clear?.()
   render()
   resize()
@@ -391,6 +403,7 @@ function sync(initial){
     let data=initial
     const replay=through===0
     while(true){
+      const fetchMeta=ledger.beginSnapshotFetch()
       data=data||await call('snapshot',{session:selected,after:through})
       if(session!==selected||aborted)return
       // S-20, R-14. Ordinary chat needs no catalogue, even when replaying a long conversation.
@@ -398,11 +411,26 @@ function sync(initial){
         await loadSkills().catch(()=>{})
         if(session!==selected||aborted)return
       }
+      // R-16. Keep the stream and draft revision paired with the server cursor.
+      if(data.seq < ledger.getCursor().headSeq || data.through < through)return
       state=keepFiles(data,state)
       if(state.executor||state.agent)preferredAgent=state.executor||state.agent
       if(data.toolSchemas)schemas=data.toolSchemas
-      for(const entry of data.history){events.push(entry);renderEvent(entry,replay)}
-      through=data.through
+      if(data.history.length){
+        const ordered=ledger.applySnapshot(data.history.map(entry=>({
+          seq:entry.seq,sendKey:entry.item?.kind==='accepted'?entry.item.request:null,item:entry.item,raw:entry
+        })),{startedAt:fetchMeta.startedAt,authoritative:false,headEventSeq:data.seq})
+        const known=new Set(ordered.filter(r=>r.status==='accepted'&&r.seq!=null).map(r=>r.seq))
+        for(const entry of data.history){
+          if(entry.seq<=through||!known.has(entry.seq))continue
+          events.push(entry)
+          renderEvent(entry,replay)
+        }
+      }
+      through=Math.max(through,data.through)
+      if(data.history.some(entry=>entry.item.kind==='memorySaved'||entry.item.kind==='memoryProposed')){
+        void refreshMemoryCache(true)
+      }
       if(through>=data.seq)break
       data=null
     }
@@ -475,6 +503,10 @@ input.addEventListener('keydown',event=>{
   if(!$('send').disabled&&!state.busy)guard(send)()
 })
 function unsure(){
+  if(pending?.request){
+    ledger.reconcilePendingFailure(pending.request,'unsure')
+    markPendingSendState(pending.request,'unsure')
+  }
   alertBox('发送结果待核对。请先查询原请求。','核对原请求',lookup)
   actions()
 }
@@ -499,6 +531,10 @@ async function settled(result){
   // R-13. A direct receipt and a lookup of this exact request consume the same choice.
   if(result.state==='accepted'&&matched.skill)pick(null)
   if(result.state==='accepted'&&matched.continuePlanSeq!=null)setContinuePlan(null)
+  if(result.state==='voided'){
+    ledger.reconcilePendingFailure(matched.request,'voided')
+    removePendingSend(matched.request)
+  }
   hide()
   await fresh()
   if(result.state==='accepted' && !dirty && input.value===matched.text){
@@ -518,6 +554,11 @@ async function send(){
     // A new conversation starts on the saved default, so it has to exist before asking for a model.
     if(!session)await ensureSession()
     if(aborted)return
+    if(state.worktreeCleaned){
+      await flush()
+      if(!aborted&&!dirty&&!conflict)alertBox(msg('WORKTREE_CLEANED'),'选择继续方式',()=>present('worktree'))
+      return
+    }
     if(!state.model||state.external&&!state.authorized){
       delegatedToModelPicker=true
       sending=false
@@ -541,24 +582,33 @@ async function send(){
       attachments:draftFiles().length?draftFiles().map(f=>f.id):null,
       executor:exec,methodOptions:methodOptionsPayload(),
       ...(carry!=null?{continuePlanSeq:carry}:{})}
+    const sendKey=pending.request
+    renderPendingSend(sendKey,pending.text,draftFiles())
     await settled(await call('submit',pending))
   } catch(e){
+    const attemptedKey=pending?.request
     if(pending){
       try{ if(!await call('pending',{session}))pending=null }catch{}
     }
     if(pending)unsure()
-    else if(e?.message==='STORAGE_PAUSED')spaceRefused()
-    else if(e?.message==='STALE'&&skill){
-      await loadSkills(true)
-      alertBox(skill?msg(e):'技能目录已更新，请重新选择技能。草稿已保留。')
+    else{
+      if(attemptedKey){
+        ledger.reconcilePendingFailure(attemptedKey,e?.message||'refused')
+        removePendingSend(attemptedKey)
+      }
+      if(e?.message==='STORAGE_PAUSED')spaceRefused()
+      else if(e?.message==='STALE'&&skill){
+        await loadSkills(true)
+        alertBox(skill?msg(e):'技能目录已更新，请重新选择技能。草稿已保留。')
+      }
+      else if(e?.message==='WORKTREE_CLEANED'){
+        alertBox(msg(e),'选择继续方式',()=>present('worktree'))
+      }
+      else if(e?.message==='FOLDER'){
+        alertBox(msg(e),'重新选择项目文件夹',()=>present('project'))
+      }
+      else alertBox(msg(e))
     }
-    else if(e?.message==='FOLDER'){
-      alertBox(msg(e),'重新选择项目文件夹',()=>present('project'))
-    }
-    else if(e?.message==='WORKTREE_CLEANED'){
-      alertBox(msg(e),'选择继续方式',()=>present('worktree'))
-    }
-    else alertBox(msg(e))
   } finally{
     sending=false
     actions()
@@ -622,9 +672,10 @@ function closeTransientOverlays(force=false){
   if(menu?.matches(':popover-open'))menu.hidePopover()
   if($('organizer')?.open)$('organizer').close()
   if($('termCard')?.open)$('termCard').close()
+  if($('memoryDialog')?.open)$('memoryDialog').close()
   if($('viewer')?.open&&(force||viewerPhase!=='erasing'))$('viewer').close()
 }
-async function choose(next,{tutorial=false,exercise=false,projectSession,empty=false}={}){
+async function choose(next,{tutorial=false,exercise=false,projectSession,empty=false,incognito=false}={}){
   if(sending||opening||aborted||composing||(presenting&&!applying))return
   opening=true
   actions()
@@ -641,7 +692,7 @@ async function choose(next,{tutorial=false,exercise=false,projectSession,empty=f
     // R-53. Whoever the owner has just named, or the one who keeps the desk. The agent of the conversation that was
     // open here is not a choice for the next one. Longe's own two still carry over while Longe Agent keeps the desk.
     const seat=nextSeat||(steward==='longe'&&preferredAgent==='liupei'?preferredAgent:null)
-    if(!next&&!empty)await call('create',{session:target,tutorial,exercise,projectSession,...(!tutorial&&seat?{agent:seat}:{})})
+    if(!next&&!empty)await call('create',{session:target,tutorial,exercise,projectSession,incognito,...(!tutorial&&seat?{agent:seat}:{})})
     if(next&&!empty){
       preview=await call('snapshot',{session:target,after:0})
     }
@@ -664,6 +715,7 @@ async function choose(next,{tutorial=false,exercise=false,projectSession,empty=f
     resetLiupeiOptions()
     closeTransientOverlays()
     sideVersion=''
+    ledger.applySnapshot([],{reason:'reset'})
     $('record').replaceChildren()
     $('jump').replaceChildren()
     clearTrace()

@@ -296,11 +296,31 @@ test('S-52 / A-97 five desk styles stay readable by day and night at every width
   assert.ok(crewOverflow <= 1,'Longe Agent should not truncate in bamboo mode at 1440px, overflow=' + crewOverflow)
   // Shelf app follows Longe dark theme (not OS color scheme), and numeric text is never shown as empty.
   await tile(page,'随记').locator('.deskOpen').click()
-  await app(page).locator('textarea[aria-label="正文"]').waitFor()
-  assert.equal(await app(page).locator(':root').evaluate(el => el.dataset.theme),'dark')
-  await app(page).locator('textarea[aria-label="正文"]').fill('13800138000')
-  await button(app(page),'保存').click()
-  await tile(page,'随记').getByText('13800138000').waitFor()
+  // D-18, R-46. Distinguish opening, the user's draft, the app's save receipt,
+  // and the Host preview. A visible textarea alone is not a completed read.
+  const notes = app(page), body = notes.getByLabel('正文',{ exact:true })
+  const status = notes.getByRole('status')
+  await status.filter({ hasText:'已打开' }).waitFor()
+  assert.equal(await notes.locator(':root').evaluate(el => el.dataset.theme),'dark')
+  await body.fill('13800138000')
+  await status.filter({ hasText:'有修改未保存' }).waitFor()
+  const save = button(notes,'保存')
+  // Chrome can render a newly mounted frame before the compositor routes pointer input to it.
+  // Check real hit testing, then click once. A missing write and a lost receipt are separate failures.
+  for (let attempt=0;;attempt++) {
+    await save.hover({ position:{ x:10+attempt%2, y:10 } })
+    if (await save.evaluate(el=>el.matches(':hover'))) break
+    assert.ok(attempt<20,'Save never received the pointer in the mounted frame')
+  }
+  const [receipt]=await Promise.all([
+    page.waitForResponse(r=>new URL(r.url()).pathname==='/api/call' &&
+      r.request().postDataJSON()?.operation==='data.write'),
+    save.click()
+  ])
+  assert.equal(receipt.status(),200,'Host declined the note save')
+  await status.filter({ hasText:/^已保存$/ }).waitFor()
+  assert.equal(await body.inputValue(),'13800138000')
+  await tile(page,'随记').getByText('13800138000',{ exact:true }).waitFor()
   // Switch back to workbench before the full theme loop.
   await band(page).locator('.crewRow.lead .crewOpen').click()
   const found = []
