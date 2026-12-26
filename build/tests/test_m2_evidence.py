@@ -5,7 +5,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from workbench_evidence import browser_scopes, labels
+from workbench_evidence import ADDITIONAL_CASES, browser_scopes, labels
 
 
 class ScopeTests(unittest.TestCase):
@@ -13,6 +13,19 @@ class ScopeTests(unittest.TestCase):
         self.host = ["Center.T01_T16_T19_Stamp"]
         self.entry = ["S-1, S-2, S-3 S-4 S-5 S-6 S-9 S-10 S-11 S-12 S-13 S-14 S-16 S-17 S-19 / entry"]
         self.agent = ["Desk.T07_T08_Cancel", 'RegressionOrder(scenario: "T10", seed: 1)', "Log.T15_Export"]
+
+    def test_host_trail_and_worktree_have_independent_evidence(self):
+        earlier = self.entry + ["S-20 S-21 / lookup", "S-56 / previous project attachment"]
+        extras = list(ADDITIONAL_CASES)
+        actual = {}
+        original = browser_scopes(earlier)
+        self.assertEqual(original, browser_scopes(earlier + extras, additional=actual))
+        self.assertEqual(actual, {"host/S-56": 1, "workbench/S-90": 1})
+        self.assertEqual(original, browser_scopes(earlier + extras))
+        for invalid in (extras[:-1], extras * 2, extras + ["S-90 / unexpected"],
+                        extras + ["S-90 S-18 / mixed"], extras + ["S-91 / new"]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                browser_scopes(earlier + invalid, additional={})
 
     def test_multilabel_and_ordering(self):
         scope = labels(self.host, self.agent, self.entry)
