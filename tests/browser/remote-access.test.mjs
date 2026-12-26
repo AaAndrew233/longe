@@ -246,8 +246,35 @@ test('S-70..S-72 / A-118 A-120: personal remote access UI defaults OFF, shows re
   await page.getByRole('button',{name:'吊销',exact:true}).click()
   await peer.revoked()
   await page.getByText('已吊销', {exact:true}).waitFor()
-  // Emergency disconnect disables remote access and hides banner
-  await page.locator('[data-setting-id="remote-pairing"] button', { hasText: '全局紧急断开' }).click()
+  // A-121. Hold the successful, real pairing response. Owner controls must
+  // still work, and the delayed response must never restore a fragment.
+  let releaseReply
+  const wait = new Promise(resolve => { releaseReply = resolve })
+  let connected
+  const responseReady = new Promise(resolve => {
+    const timeout = setTimeout(() => resolve(false), 13000).unref()
+    connected = ok => { clearTimeout(timeout); resolve(ok) }
+  })
+  await page.route(origin + '/api/remote/pair', async route => {
+    const response = await route.fetch({ maxRedirects: 0 })
+    connected(response.ok())
+    await wait
+    await route.fulfill({ response })
+  }, { times: 1 })
+  const ticketCancelled = page.waitForResponse(res => res.url().endsWith('/cancel') &&
+    res.url().includes('/api/remote/pair/') && res.request().method() === 'POST').catch(() => null)
+  try {
+    await page.getByRole('button', { name: '生成配对码', exact: true }).click()
+    await endpoint.fill(address)
+    await endpoint.press('Enter')
+    assert.equal(await responseReady, true)
+    await page.getByRole('button', { name: '取消', exact: true }).click()
+    await endpoint.waitFor({ state: 'hidden', timeout: 2500 })
+    await page.locator('[data-setting-id="remote-pairing"] button', { hasText: '全局紧急断开' }).click()
+    await page.locator('#settingsRemoteBadge').waitFor({ state: 'hidden', timeout: 4000 })
+  } finally { releaseReply() }
+  assert.equal((await ticketCancelled)?.ok(), true)
+  assert.equal(await page.locator('#remotePairingFragment').count(), 0)
   await page.locator('#settingsRemoteBadge').waitFor({ state: 'hidden' })
   assert.equal(await page.locator('#remoteBadge').isHidden(), true)
   assert.equal(await sw.getAttribute('aria-checked'), 'false')

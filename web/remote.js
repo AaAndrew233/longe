@@ -12,7 +12,8 @@ export function createRemoteController({ api, modal, close, notice, report, onSt
 
   let request = 0
   let timer
-  let busy = false
+  let busy = ''
+  const stopPath = 'remote/emergency-disconnect'
 
   function emit() {
     const show = Boolean(state.enabled || state.activeSessions?.length)
@@ -53,14 +54,15 @@ export function createRemoteController({ api, modal, close, notice, report, onSt
   }
 
   async function change(path, body, done, origin = null) {
-    if (busy) return
-    busy = true
-    request++
+    // A panic stop takes precedence even when a pairing reply is outstanding.
+    if (busy && (path !== stopPath || busy === stopPath)) return
+    busy = path
+    const current = ++request
     clearTimeout(timer)
     try {
-      if (origin && pairing) { pairing = null; emit() }
+      if ((origin || path === stopPath) && pairing) { pairing = null; emit() }
       const reply = await api(path, body)
-      if (origin && !origin.live()) {
+      if (current !== request || (origin && !origin.live())) {
         if (reply.ticket) await api('remote/pair/' + reply.ticket.pairingId + '/cancel', {})
         return
       }
@@ -70,12 +72,18 @@ export function createRemoteController({ api, modal, close, notice, report, onSt
       emit()
       done()
     } catch (error) {
+      if (current !== request) return
       pairing = null
       emit()
       if (origin && error.code !== 'UNAUTHORIZED') {
         if (origin.live()) origin.failed()
       } else report(error)
-    } finally { busy = false; await refresh().catch(report) }
+    } finally {
+      if (current === request) {
+        busy = ''
+        await refresh().catch(report)
+      }
+    }
   }
 
   function setEnabled(enabled) {
@@ -173,7 +181,7 @@ export function createRemoteController({ api, modal, close, notice, report, onSt
   }
 
   function emergencyDisconnect() {
-    return change('remote/emergency-disconnect', {}, () => notice('已紧急断开全部连接，所有配对码和确认卡均已失效。'))
+    return change(stopPath, {}, () => notice('已紧急断开全部连接，所有配对码和确认卡均已失效。'))
   }
 
   function reviewCard(item, name) {
@@ -197,7 +205,7 @@ export function createRemoteController({ api, modal, close, notice, report, onSt
     const b = node('button', label, cls)
     b.type = 'button'
     b.onclick = async () => {
-      if (busy) return
+      if (busy && onClick !== close && onClick !== emergencyDisconnect) return
       b.disabled = true
       b.setAttribute('aria-busy', 'true')
       try { await onClick() }
