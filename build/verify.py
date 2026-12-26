@@ -126,11 +126,12 @@ def unit():
         raise ValueError(f"Missing background program cases: {sorted(set(range(80, 91)) - set(programs))}, {len(programs)}")
     # Host F-13, R-44 and R-45. What came with Longe, on real installations: A-91 to A-94.
     bundled = [int(found[1]) for name in names if (found := re.search(r"\.CenterScenarios\.A(9[1-4])_", name))]
-    if set(bundled) != set(range(91, 95)) or len(bundled) < 21:
+    if set(bundled) != set(range(91, 95)) or len(bundled) < 23:
         raise ValueError(f"Missing bundled application cases: {sorted(set(range(91, 95)) - set(bundled))}, {len(bundled)}")
     if sum(".RearviewTests.R5" in row.attrib["testName"] for row in records) < 9:
         raise ValueError("Missing Rearview receipt, storage or freeze tests")
-    required = {"D27_PreviousMainIsRetiredButTheCurrentWorkbenchIsLive",
+    required = {"A91_ThisBuildBringsTheWorkbenchAndAWorkingSkillLibrary",
+                "D27_PreviousMainIsRetiredButTheCurrentWorkbenchIsLive",
                 "S21_CatalogueSignatureBindsTheExactPackage",
                 "S21_OtherApplicationDoesNotInheritTheWorkbenchSkills",
                 "T16_UpgradeAndReinstallKeepWorkButNeverCarryAuthorityAcrossLeases",
