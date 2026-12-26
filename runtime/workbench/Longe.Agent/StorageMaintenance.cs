@@ -27,6 +27,8 @@ public sealed record StorageLiveState(
     string[] LiveUploadAttachmentIds,
     StorageLiveSession[] Sessions);
 
+internal sealed record WorktreeChoiceInput(string Session,long Expected,string Choice);
+
 public sealed partial class AgentDesk
 {
     // Issue #280. Read-only, non-blocking-bounded snapshot of opaque in-flight task/job IDs
@@ -51,6 +53,233 @@ public sealed partial class AgentDesk
         {
             if (entered) Monitor.Exit(sync);
         }
+    }
+
+    private readonly ManagedWorktreeStore managedWorktrees;
+
+    public ManagedWorktreeStore ManagedWorktrees=>managedWorktrees;
+
+    public void RegisterManagedWorktree(ManagedWorktreeEntry entry)=>managedWorktrees.Upsert(entry,persist:true);
+
+    public IReadOnlyList<string> ActiveToolDirectories()
+    {
+        lock (sync)
+        {
+            if (closed) return [];
+            return active.Values
+                .Select(j=>j.Project?.Root)
+                .Where(p=>!string.IsNullOrWhiteSpace(p))
+                .Select(p=>p!)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+        }
+    }
+
+    // The original .events workspace never changes. A choice is scoped to exactly one
+    // session, and expires when that session is archived again or access is withdrawn.
+    private bool ChoseParent(Conversation s,ManagedWorktreeEntry entry) =>
+        entry.ParentConsentSessions?.TryGetValue(s.Id,out var accepted)==true &&
+        accepted>0 && accepted<=s.Seq &&
+        !s.Events.Any(e=>e.Seq>accepted && e.Item.Kind is "archive" or "revoke");
+
+    private ManagedWorktreeEntry? NeedsWorktreeChoice(Conversation s)
+    {
+        if (s.Workspace.Length==0 || !workspaces.ContainsKey((s.Workspace,false))) return null;
+        var wt=managedWorktrees.FindByWorkspace(s.Workspace);
+        return wt?.CleanedAt!=null && !ChoseParent(s,wt) ? wt : null;
+    }
+
+    private bool TryResolveManagedWorktree(Conversation s,out string root,out string effectiveWorkspace)
+    {
+        root="";
+        effectiveWorkspace="";
+        var wt=managedWorktrees.FindByWorkspace(s.Workspace);
+        if (wt==null) return false;
+        if (!workspaces.ContainsKey((s.Workspace,false))) throw new DeskError("FOLDER");
+        if (ChoseParent(s,wt))
+        {
+            root=WorktreeAutoCleanup.Normalize(wt.ParentRootPath);
+            effectiveWorkspace=wt.ParentWorkspaceId;
+        }
+        else if (wt.CleanedAt!=null) throw new DeskError("WORKTREE_CLEANED");
+        else if (wt.EffectiveWorkspaceId!=null)
+        {
+            root=WorktreeAutoCleanup.Normalize(wt.WorktreePath);
+            effectiveWorkspace=wt.EffectiveWorkspaceId;
+        }
+        else return false;
+        if (!WorktreeAutoCleanup.TrustedRoot(root,effectiveWorkspace)) throw new DeskError("FOLDER");
+        return true;
+    }
+
+    private object WorktreePreview(SessionInput input)
+    {
+        var s=log.Read(Wire.RequireId(input.Session));
+        if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
+        var wt=NeedsWorktreeChoice(s) ?? throw new DeskError("STALE");
+        return new {s.Seq,parentWorkspace=wt.ParentWorkspaceId,parentRoot=wt.ParentRootPath,branch=wt.BranchName};
+    }
+
+    private object ChooseWorktreeResume(WorktreeChoiceInput input)
+    {
+        var s=log.Read(Wire.RequireId(input.Session));
+        Fresh(s,input.Expected);
+        if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
+        if (s.Busy || IsSessionBusy(s.Id)) throw new DeskError("BUSY");
+        var wt=NeedsWorktreeChoice(s) ?? throw new DeskError("STALE");
+        if (!WorktreeAutoCleanup.TrustedRoot(wt.ParentRootPath,wt.ParentWorkspaceId)) throw new DeskError("FOLDER");
+        switch (input.Choice)
+        {
+            case "rebuild":
+                if (!WorktreeAutoCleanup.RebuildFromBranch(wt,managedWorktrees))
+                    throw new DeskError("WORKTREE_REBUILD_FAILED");
+                var rebuilt=managedWorktrees.FindByWorkspace(s.Workspace)!;
+                Remember(rebuilt.EffectiveWorkspaceId ?? rebuilt.WorkspaceId,WorktreeAutoCleanup.Normalize(rebuilt.WorktreePath));
+                return new {ok=true,choice="rebuild",branch=rebuilt.BranchName,path=rebuilt.WorktreePath};
+            case "parent":
+                var consent=new Dictionary<string,long>(wt.ParentConsentSessions ?? [],StringComparer.Ordinal) {[s.Id]=s.Seq};
+                managedWorktrees.Upsert(wt with {ParentConsentSessions=consent});
+                return new {ok=true,choice="parent",parentWorkspace=wt.ParentWorkspaceId};
+            default:
+                throw new DeskError("BAD_INPUT");
+        }
+    }
+
+    public WorktreeEvaluation[] ScanManagedWorktrees(
+        IReadOnlyCollection<string> activeTerminalFolders,
+        TimeSpan quietPeriod,
+        DateTimeOffset? now=null,
+        IGitWorktreeRunner? runner=null)
+    {
+        WorktreeEvaluationContext ctx;
+        ManagedWorktreeEntry[] entries;
+        lock (sync)
+        {
+            if (closed) throw new DeskError("DENIED");
+            entries=managedWorktrees.Load().ToArray();
+            if (entries.Length==0) return [];
+            ctx=BuildWorktreeContextLocked(activeTerminalFolders,quietPeriod,now ?? Now);
+        }
+        return entries.Select(e=>WorktreeAutoCleanup.Evaluate(e,ctx,runner)).ToArray();
+    }
+
+    public WorktreeCleanOutcome CleanManagedWorktree(
+        string workspaceId,
+        IReadOnlyCollection<string> activeTerminalFolders,
+        TimeSpan quietPeriod,
+        bool persistMetadata=true,
+        DateTimeOffset? now=null,
+        IGitWorktreeRunner? runner=null)
+    {
+        WorktreeEvaluationContext ctx;
+        ManagedWorktreeEntry? entry;
+        lock (sync)
+        {
+            if (closed) throw new DeskError("DENIED");
+            entry=managedWorktrees.FindByWorkspace(workspaceId);
+            if (entry==null)
+                return new(workspaceId,"","",false,true,WorktreeBlockReason.NotManaged,0,"未找到托管工作树登记。",[]);
+            ctx=BuildWorktreeContextLocked(activeTerminalFolders,quietPeriod,now ?? Now);
+            // Keep new work, restores, and changes to this binding out of the removal window.
+            return WorktreeAutoCleanup.CleanOne(entry,ctx,managedWorktrees,runner,persistMetadata);
+        }
+    }
+
+    private WorktreeEvaluationContext BuildWorktreeContextLocked(
+        IReadOnlyCollection<string> activeTerminalFolders,
+        TimeSpan quietPeriod,
+        DateTimeOffset now)
+    {
+        var activeIds=active.Keys
+            .Concat(activeColdReviews.Keys)
+            .Concat(activeHostVerifies.Keys)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var toolFolders=active.Values
+            .Select(j=>j.Project?.Root)
+            .Where(p=>!string.IsNullOrWhiteSpace(p))
+            .Select(p=>p!)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var list=new List<WorktreeSessionSnapshot>();
+        var anyDamaged=false;
+        foreach (var id in log.List())
+        {
+            try
+            {
+                var s=log.Read(id);
+                var last=s.Events.Count>0 ? s.Events[^1].Time : now;
+                list.Add(new(s.Id,s.Workspace,s.Archived,s.Busy || IsSessionBusy(s.Id),last));
+            }
+            catch
+            {
+                anyDamaged=true;
+            }
+        }
+        return new WorktreeEvaluationContext(now,quietPeriod,list,activeIds,activeTerminalFolders,toolFolders,anyDamaged);
+    }
+
+    public static WorktreeEvaluation[] ScanManagedWorktreesOffline(
+        string storeDirectory,
+        IReadOnlyCollection<string> activeTerminalFolders,
+        TimeSpan quietPeriod,
+        IReadOnlyList<string>? owners=null,
+        DateTimeOffset? now=null,
+        IGitWorktreeRunner? runner=null)
+    {
+        var store=new ManagedWorktreeStore(storeDirectory);
+        var entries=store.Load();
+        if (entries.Count==0) return [];
+        var ctx=BuildWorktreeContextOffline(storeDirectory,activeTerminalFolders,quietPeriod,owners,now ?? DateTimeOffset.UtcNow);
+        return entries.Select(e=>WorktreeAutoCleanup.Evaluate(e,ctx,runner)).ToArray();
+    }
+
+    public static WorktreeCleanOutcome CleanManagedWorktreeOffline(
+        string storeDirectory,
+        string workspaceId,
+        IReadOnlyCollection<string> activeTerminalFolders,
+        TimeSpan quietPeriod,
+        bool persistMetadata=true,
+        IReadOnlyList<string>? owners=null,
+        DateTimeOffset? now=null,
+        IGitWorktreeRunner? runner=null)
+    {
+        var store=new ManagedWorktreeStore(storeDirectory);
+        var entry=store.FindByWorkspace(workspaceId);
+        if (entry==null)
+            return new(workspaceId,"","",false,true,WorktreeBlockReason.NotManaged,0,"未找到托管工作树登记。",[]);
+        var ctx=BuildWorktreeContextOffline(storeDirectory,activeTerminalFolders,quietPeriod,owners,now ?? DateTimeOffset.UtcNow);
+        return WorktreeAutoCleanup.CleanOne(entry,ctx,store,runner,persistMetadata);
+    }
+
+    private static WorktreeEvaluationContext BuildWorktreeContextOffline(
+        string storeDirectory,
+        IReadOnlyCollection<string> activeTerminalFolders,
+        TimeSpan quietPeriod,
+        IReadOnlyList<string>? owners,
+        DateTimeOffset now)
+    {
+        var list=new List<WorktreeSessionSnapshot>();
+        var anyDamaged=false;
+        if (Directory.Exists(storeDirectory))
+        {
+            var identity=owners is {Count:>0} ? owners[0] : "offline";
+            using var reader=new Journal(storeDirectory,identity,TimeProvider.System,owners);
+            foreach (var id in reader.List())
+            {
+                try
+                {
+                    var s=reader.Read(id);
+                    var last=s.Events.Count>0 ? s.Events[^1].Time : now;
+                    list.Add(new(s.Id,s.Workspace,s.Archived,s.Busy,last));
+                }
+                catch
+                {
+                    anyDamaged=true;
+                }
+            }
+        }
+        return new WorktreeEvaluationContext(now,quietPeriod,list,[],activeTerminalFolders,[],anyDamaged);
     }
 
     public StorageLiveState InspectLiveStorage()

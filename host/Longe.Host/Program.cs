@@ -38,10 +38,16 @@ try
     };
     await using var center = new ApplicationCenter(home,runtime,services,health,rearview);
     services.RunningApps=center.RunningPackages;
+    services.ResourceBridge=(userKey,userGeneration)=>new HostResourceBridge(center,userKey,userGeneration);
     center.OnPackageStopped=packageId=>
     {
         var (desk,deskLease)=services.BorrowWorkbenchDesk();
         using (deskLease) desk?.PackageStopped(packageId);
+    };
+    center.OnPackageGenerationChanged=(appIdentity,generation)=>
+    {
+        var (desk,deskLease)=services.BorrowWorkbenchDesk();
+        using (deskLease) desk?.ResourceGenerationChanged(appIdentity,generation);
     };
     access.BindViewLiveness(center.IsViewLive);
     await center.StartAsync();
@@ -49,16 +55,18 @@ try
         center.State().View == "diagnostics" ? RearviewSlotEvent.ObserveUnknown : RearviewSlotEvent.ObserveOk);
     rearview.Finish(bootTrail);
     bootTrail = null;
-    await using var cleaner=new StorageCleaner(home,health,settings,
-        ()=>services.WorkbenchStore,()=>services.ActiveWorkbenchDesk,()=>services.WorkbenchOwners,
-        borrowDesk:services.BorrowWorkbenchDesk);
     await using var terminals = new TerminalHub([Environment.ProcessPath!,
         ..Path.GetFileNameWithoutExtension(Environment.ProcessPath)=="dotnet" ? new[]{typeof(LocalServer).Assembly.Location} : []]);
+    await using var cleaner=new StorageCleaner(home,health,settings,
+        ()=>services.WorkbenchStore,()=>services.ActiveWorkbenchDesk,()=>services.WorkbenchOwners,
+        borrowDesk:services.BorrowWorkbenchDesk,
+        getActiveTerminalFolders:terminals.ActiveFolders);
     await using var app = LocalServer.Create(access,port,health,lifecycle);
     TerminalRoutes.Map(app,access,center,terminals,home,health);
     UsageRoutes.Map(app,center);
     WiringRoutes.Map(app,access,center);
     AppWorkerRoutes.Map(app,center);
+    ReferenceRoutes.Map(app,center);
     DeskRoutes.Map(app,center);
 
     // R-6/R-9. Startup only reconciles already accepted installations. GET cannot install.
@@ -87,6 +95,8 @@ try
         if (request.Headers["X-Longe-Client"]!="ui") throw new HostError("DENIED",403);
         return Results.Json(cleaner.Audit());
     });
+    // R-55 (#230). Read-only dry-run preview of Longe-managed worktrees (for ./lg worktree preview).
+    app.MapGet("/api/storage/worktrees/preview", () => Results.Json(new { worktrees=cleaner.PreviewWorktrees(), dryRun=true }));
     // R-54, R-55 (#225). Read-only Rearview summary and 4-column freeze snapshot (allowed during STORAGE_PAUSED).
     app.MapGet("/api/rearview/summary", (HttpRequest request) =>
     {
@@ -118,13 +128,26 @@ try
         if (request.Headers["X-Longe-Client"]!="ui") throw new HostError("DENIED",403);
         return Results.Json(health.Save(()=>rail.Save(input)));
     });
+    var railGroups=new RailGroupSettings(home);
+    app.MapGet("/api/rail/groups", () => Results.Json(railGroups.Read()));
+    app.MapPost("/api/rail/groups", (RailGroupView input,HttpRequest request) =>
+    {
+        if (request.Headers["X-Longe-Client"]!="ui") throw new HostError("DENIED",403);
+        return Results.Json(health.Save(()=>railGroups.Save(input)));
+    });
     app.MapGet("/api/catalogue", () => Results.Json(center.Catalogue()));
     app.MapGet("/api/history/{key}", async (string key) =>
         Results.Json(new { text=await center.ExportSessionsAsync(key) ?? throw new HostError("NO_DATA") }));
-    app.MapPost("/api/service",async (ServiceRequest call) => Results.Json(await center.InvokeAsync(call)));
-    app.MapPost("/api/authority",async (ServiceRequest call,HttpRequest request) =>
+    app.MapPost("/api/service",async (ServiceRequest call,CancellationToken token) =>
+    {
+        if (call.Operation=="noteReferences") return Results.Json(await center.NoteReferencesAsync(call,token));
+        if (call.Operation=="submit") return Results.Json(await center.SubmitWithReferencesAsync(call,token));
+        return Results.Json(await center.InvokeAsync(call));
+    });
+    app.MapPost("/api/authority",async (ServiceRequest call,HttpRequest request,CancellationToken token) =>
     {
         if (request.Headers["X-Longe-Client"]!="ui" || call.Operation is "picker" or "usage") throw new HostError("DENIED",403);
+        if (call.Operation=="resourceContainers") return Results.Json(await center.ResourceContainersAsync(call,token));
         return Results.Json(await center.DecideAsync(call));
     });
     app.MapPost("/api/picker", (ServiceRequest call,HttpRequest request,CancellationToken token) =>

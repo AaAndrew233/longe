@@ -4,6 +4,7 @@ import { m3Ids, m3Seed } from './m3.mjs'
 import { liupeiAgentSeed, liupeiSeed } from './liupei.mjs'
 import { m4Seed } from './m4.mjs'
 import { deskSeed } from './desk.mjs'
+import { shiyeSeed } from './shiye.mjs'
 import { explainCalls, explainWorkers } from './wiring.mjs'
 import { parseLifecycleArgs, readLifecycle } from './lifecycle.mjs'
 import { connect, errors, Failure, root, status } from './client.mjs'
@@ -18,7 +19,7 @@ const write = flags.has('--write')
 const next = { OFFLINE: './lg doctor', INVALID_TARGET: './lg doctor', UNAVAILABLE: './lg doctor',
   UNAUTHORIZED: './lg login --open --write', PENDING: './lg status', STALE: './lg api state' }
 const usage = () => { throw new Failure('USAGE', 2) }
-const allowed = new Set(['doctor','status','login','whoami','api','lifecycle','code','why','up','down','reset','help','verify','data','pack','rearview'])
+const allowed = new Set(['doctor','status','login','whoami','api','lifecycle','code','why','up','down','reset','help','verify','data','pack','worktree','rearview'])
 
 function parseRearviewArgs(raw) {
   const opts = {}
@@ -79,11 +80,15 @@ async function run() {
   const m4 = cmd === 'data' && values[0] === 'seed' && values[1] === 'm4'
   if (m4 && values.length !== 2) usage()
   const desk = cmd === 'data' && values[0] === 'seed' && values[1] === 'desk'
+  const shiye = cmd === 'data' && values[0] === 'seed' && values[1] === 'shiye'
+  if (shiye && values.length !== 2) usage()
+  const worktreePreview = cmd === 'worktree' && values[0] === 'preview'
+  if (cmd === 'worktree' && (!worktreePreview || values.length !== 1)) usage()
   const needsArg = ['api','code','why','data'].includes(cmd)
-  if (cmd === 'pack' ? values.length !== 2 : cmd === 'why' ? ![1,2].includes(values.length) : values.length !== (meeting || m3 ? 3 : liupei || liupeiAgent || m4 || desk ? 2 : Number(needsArg))) usage()
+  if (cmd === 'pack' ? values.length !== 2 : cmd === 'why' ? ![1,2].includes(values.length) : cmd === 'worktree' ? false : values.length !== (meeting || m3 ? 3 : liupei || liupeiAgent || m4 || desk || shiye ? 2 : Number(needsArg))) usage()
   const [arg] = values
-  if (cmd === 'help') return reply('OK', { read: ['doctor','status','whoami','api state','api views','lifecycle [--tail N|--limit N] [--json]','code NAME','why ACTION','why call','why worker','login','rearview show|last|stats|filter|diff|freeze'],
-    change: ['up','login --open [--apps]','down','reset','data seed','data seed meeting SEED','data seed m3 SAMPLE','data seed liupei','data seed liupei-agent','data seed m4','data seed desk','pack DIRECTORY FILE','rearview freeze --out FILE','verify'], flag: '--write' })
+  if (cmd === 'help') return reply('OK', { read: ['doctor','status','whoami','api state','api views','lifecycle [--tail N|--limit N] [--json]','code NAME','why ACTION','why call','why worker','worktree preview','login','rearview show|last|stats|filter|diff|freeze'],
+    change: ['up','login --open [--apps]','down','reset','data seed','data seed meeting SEED','data seed m3 SAMPLE','data seed liupei','data seed liupei-agent','data seed m4','data seed desk','data seed shiye','pack DIRECTORY FILE','rearview freeze --out FILE','verify'], flag: '--write' })
   if (cmd === 'code') {
     if (!Object.hasOwn(errors, arg)) usage()
     return reply('OK', { code: arg, description: errors[arg] })
@@ -98,6 +103,7 @@ async function run() {
   if (liupeiAgent) return reply('OK',liupeiAgentSeed())
   if (m4) return reply('OK',m4Seed())
   if (desk) return reply('OK',deskSeed())
+  if (shiye) return reply('OK',shiyeSeed())
   if (cmd === 'verify') {
     if (!['linux','darwin'].includes(process.platform)) throw new Failure('UNAVAILABLE', 3, { step: 'platform' })
     const run = spawnSync('bash',['build/verify.sh'],{ cwd: root, stdio: ['ignore', 2, 2] })
@@ -136,6 +142,8 @@ async function run() {
     return reply('OK', await openApp(entry, session))
   // R-6, R-31. The answer a call would get now, read from the same decision.
   if (cmd === 'why' && arg === 'call') return reply('OK',explainCalls(await session.api('/api/wiring'),values[1]))
+  // R-55 (#230). Read-only dry-run preview of Longe-managed worktrees and their 5-gate eligibility.
+  if (worktreePreview) return reply('OK', await session.api('/api/storage/worktrees/preview'))
   if (cmd === 'why' && arg === 'worker') return reply('OK',explainWorkers(await session.api('/api/state'),values[1]))
   if (cmd === 'why') {
     const state = await session.api('/api/state')
