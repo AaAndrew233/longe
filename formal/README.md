@@ -47,6 +47,7 @@
 | `Formal/WorkerTaint.lean`、`Formal/WorkerTaintVectors.lean` | Worker R-7、R-3、R-12、D-88、D-90 Q3/Q4 的会话级高敏水位与按源重判模型：缺或非法密级标签 fail-closed 抬升最高密级、会话水位单调不降并沿分叉/压缩/记忆传播、按当前实际来源重判出域、外部个人 MCP 强制最低档、高敏记忆不注入低信任目标、别名级别取各底层来源最小值、冷复核受会话水位约束 |
 | `Formal/WorkerLifecycle.lean`、`Formal/WorkerLifecycleVectors.lean` | Worker R-9、R-11、D-88、D-90 Q1 的停用可恢复与离职不可恢复单调禁行模型：停用/离职阻断一切派发、离职不可逆且清数据、恢复严格加代次使停用前旧令牌/确认卡/迟到回调仍全拒、停用/离职期迟到回调仅记审计、例行在职复核不可达时 fail-closed 跳过且保全数据 |
 | `Formal/MemoryPolicy.lean`、`Formal/MemoryPolicyVectors.lean` | 记忆 R-1、R-2、R-4、R-7、D-102（#209）的统一记忆系统策略模型：双端分区与桌面项目硬隔离、仅 `Active` 可注入与待确认转正水位下限、置顶与召回快照统一实时剔除门与冷复核零记忆、向量与过往会话全路径出域水位门禁、保守整理敏感水位单调不降与四表物理清零不可达 |
+| `Formal/SessionDeletion.lean`、`Formal/SessionDeletionVectors.lean` | 工作台 R-12、R-58、D-113（#303）的会话删除两段占位与崩溃收尾模型：受信入口与已归档空闲准入（拒忙/未决操作/待决定/`STORAGE_PAUSED`）、占位期间拒绝写操作并放行只读、每步崩溃重启按 `.deleting` 干净收敛不报损坏、退出排空零悬空占位，以及跨会话共享附件引用绝不误删 |
 | `tests/` | 门禁脚本的单元测试和自测 |
 
 ## 加一个模型

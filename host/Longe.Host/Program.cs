@@ -86,6 +86,7 @@ try
         if (request.Headers["X-Longe-Client"]!="ui") throw new HostError("DENIED",403);
         return Results.Json(cleaner.Audit());
     });
+    StorageCleaner.MapDeletionRoute(app,cleaner);
     // R-55 (#230). Read-only dry-run preview of Longe-managed worktrees (for ./lg worktree preview).
     app.MapGet("/api/storage/worktrees/preview", () => Results.Json(new { worktrees=cleaner.PreviewWorktrees(), dryRun=true }));
     // R-54, R-55 (#225). Read-only Rearview summary and 4-column freeze snapshot (allowed during STORAGE_PAUSED).

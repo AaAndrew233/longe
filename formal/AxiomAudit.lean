@@ -685,3 +685,13 @@ import Formal
 #print axioms Formal.TeamHost.cas_mismatch_never_overwrites
 #print axioms Formal.TeamHost.other_author_denied_when_policy_off
 #print axioms Formal.TeamHost.cas_accept_increments_version
+#print axioms Formal.SessionDeletion.untrusted_or_unarchived_never_reserves
+#print axioms Formal.SessionDeletion.busy_unresolved_pending_or_paused_never_reserves
+#print axioms Formal.SessionDeletion.reserved_blocks_writes_allows_read
+#print axioms Formal.SessionDeletion.step_preserves_wellFormed
+#print axioms Formal.SessionDeletion.run_preserves_wellFormed
+#print axioms Formal.SessionDeletion.wellFormed_never_observed_broken
+#print axioms Formal.SessionDeletion.crash_recovery_converges_cleanly
+#print axioms Formal.SessionDeletion.shutdown_leaves_no_dangling_reservation
+#print axioms Formal.SessionDeletion.shared_attachment_never_deleted
+#print axioms Formal.SessionDeletion.attachment_deleted_iff_exclusive

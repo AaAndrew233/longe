@@ -668,6 +668,38 @@ internal sealed class SessionOrganization
         return (state.Revision, disbanded, groupId);
     }
 
+    /// <summary>D-113, R-58 §5 (#303). Atomically removes a deleted session's membership, tags and
+    /// pendingIntents from organization-v1.json, auto-disbanding any group emptied to 0 members (R-56 §4).
+    /// Preserves structurally broken catalog bytes untouched.</summary>
+    internal (long OrgRevision, bool Removed, bool GroupDisbanded, string? GroupId) RemoveDeletedSession(
+        string sessionId,
+        IReadOnlyDictionary<string, OrganizationSessionFact> remainingLiveSessions)
+    {
+        Wire.RequireId(sessionId);
+        storage.RequireChange();
+        var state = LoadRaw(out var broken);
+        if (broken) return (0, false, false, null);
+
+        var changed = false;
+        string? oldGroupId = null;
+        var disbanded = false;
+        if (state.Memberships.Remove(sessionId, out oldGroupId))
+        {
+            changed = true;
+            disbanded = RefreshOrDisbandGroup(state, oldGroupId, remainingLiveSessions, clock.GetUtcNow());
+        }
+        if (state.SessionTags.Remove(sessionId))
+            changed = true;
+        if (state.PendingIntents.Remove(sessionId))
+            changed = true;
+
+        if (!changed) return (state.Revision, false, false, null);
+
+        ownWriter();
+        Save(state);
+        return (state.Revision, true, disbanded, oldGroupId);
+    }
+
     internal (long OrgRevision, GroupDisbandSnapshot Snapshot) DisbandGroup(
         long expectedRevision,
         string groupId,
