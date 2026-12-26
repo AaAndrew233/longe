@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 
-from worker_evidence import check_robustness
+from worker_evidence import RACE_CASES, check_robustness
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = ["PostgresWorkflowTests", "M10RobustnessTests", "ProfileAndAccountAuthorityTests",
@@ -35,6 +35,7 @@ def run(*cmd, **kwargs):
 def check(directory):
     suites = DEFAULT[:2] if args.quick else DEFAULT
     selector = "|".join("FullyQualifiedName~." + name + "." for name in suites)
+    selector += "".join("|FullyQualifiedName~." + case for case in RACE_CASES)
     report = directory / "postgres.trx"
     run("dotnet", "test", "tests/Longe.Worker.Tests", "-p:LongePostgresTests=true", "-m:1",
         "--nologo", "--filter", selector, "--logger", "trx;LogFileName=postgres.trx", "--results-directory", directory)
@@ -49,7 +50,7 @@ def check(directory):
         if not any("." + suite + "." in name for name in names):
             raise SystemExit("Missing PostgreSQL suite " + suite)
     print(json.dumps({"provider": "PostgreSQL", "transport": "private-unix",
-                      "passed": len(records), "suites": suites, "production": False,
+                      "passed": len(records), "suites": suites, "races": RACE_CASES, "production": False,
                       "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                       "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT))}))
 

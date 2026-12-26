@@ -1,7 +1,17 @@
 """A-21 needs the same named cases on both storage providers."""
 
 
+RACE_CASES = (
+    "SessionIntegrityTests.R2_ClientGoneRightAfterTheUserMessageIsStored_LeavesOneMessageOneReceiptAndARunningTurn",
+    "SessionIntegrityTests.R2_SnapshotNeverClaimsAnEventItsEntriesDoNotContain",
+    "SessionIntegrityTests.R9_RestoreRacingOffboard_NeverRevivesTheAccount",
+)
+
+
 def check_robustness(names):
+    for case in RACE_CASES:
+        if not any(name.endswith("." + case) for name in names):
+            raise ValueError("Missing Worker race test " + case)
     required = {
         "A21_ConfirmedEntrySeqAllowsNextTurnButTheCardHeadIsStale": 2,
         "A21_BuildOfferedTools_OmitsMemoryToolsAndUnifiedGateBlocksByNameBypass": 1,

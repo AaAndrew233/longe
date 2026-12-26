@@ -294,7 +294,7 @@ public sealed class WorkerTestHost : IAsyncDisposable
         var app = builder.Build();
         await app.Services.GetRequiredService<IWorkerStore>().InitializeAsync().ConfigureAwait(false);
 #if LONGE_TEST_POSTGRES
-        Assert.IsType<PostgresWorkerStoreAdapter>(app.Services.GetRequiredService<IWorkerStore>());
+        Assert.IsType<PostgresWorkerStoreAdapter>(InterceptedStore.Unwrap(app.Services.GetRequiredService<IWorkerStore>()));
         Assert.False(File.Exists(dbPath));
 #endif
 
