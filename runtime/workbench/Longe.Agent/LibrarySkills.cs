@@ -35,19 +35,25 @@ public sealed partial class AgentDesk
 
     // Per-window refreshes cancel only older reads from that window. Tokens are short lived,
     // never journals, and are consumed under the same desk lock as the accepted request.
-    private readonly Dictionary<string,string> libraryQueries=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,(string Refresh,long Order)> libraryQueries=new(StringComparer.Ordinal);
+    private long queryOrder;
     private readonly Dictionary<string,LibraryOffer> issuedLibrary=new(StringComparer.Ordinal);
     private readonly Queue<string> libraryOrder=new();
     private const int TicketLimit=16384, DocumentLimit=128*1024;
 
     public async Task<Func<object>> PrepareLibraryAsync(string operation,JsonElement input)
     {
+        var result=await ReadLibraryAsync(operation,input).ConfigureAwait(false);
+        return ()=>InvokePrepared(operation,input,false,result);
+    }
+
+    private async Task<PreparedLibrary?> ReadLibraryAsync(string operation,JsonElement input)
+    {
         if (operation is not ("skills" or "submit") ||
             !DesktopOperationPolicy.TryMap(operation,false,out var actor,out var kind) ||
             !operationAuthorizer.IsAllowed(actor,kind)) throw new DeskError("DENIED");
         var source=binding.LibrarySource;
-        Func<object> fallback=()=>Invoke(operation,input,false);
-        if (source==null) return fallback;
+        if (source==null) return null;
         LibraryOffer? issued=null;
         string? view=null;
         var refresh=Wire.Id();
@@ -57,39 +63,42 @@ public sealed partial class AgentDesk
             if (operation=="skills")
             {
                 view=Wire.RequireId(input.Input<LibraryQuery>().View);
-                if (libraryQueries.Count>=256 && !libraryQueries.ContainsKey(view)) return fallback;
-                libraryQueries[view]=refresh;
+                // A closed window may lose its lease between the successful read and publication.
+                // Retire only the oldest outstanding query and reject its delayed result below.
+                if (libraryQueries.Count>=256 && !libraryQueries.ContainsKey(view))
+                    libraryQueries.Remove(libraryQueries.MinBy(row=>row.Value.Order).Key);
+                libraryQueries[view]=(refresh,++queryOrder);
             }
             else
             {
                 var submitted=input.Input<Submission>();
                 if (submitted.Skill?.Library is not { } origin || !Wire.ValidId(origin.Ticket) ||
                     !issuedLibrary.TryGetValue(origin.Ticket,out issued) || issued.Choice!=submitted.Skill)
-                    return fallback;
+                    return null;
             }
         }
         var prepared=false;
         try
         {
-            if (source.Current() is not { } link) return fallback;
+            if (source.Current() is not { } link) return null;
             var ready=view!=null
                 ? new PreparedLibrary(link,view,refresh,await ReadOffers(source,link).ConfigureAwait(false))
                 : new PreparedLibrary(link,Choice:issued!.Choice,Skill:await ReadSelected(source,link,issued).ConfigureAwait(false));
             prepared=true;
-            return ()=>InvokePrepared(operation,input,false,ready);
+            return ready;
         }
         catch (Exception e) when (e is DeskError or InvalidDataException or JsonException or KeyNotFoundException
             or InvalidOperationException or FormatException or OverflowException or ArgumentException)
         {
             // Optional provider unavailable. A library choice remains in the original payload,
             // so Submit either finds the original receipt or returns STALE, never a plain task.
-            return fallback;
+            return null;
         }
         finally
         {
             // At most one outstanding publication per window. Failed requests must also free their place.
             if (view!=null && !prepared)
-                lock (sync) if (libraryQueries.GetValueOrDefault(view)==refresh) libraryQueries.Remove(view);
+                lock (sync) if (libraryQueries.GetValueOrDefault(view).Refresh==refresh) libraryQueries.Remove(view);
         }
     }
 
@@ -167,7 +176,7 @@ public sealed partial class AgentDesk
     // Called under sync, after the second mount/credential check.
     private object Present(PreparedLibrary result)
     {
-        var latest=result.View!=null && libraryQueries.GetValueOrDefault(result.View)==result.Refresh;
+        var latest=result.View!=null && libraryQueries.GetValueOrDefault(result.View).Refresh==result.Refresh;
         if (latest) libraryQueries.Remove(result.View!);
         return binding.LibrarySource!.AtBoundary(result.Link,live=>
         {
@@ -182,15 +191,15 @@ public sealed partial class AgentDesk
         });
     }
 
-    private object LibrarySubmit(Submission input,bool retire,PreparedLibrary? ready)
+    private object LibrarySubmit(Submission input,bool retire,PreparedLibrary? ready,NoteProjection? notes)
     {
-        if (retire || ready?.Choice?.Library is not { } claim) return Submit(input,retire);
+        if (retire || ready?.Choice?.Library is not { } claim) return Submit(input,retire,null,notes);
         return binding.LibrarySource!.AtBoundary(ready.Link,live=>
         {
             var allowed=LibrarySkillRules.Admit(live,ready.Choice.Catalog==LibraryRevision(ready.Link,claim.Revision),
                 ready.Skill!=null && ready.Skill.Digest==input.Skill?.Digest,ready.Choice==input.Skill,
                 issuedLibrary.TryGetValue(claim.Ticket,out var offered) && offered.Choice==ready.Choice);
-            return Submit(input,false,allowed ? ready : null);
+            return Submit(input,false,allowed ? ready : null,notes);
         });
     }
 }

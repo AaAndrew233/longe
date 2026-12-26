@@ -104,6 +104,7 @@ public sealed partial class AgentDesk
         internal readonly IReadOnlyDictionary<string,(SourceStamp Stamp,string Text)>? GraphInputs=graphInputs;
         internal readonly PinnedInstructionsSnapshot? PinnedInstructions=pinnedInstructions;
         internal readonly RenderedReferencesBlock? ReferencesBlock=referencesBlock;
+        internal NoteProjection? Notes { get; init; }
         internal readonly bool Write=write;
         internal readonly string Editor=editor;
         internal readonly SkillProfile? Skill=skill;

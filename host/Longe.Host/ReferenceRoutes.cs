@@ -30,7 +30,7 @@ internal static class ReferenceRoutes
 
     internal static void Map(WebApplication app, ApplicationCenter center)
     {
-        app.MapPost("/api/references/resolve", async (PointerRequest input, HttpRequest request) =>
+        app.MapPost("/api/references/resolve", async (PointerRequest input, HttpRequest request, CancellationToken cancellation) =>
         {
             if (request.Headers["X-Longe-Client"]!="ui") throw new HostError("DENIED",403);
             if (input.Key is {Length:>0} key && input.Generation>0 && input.Token is {Length:64} token &&
@@ -39,7 +39,7 @@ internal static class ReferenceRoutes
                 var body=JsonSerializer.SerializeToElement(new {session,uri,full=input.Full});
                 try
                 {
-                    return Results.Json(await center.DecideAsync(new(key,input.Generation,token,"resolveReference",body)));
+                    return Results.Json(await center.ResolveReferenceAsync(new(key,input.Generation,token,"resolveReference",body),cancellation));
                 }
                 catch (HostError) { /* A stale lease carries no evidence that the target still exists. */ }
             }

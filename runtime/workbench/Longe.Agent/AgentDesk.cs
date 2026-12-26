@@ -97,6 +97,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
     private readonly DeskBinding binding;
     private readonly TimeProvider time;
     private readonly Journal log;
+    private readonly SessionOrganization org;
     private readonly DocumentService documents;
     private readonly ArtifactStore artifacts;
     private readonly Dictionary<string,IModel> adapters;
@@ -143,7 +144,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
         IEnumerable<SkillProfile>? catalog=null,ProviderHub? directory=null,bool workspaceTools=true,
         int? inlineToolBytes=null,int? inlineToolLines=null,
         Func<Conversation,string,string,CancellationToken,Task<string>>? summarizer=null,
-        UsageService? usageService=null)
+        UsageService? usageService=null,
+        Action<string>? orgFault=null)
     {
         binding=app;
         time=clock ?? TimeProvider.System;
@@ -156,6 +158,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         IReadOnlyList<string> owners=app.Owners is null ? new[]{app.Identity} :
             [..app.Owners.Append(app.Identity).Distinct(StringComparer.Ordinal)];
         log=journal ?? new Journal(app.Store,app.Identity,time,owners,app.Storage);
+        org=new SessionOrganization(log.DirectoryPath,log.Own,binding.Space,time){ Fault=orgFault };
         documents=effects ?? new DocumentService(app.EffectStore ?? Path.Combine(app.Store,"effects"),app.Identity,time);
         artifacts=new ArtifactStore(Path.Combine(app.Store,"artifacts"),app.Identity,owners);
         managedWorktrees=new ManagedWorktreeStore(app.Store);
@@ -174,7 +177,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
 
     public object Invoke(string operation,JsonElement input,bool trusted)=>InvokePrepared(operation,input,trusted,null);
 
-    private object InvokePrepared(string operation,JsonElement input,bool trusted,PreparedLibrary? library)
+    private object InvokePrepared(string operation,JsonElement input,bool trusted,PreparedLibrary? library,NoteProjection? notes=null)
     {
         // D-88, R-1. Authorize every invocation against the Port 6 default-deny operation whitelist
         // instead of relying on an opaque boolean gate alone.
@@ -195,6 +198,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
                     (true,"resolveReference")=>ResolveReference(input.Input<ResolveReferenceInput>()),
                     (false,"search")=>Search(input.Input<SearchInput>()),
                     (false,"organize")=>Organize(input.Input<OrganizeInput>()),
+                    (false,"organization")=>Organization(input.Input<OrganizationInput>()),
                     (false,"fork")=>Fork(input.Input<ForkInput>()),
                     (false,"create")=>Create(input.Input<CreateInput>()),
                     (false,"snapshot")=>Snapshot(input.Input<PageInput>()),
@@ -205,7 +209,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
                     (false,"attachment")=>ReadAttachment(input.Input<AttachmentRef>()),
                     (false,"erase")=>Erase(input.Input<EraseInput>()),
                     (false,"lookup")=>Lookup(input.Input<RequestRef>()),
-                    (false,"submit" or "void")=>LibrarySubmit(input.Input<Submission>(),operation=="void",library),
+                    (false,"submit" or "void")=>LibrarySubmit(input.Input<Submission>(),operation=="void",library,notes),
                     (false,"stop")=>Stop(input.Input<StopInput>()),
                     (false,"answer")=>Answer(input.Input<AnswerInput>()),
                     (false,"output")=>Output(input.Input<OutputInput>()),
@@ -386,9 +390,64 @@ public sealed partial class AgentDesk : IAsyncDisposable
         effort=model switch {RouteModel r=>r.Effort,GroupModel g=>g.Efforts.Count==0 ? null : string.IsNullOrEmpty(effort) ? g.Group.Effort : effort,_=>null}
     };
 
+    private string? ModelLabelFor(Conversation s)
+    {
+        if (string.IsNullOrEmpty(s.Model)) return null;
+        return Resolve(s) switch
+        {
+            RouteModel r=>r.Descriptor.Name,
+            GroupModel g=>g.Profile.Label,
+            LocalAgent a=>a.Kind.Label,
+            { } m=>m.Profile.Label,
+            null=>null
+        };
+    }
+
+    private OrganizationSessionFact FactFrom(string id,Conversation s,DateTimeOffset? updated=null)
+    {
+        var stamp=updated ?? s.Events.Last(e=>e.Item.Kind is not ("read" or "unread")).Time;
+        var boundAt=s.OwnEvents.FirstOrDefault(e=>e.Item.Kind=="project")?.Time;
+        return new OrganizationSessionFact(
+            id,
+            s.Workspace,
+            s.Archived,
+            s.Tutorial,
+            Broken:false,
+            Blank:s.Blank,
+            Busy:IsSessionBusy(id) || s.Busy,
+            Pending:active.GetValueOrDefault(id)?.Pending!=null,
+            Updated:stamp,
+            WorkspaceBoundAt:boundAt);
+    }
+
+    private Dictionary<string,OrganizationSessionFact> CollectOrganizationFacts(
+        Dictionary<string,long>? seqs=null,
+        HashSet<string>? orphans=null)
+    {
+        var facts=new Dictionary<string,OrganizationSessionFact>(StringComparer.Ordinal);
+        foreach (var id in log.List())
+        {
+            try
+            {
+                var s=log.Read(id);
+                var stamp=s.Events.Last(e=>e.Item.Kind is not ("read" or "unread")).Time;
+                facts[id]=FactFrom(id,s,stamp);
+                seqs?.Add(id,s.Seq);
+                if (s.Busy && !active.ContainsKey(id)) orphans?.Add(id);
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or DeskError or UnauthorizedAccessException)
+            {
+                facts[id]=new OrganizationSessionFact(id,"",false,false,Broken:true,Blank:false,Busy:false,Pending:false,DateTimeOffset.MinValue);
+            }
+        }
+        return facts;
+    }
+
     private object ListSessions()
     {
-        var rows=new List<(DateTimeOffset Updated,object Row)>();
+        var entries=new List<(string Id,DateTimeOffset Updated,Conversation? Conv,Note? Naming,DateTimeOffset? NamingTime,
+            string? Grouped,DateTimeOffset? GroupTime,bool Broken)>();
+        var facts=new Dictionary<string,OrganizationSessionFact>(StringComparer.Ordinal);
         var links=new HashSet<ProjectRelation>();
         foreach (var id in log.List())
         {
@@ -402,23 +461,57 @@ public sealed partial class AgentDesk : IAsyncDisposable
                         if (entry.Item.Links is { } edges) links.UnionWith(edges);
                 var naming=s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="projectName");
                 var grouping=s.OwnEvents.LastOrDefault(e=>e.Item.Kind is "ungroup" or "group" or "project");
-                var wt=managedWorktrees.FindByWorkspace(s.Workspace);
-                rows.Add((stamp,new {session=id,title=s.ListTitle,s.Seq,s.ReadOnly,updated=stamp,created=s.Events[0].Time,
-                    s.Workspace,s.Project,s.Tutorial,s.Pinned,s.Unread,s.Archived,agent=Seated(s),
-                    parentWorkspace=wt?.CleanedAt!=null ? wt.ParentWorkspaceId : null,
-                    parentProject=wt?.CleanedAt!=null ? Path.GetFileName(wt.ParentRootPath) : null,
-                    worktreeState=wt==null ? null : wt.CleanedAt!=null ? "cleaned" : "active",
-                    worktreeBranch=wt?.BranchName,
-                    task=s.Task,orphan=s.Busy && !active.ContainsKey(id),
-                    boundary=s.Events.LastOrDefault(Conversation.Ended)?.Seq,
-                    alias=naming?.Item.Text,aliasTime=naming?.Time,
-                    grouped=grouping==null ? null : grouping.Item.Kind=="ungroup" ? "ungroup" : "group",
-                    groupTime=grouping?.Time,
-                    busy=active.ContainsKey(id),hasDraft=s.Draft.Length+s.DraftFiles.Length!=0,blank=s.Blank,
-                    pending=active.GetValueOrDefault(id)?.Pending?.Kind}));
+                facts[id]=FactFrom(id,s,stamp);
+                entries.Add((id,stamp,s,naming?.Item,naming?.Time,
+                    grouping==null ? null : grouping.Item.Kind=="ungroup" ? "ungroup" : "group",
+                    grouping?.Time,false));
             }
             catch (Exception ex) when (ex is IOException or JsonException or DeskError or UnauthorizedAccessException)
-            { rows.Add((DateTimeOffset.MinValue,new {session=id,title="会话记录损坏",readOnly=true,broken=true})); }
+            {
+                facts[id]=new OrganizationSessionFact(id,"",false,false,Broken:true,Blank:false,Busy:false,Pending:false,DateTimeOffset.MinValue);
+                entries.Add((id,DateTimeOffset.MinValue,null,null,null,null,null,true));
+            }
+        }
+        var orgSnap=org.ReadSnapshot(facts,persistReconcile:true,consumeDetachNotice:true);
+        var rows=new List<(DateTimeOffset Updated,object Row)>(entries.Count);
+        // Only a presentation hint. Resolve again at the operation boundary before opening a path.
+        var worktrees=new Dictionary<string,ManagedWorktreeEntry?>(StringComparer.Ordinal);
+        foreach (var item in entries)
+        {
+            orgSnap.Memberships.TryGetValue(item.Id,out var groupId);
+            var tagIds=orgSnap.SessionTags.GetValueOrDefault(item.Id) ?? [];
+            if (item.Broken || item.Conv==null)
+            {
+                rows.Add((DateTimeOffset.MinValue,new
+                {
+                    session=item.Id,title="会话记录损坏",readOnly=true,broken=true,
+                    groupId,tagIds,pendingGroupId=(string?)null,pendingTagIds=Array.Empty<string>(),modelLabel=(string?)null
+                }));
+                continue;
+            }
+            var s=item.Conv;
+            if (!worktrees.TryGetValue(s.Workspace,out var wt))
+                worktrees.Add(s.Workspace,wt=managedWorktrees.FindByWorkspace(s.Workspace));
+            orgSnap.PendingIntents.TryGetValue(item.Id,out var pendingIntent);
+            rows.Add((item.Updated,new
+            {
+                session=item.Id,title=s.ListTitle,s.Seq,s.ReadOnly,updated=item.Updated,created=s.Events[0].Time,
+                s.Workspace,s.Project,s.Tutorial,s.Pinned,s.Unread,s.Archived,agent=Seated(s),
+                parentWorkspace=wt?.CleanedAt!=null ? wt.ParentWorkspaceId : null,
+                parentProject=wt?.CleanedAt!=null ? Path.GetFileName(wt.ParentRootPath) : null,
+                worktreeState=wt==null ? null : wt.CleanedAt!=null ? "cleaned" : "active",
+                worktreeBranch=wt?.BranchName,
+                task=s.Task,orphan=s.Busy && !active.ContainsKey(item.Id),
+                boundary=s.Events.LastOrDefault(Conversation.Ended)?.Seq,
+                alias=item.Naming?.Text,aliasTime=item.NamingTime,
+                grouped=item.Grouped,groupTime=item.GroupTime,
+                busy=active.ContainsKey(item.Id),hasDraft=s.Draft.Length+s.DraftFiles.Length!=0,blank=s.Blank,
+                pending=active.GetValueOrDefault(item.Id)?.Pending?.Kind,
+                groupId,tagIds,
+                pendingGroupId=pendingIntent?.GroupId,
+                pendingTagIds=pendingIntent?.TagIds ?? [],
+                modelLabel=ModelLabelFor(s)
+            }));
         }
         var preferred=providers?.Default;
         var initial=preferred==null ? null : providers!.Find(preferred.Id,preferred.ReasoningEffort,forNew:true);
@@ -428,8 +521,14 @@ public sealed partial class AgentDesk : IAsyncDisposable
         return new {locals=adapters.Values.OfType<LocalAgent>().Where(a=>a.Running)
                 .Select(a=>new {id=a.Kind.Id,label=a.Kind.Label,description=a.Kind.Description,ready=a.Found}),
             steward=LocalAgentRules.Open(ReadSteward(),null,null,RunningLocal).Seat ?? "longe",
-            model=initial==null ? null : Naming(initial,preferred!.Id,preferred.ReasoningEffort),sessions=rows.OrderByDescending(x=>x.Updated).Select(x=>x.Row),
-            projectTree=links.OrderBy(t=>t.Distance).Select(t=>new {t.Parent,t.Child})};
+            model=initial==null ? null : Naming(initial,preferred!.Id,preferred.ReasoningEffort),
+            sessions=rows.OrderByDescending(x=>x.Updated).Select(x=>x.Row),
+            projectTree=links.OrderBy(t=>t.Distance).Select(t=>new {t.Parent,t.Child}),
+            orgRevision=orgSnap.OrgRevision,
+            organizationBroken=orgSnap.OrganizationBroken,
+            reconciledDetachments=orgSnap.ReconciledDetachments.Select(d=>new {session=d.SessionId,groupId=d.GroupId,groupName=d.GroupName}),
+            tags=orgSnap.Tags.Select(t=>new {t.Id,t.Name,t.Order}),
+            groups=orgSnap.Groups.Select(g=>new {g.Id,g.Name,g.AnchoredWorkspace,g.PreferredTagId,g.Pinned,g.CreatedAt,g.UpdatedAt})};
     }
 
     private object Snapshot(PageInput input)
@@ -634,13 +733,26 @@ public sealed partial class AgentDesk : IAsyncDisposable
         return new {s.DraftVersion,s.Seq};
     }
 
-    private object Lookup(RequestRef input)
+    private object Lookup(RequestRef input,SubmitOrgSyncResult? orgSync=null)
     {
         var s=log.Read(input.Session);
         var request=Wire.RequireId(input.Request);
         var note=s.Requests.GetValueOrDefault(request);
         var turn=note?.Task!=null ? s.Turns.GetValueOrDefault(note.Task) : null;
         var unresolved=note?.Task!=null ? s.UnresolvedFor(note.Task) : [];
+        if (orgSync!=null && (orgSync.Promoted || orgSync.GroupAttachSkipped!=null))
+        {
+            return new
+            {
+                request,state=note?.Kind ?? "missing",note?.Task,note?.DraftVersion,s.Seq,
+                acceptedSeq=turn?.AcceptedSeq,phase=turn?.Phase,terminalSeq=turn?.TerminalSeq,
+                terminalCode=turn?.TerminalCode,generation=turn?.Generation,snapshotId=turn?.SnapshotId,
+                unresolved,
+                promotedGroupId=orgSync.GroupId,
+                groupAttachSkipped=orgSync.GroupAttachSkipped,
+                orgRevision=orgSync.OrgRevision
+            };
+        }
         return new
         {
             request,state=note?.Kind ?? "missing",note?.Task,note?.DraftVersion,s.Seq,
@@ -650,7 +762,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         };
     }
 
-    private object Submit(Submission input,bool retire,PreparedLibrary? library=null)
+    private object Submit(Submission input,bool retire,PreparedLibrary? library,NoteProjection? notes)
     {
         var s=log.Read(input.Session);
         Wire.RequireId(input.Request);
@@ -777,12 +889,13 @@ public sealed partial class AgentDesk : IAsyncDisposable
             (project!=null || !string.IsNullOrEmpty(userInstructionsDir))
             ? PinnedInstructions.Discover(project?.Root,userInstructionsDir,effectiveMaxInput)
             : null;
-        var referencedUris=ReferenceContext.ExtractUris(input.Text,binding.ReferenceRegistry);
+        var referencedUris=ReferenceContext.ExtractUris(input.Text,EffectiveReferenceRegistry);
         var modelMaxSens=ReferenceLimit(model);
         if (s.ReferenceWatermark>modelMaxSens) throw new DeskError("WATERMARK_EXCEEDED");
-        var referencesBlock=ReferenceContext.BuildForTurn(s,referencedUris,modelMaxSens,binding.ReferenceResolver,binding.ReferenceRegistry);
+        var referencesBlock=BuildReferencesForTurn(s,referencedUris,modelMaxSens,notes);
         var job=new Job(s,Wire.Id(),grant,model,snapshot,input.Text,input.Write,editor.Revision,skill,method,project,files,executor,methodOptions,graphInputs,pinnedInstructions,carriedPlan,memoryToolsEnabled,referencesBlock)
         {
+            Notes=notes,
             PreTurnWatermark=s.WatermarkLevel,
             TurnHadExternalOrToolOutput=HasExternalOrToolContext(s,files) || referencesBlock.Entries.Any(e=>e.Status==ReferenceOutcomeStatus.Card)
         };
@@ -802,6 +915,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         // request is resolved by the fingerprint above, never by spending the selection again.
         if (library?.Choice?.Library is { } use) issuedLibrary.Remove(use.Ticket);
         (model as GroupTask)?.Commit();
+        var wasBlank=s.Blank;
         if (summary!=null) Summarize(s,summary);
         // R-58 (#228). Persist ONLY ordered URI pointers and raised watermark tag — never 600-char card summaries.
         Longe.Agent.Core.Ports.SensitivityLevel? raisedWatermark=referencesBlock.UpdatedWatermark>s.ReferenceWatermark
@@ -824,11 +938,19 @@ public sealed partial class AgentDesk : IAsyncDisposable
         freshGroups.Remove(s.Id);
         ClearUploadsForSession(s.Id);
         active.Add(s.Id,job);
+        // R-58 §3 & §4. Primary accepted record is already durable; pending intent promotion runs
+        // only on initial blank -> first accepted transition (never on Replay) and must never fail Submit.
+        SubmitOrgSyncResult? orgSync=null;
+        if (wasBlank)
+        {
+            try { orgSync=org.PromotePendingIntentOnSubmit(s.Id,()=>CollectOrganizationFacts()); }
+            catch { orgSync=new SubmitOrgSyncResult(false,null,[],"STORAGE",0); }
+        }
         var worker=Task.Run(()=>DriveAsync(job));
         workers.Add(worker);
         _=worker.ContinueWith(t=>{lock(sync) workers.Remove(t);},CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
-        return Lookup(new(s.Id,input.Request));
+        return Lookup(new(s.Id,input.Request),orgSync);
     }
 
     private SensitivityLevel ReferenceLimit(IModel? model)
@@ -848,8 +970,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var cap=ReferenceLimit(job.Model);
         if (s.ReferenceWatermark>cap) throw new DeskError("WATERMARK_EXCEEDED");
         if (job.ReferencesBlock is not {BlockText.Length:>0} frozen) return;
-        var current=ReferenceContext.BuildForTurn(s,ReferenceContext.ExtractUris(job.Question,binding.ReferenceRegistry),
-            cap,binding.ReferenceResolver,binding.ReferenceRegistry);
+        var current=BuildReferencesForTurn(s,ReferenceContext.ExtractUris(job.Question,EffectiveReferenceRegistry),
+            cap,job.Notes);
         if (!string.Equals(current.BlockText,frozen.BlockText,StringComparison.Ordinal) ||
             current.UpdatedWatermark>s.ReferenceWatermark)
             throw new DeskError("REVOKED");
@@ -864,7 +986,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         try { s=log.Read(input.Session); }
         catch (DeskError) { return missing; }
         if (s.Archived || s.ReadOnly) return missing;
-        var parsed=ReferenceParser.ParseUri(input.Uri,binding.ReferenceRegistry);
+        var parsed=ReferenceParser.ParseUri(input.Uri,EffectiveReferenceRegistry);
         if (!parsed.Ok || parsed.Reference is not { } reference) return missing;
         var limit=ReferenceLimit(Resolve(s));
         if (reference.IsSlotAddress)

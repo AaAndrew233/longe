@@ -120,10 +120,22 @@ try
         if (request.Headers["X-Longe-Client"]!="ui") throw new HostError("DENIED",403);
         return Results.Json(health.Save(()=>rail.Save(input)));
     });
+    var railGroups=new RailGroupSettings(home);
+    app.MapGet("/api/rail/groups", () => Results.Json(railGroups.Read()));
+    app.MapPost("/api/rail/groups", (RailGroupView input,HttpRequest request) =>
+    {
+        if (request.Headers["X-Longe-Client"]!="ui") throw new HostError("DENIED",403);
+        return Results.Json(health.Save(()=>railGroups.Save(input)));
+    });
     app.MapGet("/api/catalogue", () => Results.Json(center.Catalogue()));
     app.MapGet("/api/history/{key}", async (string key) =>
         Results.Json(new { text=await center.ExportSessionsAsync(key) ?? throw new HostError("NO_DATA") }));
-    app.MapPost("/api/service",async (ServiceRequest call) => Results.Json(await center.InvokeAsync(call)));
+    app.MapPost("/api/service",async (ServiceRequest call,CancellationToken token) =>
+    {
+        if (call.Operation=="noteReferences") return Results.Json(await center.NoteReferencesAsync(call,token));
+        if (call.Operation=="submit") return Results.Json(await center.SubmitWithReferencesAsync(call,token));
+        return Results.Json(await center.InvokeAsync(call));
+    });
     app.MapPost("/api/authority",async (ServiceRequest call,HttpRequest request,CancellationToken token) =>
     {
         if (request.Headers["X-Longe-Client"]!="ui" || call.Operation is "picker" or "usage") throw new HostError("DENIED",403);

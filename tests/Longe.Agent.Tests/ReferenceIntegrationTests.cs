@@ -22,7 +22,7 @@ public sealed class ReferenceIntegrationTests
 
     private static ReferenceRegistry ExtendedRegistry() =>
         ReferenceRegistry.Default.WithExtensions([
-            new ReferenceKindSpec("note", "笔记", "longe://note/", ReferenceScope.Project, "笔记扩展指针", BuiltIn: false)
+            new ReferenceKindSpec("article", "文章", "longe://article/", ReferenceScope.Project, "文章扩展指针", BuiltIn: false)
         ]);
 
     private static (string Root, string Store, DeskBinding Binding, AgentDesk Desk, CapturingModel Model) CreateDesk(
@@ -117,9 +117,9 @@ public sealed class ReferenceIntegrationTests
             await WaitIdleAsync(desk, s0);
             var baselineSystem = model.Turns[^1].Messages[0].Content;
 
-            // Turn 1 with note + rearview references injects <referenced_objects> BEFORE user message
+            // Turn 1 with article + rearview references injects <referenced_objects> BEFORE user message
             // and leaves System Prompt byte-identical (KV Cache protected).
-            SendTurn(desk, s1, "请结合 @[周会纪要](longe://note/n-101) 和 @[足迹](longe://rearview/abcdef012345)");
+            SendTurn(desk, s1, "请结合 @[周会纪要](longe://article/n-101) 和 @[足迹](longe://rearview/abcdef012345)");
             await WaitIdleAsync(desk, s1);
 
             var turn1 = model.Turns[^1];
@@ -139,7 +139,7 @@ public sealed class ReferenceIntegrationTests
             {
                 var conv = journal.Read(s1);
                 var accepted = conv.Events.First(e => e.Item.Kind == "accepted");
-                Assert.Equal(["longe://note/n-101", "longe://rearview/abcdef012345"], accepted.Item.ReferencedUris!);
+                Assert.Equal(["longe://article/n-101", "longe://rearview/abcdef012345"], accepted.Item.ReferencedUris!);
                 Assert.Equal(SensitivityLevel.Confidential, conv.ReferenceWatermark);
             }
 
@@ -279,7 +279,7 @@ public sealed class ReferenceIntegrationTests
                         ["operationId"] = "HIDE-OP"
                     },
                     HasLocalCorrelation: true));
-            return (ctx, new ReferenceTargetObject(parsed.Id != "missing", parsed.Kind, "", "s1", false, SensitivityLevel.Public, "笔记标题", "笔记正文"));
+            return (ctx, new ReferenceTargetObject(parsed.Id != "missing", parsed.Kind, "", "s1", false, SensitivityLevel.Public, "文章标题", "文章正文"));
         });
 
         try
@@ -288,10 +288,10 @@ public sealed class ReferenceIntegrationTests
             Call(desk, "create", new { session = sid, tutorial = true });
 
             // Authorized pure-page provider closed -> PROVIDER_STOPPED with action="open", zero content leaked.
-            Assert.Throws<DeskError>(()=>Call(desk,"resolveReference",new { session = sid, uri = "longe://note/n1" }));
-            var absent = Call(desk,"resolveReference",new {session=sid,uri="longe://note/missing"},owner:true);
+            Assert.Throws<DeskError>(()=>Call(desk,"resolveReference",new { session = sid, uri = "longe://article/n1" }));
+            var absent = Call(desk,"resolveReference",new {session=sid,uri="longe://article/missing"},owner:true);
             Assert.Equal("(MISSING)",absent.GetProperty("code").GetString());
-            var stopped = Call(desk, "resolveReference", new { session = sid, uri = "longe://note/n1" }, owner: true);
+            var stopped = Call(desk, "resolveReference", new { session = sid, uri = "longe://article/n1" }, owner: true);
             Assert.Equal("providerStopped", stopped.GetProperty("status").GetString());
             Assert.Equal("PROVIDER_STOPPED", stopped.GetProperty("code").GetString());
             Assert.Equal("open", stopped.GetProperty("action").GetString());
@@ -300,15 +300,15 @@ public sealed class ReferenceIntegrationTests
 
             // Unauthorized -> byte-identical (MISSING) for existing vs missing targets.
             granted = false;
-            var u1 = Call(desk, "resolveReference", new { session = sid, uri = "longe://note/n1" }, owner: true).GetRawText();
-            var u2 = Call(desk, "resolveReference", new { session = sid, uri = "longe://note/missing" }, owner: true).GetRawText();
+            var u1 = Call(desk, "resolveReference", new { session = sid, uri = "longe://article/n1" }, owner: true).GetRawText();
+            var u2 = Call(desk, "resolveReference", new { session = sid, uri = "longe://article/missing" }, owner: true).GetRawText();
             Assert.Equal(u1, u2);
             Assert.Contains("(MISSING)", u1);
 
             // Revoked wiring -> (MISSING).
             granted = true;
             wiring = WiringAuthState.Revoked;
-            Assert.Equal("(MISSING)", Call(desk, "resolveReference", new { session = sid, uri = "longe://note/n1" }, owner: true).GetProperty("code").GetString());
+            Assert.Equal("(MISSING)", Call(desk, "resolveReference", new { session = sid, uri = "longe://article/n1" }, owner: true).GetProperty("code").GetString());
 
             // Rearview -> public four columns only.
             wiring = WiringAuthState.Active;

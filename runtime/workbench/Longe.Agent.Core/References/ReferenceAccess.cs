@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Serialization;
 using Longe.Agent.Core.Ports;
 
 namespace Longe.Agent.Core.References;
@@ -95,7 +96,8 @@ public sealed record ReferenceResolveResponse(
     string Code,
     string? Kind = null,
     string? Title = null,
-    string? Content = null,
+    // R-56. Public-only cards, missing objects and stopped providers have no body on the wire.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Content = null,
     IReadOnlyDictionary<string, string>? PublicFields = null,
     string? Action = null,
     string? Hint = null,
@@ -122,6 +124,7 @@ public static class ReferencePolicy
         return obj.Kind switch
         {
             "session" or "message" => ctx.CallerIncognito ? sameSession : sameProject,
+            "note" => !ctx.CallerIncognito && !obj.TargetIncognito && sameSession && sameProject,
             "memory" or "file" or "project" => !ctx.CallerIncognito && sameProject,
             "rearview" => true,
             _ => sameProject

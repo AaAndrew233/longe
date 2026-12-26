@@ -6,7 +6,7 @@ namespace Longe.Agent.Tests;
 
 public sealed class LibrarySkillTests
 {
-    private sealed class Source : ILibrarySource
+    internal sealed class Source : ILibrarySource
     {
         internal LibraryLink? Live=new("ai.longe.skills@fixture",2,7,0);
         internal long Revision=1;
@@ -63,7 +63,13 @@ public sealed class LibrarySkillTests
 
     private static async Task<SkillChoice> Choose(TestSession t)
     {
-        var snapshot=(JsonElement)(await Prepare(t,"skills",new {library=true,view=Wire.Id()}))();
+        return await Choose(t.Desk);
+    }
+
+    internal static async Task<SkillChoice> Choose(AgentDesk desk)
+    {
+        var query=JsonSerializer.SerializeToElement(new {library=true,view=Wire.Id()},Wire.Json);
+        var snapshot=(JsonElement)(await desk.PrepareLibraryAsync("skills",query))();
         Assert.DoesNotContain(Source.Method,snapshot.GetRawText());
         var rows=snapshot.GetProperty("library");
         Assert.Equal(2,rows.GetArrayLength());
@@ -179,6 +185,22 @@ public sealed class LibrarySkillTests
         var reused=await Prepare(t,"submit",t.Request() with {Skill=choice});
         Assert.Equal("STALE",Assert.Throws<DeskError>(()=>reused()).Code);
         Assert.Single(t.Notes("accepted"));
+    }
+
+    [Fact]
+    public async Task A19_窗口在读取后关闭不能永久耗尽目录刷新名额()
+    {
+        var source=new Source();
+        await using var t=new TestSession(library:source);
+        var view=Wire.Id();
+        var old=await Prepare(t,"skills",new {library=true,view});
+        for (int i=1;i<256;i++)
+            _=await Prepare(t,"skills",new {library=true,view=Wire.Id()});
+        var latest=await Prepare(t,"skills",new {library=true,view=Wire.Id()});
+        Assert.True(((JsonElement)latest()).TryGetProperty("library",out _));
+        var reopened=await Prepare(t,"skills",new {library=true,view});
+        Assert.False(((JsonElement)old()).TryGetProperty("library",out _));
+        Assert.True(((JsonElement)reopened()).TryGetProperty("library",out _));
     }
 
     [Fact]
