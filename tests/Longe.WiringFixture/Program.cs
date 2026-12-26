@@ -25,6 +25,15 @@ if (args is ["--test-relay"])
 //     longe-plugin.json, the page it names and program/*.dll.
 //   dotnet Longe.WiringFixture.dll <folder> beside
 //     F-13, A-91 to A-93. The same ones after everything this build of Longe brings.
+//   dotnet Longe.WiringFixture.dll --team-tests local|none
+//     A-15. Use the ordinary catalogue with an isolated member profile.
+// Distinguish by mode, not argument count. Never treat an option as a directory.
+var teamTests = args is ["--team-tests", "local" or "none"];
+var beside = args is [_, "beside"];
+var fromFolder = args.Length == 1 || beside;
+if (args.Length == 2 && !teamTests && !beside ||
+    fromFolder && (args[0].StartsWith("--", StringComparison.Ordinal) || !Directory.Exists(args[0])))
+    throw new ArgumentException("Expected a fixture directory, a wiring plan or a team test mode.");
 var home = DevelopmentProfile.Home();
 using var lease = DevelopmentProfile.Acquire(home);
 using var endpoint = new LocalEndpoint(home);
@@ -33,7 +42,7 @@ await using var health = new StorageHealth(home);
 await using var runtime = new HostRuntime();
 await runtime.StartAsync();
 await using var center = new ApplicationCenter(home,runtime,new Supplied(new BuiltinServices(home,health),
-    args.Length is 1 or 2 ? Shelf(args[0]) : [],args.Length == 2,
+    fromFolder ? Shelf(args[0]) : [],beside,
     args.Length == 3 ? [new WiringLink(args[0],args[1],args[2])] : []),health);
 access.BindViewLiveness(center.IsViewLive);
 await center.StartAsync();
@@ -41,13 +50,16 @@ await using var app = LocalServer.Create(access,DevelopmentProfile.Port(home),he
 WiringRoutes.Map(app,access,center);
 AppWorkerRoutes.Map(app,center);
 DeskRoutes.Map(app,center);
-await using var teams = args is ["--team-tests", "local" or "none"]
+await using var teams = teamTests
     ? new TestTeamDesk(args[1] == "local").Open(app, home) : null;
 var (settings,rail) = (new ShellSettings(home),new RailSettings(home));
 app.MapGet("/api/state",() => Results.Json(center.State()));
 app.MapGet("/api/storage",() => Results.Json(health.Snapshot));
 app.MapGet("/api/preferences",() => Results.Json(settings.Read()));
 app.MapGet("/api/rail",() => Results.Json(rail.Read()));
+var groups = new RailGroupSettings(home);
+app.MapGet("/api/rail/groups",() => Results.Json(groups.Read()));
+app.MapGet("/api/remote",() => Results.Json(RemoteAccessState.Default));
 app.MapGet("/api/developer",() => Results.Json(center.DeveloperState()));
 app.MapGet("/api/catalogue",() => Results.Json(center.Catalogue()));
 app.MapPost("/api/preview",(SignedBundle package) => Results.Json(center.Inspect(package)));

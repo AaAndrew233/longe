@@ -217,19 +217,32 @@ def workbench():
                          "maxEstimatedInput": max(x["bound"] for x in hops)}}
 
 
+def check_host_replay(rows, cases):
+    # Preserve the 459 existing Host cases and require each bundled companion decision.
+    beside = {(home, state, trusted) for home in ("prepare", "open", "management")
+              for state in ("fresh", "active", "disabled", "removed", "repair", "unreadable")
+              for trusted in (False, True)}
+    choices = [v for v in rows if v["op"] == "beside"]
+    if (len(rows) != 459 + len(beside) or len(choices) != len(beside) or
+            {(v["home"], v["state"], v["trusted"]) for v in choices} != beside):
+        raise ValueError("Incomplete Longe vector coverage")
+    prefix = "Formal.Replay.Tests.HostFormalVectorTests.MatchesLean"
+    expected = {f'{prefix}(op: "{v["op"]}", name: "{v["name"]}")' for v in rows}
+    runs = [r.attrib["testName"] for r in cases if r.attrib["testName"].startswith(prefix + "(")]
+    if len(expected) != len(rows) or len(runs) != len(rows) or set(runs) != expected:
+        raise ValueError("Expected one real replay per distinct Host vector")
+
+
 def formal():
     env = dict(os.environ, LONGE_FORMAL_REPORT=str(OUT / "model.trx"))
     env.pop("FORMAL_VECTORS_DIR", None)
     env.pop("FORMAL_GATE_REPLAY_TESTS", None)
     run(["bash","formal/gate/formal-gate.sh"], env=env)
     vectors = (ROOT / "formal/vectors/host-vectors.json").read_bytes()
-    count = len(json.loads(vectors)["vectors"])
-    if count != 459:
-        raise ValueError("Incomplete Longe vector coverage")
+    host_rows = json.loads(vectors)["vectors"]
+    count = len(host_rows)
     cases = ET.parse(output("model.trx")).findall(".//{*}UnitTestResult")
-    replayed = [r for r in cases if ".HostFormalVectorTests.MatchesLean" in r.attrib["testName"]]
-    if len(replayed) != count:
-        raise ValueError(f"Expected one real replay per vector, ran {len(replayed)}")
+    check_host_replay(host_rows, cases)
     workbench = (ROOT / "formal/vectors/workbench-vectors.json").read_bytes()
     inputs = json.loads(workbench)["vectors"]
     runs = [r.attrib["testName"] for r in cases if "WorkbenchFormalVectorTests.MatchesLean" in r.attrib["testName"]]

@@ -940,7 +940,12 @@ async function readDeveloper() {
 let remoteSettingsRef = null
 const remote = createRemoteController({
   api, modal, close, notice, report,
-  onState: () => remoteSettingsRef?.sync({ reason: 'state' })
+  onState: () => {
+    if (remoteSettingsRef?.openState && remoteSettingsRef.activeTab === 'apps') {
+      remoteSettingsRef.sync({ reason: 'state' })
+    }
+  },
+  onChange: () => changes.postMessage('remote')
 })
 function applyDeveloper(view) {
   if (typeof view?.enabled !== 'boolean') return
@@ -3160,6 +3165,7 @@ if (!isDetachedWindow) {
     if (event.data==='developer') { readDeveloper().catch(report);return }
     if (event.data==='rail') { readRail();return }
     if (event.data==='railGroups') { readRailGroups();return }
+    if (event.data==='remote') { remote.refresh().catch(report);return }
     if (event.data==='sessions') { homePage()?.port?.postMessage({selection:{action:'refresh',reason:'sync'}});return }
     pollUsageBadges()
     autoRefresh(true)

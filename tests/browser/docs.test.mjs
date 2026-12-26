@@ -51,7 +51,7 @@ test('Handbook: follow the real links, load Host and workbench diagrams and glos
       const stage = document.querySelector('figure[data-dg-diagram] .dg-stage')
       return Boolean(stage && (stage.querySelector('svg') || stage.querySelector('img')?.naturalWidth))
     })
-    if (['startup','workbench','skills'].includes(path)) {
+    if (['startup','workbench','skills','skill-library'].includes(path)) {
       const prefix = path === 'startup' ? 'handbook' : 'handbook-'+path
       await page.evaluate(() => window.scrollTo({top:0,behavior:'instant'}))
       assert.ok((await page.getByRole('heading',{level:1}).boundingBox()).y >= 56)
