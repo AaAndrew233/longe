@@ -58,3 +58,7 @@ import Formal.TeamHost
 import Formal.TeamHostVectors
 import Formal.TaskBoard
 import Formal.TaskBoardVectors
+import Formal.LibrarySkill
+import Formal.LibrarySkillVectors
+import Formal.RemoteAccess
+import Formal.RemoteAccessVectors

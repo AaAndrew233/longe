@@ -221,7 +221,7 @@ public sealed partial class AgentDesk : ITaskBoardHostAdapter
                 Revision: view.Grant.Revision,
                 Model: s.Model,
                 Text: prompt);
-            Submit(submission, retire: false, notes: null);
+            Submit(submission, retire: false, library: null, notes: null);
             return new(true, SessionId: s.Id);
         }
         catch (DeskError ex)
