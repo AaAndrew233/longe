@@ -281,6 +281,10 @@ function render(){
   renderSkill()
   renderGroupBar()
   renderPendingOrgChip()
+  if(typeof syncTaskBoardHeader==='function'){
+    syncTaskBoardHeader()
+    if($('taskBoardDialog')?.open)tbRefresh(true)
+  }
   renderResourceChip()
   if(first&&!s.tutorial&&!s.readOnly&&!catalog)loadSkills().then(()=>{if(!aborted)renderSkillSuggestions()}).catch(()=>{})
   $('intro').hidden=$('scope').hidden=has||!!pending
@@ -392,6 +396,10 @@ async function list() {
   }
   renderGroupBar()
   renderPendingOrgChip()
+  if(typeof syncTaskBoardHeader==='function'){
+    syncTaskBoardHeader()
+    if($('taskBoardDialog')?.open)tbRefresh(true)
+  }
   // A task left running in another conversation still reports its progress to the rail.
   clearTimeout(watching)
   if(!aborted&&sessions.some(r=>r.busy&&r.session!==session))watching=setTimeout(()=>list().catch(()=>{}),2000)
@@ -840,6 +848,7 @@ Longe.signal.addEventListener('abort',()=>{
   clearTimeout(timer)
   clearTimeout(watching)
   clearTimeout(saveTimer)
+  if(typeof tbPollTimer!=='undefined')clearInterval(tbPollTimer)
   if(posRaf){cancelAnimationFrame(posRaf);posRaf=0}
   hideToast()
   closeTransientOverlays(true)
@@ -872,5 +881,6 @@ async function boot(){
 }
 syncSendHint()
 initControls()
+bindTaskBoard()
 Longe.ready()
 if(!Longe.checking)guard(boot)()

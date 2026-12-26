@@ -287,6 +287,7 @@ internal static class DesktopOperationPolicy
             (false, "memorySave") => AgentOperationKind.MemoryWrite,
             (false, "memoryDelete") => AgentOperationKind.MemoryDelete,
             (false, "memoryMaintain") => AgentOperationKind.MemoryWrite,
+            (false, "taskBoard") => AgentOperationKind.SessionSubmitTurn,
 
             // Trusted desktop Host shell operations -> DesktopHostOnly whitelist (host controls + owner approvals).
             (true, "resolveReference") => AgentOperationKind.SessionRead,
@@ -304,6 +305,7 @@ internal static class DesktopOperationPolicy
             (true, "resourceGrant") => AgentOperationKind.DecisionApproveOrReject,
             (true, "resourceRevoke") => AgentOperationKind.DecisionApproveOrReject,
             (true, "resourceStatus") => AgentOperationKind.SessionRead,
+            (true, "taskBoardAuth") => AgentOperationKind.DecisionApproveOrReject,
             (true, "access") => AgentOperationKind.DesktopProjectDirectoryGrant,
             (true, "practice") => AgentOperationKind.DesktopProjectDirectoryGrant,
             (true, "picker") => AgentOperationKind.DesktopProjectDirectoryGrant,

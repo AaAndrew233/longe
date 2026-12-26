@@ -286,6 +286,8 @@ public sealed partial class AgentDesk
         log.Append(s,new Note(kind,text,job.Id,next,Code:code,Document:document,Step:job.Step,
             Generation:binding.Generation,Provenance:provenance,Liupei:liupei,
             ProjectPlanDraft:projectPlanDraft,ProjectPlan:projectPlan));
+        // CR-26 (#234). Drive TaskBoard single-writer transitions strictly from authoritative journal phases.
+        NotifyTaskBoardPhase(s.Id,next,code,s.Seq);
     }
 
     private async Task DriveAsync(Job job)
@@ -405,6 +407,7 @@ public sealed partial class AgentDesk
                         log.Append(job.Session,new Note("question",decision.Text,job.Id,
                             Decisions.Advance(job.Session.Phase!.Value,JobSignal.Prompt) ?? throw new DeskError("STALE"),
                             Step:job.Step,Questions:questions,Lead:lead,Generation:binding.Generation));
+                        NotifyTaskBoardPhase(job.Session.Id,JobState.Waiting,null,job.Session.Seq);
                     }
                     else if (reply.Calls is [{Name:ProjectPlan.Tool} planCall])
                     {

@@ -2,7 +2,7 @@ import { showFile } from './files.js'
 
 // W03, W06, W07, W09, D-40. Trusted controls live in the Host document. The sandbox can
 // request a view by name, never supply its wording, checkboxes, credential or decision.
-import { backdropClose, closePopup, entry, icon, iconButton, node, toggle } from './controls.js'
+import { backdropClose, closePopup, entry, icon, iconButton, node, picker, toggle } from './controls.js'
 import { centre, choose } from './models.js'
 const sessions=new WeakMap()
 const accessOptions=[
@@ -44,6 +44,8 @@ const errors={
   PROVIDER_STOPPED:'提供该资料的应用页面尚未打开。请先在案头或应用管理中打开它的页面，再重试。',
   WIRING_MISSING:'尚未接线或接线已作废。请先在应用管理中确认与该应用的接线。',
   WIRING_RECONFIRM:'这条接线需要重新确认。请先在应用管理中处理。',
+  SILENT_FULL_ACCESS_DENIED:'禁止静默赋予完全访问权限，请明确勾选确认后再保存。',
+  PREAUTH_REQUIRED:'请先在受信看板设置中预授权模型目的地与访问权限。',
   WIRING_ENDED:'授权或应用版本在读取期间已变化，结果未交付。'
 }
 export const explain=e=>errors[e?.code||e]||'这次操作未能确认。请关闭后检查会话记录。'
@@ -1326,7 +1328,78 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
       commit('撤回授权','resourceRevoke',()=>({session,grantId:st.grantId}))
     ])
   }
+  async function taskBoardAuth(){
+    resetViewClass()
+    const snap=await snapshot()
+    const auth=snap.auth||{}
+    const available=Array.isArray(snap.availableModels)?snap.availableModels:[]
+    let modelId=auth.modelId||(available.find(m=>m.id!=='practice')?.id||available[0]?.id||'')
+    let accessMode=auth.accessMode||'ask'
+    let externalConfirmed=!!auth.externalConfirmed
+    let allowFullAccess=!!auth.allowFullAccess
+    let parallel=String(auth.requestedParallel||1)
+    let projectRoot=auth.projectRoot||''
+
+    const modelSel=picker('预授权模型',available.length===0
+      ? [{value:'',label:'暂无可用模型',disabled:true}]
+      : available.map(m=>({value:m.id,label:m.label+(m.external?'（外部）':'（本机）')})),{
+      value:modelId,
+      placeholder:'请选择模型',
+      onchange:v=>{modelId=v;syncExt()}
+    })
+    const modelWrap=node('label','预授权模型目的地','ownerField')
+    modelWrap.append(modelSel)
+
+    const extBox=toggle('我已确认向所选外部模型发送卡片任务内容',externalConfirmed)
+    const syncExt=()=>{
+      const cur=available.find(m=>m.id===modelId)
+      extBox.box.hidden=!cur?.external
+    }
+    syncExt()
+
+    const modeSel=picker('默认 R-22 访问权限',accessOptions.map(o=>({value:o.id,label:o.label+' — '+o.description})),{
+      value:accessMode,
+      placeholder:'请选择访问权限',
+      onchange:v=>{accessMode=v;syncFull()}
+    })
+    const modeWrap=node('label','默认 R-22 访问权限','ownerField')
+    modeWrap.append(modeSel)
+
+    const fullBox=toggle('我已知晓「完全访问」会直接放行常规修改与命令，明确授权本看板使用完全访问',allowFullAccess)
+    const syncFull=()=>{fullBox.box.hidden=accessMode!=='full'}
+    syncFull()
+
+    const projField=field('关联项目目录（可选，非 Git 写任务将自动退化串行）','/absolute/path/to/repo')
+    projField.item.value=projectRoot
+
+    const parField=field('并发上限 parallel（1–8）','1')
+    parField.item.value=parallel
+
+    page('任务看板预授权设置',[
+      node('p','自动拉起任务卡片会话时，仅使用此处由你显式确认的模型目的地与 R-22 访问档位；绝不静默赋予完全访问或未确认外部端点。','ownerNote'),
+      modelWrap,
+      extBox.box,
+      modeWrap,
+      fullBox.box,
+      projField.box,
+      parField.box
+    ],[
+      back(),
+      commit('保存预授权','taskBoardAuth',()=>{
+        const parsed=Number.parseInt(parField.item.value.trim(),10)
+        return {
+          expectedBoardRevision:snap.boardRevision,
+          modelId,
+          externalConfirmed:extBox.item.checked,
+          accessMode,
+          allowFullAccess:fullBox.item.checked,
+          projectRoot:projField.item.value.trim()||null,
+          parallel:Number.isFinite(parsed)?parsed:1
+        }
+      })
+    ])
+  }
   // Not awaited: a view closed during its first read is over at once, however long that read takes.
-  run(({agent,materials,editor,review,publication,project,material:showMaterial,file:projectFile,export:exportSession,coldReview,hostVerify,normsCheckup,resourceGrant,resourceRevoke})[view],true)
+  run(({agent,materials,editor,review,publication,project,material:showMaterial,file:projectFile,export:exportSession,coldReview,hostVerify,normsCheckup,resourceGrant,resourceRevoke,taskBoardAuth})[view],true)
   return result
 }
