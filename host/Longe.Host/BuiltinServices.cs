@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Longe.Agent;
+using Longe.Agent.Core.References;
+using Longe.Agent.Core.Ports;
 using Longe.Core;
 using Longe.LocalStorage;
 
@@ -29,6 +31,8 @@ internal sealed class BuiltinServices : IApplicationServices
     // D-101, workbench R-50 and R-53. Program fills these in once the centre exists; only the bundled workbench gets them.
     internal Func<IReadOnlyCollection<string>>? RunningApps { get; set; }
     internal Func<string?>? Steward { get; set; }
+    // M6 #136, D-105. Host-trusted bridge for longe.resource.read@1 wired providers. Only bundled workbench gets it.
+    internal Func<string,long,IExternalResourceBridge>? ResourceBridge { get; set; }
     private readonly string effects;
     private readonly string providers;
     private readonly string applications;
@@ -357,6 +361,19 @@ internal sealed class BuiltinServices : IApplicationServices
 
     public string? Export(AppOwner owner)=>AgentDesk.Export(owner.Store,owner.Identity,
         owner.Identity==workbench ? Accepted(owner.Identity) : null);
+    // D-110. This is a typed projection of the public ledger. The caller scope and egress
+    // limit are supplied by AgentDesk from the live session, never by the requesting page.
+    private (ReferenceAccessContext Context,ReferenceTargetObject Target)? ReadPublicReference(ParsedReference parsed)
+    {
+        if (parsed.Kind!="rearview" || rearview?.ResolvePublicReference(parsed.Id) is not { } row) return null;
+        return (new("","",false,SensitivityLevel.Secret,SensitivityLevel.Public,true,
+                    WiringAuthState.Active,ProviderRunState.Running,false),
+                new(true,"rearview","","",false,SensitivityLevel.Public,Fields:new Dictionary<string,string>
+                {
+                    ["minute"]=row.Minute, ["id"]=row.Id, ["chain"]=string.Join("->",row.Chain), ["mark"]=row.Mark
+                }));
+    }
+
     public IScopedServices Bind(ServiceBinding binding)
     {
         var bundled=workbench==binding.Owner.Identity;
@@ -372,10 +389,12 @@ internal sealed class BuiltinServices : IApplicationServices
                 ..binding.Earlier.Select(e=>new EarlierStore(e.Identity,e.Store))]) : null,
             bundled ? Accepted(binding.Owner.Identity,binding.Earlier.Select(e=>e.Identity)) : null)
             {Storage=storage==null ? null : new Gate(storage),
+             ReferenceResolver=currentWorkbench && rearview!=null ? ReadPublicReference : null,
              Rearview=rearview==null ? null : new RearviewSinkAdapter(rearview),
              UserInstructionsDir=currentWorkbench ? userInstructionsDir : null,
              RunningApps=currentWorkbench ? ()=>RunningApps?.Invoke() ?? [] : null,
-             Steward=currentWorkbench ? ()=>Steward?.Invoke() : null},
+             Steward=currentWorkbench ? ()=>Steward?.Invoke() : null,
+             ExternalResources=currentWorkbench && ResourceBridge!=null ? ResourceBridge(binding.Owner.Key,binding.Generation) : null},
             useBundledSkills:currentWorkbench && skillsVerified,useWorkspaceTools:currentWorkbench);
         var bound=new BoundDesk(desk);
         if (bundled) lock (storeGate) activeWorkbench=bound;
@@ -412,6 +431,10 @@ internal sealed class BuiltinServices : IApplicationServices
         public object Invoke(string operation,JsonElement input,bool trusted)=>bound.Desk.Invoke(operation,input,trusted);
         public Task<string?> SuggestAsync(string grant,string line,CancellationToken token)=>bound.Desk.SuggestAsync(grant,line,token);
         public Task<object> UsageAsync(JsonElement input,CancellationToken token)=>bound.Desk.UsageAsync(input,token);
+        public Task<object> ResourceContainersAsync(JsonElement input,CancellationToken token)=>bound.Desk.ResourceContainersHostAsync(input,token);
+        public Task<object> NoteReferencesAsync(JsonElement input,CancellationToken token)=>bound.Desk.NoteReferencesAsync(input,token);
+        public async Task<object> ResolveReferenceAsync(JsonElement input,CancellationToken token)=>await bound.Desk.ResolveReferenceAsync(input,token).ConfigureAwait(false);
+        public Task<object> SubmitWithReferencesAsync(JsonElement input,CancellationToken token)=>bound.Desk.SubmitWithReferencesAsync(input,token);
         public ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref disposed,1)!=0) return ValueTask.CompletedTask;

@@ -382,6 +382,14 @@ export function sessionNavigation({button,node,icon,mark,select,keep,keepGroups,
     if(verb==='restore')resetFilter()
     select({action:'manage',session:row.session,verb})
   }
+  // R-55/D-106. A cleaned worktree's archived messages are shown under the parent.
+  // This is a display key only. Creation, grouping and authorization use the original id.
+  function displayWorkspace(row,group){
+    const bound=group?.anchoredWorkspace||row.workspace
+    if(!group)return row.archived&&row.parentWorkspace||bound
+    if(!bound)return ''
+    return rows.find(r=>r.groupId===group.id&&r.workspace===bound&&r.archived&&r.parentWorkspace)?.parentWorkspace||bound
+  }
   function reveal(workspace){
     const ancestors=new Set(),pending=[workspace||'']
     while(pending.length){
@@ -410,7 +418,7 @@ export function sessionNavigation({button,node,icon,mark,select,keep,keepGroups,
     const box=node('div',null,'sessionRow'+(groupCtx?' inSessionGroup':''))
     const b=button(null,e=>{
       if(!isMulti()){
-        if(query){pendingOpen=row.session;reveal(groupCtx?.group.anchoredWorkspace||row.workspace)}
+        if(query){pendingOpen=row.session;reveal(displayWorkspace(row,groupCtx?.group))}
         if(query||railMode==='searching'||!searchBox.hidden)toggleSearch(false,false)
         // Opening can redraw the row between the two clicks of a double click.
         const now=performance.now(),twice=e?.detail>0&&pressed?.session===row.session&&now-pressed.at<420
@@ -765,11 +773,12 @@ export function sessionNavigation({button,node,icon,mark,select,keep,keepGroups,
     if(pendingOpen&&(here===pendingOpen||(focus!==pendingOpen&&focus!=='more-'+pendingOpen&&!(restoreMenu&&anchor?.dataset.ref==='more-'+pendingOpen))))pendingOpen=null
     const placeholder=!query&&!tagFilter&&!multi&&view.archive!=='only'&&(here===null||!!unsent)
     const placed=new Set()
+    // R-55. Only the archive's display group changes. No parent id is used as a task's binding.
+    const groupKey=row=>displayWorkspace(row,null)
+    for(const row of rows)if(row.archived&&row.parentWorkspace&&!meta.has(row.parentWorkspace))
+      meta.set(row.parentWorkspace,{name:row.parentProject||'父项目'})
     const wsBucket=ws=>view.grouping==='single'||!ws||meta.get(ws)?.removed?'':ws
-    const groupOf=row=>{
-      if(row.groupId&&groupMap.has(row.groupId))return wsBucket(groupMap.get(row.groupId).anchoredWorkspace||'')
-      return wsBucket(row.workspace)
-    }
+    const groupOf=row=>wsBucket(groupKey(row))
     const listed=sorted(rows)
     const qLower=query.toLowerCase()
     const filtered=listed.filter(row=>{
@@ -778,7 +787,7 @@ export function sessionNavigation({button,node,icon,mark,select,keep,keepGroups,
       if(tagFilter&&!(Array.isArray(row.tagIds)&&row.tagIds.includes(tagFilter)))return false
       if(!query)return true
       if(matches.has(row.session))return true
-      if(meta.get(row.workspace)?.name.toLowerCase().includes(qLower))return true
+      if(meta.get(groupKey(row))?.name.toLowerCase().includes(qLower))return true
       if(row.groupId&&groupMap.get(row.groupId)?.name.toLowerCase().includes(qLower))return true
       if((row.tagIds||[]).some(tid=>tagMap.get(tid)?.name.toLowerCase().includes(qLower)))return true
       return false
@@ -818,7 +827,7 @@ export function sessionNavigation({button,node,icon,mark,select,keep,keepGroups,
         if(placedGroupIds.has(row.groupId))continue
         placedGroupIds.add(row.groupId)
         const sg=groupMap.get(row.groupId)
-        const bucketId=wsBucket(sg.anchoredWorkspace||'')
+        const bucketId=wsBucket(displayWorkspace(row,sg))
         if(!groups.has(bucketId))groups.set(bucketId,[])
         const rawMembers=visByGroup.get(sg.id)||[]
         const members=[...rawMembers].sort((a,b)=>{
@@ -903,7 +912,7 @@ export function sessionNavigation({button,node,icon,mark,select,keep,keepGroups,
           entries.append(sessionGroupNode(it,bucket,matches,meta,tagMap,level?indent:''))
         }else{
           const row=it.row
-          const box=entry(row,standaloneRows,matches.get(row.session),meta.get(row.workspace)?.removed,meta.get(row.workspace)?.name,tagMap,null,bucket)
+          const box=entry(row,standaloneRows,matches.get(row.session),meta.get(groupKey(row))?.removed,meta.get(groupKey(row))?.name,tagMap,null,bucket)
           box.style.paddingInlineStart=indent
           entries.append(box)
         }
@@ -985,7 +994,7 @@ export function sessionNavigation({button,node,icon,mark,select,keep,keepGroups,
       const target=rows.find(r=>r.session===current)
       if(target){
         const sg=target.groupId?(org?.groups||[]).find(g=>g.id===target.groupId):null
-        reveal(sg?.anchoredWorkspace||target.workspace)
+        reveal(displayWorkspace(target,sg))
       }
       owner.railSession=current
     }

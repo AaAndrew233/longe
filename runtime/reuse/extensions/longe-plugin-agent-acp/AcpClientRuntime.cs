@@ -84,12 +84,13 @@ internal sealed class AcpClientRuntime : IExternalAgentRuntime
         var (peer, handle) = await SpawnPeerAsync(spec, cancellation).ConfigureAwait(false);
         try
         {
-            await peer.RequestAsync("initialize", new JsonObject
+            var initialized = await peer.RequestAsync("initialize", new JsonObject
             {
                 ["protocolVersion"] = 1,
                 ["clientCapabilities"] = ClientCapabilities(handle.Callbacks),
                 ["clientInfo"] = new JsonObject { ["name"] = "longe", ["version"] = "0.1.0" },
             }, cancellation).ConfigureAwait(false);
+            handle.CompactGuard.ObserveInitialize(initialized);
             var created = await peer.RequestAsync("session/new", new JsonObject
             {
                 ["cwd"] = spec.WorkingDirectory,
@@ -125,6 +126,7 @@ internal sealed class AcpClientRuntime : IExternalAgentRuntime
                 ["clientCapabilities"] = ClientCapabilities(handle.Callbacks),
                 ["clientInfo"] = new JsonObject { ["name"] = "longe", ["version"] = "0.1.0" },
             }, cancellation).ConfigureAwait(false);
+            handle.CompactGuard.ObserveInitialize(initialized);
             var loaded = await peer.RequestAsync(ResumeMethod(initialized), new JsonObject
             {
                 ["sessionId"] = providerSessionId,
@@ -188,23 +190,84 @@ internal sealed class AcpClientRuntime : IExternalAgentRuntime
                 ExternalAgentErrorCodes.Dead, "acp peer is dead");
         }
 
-        var updates = System.Threading.Channels.Channel.CreateUnbounded<ExternalAgentUpdate>();
-        foreach (var buffered in handle.BeginPrompt(updates.Writer))
+        // R-59 (#231). Proactive 90% window guard before sending the next user turn.
+        // Never forges a user chat bubble; emits honest adapter maintenance status trace (#63).
+        AcpMaintenanceTrace? trace = null;
+        var outgoingPrompt = prompt;
+        var compactDecision = handle.CompactGuard.Decide();
+        if (compactDecision.Kind != AcpCompactActionKind.None)
         {
-            yield return buffered;
+            if (compactDecision.Kind == AcpCompactActionKind.SendCommand && compactDecision.Command is { } cmd)
+            {
+                try
+                {
+                    var maintenance = await handle.Peer.RequestAsync("session/prompt", new JsonObject
+                    {
+                        ["sessionId"] = handle.ProviderSessionId,
+                        ["prompt"] = new JsonArray(new JsonObject
+                        {
+                            ["type"] = "text",
+                            ["text"] = cmd,
+                        }),
+                    }, cancellation).ConfigureAwait(false);
+                    if (maintenance["stopReason"]?.GetValue<string>() != "end_turn")
+                        throw new InvalidOperationException("ACP maintenance command did not finish");
+                    // Swallow maintenance command updates so they never leak into the next user turn's reply buffer.
+                    handle.ClearBuffer();
+                    trace = handle.CompactGuard.RecordCommandExecuted(cmd, compactDecision.UsedTokens, compactDecision.WindowTokens);
+                }
+                catch (Exception ex) when (ex is ExternalAgentsException or IOException or InvalidOperationException)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    compactDecision = compactDecision with { Kind = AcpCompactActionKind.RebuildSession, Command = null };
+                }
+            }
+
+            if (trace is null && compactDecision.Kind == AcpCompactActionKind.RebuildSession)
+            {
+                await RebuildPeerSessionAsync(handle, cancellation).ConfigureAwait(false);
+            }
         }
-        string stopReason;
+
+        var updates = System.Threading.Channels.Channel.CreateUnbounded<ExternalAgentUpdate>();
+        var bufferedUpdates = handle.BeginPrompt(updates.Writer);
+        var started = false;
+        string? stopReason = null;
         try
         {
+            foreach (var buffered in bufferedUpdates)
+                yield return buffered;
+            handle.Harvester.BeginTurn();
+            started = true;
+            if (compactDecision.Kind == AcpCompactActionKind.RebuildSession)
+            {
+                // The old peer may have taken seconds to exit. Read the live view only now,
+                // after initialization and the last yield, scoped to this exact local handle.
+                cancellation.ThrowIfCancellationRequested();
+                var authorized = _options.AuthorizedHistory?.Invoke(handle.Id) ?? [];
+                var replay = AcpReplayBudget.Build("", authorized, prompt, new AcpReplayBudgetConfig(
+                    ContextWindowTokens: (int)Math.Min(_options.ContextWindowTokens, compactDecision.WindowTokens),
+                    MaxUtf8Bytes: _options.MaxReplayUtf8Bytes));
+                outgoingPrompt = replay.Prompt;
+                trace = handle.CompactGuard.RecordSessionRebuilt(replay, compactDecision.UsedTokens, compactDecision.WindowTokens);
+            }
             var request = handle.Peer.RequestAsync("session/prompt", new JsonObject
             {
                 ["sessionId"] = handle.ProviderSessionId,
                 ["prompt"] = new JsonArray(new JsonObject
                 {
                     ["type"] = "text",
-                    ["text"] = prompt,
+                    ["text"] = outgoingPrompt,
                 }),
             }, cancellation).AsTask();
+            if (trace is not null)
+            {
+                yield return new ExternalAgentUpdate
+                {
+                    Kind = ExternalAgentUpdateKind.Status,
+                    Payload = AcpCompactGuard.ToStatusPayload(trace),
+                };
+            }
             while (true)
             {
                 var readTask = updates.Reader.WaitToReadAsync(cancellation).AsTask();
@@ -237,6 +300,7 @@ internal sealed class AcpClientRuntime : IExternalAgentRuntime
         }
         finally
         {
+            if (started) handle.Harvester.EndTurn(stopReason != null);
             handle.EndPrompt(updates.Writer);
         }
     }
@@ -247,6 +311,7 @@ internal sealed class AcpClientRuntime : IExternalAgentRuntime
         CancellationToken cancellation = default)
     {
         var handle = (AcpSessionHandle)session;
+        handle.Harvester.BeginStop();
         try
         {
             await handle.Peer.NotifyAsync("session/cancel", new JsonObject
@@ -256,10 +321,13 @@ internal sealed class AcpClientRuntime : IExternalAgentRuntime
         }
         catch (Exception primary)
         {
+            try { handle.LastHarvestReport = await handle.Harvester.HarvestAsync(CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception harvest) { primary.Data["AcpHarvestFailure"] = harvest; }
             try { await handle.Callbacks.DisposeAsync().ConfigureAwait(false); }
             catch (Exception cleanup) { primary.Data["AcpCleanupFailure"] = cleanup; }
             throw;
         }
+        handle.LastHarvestReport = await handle.Harvester.HarvestAsync(CancellationToken.None).ConfigureAwait(false);
         await handle.Callbacks.DisposeAsync().ConfigureAwait(false);
     }
 
@@ -270,11 +338,54 @@ internal sealed class AcpClientRuntime : IExternalAgentRuntime
     {
         var handle = (AcpSessionHandle)session;
         Exception? primary = null;
+        try { handle.Harvester.Dispose(); } catch (Exception failure) { primary = failure; }
         try { await handle.Callbacks.DisposeAsync().ConfigureAwait(false); }
-        catch (Exception failure) { primary = failure; }
+        catch (Exception failure) { primary ??= failure; }
         try { await handle.Peer.DisposeAsync().ConfigureAwait(false); await handle.ExitCleanup.ConfigureAwait(false); }
         catch (Exception cleanup) { if (primary is null) throw; primary.Data["AcpCleanupFailure"] = cleanup; }
         if (primary is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(primary).Throw();
+    }
+
+    private async ValueTask RebuildPeerSessionAsync(AcpSessionHandle target, CancellationToken cancellation)
+    {
+        var oldPeer = target.Peer;
+        var oldExit = target.ExitCleanup;
+        var oldHarvester = target.Harvester;
+        var (newPeer, fresh) = await SpawnPeerAsync(target.Spec, cancellation).ConfigureAwait(false);
+        try
+        {
+            var initialized = await newPeer.RequestAsync("initialize", new JsonObject
+            {
+                ["protocolVersion"] = 1,
+                ["clientCapabilities"] = ClientCapabilities(fresh.Callbacks),
+                ["clientInfo"] = new JsonObject { ["name"] = "longe", ["version"] = "0.1.0" },
+            }, cancellation).ConfigureAwait(false);
+            fresh.CompactGuard.ObserveInitialize(initialized);
+            var created = await newPeer.RequestAsync("session/new", new JsonObject
+            {
+                ["cwd"] = target.Spec.WorkingDirectory,
+                ["mcpServers"] = McpServersJson(target.Spec),
+            }, cancellation).ConfigureAwait(false);
+            var newId = created["sessionId"]?.GetValue<string>()
+                ?? throw new ExternalAgentsException(
+                    ExternalAgentErrorCodes.ProtocolError,
+                    "session/new returned no sessionId during rebuild");
+            var oldCallbacks = target.Callbacks;
+            fresh.ProviderSessionIdValue = newId;
+            fresh.Callbacks.BindSession(newId);
+            target.Adopt(fresh);
+            oldHarvester.Dispose();
+            try { await oldPeer.DisposeAsync().ConfigureAwait(false); await oldExit.ConfigureAwait(false); }
+            catch { }
+            try { await oldCallbacks.DisposeAsync().ConfigureAwait(false); }
+            catch { }
+        }
+        catch (Exception primary)
+        {
+            fresh.Harvester.Dispose();
+            await CleanupFailedStartAsync(fresh, primary).ConfigureAwait(false);
+            throw;
+        }
     }
 
     private static async ValueTask CleanupFailedStartAsync(AcpSessionHandle handle, Exception primary)
@@ -285,7 +396,9 @@ internal sealed class AcpClientRuntime : IExternalAgentRuntime
         catch (Exception cleanup) { primary.Data["AcpPeerCleanupFailure"] = cleanup; }
     }
 
-    private async ValueTask<(NdjsonPeer, AcpSessionHandle)> SpawnPeerAsync(ExternalAgentSessionSpec spec, CancellationToken cancellation)
+    private async ValueTask<(NdjsonPeer, AcpSessionHandle)> SpawnPeerAsync(
+        ExternalAgentSessionSpec spec,
+        CancellationToken cancellation)
     {
         var environment = ExternalAgentEnvironment.Build(
             _options.ExtraEnvironment,
@@ -307,11 +420,13 @@ internal sealed class AcpClientRuntime : IExternalAgentRuntime
         try
         {
             process = _subprocess.Spawn(spawn);
-            var handle = new AcpSessionHandle(null!, spec, callbacks);
+            var handle = new AcpSessionHandle(null!, spec, callbacks,
+                new AcpTurnProcessHarvester(process.ProcessId, _options.HarvestGracePeriod),
+                new AcpCompactGuard(_options.ContextWindowTokens));
             var peer = new NdjsonPeer(
                 process,
                 onRequest: (message, token) => OnServerRequestAsync(redactor.Redact(message), spec, callbacks, token),
-                onNotification: message => OnServerNotification(handle, redactor.Redact(message)),
+                onNotification: message => handle.RouteNotification(redactor.Redact(message)),
                 redactText: redactor.RedactText);
             handle.SetPeer(peer);
             handle.ExitCleanup = ObserveExitAsync();
@@ -421,8 +536,11 @@ internal sealed class AcpClientRuntime : IExternalAgentRuntime
         }
 
         var parameters = message["params"] as JsonObject;
+        if (handle.ProviderSessionId is { } id &&
+            parameters?["sessionId"]?.GetValue<string>() != id) return;
         var update = parameters?["update"] as JsonObject;
         var kind = update?["sessionUpdate"]?.GetValue<string>();
+        handle.CompactGuard.ObserveUpdate(kind, update);
         handle.Deliver(MapUpdate(kind, update));
     }
 
@@ -494,14 +612,22 @@ internal sealed class AcpClientRuntime : IExternalAgentRuntime
     internal sealed class AcpSessionHandle(
         NdjsonPeer peer,
         ExternalAgentSessionSpec spec,
-        AcpHostCallbacks callbacks) : IExternalAgentSessionHandle
+        AcpHostCallbacks callbacks,
+        AcpTurnProcessHarvester? harvester = null,
+        AcpCompactGuard? compactGuard = null) : IExternalAgentSessionHandle
     {
         private readonly string _id = $"acp-{Guid.NewGuid():N}";
         private readonly object _gate = new();
         private NdjsonPeer? _peer = peer;
+        private readonly AcpHostCallbacks _sourceCallbacks = callbacks;
+        private AcpHostCallbacks _callbacks = callbacks;
+        private AcpTurnProcessHarvester _harvester = harvester ?? new AcpTurnProcessHarvester(0);
         private List<ExternalAgentUpdate> _buffer = [];
 
-        public AcpHostCallbacks Callbacks => callbacks;
+        public AcpHostCallbacks Callbacks => _callbacks;
+        public AcpTurnProcessHarvester Harvester => _harvester;
+        public AcpCompactGuard CompactGuard { get; private set; } = compactGuard ?? new AcpCompactGuard();
+        public HarvesterReport? LastHarvestReport { get; set; }
         public Task ExitCleanup { get; internal set; } = Task.CompletedTask;
         public string Id => _id;
         public string? ProviderSessionId => ProviderSessionIdValue;
@@ -512,6 +638,38 @@ internal sealed class AcpClientRuntime : IExternalAgentRuntime
         public System.Threading.Channels.ChannelWriter<ExternalAgentUpdate>? Push { get; set; }
 
         internal void SetPeer(NdjsonPeer bound) => _peer = bound;
+        private AcpSessionHandle? _forward;
+
+        internal void RouteNotification(JsonObject message)
+        {
+            lock (_gate)
+            {
+                var target = _forward ?? this;
+                lock (target._gate)
+                {
+                    // Compare the source object, even if a new process reuses a session string.
+                    if (ReferenceEquals(_sourceCallbacks, target._callbacks)) OnServerNotification(target, message);
+                }
+            }
+        }
+
+        internal void Adopt(AcpSessionHandle fresh)
+        {
+            lock (fresh._gate)
+            lock (_gate)
+            {
+                _peer = fresh.Peer;
+                ExitCleanup = fresh.ExitCleanup;
+                _harvester = fresh.Harvester;
+                _callbacks = fresh.Callbacks;
+                ProviderSessionIdValue = fresh.ProviderSessionId;
+                CompactGuard = fresh.CompactGuard;
+                _buffer = fresh._buffer;
+                fresh._buffer = [];
+                fresh._forward = this;
+            }
+        }
+        internal void ClearBuffer() { lock (_gate) _buffer.Clear(); }
 
         internal void Deliver(ExternalAgentUpdate update)
         {

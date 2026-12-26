@@ -30,7 +30,10 @@ const causes={NO_TURN:'当前会话还没有已结束的轮次。',WORKSPACE:'�
   ERASED:'附件内容已由用户删除。',
   ATTACHMENT_BROKEN:'内容为空或不完整，无法读取。',NO_IMAGES:'当前模型不支持图片，请换用支持图片的模型或移除图片。',
   ATTACHMENT_LIMIT:'超出上限。图片 20 MB，文本 256 KB，每条消息最多 10 个附件，合计 16 MB。',
-  FOLDER:'项目文件夹已移动或改变。请重新选择文件夹后再发送。',TOOL_FAILED:'工具没有完成这次操作。',
+  FOLDER:'项目文件夹已移动或改变。请重新选择文件夹后再发送。',
+  WORKTREE_CLEANED:'原隔离工作树已清理。为避免误写父项目主目录，请选择重建隔离工作树或确认切换目录。',
+  WORKTREE_REBUILD_FAILED:'未能从保留分支重建隔离工作树，请确认父项目和保留分支仍在。',
+  TOOL_FAILED:'工具没有完成这次操作。',
   DECISION_FAILED:'本次决定未能完成，请核对原操作。',CANCELLED:'已停止本次请求。',
   MODEL_NOT_STARTED:'请求尚未发送。',MODEL_OUTCOME_UNKNOWN:'请求已发出，结果未知。',INTERRUPTED:'执行已中断。',SOURCE_SWITCH:'自动换来源',
   STEP_LIMIT:'连续执行已达步数上限，请核对进展后再发新请求。',CANCELLATION_UNPROVEN:'停止请求已发出，缺少终止证据，状态待核对。',
@@ -240,6 +243,7 @@ function actions(){
   if($('clearPlanCarry'))$('clearPlanCarry').disabled=locked||state.readOnly||state.busy||!!pending
   if($('clearPendingOrg'))$('clearPendingOrg').disabled=locked||spacePaused()||state.readOnly||state.busy||!!pending
   if($('pendingOrgEdit'))$('pendingOrgEdit').disabled=locked||spacePaused()||state.readOnly||state.busy||!!pending
+  if($('clearResource'))$('clearResource').disabled=locked||state.readOnly||!!pending
   $('confirm').disabled=locked||!!pending
   $('agent').disabled=locked||state.readOnly||state.busy||!!pending
   $('permissions').disabled=isLocalAgent(activeAgentId())||locked||spacePaused()||state.readOnly||!!pending
@@ -277,6 +281,7 @@ function render(){
   renderSkill()
   renderGroupBar()
   renderPendingOrgChip()
+  renderResourceChip()
   if(first&&!s.tutorial&&!s.readOnly&&!catalog)loadSkills().then(()=>{if(!aborted)renderSkillSuggestions()}).catch(()=>{})
   $('intro').hidden=$('scope').hidden=has||!!pending
   $('tabs').hidden=first
@@ -579,6 +584,11 @@ async function send(){
     // A new conversation starts on the saved default, so it has to exist before asking for a model.
     if(!session)await ensureSession()
     if(aborted)return
+    if(state.worktreeCleaned){
+      await flush()
+      if(!aborted&&!dirty&&!conflict)alertBox(msg('WORKTREE_CLEANED'),'选择继续方式',()=>present('worktree'))
+      return
+    }
     if(!state.model||state.external&&!state.authorized){
       delegatedToModelPicker=true
       sending=false
@@ -620,6 +630,9 @@ async function send(){
       else if(e?.message==='STALE'&&skill){
         await loadSkills(true)
         alertBox(skill?msg(e):'技能目录已更新，请重新选择技能。草稿已保留。')
+      }
+      else if(e?.message==='WORKTREE_CLEANED'){
+        alertBox(msg(e),'选择继续方式',()=>present('worktree'))
       }
       else if(e?.message==='FOLDER'){
         alertBox(msg(e),'重新选择项目文件夹',()=>present('project'))
