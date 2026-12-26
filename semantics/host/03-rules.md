@@ -235,3 +235,23 @@ R-51 至 R-55 在倒后镜模型 [`Rearview.lean`](../../formal/Formal/Rearview.
 | R-60 单写者 slotId 寻址作用域 | 在 M2/M10 单写者会话中，`longe://session/<sessionId>/slot/<slotId>` 仅在指定 `sessionId` 内按逻辑轮次槽位解析，跳过 `retry`、`attemptFailed` 与压缩序号偏移，绝不跨 `Fork` 自动跳转至其他 `sessionId`。不改写已落盘的 `Entry.Seq = 1..N` 与哈希链（保留 S-11 / S-12 单链不可变模型）。多成员同槽位版本演进留给 M13（`#243`）。 | 命中结果恒满足同 `sessionId`、同 `slotId` 且非重试/失败记录；追加重试、压缩标记或分叉会话记录不改变原槽位解析结果。 | 是 |
 
 R-56 至 R-60 的安全、隔离、水位单调与单写者槽位性质在 [`References.lean`](../../formal/Formal/References.lean) 中先证（零 `sorry`、仅标准公理），确定性向量在 `Formal.Replay.Tests` 上回放一致。
+
+## M5 可替换的工作台模块
+
+依据 [D-71](../decisions.md) 与 [应用架构 v2](../../docs/app-architecture.md) 第 5 节。工作台自己保留三块并按 `longe.` 正式接口登记（D-64 第三点、R-29）：`longe.workbench.models@1`（操作：`describeConfig`、`openPanel`，均只读、无密钥字段）、`longe.workbench.usage@1`（操作：`describeOverview`、`openPanel`，均只读、无密钥字段）和 `longe.workbench.terminal@1`（操作：`describeTerminal`，只读、不开放接替）。跨应用模型调用接口等 M8 写作应用动手时定形（D-71 第四点），代管密钥代理尚未排期（D-71 第五点），两者均不在本批开放。
+
+| 编号 | 判定与拒绝 | 待证明的性质 | 形式化 |
+| --- | --- | --- | --- |
+| R-61 工作台可替换模块与接替 | 随附工作台在清单里对三块各自同时声明 `provides` 和 `consumes`（`providers: "one"`）。前两项（模型配置、用量与额度）允许带 `supersedes` 声明、结构摘要相同且准入通过的应用在安装预检单独标出接替对象（工作台自带或先前提供方），确认安装即切换；后装并确认的接替先前的。未在 `supersedes` 标出接替的应用即使提供同一接口，也绝不改变工作台三块的当前归属。用户可在应用管理手动换回工作台自带的或换成另一款已装提供方。接替应用停用、卸载或进入修复时，工作台自动回到自带的那一块（停用与修复保留同意，卸载作废同意，不自动改接第三款）。 | 无接替声明安装不改变任何模块的归属；后装确认接替先前提供方；停用、卸载或修复必回退到工作台自带；过期接替清单拒收（`TAKEOVER_CHANGED`）零写入。 | 是（在 `Formal.WorkbenchModules` 模型中） |
+| R-62 终端不开放接替 | 任何包的 `supersedes` 含 `longe.workbench.terminal@1` 时，在准入判定（预检、提交、试运行、启动复核、启用、随附目录与打包）确认前一律硬拒绝，代码 `TERMINAL_TAKEOVER_FORBIDDEN`，明确说明终端不开放接替（D-71 第三点、工作台 R-23、待裁定 31）。应用管理 `POST /api/wiring/confirm` 也拒绝为 `longe.workbench.terminal@1` 建立接线，接替预检清单绝不列出终端。仅在 `provides` 里开放该接口而未写 `supersedes` 的包可照常安装，但工作台终端恒为自带。 | 无论开发者模式开关、签名者与安装顺序，终端接替请求恒在确认前被拒；任意合法步骤序列下终端实际归属恒为工作台自带。 | 是（在 `Formal.WorkbenchModules` 模型中） |
+| R-63 在途作废、模型重选与密钥零暴露 | 每当 `longe.workbench.models@1` 的实际承接方发生变化（安装接替、手动换提供方、撤回回到自带，或接替方停用/卸载/修复回退），所有在途调用与在途任务立即作废，迟到结果不交付；会话中已选模型清空并标记需重新选择，下一次提交在用户于受信选择器重选模型前以 `MODEL_RESELECT_REQUIRED` 拒绝（工作台 R-10、R-21）。工作台自带的模型设置、用量账户和设备安全存储里的密钥原样保留，绝不传给接替应用（D-17）；工作台 R-8、R-33、R-23 中「只在受信界面」的条款原样不变。 | 承接方任一变化必作废在途调用并置会话需重选模型；任何发往接替应用的载荷均不携带工作台设置或密钥。 | 是（在 `Formal.WorkbenchModules` 模型中），真实任务取消与密钥零暴露按集成测试核对 |
+| R-64 嵌入模块视图存活与按应用配额 | 接替的 `models` 或 `usage` 模块嵌在工作台受信设置槽位里显示时，登记为 `ViewRegistry` 的 `module` 视图，携带提供方身份/代次、宿主工作台身份/代次及接线同意编号。视图存活当且仅当提供方当前代次有效、承载工作台当前代次有效、且对应接线同意有效且可用；任一条件失效即刻撤权为 `revoked`。活动视图上限在全局上限（64）之外按应用独立设配额（每应用最多 8 个活动视图），超出返回 HTTP `429`（`UNAVAILABLE`），避免单个应用耗尽全局槽位（D-71 第八点）。 | 嵌入视图存活等价于提供方代次、工作台代次与接线同意三者同时有效；单应用活动视图数恒不超过每应用配额。 | 是（在 `Formal.WorkbenchModules` 模型中），配额与并发边界按宿主单测核对 |
+
+拒绝代码补充（写入 `contracts/errors.json`，界面与 `lg` 共用，R-6）：
+
+| 代码 | 何时答复 | 细节 |
+| --- | --- | --- |
+| `TERMINAL_TAKEOVER_FORBIDDEN` | R-62，包的 `supersedes` 含 `longe.workbench.terminal@1` 或尝试手动为终端确认接线 | `["longe.workbench.terminal@1"]`，说明终端暂不开放接替（工作台 R-23 / 待裁定 31） |
+| `MODEL_RESELECT_REQUIRED` | R-63，模型配置承接方切换或回到自带后，未重新选定模型就提交会话请求 | 说明提供方已切换，请在受信选择器里重新选择模型 |
+
+R-61 至 R-64 在 [`WorkbenchModules.lean`](../../formal/Formal/WorkbenchModules.lean) 中先证（零 `sorry`、仅标准公理），确定性向量在 `Formal.Replay.Tests` 上回放一致。

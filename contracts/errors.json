@@ -44,6 +44,8 @@
   "PROVIDER_FAILED": "提供接口的应用没有给出可用的答复。它可能已经处理了一部分。",
   "WORKER_NOT_ALLOWED": "只有 Longe 自己出的应用能带后台程序，未执行。",
   "TAKEOVER_CHANGED": "要接替的应用与预检时不同，未安装。请重新预检。",
+  "TERMINAL_TAKEOVER_FORBIDDEN": "终端暂不开放接替（需先修订工作台 R-23，见待裁定 31），未执行。",
+  "MODEL_RESELECT_REQUIRED": "模型配置提供方已切换，请在受信选择器里重新选择模型后再发送。",
   "DISABLED": "应用已停用。请先启用，再更新。",
   "PARTIAL": "部分安装记录无法读取。其余应用仍可使用。",
   "VOIDED": "原请求没有被受理，已作废。请核对当前版本后重新确认。",
