@@ -431,6 +431,8 @@ def worker():
         raise ValueError("Missing Worker A-22 scheduled routine checks")
     if sum(".ConfirmationCardRaceTests.A22_ConfirmedWriteScreensReplyWithoutChangingOutcome(" in name for name in names) != 10:
         raise ValueError("Missing Worker A-22 confirmation outcome checks")
+    if sum(".ToolResponseScreeningTests.InvalidUtf16DoesNotHideAdjacentFields(" in name for name in names) != 4:
+        raise ValueError("Missing Worker A-22 structured response checks")
     # #236. Keep the optional large-store probe buildable against production APIs on every host.
     run(["dotnet", "build", "tools/perf/Longe.PerfHarness", "--nologo", "-m:1"])
     # S-14 / A-18, A-19, A-20 & M11 Worker memory UI. Runs on the node_modules the browser lane installed.

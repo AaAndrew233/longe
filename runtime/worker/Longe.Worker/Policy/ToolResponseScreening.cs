@@ -36,7 +36,6 @@ internal static class ToolResponseScreening
                 Inspect(decoded.ToString());
             }
             catch (JsonException) { } // Plain text with backslashes.
-            catch (InvalidOperationException) { } // An unpaired surrogate is not a displayable field.
         }
 
         InspectText(raw);
@@ -71,7 +70,10 @@ internal static class ToolResponseScreening
             case JsonValueKind.Object:
                 foreach (var property in item.EnumerateObject())
                 {
-                    output.AppendLine(property.Name);
+                    // Skip only an undecodable field. Other keys and values remain visible
+                    // to the receiver and still need screening in their original order.
+                    try { output.AppendLine(property.Name); }
+                    catch (InvalidOperationException) { output.AppendLine(); }
                     Collect(property.Value, output);
                 }
                 break;
@@ -79,7 +81,8 @@ internal static class ToolResponseScreening
                 foreach (var child in item.EnumerateArray()) Collect(child, output);
                 break;
             case JsonValueKind.String:
-                output.AppendLine(item.GetString());
+                try { output.AppendLine(item.GetString()); }
+                catch (InvalidOperationException) { output.AppendLine(); }
                 break;
         }
     }
