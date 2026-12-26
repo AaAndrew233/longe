@@ -668,6 +668,29 @@ public sealed class PhishingDefenseIntegrationTests
                         PRIMARY KEY (tenant_id, profile_id, revision)
                     );
                     INSERT INTO agent_profiles VALUES ('t-mig', 'default', 1, 'old prompt', '{}', '[]', '["internal-default"]', '[]', 'abc', '2026-01-01T00:00:00.0000000+00:00');
+
+                    CREATE TABLE IF NOT EXISTS decisions (
+                        decision_id TEXT PRIMARY KEY,
+                        session_id TEXT NOT NULL,
+                        tenant_id TEXT NOT NULL,
+                        origin_client_app_id TEXT NOT NULL,
+                        account_id TEXT NOT NULL,
+                        auth_generation INTEGER NOT NULL DEFAULT 1,
+                        tool_name TEXT NOT NULL,
+                        target_ref TEXT NOT NULL,
+                        expected_version TEXT NULL,
+                        payload_json TEXT NOT NULL,
+                        payload_sha256 TEXT NOT NULL,
+                        idempotency_key TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'pending',
+                        late_result_json TEXT NULL,
+                        created_at_utc TEXT NOT NULL,
+                        updated_at_utc TEXT NOT NULL
+                    );
+                    INSERT INTO decisions VALUES (
+                        'old-card', 'old-session', 't-mig', 'old-app', 'old-account', 7,
+                        'write', 'old-target', NULL, '{}', 'old-digest', 'once', 'pending', NULL,
+                        '2026-01-01T00:00:00.0000000+00:00', '2026-01-01T00:00:00.0000000+00:00');
                     """;
                 await cmd.ExecuteNonQueryAsync();
             }
@@ -679,6 +702,18 @@ public sealed class PhishingDefenseIntegrationTests
             Assert.Equal(PhishingDefenseMode.Off, profile.PhishingDefenseMode);
             Assert.False(profile.ExternalZeroPermission);
             Assert.Equal(PhishingDefenseMode.Off, profile.EffectivePhishingDefenseMode);
+
+            // Old decisions never captured the policy at acceptance. Reopening must keep the stricter
+            // fallback even for the original profile whose current policy is off.
+            var old = await store.GetDecisionByIdAsync("old-card");
+            Assert.NotNull(old);
+            Assert.True(old.ScreenToolReply);
+            Assert.Equal("pending", old.Status);
+            Assert.Equal(7L, old.AuthGeneration);
+            Assert.Equal("once", old.IdempotencyKey);
+            using var reopened = new SqliteWorkerStore(new WorkerStorageOptions { SqliteDbPath = dbPath });
+            await reopened.InitializeAsync();
+            Assert.Equal(old, await reopened.GetDecisionByIdAsync("old-card"));
         }
         finally
         {
