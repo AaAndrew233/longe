@@ -109,6 +109,8 @@ internal static class ServiceProtocol
             [(true, "resourceStatus")] = "agent@1",
             [(true, "project")] = "materials@1",
             [(true, "folder")] = "materials@1",
+            [(true, "worktreePreview")] = "materials@1",
+            [(true, "worktreeChoice")] = "materials@1",
             [(true, "material")] = "materials@1",
             [(true, "artifact")] = "materials@1",
             [(true, "preview")] = "materials@1",

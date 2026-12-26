@@ -18,7 +18,7 @@ const write = flags.has('--write')
 const next = { OFFLINE: './lg doctor', INVALID_TARGET: './lg doctor', UNAVAILABLE: './lg doctor',
   UNAUTHORIZED: './lg login --open --write', PENDING: './lg status', STALE: './lg api state' }
 const usage = () => { throw new Failure('USAGE', 2) }
-const allowed = new Set(['doctor','status','login','whoami','api','code','why','up','down','reset','help','verify','data','pack','rearview'])
+const allowed = new Set(['doctor','status','login','whoami','api','code','why','up','down','reset','help','verify','data','pack','worktree','rearview'])
 
 function parseRearviewArgs(raw) {
   const opts = {}
@@ -76,10 +76,12 @@ async function run() {
   const desk = cmd === 'data' && values[0] === 'seed' && values[1] === 'desk'
   const shiye = cmd === 'data' && values[0] === 'seed' && values[1] === 'shiye'
   if (shiye && values.length !== 2) usage()
+  const worktreePreview = cmd === 'worktree' && values[0] === 'preview'
+  if (cmd === 'worktree' && (!worktreePreview || values.length !== 1)) usage()
   const needsArg = ['api','code','why','data'].includes(cmd)
-  if (cmd === 'pack' ? values.length !== 2 : cmd === 'why' ? ![1,2].includes(values.length) : values.length !== (meeting || m3 ? 3 : liupei || liupeiAgent || m4 || desk || shiye ? 2 : Number(needsArg))) usage()
+  if (cmd === 'pack' ? values.length !== 2 : cmd === 'why' ? ![1,2].includes(values.length) : cmd === 'worktree' ? false : values.length !== (meeting || m3 ? 3 : liupei || liupeiAgent || m4 || desk || shiye ? 2 : Number(needsArg))) usage()
   const [arg] = values
-  if (cmd === 'help') return reply('OK', { read: ['doctor','status','whoami','api state','api views','code NAME','why ACTION','why call','why worker','login','rearview show|last|stats|filter|diff|freeze'],
+  if (cmd === 'help') return reply('OK', { read: ['doctor','status','whoami','api state','api views','code NAME','why ACTION','why call','why worker','worktree preview','login','rearview show|last|stats|filter|diff|freeze'],
     change: ['up','login --open [--apps]','down','reset','data seed','data seed meeting SEED','data seed m3 SAMPLE','data seed liupei','data seed liupei-agent','data seed m4','data seed desk','data seed shiye','pack DIRECTORY FILE','rearview freeze --out FILE','verify'], flag: '--write' })
   if (cmd === 'code') {
     if (!Object.hasOwn(errors, arg)) usage()
@@ -134,6 +136,8 @@ async function run() {
     return reply('OK', await openApp(entry, session))
   // R-6, R-31. The answer a call would get now, read from the same decision.
   if (cmd === 'why' && arg === 'call') return reply('OK',explainCalls(await session.api('/api/wiring'),values[1]))
+  // R-55 (#230). Read-only dry-run preview of Longe-managed worktrees and their 5-gate eligibility.
+  if (worktreePreview) return reply('OK', await session.api('/api/storage/worktrees/preview'))
   if (cmd === 'why' && arg === 'worker') return reply('OK',explainWorkers(await session.api('/api/state'),values[1]))
   if (cmd === 'why') {
     const state = await session.api('/api/state')

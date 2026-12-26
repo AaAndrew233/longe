@@ -123,7 +123,7 @@ public sealed partial class CenterScenarios
             (false, "agent@1", "submit void stop answer output compress reconcile skills reattach resourceState coldReviewStop attributeDeviation triageColdReview memoryList memorySave memoryDelete memoryMaintain"),
             (false, "materials@1", "files find"),
             (true, "agent@1", "review decide access coldReviewPreview coldReviewStart hostVerifyPreview hostVerify normsCheckupPreview normsCheckupStart resourceProviders resourceContainers resourceGrant resourceRevoke resourceStatus"),
-            (true, "materials@1", "select grant revoke picker practice project folder material artifact preview"),
+            (true, "materials@1", "select grant revoke picker practice project folder worktreePreview worktreeChoice material artifact preview"),
             (true, "documents@1", "editor publication"),
             (true, "models@1", "providers provider handoff route suggest usage nod"),
         };

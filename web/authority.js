@@ -27,6 +27,8 @@ const errors={
   BAD_CREDENTIAL:'请核对输入，不能含空格或换行。',
   EXPIRED:'本次预览已过期。请重新提议。', OFFLINE:'与宿主失去连接。请先核对已保存的结果。',
   FOLDER:'项目文件夹已移动或改变，请重新选择。',
+  WORKTREE_CLEANED:'原隔离工作树已清理。请从保留分支重建隔离工作树，或确认切换到父项目当前目录。',
+  WORKTREE_REBUILD_FAILED:'未能从保留分支重建隔离工作树，请确认父项目和保留分支仍在。',
   STORAGE_PAUSED:'本机存储空间不足，已暂停新的写入。请释放空间后重新检查。',
   UNSUPPORTED:'当前服务暂不支持所选模型或操作。', UNAVAILABLE:'此设备暂不支持系统选择器。可以手动填写路径。',
   AUTH:'凭据验证失败。', FORBIDDEN:'账户无权使用此服务或模型。',
@@ -205,6 +207,7 @@ export async function present(request) {
           ? await openModelsCentre({call,explain,register,focus})
           : await centre({call,explain,register,focus})):
         view==='access'?await chooseAccess({call,explain,register,session,anchor,snapshot:request.snapshot}):
+        view==='worktree'?await chooseWorktree({call,explain,register,session}):
         await show({...request,view,register})
       next=result?.view?result:null
       if(!next)return result
@@ -213,6 +216,83 @@ export async function present(request) {
   }finally{
     if(sessions.get(owner)===controller)sessions.delete(owner)
   }
+}
+
+// R-55 (#230). Explicit two-choice prompt before unarchived writes may run on a cleaned managed worktree.
+// Never silently falls back to the parent repository directory (main).
+function chooseWorktree({call,explain,register,session}){
+  return new Promise(resolve=>{
+    const dlg=node('dialog',null,'spConfirmDialog')
+    const title='原隔离工作树已清理'
+    dlg.setAttribute('aria-label',title)
+    const h=node('h3',title)
+    const status=node('p','正在核对保留的分支…','spCleanupStatus')
+    status.setAttribute('role','status')
+    const problem=node('p',null,'spCleanupStatus bad')
+    problem.setAttribute('role','alert')
+    problem.hidden=true
+    const foot=node('div',null,'spConfirmFoot')
+    const cancel=node('button','暂不决定','secondary')
+    const switchBtn=node('button','确认切换到父项目当前目录','secondary')
+    const rebuildBtn=node('button','从保留分支重建隔离工作树','primary')
+    for(const b of [cancel,switchBtn,rebuildBtn])b.type='button'
+    let settled=false,waiting=false
+    const finish=val=>{
+      if(settled)return
+      settled=true
+      register(null)
+      if(dlg.open)dlg.close()
+      dlg.remove()
+      resolve(val)
+    }
+    const report=err=>{
+      if(settled)return
+      problem.textContent=explain(err)
+      problem.hidden=false
+    }
+    const load=async()=>{
+      const info=await call('worktreePreview',{session})
+      if(settled)return
+      status.textContent='重建后可以在分支「'+info.branch+'」继续。切换到父项目后，本会话可以直接修改 '+info.parentRoot+' 下的文件。'
+      const run=async choice=>{
+        if(waiting||settled)return
+        waiting=true
+        problem.hidden=true
+        cancel.disabled=switchBtn.disabled=rebuildBtn.disabled=true
+        dlg.setAttribute('aria-busy','true')
+        const selected=choice==='parent'?switchBtn:rebuildBtn
+        const label=selected.textContent
+        selected.textContent=choice==='parent'?'正在切换…':'正在重建…'
+        try{
+          await call('worktreeChoice',{session,expected:info.seq,choice})
+          finish(true)
+        }catch(err){
+          waiting=false
+          selected.textContent=label
+          dlg.removeAttribute('aria-busy')
+          cancel.disabled=switchBtn.disabled=rebuildBtn.disabled=false
+          report(err)
+          selected.focus({preventScroll:true})
+        }
+      }
+      rebuildBtn.onclick=()=>run('rebuild')
+      switchBtn.onclick=()=>run('parent')
+      foot.append(switchBtn,rebuildBtn)
+      rebuildBtn.focus({preventScroll:true})
+    }
+    cancel.onclick=()=>{if(!waiting)finish(false)}
+    foot.append(cancel)
+    dlg.append(h,status,problem,foot)
+    dlg.addEventListener('cancel',e=>{e.preventDefault();if(!waiting)finish(false)})
+    dlg.addEventListener('click',e=>{if(e.target===dlg&&!waiting)finish(false)})
+    document.body.append(dlg)
+    dlg.showModal()
+    register(()=>finish(false))
+    load().catch(err=>{
+      status.textContent='无法核对原工作树，已保留草稿。'
+      report(err)
+    })
+  })
 }
 
 // D-40, R-22. Cindy-style 4-tier permission popover anchored to the composer trigger.
