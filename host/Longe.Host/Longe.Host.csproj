@@ -5,6 +5,7 @@
     <ServerGarbageCollection>false</ServerGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
+    <AssemblyMetadata Include="Longe.DistributionTeam" Value="$(LongeDistributionTeam)" Condition="'$(LongeDistributionTeam)' != ''" />
     <InternalsVisibleTo Include="Longe.Host.Tests" />
     <InternalsVisibleTo Include="Longe.WiringFixture" />
     <ProjectReference Include="../Longe.Core/Longe.Core.csproj" />

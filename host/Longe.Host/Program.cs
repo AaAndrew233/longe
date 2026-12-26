@@ -32,6 +32,12 @@ try
 
         // Immediately set FD_CLOEXEC on both pipe FDs before starting anything (R-62 / workbench R-23).
         shellPipe = new ShellPipe(options.PipeOutFd, options.PipeInFd, ownsFds: true);
+        var trust = MacHostTrust.Check();
+        if (!trust.Allowed)
+        {
+            Console.Error.WriteLine("Local Host unavailable: " + trust.Code);
+            return 1;
+        }
         home = ProductionProfile.DefaultHome();
 
         try

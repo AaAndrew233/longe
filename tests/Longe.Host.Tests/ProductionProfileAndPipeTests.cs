@@ -10,6 +10,22 @@ public sealed class ProductionProfileAndPipeTests : IDisposable
 {
     private readonly string sandbox = Directory.CreateTempSubdirectory("longe-prod-tests-").FullName;
 
+    [Fact]
+    public void A109_正式包启动前校验本进程签名且拒绝缺失或可注入的身份()
+    {
+        const string executable = "/tmp/Longe.app/Contents/Helpers/longe-host";
+        const string team = "TEST123456";
+        Assert.Equal("DEV_CERT_FORBIDDEN",MacHostTrust.Check(null,executable,"/",_ => true).Code);
+        Assert.False(MacHostTrust.Check("A B C D EF",executable,"/",_ => true).Allowed);
+        Assert.False(MacHostTrust.Check(team,"/tmp/longe-host","/",_ => true).Allowed);
+        Assert.False(MacHostTrust.Check(team,executable,"/",_ => false).Allowed);
+        Assert.True(MacHostTrust.Check(team,executable,"/",t => t == team).Allowed);
+        Assert.False(MacHostTrust.Check(null,"/tmp/other","/Longe.app/Contents/Resources/runtime/",_ => true).Allowed);
+        Assert.True(MacHostTrust.Check(null,"/tmp/local","/",_ => false).Allowed);
+        // This test runner is not the signed Longe helper.
+        Assert.False(MacHostTrust.SignedBy(team));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(sandbox))
