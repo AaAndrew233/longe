@@ -3,13 +3,13 @@ using System.Text;
 
 namespace Longe.Core;
 
-/// <summary>R-52 (D-104, #247). Distinct caller origin; RemoteTunnel never reuses local ui/lg authority.</summary>
+/// <summary>R-74 (D-104, #247). Distinct caller origin; RemoteTunnel never reuses local ui/lg authority.</summary>
 public enum RemoteCallerKind { LocalUi, LocalLg, RemoteTunnel }
 
-/// <summary>R-53. Requested access mode for a request; remote sessions are capped at Ask.</summary>
+/// <summary>R-75. Requested access mode for a request; remote sessions are capped at Ask.</summary>
 public enum RemoteAccessMode { ReadOnly, Ask, AutoEdit, FullAccess }
 
-/// <summary>R-52. Capability classification matching Formal.RemoteAccess.</summary>
+/// <summary>R-74. Capability classification matching Formal.RemoteAccess.</summary>
 public enum RemoteCapability
 {
     ReadState,
@@ -25,7 +25,7 @@ public enum RemoteCapability
     RemoteSettingsAdmin
 }
 
-/// <summary>R-51..R-54. Pure authorization decision matching Formal.RemoteAccess.</summary>
+/// <summary>R-73..R-76. Pure authorization decision matching Formal.RemoteAccess.</summary>
 public enum RemoteDecision
 {
     Allow,
@@ -37,7 +37,7 @@ public enum RemoteDecision
     DenyNeedsConfirmation
 }
 
-/// <summary>R-54. Persistent paired remote device ledger entry.</summary>
+/// <summary>R-76. Persistent paired remote device ledger entry.</summary>
 public sealed record RemoteDeviceRecord(
     string DeviceId,
     string DeviceName,
@@ -46,10 +46,10 @@ public sealed record RemoteDeviceRecord(
     DateTimeOffset LastActiveUtc,
     bool Revoked);
 
-/// <summary>R-52/R-54. Explicit runtime identity attached to every request arriving over relayE2E/v1.</summary>
+/// <summary>R-74/R-76. Explicit runtime identity attached to every request arriving over relayE2E/v1.</summary>
 public sealed record RemoteTunnelIdentity(string DeviceId, long SessionGen, bool Active = true);
 
-/// <summary>R-53. Structured confirmation card binding target version and canonical payload SHA-256 hash.</summary>
+/// <summary>R-75. Structured confirmation card binding target version and canonical payload SHA-256 hash.</summary>
 public sealed record RemoteConfirmationCard(
     string CardId,
     string DeviceId,
@@ -61,7 +61,7 @@ public sealed record RemoteConfirmationCard(
     bool Confirmed = false,
     bool Consumed = false);
 
-/// <summary>R-51..R-54. Pure policy core matching Formal.RemoteAccess 1-to-1.</summary>
+/// <summary>R-73..R-76. Pure policy core matching Formal.RemoteAccess 1-to-1.</summary>
 public static class RemoteAccessPolicy
 {
     public const string RestrictedBanner = "远端连接 · 受限能力";
@@ -148,7 +148,7 @@ public sealed record RemoteAccessState(
 }
 
 /// <summary>
-/// R-51..R-54. Thread-safe profile-backed ledger for personal remote access switch, paired devices,
+/// R-73..R-76. Thread-safe profile-backed ledger for personal remote access switch, paired devices,
 /// monotonic revocation generations, and one-shot bound confirmation cards.
 /// </summary>
 public sealed class RemoteAccessStore
@@ -160,6 +160,22 @@ public sealed class RemoteAccessStore
     private readonly StorageHealth? storage;
     private readonly Lock sync = new();
     private RemoteAccessState state;
+    private bool unavailable;
+    private bool IsLive(string id, long generation) =>
+        !unavailable && state.Enabled && RemoteAccessPolicy.IsDeviceLive(state.Devices, new(id, generation));
+
+    public static Uri RelayEndpoint(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 1024 || value.Any(char.IsControl) ||
+            value.IndexOfAny(['?', '#', '@', '\\']) != -1 ||
+            !Uri.TryCreate(value.Trim(), UriKind.Absolute, out var endpoint) ||
+            !string.IsNullOrEmpty(endpoint.UserInfo) || !string.IsNullOrEmpty(endpoint.Query) ||
+            !string.IsNullOrEmpty(endpoint.Fragment) || endpoint.Port < 1 || string.IsNullOrEmpty(endpoint.Host) ||
+            !(endpoint.Scheme == "wss" || endpoint.Scheme == "ws" && endpoint.Host == "127.0.0.1" &&
+              value.Trim().StartsWith("ws://127.0.0.1:", StringComparison.OrdinalIgnoreCase)))
+            throw new HostError("BAD_INPUT", 400);
+        return endpoint;
+    }
     private readonly Dictionary<string, RemoteConfirmationCard> cards = new(StringComparer.Ordinal);
 
     public RemoteAccessStore(string home, TimeProvider? clock = null, StorageHealth? storage = null)
@@ -175,25 +191,45 @@ public sealed class RemoteAccessStore
         try
         {
             if (!File.Exists(Path.Combine(home, FileName))) return RemoteAccessState.Default;
-            return DevelopmentProfile.Load<RemoteAccessState>(home, FileName, 1024 * 1024);
+            var saved = DevelopmentProfile.Load<RemoteAccessState>(home, FileName, 1024 * 1024);
+            if (saved is not { Devices.Length: <= 256, EmergencyGeneration: >= 0 and < long.MaxValue } ||
+                saved.Devices.Any(d => d == null || !NameValid(d.DeviceName) || !NameValid(d.DeviceId) ||
+                    d.PublicKeyFingerprint is not { Length: > 0 and <= 128 } || d.Generation is <= 0 or long.MaxValue) ||
+                saved.Devices.Select(d => d.DeviceId).Distinct(StringComparer.Ordinal).Count() != saved.Devices.Length)
+                throw new InvalidDataException();
+            if (saved.RelayUrl != null) _ = RelayEndpoint(saved.RelayUrl);
+            return saved;
         }
-        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException or UnauthorizedAccessException or HostError)
         {
-            // Fail closed: unreadable state disables remote access and clears live devices.
+            // Never overwrite a damaged ledger and lose its revocations.
+            unavailable = true;
             return RemoteAccessState.Default;
         }
     }
 
     private void PersistLocked(RemoteAccessState next)
     {
+        if (unavailable) throw new HostError("STORAGE_PAUSED", 503);
         bool Write()
         {
             DevelopmentProfile.Store(home, FileName, next);
             return true;
         }
-        if (storage != null) storage.Save(Write);
-        else Write();
-        state = next;
+        try
+        {
+            if (storage != null) storage.Save(Write);
+            else Write();
+            state = next;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HostError)
+        {
+            // Disk failure can never restore live access or reanimate a consumed card.
+            cards.Clear();
+            state = next with { Enabled = false, Devices = RemoteAccessPolicy.EmergencyDisconnect(next.Devices).ToArray() };
+            unavailable = true;
+            throw new HostError("STORAGE_PAUSED", 503);
+        }
     }
 
     public RemoteAccessState Read()
@@ -205,38 +241,41 @@ public sealed class RemoteAccessStore
     {
         lock (sync)
         {
-            var nextUrl = relayUrl ?? state.RelayUrl;
+            if (!enabled) return EmergencyDisconnect();
+            var nextUrl = relayUrl == null ? state.RelayUrl : RelayEndpoint(relayUrl).AbsoluteUri;
             var next = state with { Enabled = enabled, RelayUrl = nextUrl };
             PersistLocked(next);
             return next with { Devices = [.. next.Devices] };
         }
     }
 
-    public RemoteDeviceRecord RegisterPairedDevice(string deviceName, string publicKeyFingerprint, string? preferredDeviceId = null)
+    private static bool NameValid(string? value) =>
+        value is { Length: > 0 and <= 80 } && !string.IsNullOrWhiteSpace(value) &&
+        !value.Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) is
+            System.Globalization.UnicodeCategory.Format or System.Globalization.UnicodeCategory.LineSeparator or
+            System.Globalization.UnicodeCategory.ParagraphSeparator);
+
+    public RemoteDeviceRecord RegisterPairedDevice(string deviceName, string publicKeyFingerprint,
+        long expectedGeneration, string? preferredDeviceId = null)
     {
-        if (string.IsNullOrWhiteSpace(deviceName) || deviceName.Length > 80)
-            throw new HostError("BAD_INPUT", 400);
-        if (string.IsNullOrWhiteSpace(publicKeyFingerprint) || publicKeyFingerprint.Length > 128)
+        if (!NameValid(deviceName) || publicKeyFingerprint is not { Length: 64 } ||
+            !publicKeyFingerprint.All(char.IsAsciiHexDigitLower))
             throw new HostError("BAD_INPUT", 400);
 
         lock (sync)
         {
-            var now = clock.GetUtcNow();
-            var id = string.IsNullOrWhiteSpace(preferredDeviceId)
-                ? "dev-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8))
-                : preferredDeviceId.Trim();
-            var existing = state.Devices.FirstOrDefault(d => string.Equals(d.DeviceId, id, StringComparison.Ordinal));
-            var record = new RemoteDeviceRecord(
-                id,
-                deviceName.Trim(),
-                publicKeyFingerprint.Trim(),
-                existing == null ? 1 : existing.Generation + 1,
-                now,
-                Revoked: false);
-            var list = existing == null
-                ? [.. state.Devices, record]
-                : state.Devices.Select(d => string.Equals(d.DeviceId, id, StringComparison.Ordinal) ? record : d).ToArray();
-            PersistLocked(state with { Devices = list });
+            if (!state.Enabled || state.EmergencyGeneration != expectedGeneration || unavailable)
+                throw new HostError("REMOTE_ACCESS_DISABLED", 403);
+            // The protocol authenticates a single pairing. A caller-supplied id never proves continuity.
+            if (preferredDeviceId != null)
+            {
+                var revoked = state.Devices.Any(d => d.Revoked && d.DeviceId == preferredDeviceId);
+                throw new HostError(revoked ? "REMOTE_DEVICE_REVOKED" : "REMOTE_DEVICE_ID_FORBIDDEN", 403);
+            }
+            if (state.Devices.Length >= 256) throw new HostError("REMOTE_DEVICE_LIMIT", 409);
+            var id = "dev-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+            var record = new RemoteDeviceRecord(id, deviceName.Trim(), publicKeyFingerprint, 1, clock.GetUtcNow(), false);
+            PersistLocked(state with { Devices = [.. state.Devices, record] });
             return record;
         }
     }
@@ -248,7 +287,8 @@ public sealed class RemoteAccessStore
             var idx = Array.FindIndex(state.Devices, d =>
                 string.Equals(d.DeviceId, deviceId, StringComparison.Ordinal) &&
                 !d.Revoked && d.Generation == sessionGen);
-            if (idx < 0) return;
+            if (idx < 0 || !state.Enabled ||
+                clock.GetUtcNow() - state.Devices[idx].LastActiveUtc < TimeSpan.FromSeconds(10)) return;
             var updated = state.Devices.ToArray();
             updated[idx] = updated[idx] with { LastActiveUtc = clock.GetUtcNow() };
             PersistLocked(state with { Devices = updated });
@@ -259,6 +299,8 @@ public sealed class RemoteAccessStore
     {
         lock (sync)
         {
+            if (!state.Devices.Any(d => d.DeviceId == deviceId && !d.Revoked))
+                throw new HostError("REMOTE_DEVICE_REVOKED", 409);
             var nextDevices = RemoteAccessPolicy.RevokeDevice(state.Devices, deviceId).ToArray();
             foreach (var cid in cards.Where(p => string.Equals(p.Value.DeviceId, deviceId, StringComparison.Ordinal))
                          .Select(p => p.Key).ToArray())
@@ -286,10 +328,48 @@ public sealed class RemoteAccessStore
         }
     }
 
+    private void PurgeLocked()
+    {
+        foreach (var (id, card) in cards.ToArray())
+            if (card.Consumed || clock.GetUtcNow() >= card.ExpiresUtc || !IsLive(card.DeviceId, card.SessionGen))
+                cards.Remove(id);
+    }
+
+    public RemoteConfirmationCard[] PendingCards()
+    {
+        lock (sync)
+        {
+            PurgeLocked();
+            return cards.Values.Where(c => !c.Confirmed).ToArray();
+        }
+    }
+
+    public bool DismissCard(string cardId)
+    {
+        lock (sync) return cards.Remove(cardId);
+    }
+
+    public void EndSession(RemoteTunnelIdentity identity)
+    {
+        lock (sync)
+            foreach (var (id, card) in cards.ToArray())
+                if (card.DeviceId == identity.DeviceId && card.SessionGen == identity.SessionGen)
+                    cards.Remove(id);
+    }
+
     public RemoteConfirmationCard CreatePendingCard(string deviceId, long sessionGen, string action, string targetVersion, string payloadHash)
     {
         lock (sync)
         {
+            PurgeLocked();
+            if (!IsLive(deviceId,sessionGen)) throw new HostError("REMOTE_DEVICE_REVOKED",403);
+            if (cards.Count >= 64 || cards.Values.Count(x => x.DeviceId == deviceId) >= 8)
+                throw new HostError("REMOTE_CONFIRMATION_LIMIT",429);
+            if (action is not ("POST /api/remote/write" or "POST /api/call") ||
+                targetVersion is not { Length: >= 1 and <= 64 } ||
+                !targetVersion.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.') ||
+                payloadHash is not { Length: 64 } || !payloadHash.All(char.IsAsciiHexDigitLower))
+                throw new HostError("BAD_INPUT",400);
             var card = new RemoteConfirmationCard(
                 "card-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8)),
                 deviceId,
@@ -310,7 +390,8 @@ public sealed class RemoteAccessStore
         lock (sync)
         {
             if (!cards.TryGetValue(cardId, out var card)) return null;
-            if (card.Consumed || clock.GetUtcNow() >= card.ExpiresUtc) return null;
+            if (card.Confirmed || card.Consumed || !IsLive(card.DeviceId, card.SessionGen) ||
+                clock.GetUtcNow() >= card.ExpiresUtc) return null;
             if (!string.Equals(card.TargetVersion, targetVersion, StringComparison.Ordinal) ||
                 !string.Equals(card.PayloadHash, payloadHash, StringComparison.Ordinal))
                 return null;
@@ -327,7 +408,8 @@ public sealed class RemoteAccessStore
         bool hasSideEffect = false,
         string? cardId = null,
         string? targetVersion = null,
-        string? payloadHash = null)
+        string? payloadHash = null,
+        string? action = null)
     {
         lock (sync)
         {
@@ -337,7 +419,7 @@ public sealed class RemoteAccessStore
             RemoteConfirmationCard? matchedCard = null;
             if (hasSideEffect && !string.IsNullOrEmpty(cardId) && cards.TryGetValue(cardId, out var card))
             {
-                if (!card.Consumed &&
+                if (!card.Consumed && card.Action == action &&
                     clock.GetUtcNow() < card.ExpiresUtc &&
                     string.Equals(card.DeviceId, identity.DeviceId, StringComparison.Ordinal) &&
                     card.SessionGen == identity.SessionGen)

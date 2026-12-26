@@ -75,6 +75,9 @@ public sealed class LoopbackRelayServer : IAsyncDisposable
         var rooms = new ConcurrentDictionary<string, Room>(StringComparer.Ordinal);
         var captured = new ConcurrentQueue<string>();
 
+        // A redirect would silently connect to a destination the local user did not choose.
+        app.MapGet("/wrong-relay", (HttpContext ctx) => Results.Redirect("/relay" + ctx.Request.QueryString));
+
         app.MapGet("/relay", async (HttpContext ctx) =>
         {
             if (!ctx.WebSockets.IsWebSocketRequest)

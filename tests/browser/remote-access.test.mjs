@@ -1,13 +1,80 @@
-// R-51..R-54 / S-54..S-56 (D-104, #247). Verify Personal Remote Access settings UI on the real
+// R-73..R-76 / S-70..S-72 (D-104, #247). Verify Personal Remote Access settings UI on the real
 // prebuilt Host in both Light and Dark themes at desktop (1120px) and narrow (390px) viewports.
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 import { chromium } from 'playwright-core'
+import { once } from 'node:events'
+import { createInterface } from 'node:readline'
+import { createHash } from 'node:crypto'
+import * as relay from '../../web/relay-e2e.js'
 import { root } from '../../tools/lg/client.mjs'
+
+async function loopback(t) {
+  const child = spawn('dotnet', [join(root, 'tests/Longe.WiringFixture/bin/Debug/net10.0/Longe.WiringFixture.dll'),
+    '--test-relay'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const lines = createInterface({ input: child.stdout })
+  t.after(async () => {
+    if (child.exitCode === null && !child.signalCode) {
+      const ended = once(child, 'exit')
+      child.stdin.end('stop\n')
+      await ended
+    }
+  })
+  const [address] = await once(lines, 'line', { signal: AbortSignal.timeout(10000) })
+  assert.match(address, /^ws:\/\/127\.0\.0\.1:\d+\/relay$/)
+  return address
+}
+
+async function pairPeer(t, address, frag) {
+  const code = relay.parsePairingFragment(frag)
+  const routingToken = await relay.deriveRoutingTokenHex(code)
+  const socket = new WebSocket(address + '?role=initiator&routingToken=' + routingToken)
+  t.after(() => socket.close())
+  const queued = []
+  let resolveNext
+  socket.addEventListener('message', e => {
+    const frame = JSON.parse(e.data)
+    assert.equal(frame.routingToken, routingToken)
+    const bytes = Buffer.from(frame.frame, 'base64')
+    if (resolveNext) { const deliver = resolveNext; resolveNext = null; deliver(bytes) }
+    else queued.push(bytes)
+  })
+  await once(socket, 'open', { signal: AbortSignal.timeout(8000) })
+  const send = bytes => socket.send(JSON.stringify({ routingToken, frame: Buffer.from(bytes).toString('base64') }))
+  const read = async () => {
+    if (queued.length) return queued.shift()
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('中继未按期返回测试帧')), 8000)
+      resolveNext = bytes => { clearTimeout(timer); resolve(bytes) }
+    })
+  }
+  const start = await relay.createInitiatorHandshake(code)
+  send(start.createHello())
+  const { session, okMessage } = await start.acceptResponderHello(await read())
+  send(okMessage)
+  send(await relay.encryptAuthMessage(session, { type:'auth', deviceName:'旅途中的平板' }))
+  const auth = relay.decodeTunnelMessage((await session.decrypt(await read())).payload)
+  assert.equal(auth.type, 'auth_ok')
+  const text = JSON.stringify({ targetVersion:'v12', text:'仅供本次授权核对' })
+  const hash = createHash('sha256').update(text).digest('hex')
+  const request = async card => {
+    send(await relay.encryptBusinessMessage(session, {
+      type:'http_req', id:'review', method:'POST', path:'/api/remote/write',
+      headers: card ? { 'X-Longe-Confirmation': card } : {},
+      bodyBase64: Buffer.from(text).toString('base64')
+    }))
+    const result = relay.decodeTunnelMessage((await session.decrypt(await read())).payload)
+    return { status:result.status, body:JSON.parse(Buffer.from(result.bodyBase64,'base64').toString()) }
+  }
+  return { request, hash, async revoked() {
+    await session.handleControlNotice(await read())
+    assert.equal(session.closeReason, 'revoked')
+  } }
+}
 
 const report = join(root, 'artifacts/verification')
 const chrome = [
@@ -21,7 +88,7 @@ const chrome = [
   '/usr/bin/chromium-browser'
 ].find(p => p && existsSync(p))
 
-test('S-54..S-56 / A-102 A-104: personal remote access UI defaults OFF, shows restricted banner, light/dark clean', async t => {
+test('S-70..S-72 / A-118 A-120: personal remote access UI defaults OFF, shows restricted banner, light/dark clean', async t => {
   assert.ok(chrome, 'A local Chrome installation is required')
   mkdirSync(report, { recursive: true })
   const dir = mkdtempSync(join(tmpdir(), 'longe-remote-ui-'))
@@ -104,11 +171,41 @@ test('S-54..S-56 / A-102 A-104: personal remote access UI defaults OFF, shows re
   assert.equal(await page.locator('#settingsRemoteBadge').textContent(), '远端连接 · 受限能力')
   assert.equal(await sw.getAttribute('aria-checked'), 'true')
 
+  const address = await loopback(t)
   // Generate high-entropy #pair= fragment
   await page.locator('[data-setting-id="remote-pairing"] button', { hasText: '生成配对码' }).click()
+  const endpoint = page.locator('#remoteRelayUrl')
+  await endpoint.fill('ws://example.invalid/untrusted')
+  await endpoint.press('Enter')
+  await page.locator('#remotePairError').waitFor({ state:'visible' })
+  const unavailable = address.replace('/relay', '/wrong-relay')
+  await endpoint.fill(unavailable)
+  await endpoint.press('Enter')
+  await page.locator('#remotePairError').filter({ hasText: '无法连接此中继' }).waitFor()
+  assert.equal(await endpoint.inputValue(), unavailable)
+  assert.equal(await page.locator('#remotePairingFragment').count(), 0)
+  await endpoint.fill(address)
+  await endpoint.press('Enter')
   await page.locator('#remotePairingFragment').waitFor({ state: 'visible' })
   const frag = await page.locator('#remotePairingFragment').textContent()
   assert.match(frag, /^#pair=[A-Za-z0-9\-_]{43,}$/)
+
+  const peer = await pairPeer(t, address, frag)
+  await page.locator('#remotePairingFragment').waitFor({ state:'detached' })
+  assert.equal(await page.evaluate(fragment => JSON.stringify([sessionStorage,localStorage]).includes(fragment),frag), false)
+  const challenge = await peer.request()
+  assert.equal(challenge.status,403)
+  assert.equal(challenge.body.confirmationCard.payloadHash,peer.hash)
+  const review = page.getByRole('button',{name:'核对请求'})
+  await review.waitFor()
+  await review.focus()
+  await page.keyboard.press('Enter')
+  assert.equal(await page.locator('#modal .remoteHash').innerText(), peer.hash)
+  await page.getByRole('button',{name:'拒绝',exact:true}).click()
+  await review.waitFor({state:'hidden'})
+  assert.equal((await peer.request(challenge.body.confirmationCard.cardId)).status,403)
+  const next = await peer.request()
+  await review.waitFor()
 
   // Verify Light & Dark themes at 1120px and 390px without horizontal overflow or wrapped sidebar heading
   for (const theme of ['light', 'dark']) {
@@ -122,15 +219,33 @@ test('S-54..S-56 / A-102 A-104: personal remote access UI defaults OFF, shows re
     assert.ok(headingHeight < 40, `Settings sidebar heading wrapped (${headingHeight}px)`)
     for (const width of [1120, 390]) {
       await page.setViewportSize({ width, height: 860 })
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+      await review.scrollIntoViewIfNeeded()
+      await page.evaluate(async () => { await Promise.all(document.getAnimations().filter(a =>
+        a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))) })
+      const overflow = await review.evaluate(button => {
+        const section = button.closest('.spSection')
+        const fields = [section, ...section.querySelectorAll('.spRowHint, .spRowTitle, .spRowControl')]
+        return Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          ...fields.map(el => el.scrollWidth - el.clientWidth))
+      })
       assert.ok(overflow <= 1, `Horizontal overflow in ${theme} at ${width}px: ${overflow}`)
-      if (width === 1120) {
-        await page.screenshot({ path: join(report, `remote-access-${theme}-1120.png`) })
+      {
+        await page.screenshot({ path: join(report, `remote-access-${theme}-${width}.png`) })
       }
     }
     await page.setViewportSize({ width: 1120, height: 860 })
   }
 
+  await review.click()
+  await page.getByRole('button',{name:'仅确认一次'}).click()
+  await review.waitFor({ state:'hidden' })
+  const confirmed = await peer.request(next.body.confirmationCard.cardId)
+  assert.equal(confirmed.status,200)
+  assert.equal(confirmed.body.applied,false)
+  assert.equal((await peer.request(next.body.confirmationCard.cardId)).status,403)
+  await page.getByRole('button',{name:'吊销',exact:true}).click()
+  await peer.revoked()
+  await page.getByText('已吊销', {exact:true}).waitFor()
   // Emergency disconnect disables remote access and hides banner
   await page.locator('[data-setting-id="remote-pairing"] button', { hasText: '全局紧急断开' }).click()
   await page.locator('#settingsRemoteBadge').waitFor({ state: 'hidden' })

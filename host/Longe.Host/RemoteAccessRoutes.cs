@@ -7,7 +7,7 @@ internal sealed record RemotePairInput(string? RelayUrl = null);
 internal sealed record RemoteConfirmCardInput(string TargetVersion, string PayloadHash);
 
 /// <summary>
-/// R-51..R-54 (D-104, #247). Local owner trusted routes for personal desktop remote access.
+/// R-73..R-76 (D-104, #247). Local owner trusted routes for personal desktop remote access.
 /// Every mutating endpoint requires X-Longe-Client: ui behind LocalServer's loopback/origin/bearer gate;
 /// lg and RemoteTunnel callers are always rejected with 403.
 /// </summary>
@@ -32,7 +32,9 @@ internal static class RemoteAccessRoutes
                 accessMode = "ask",
                 emergencyGeneration = state.EmergencyGeneration,
                 devices = state.Devices,
-                activeSessions = tunnel.ActiveSessions()
+                activeSessions = tunnel.ActiveSessions(),
+                pendingPairingId = tunnel.PendingId(),
+                pendingCards = store.PendingCards()
             };
         }
 
@@ -51,17 +53,14 @@ internal static class RemoteAccessRoutes
                 await tunnel.EmergencyDisconnectAsync();
                 return Results.Json(BuildStatus());
             }
-            if (!string.IsNullOrWhiteSpace(input.RelayUrl) &&
-                (!Uri.TryCreate(input.RelayUrl.Trim(), UriKind.Absolute, out var uri) || uri.Scheme is not ("ws" or "wss")))
-                throw new HostError("BAD_INPUT", 400);
-            store.SetEnabled(true, string.IsNullOrWhiteSpace(input.RelayUrl) ? null : input.RelayUrl.Trim());
+            tunnel.Enable(input.RelayUrl);
             return Results.Json(BuildStatus());
         });
 
-        app.MapPost("/api/remote/pair", (RemotePairInput? input, HttpRequest request) =>
+        app.MapPost("/api/remote/pair", async (RemotePairInput? input, HttpRequest request) =>
         {
             TrustedUi(request);
-            var ticket = tunnel.CreatePairing(input?.RelayUrl);
+            var ticket = await tunnel.CreatePairingAsync(input?.RelayUrl, request.HttpContext.RequestAborted);
             return Results.Json(new
             {
                 ticket,
@@ -80,6 +79,20 @@ internal static class RemoteAccessRoutes
         {
             TrustedUi(request);
             await tunnel.EmergencyDisconnectAsync();
+            return Results.Json(BuildStatus());
+        });
+
+        app.MapPost("/api/remote/pair/{id}/cancel", (string id, HttpRequest request) =>
+        {
+            TrustedUi(request);
+            tunnel.CancelPairing(id);
+            return Results.Json(BuildStatus());
+        });
+
+        app.MapPost("/api/remote/cards/{cardId}/reject", (string cardId, HttpRequest request) =>
+        {
+            TrustedUi(request);
+            store.DismissCard(cardId);
             return Results.Json(BuildStatus());
         });
 

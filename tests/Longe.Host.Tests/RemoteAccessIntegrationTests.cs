@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Net.NetworkInformation;
 using System.Text;
 using System.Text.Json;
 using Longe.Core;
@@ -15,7 +16,7 @@ using Xunit;
 namespace Longe.Host.Tests;
 
 /// <summary>
-/// R-51..R-54 / A-102..A-105 (D-104, #247).
+/// R-73..R-76 / A-118..A-121 (D-104, #247).
 /// End-to-end loopback tests verifying:
 /// 1) LocalServer stays strictly on 127.0.0.1 and rejects non-loopback Host/Origin before and after enabling remote access;
 /// 2) Local owner UI routes reject lg and unconfirmed toggles;
@@ -39,7 +40,7 @@ public sealed class RemoteAccessIntegrationTests
 
     private static async Task<string> ExchangeUiSessionAsync(string baseUrl, string ownerKey)
     {
-        using var http = new HttpClient();
+        using var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
         using var ticketReq = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/api/ticket")
         {
             Content = new StringContent("{}", Encoding.UTF8, "application/json")
@@ -65,22 +66,42 @@ public sealed class RemoteAccessIntegrationTests
         return sessDoc.RootElement.GetProperty("session").GetString()!;
     }
 
-    private static async Task<HttpStatusCode> SendRawHostOriginAsync(int port, string hostHeader, string? originHeader)
+    private static async Task<HttpStatusCode> SendRawHostOriginAsync(int port, string hostHeader, string? originHeader,
+        IPAddress? source = null)
     {
-        using var tcp = new TcpClient();
-        await tcp.ConnectAsync(IPAddress.Loopback, port);
+        // Keep the destination on our in-process server even in the optional real-source check.
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var tcp = new TcpClient(new IPEndPoint(source ?? IPAddress.Loopback, 0));
+        await tcp.ConnectAsync(IPAddress.Loopback, port, limit.Token);
+        if (source is not null)
+            Assert.True(((IPEndPoint)tcp.Client.LocalEndPoint!).Address.Equals(source) && !IPAddress.IsLoopback(source));
         using var stream = tcp.GetStream();
         var sb = new StringBuilder();
         sb.Append("GET /health/live HTTP/1.1\r\n");
         sb.Append($"Host: {hostHeader}\r\n");
         if (originHeader != null) sb.Append($"Origin: {originHeader}\r\n");
         sb.Append("Connection: close\r\n\r\n");
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()));
-        var buf = new byte[512];
-        var n = await stream.ReadAsync(buf);
-        var firstLine = Encoding.ASCII.GetString(buf, 0, n).Split("\r\n", 2)[0];
-        var parts = firstLine.Split(' ');
-        return (HttpStatusCode)int.Parse(parts[1]);
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()), limit.Token);
+        using var reader = new StreamReader(stream, Encoding.ASCII);
+        var firstLine = await reader.ReadLineAsync(limit.Token);
+        Assert.NotNull(firstLine);
+        return (HttpStatusCode)int.Parse(firstLine.Split(' ')[1]);
+    }
+
+    // A-118. Opt in on a machine with an active local interface. No LAN endpoint is
+    // contacted or opened. No address or device details are recorded in the receipt.
+    private static async Task AssertRejectsOffLoopbackSourceAsync(int port)
+    {
+        if (Environment.GetEnvironmentVariable("LONGE_TEST_LOCAL_SOURCE") != "1") return;
+        var source = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == OperationalStatus.Up &&
+                        n.NetworkInterfaceType is NetworkInterfaceType.Ethernet or NetworkInterfaceType.Wireless80211)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+            .Select(x => x.Address)
+            .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+        Assert.NotNull(source);
+        var actual = await SendRawHostOriginAsync(port, $"127.0.0.1:{port}", $"http://127.0.0.1:{port}", source);
+        Assert.Equal(HttpStatusCode.Forbidden, actual);
     }
 
     private static async Task<(WebSocketRelayTransport Transport, RelayE2ESession Session, TunnelMessage AuthOk)> ConnectRemotePeerAsync(
@@ -144,7 +165,7 @@ public sealed class RemoteAccessIntegrationTests
     }
 
     [Fact]
-    public async Task A102_A103_A104_A105_FullLoopbackIsolationCapabilitiesCardsAndInstantRevocation()
+    public async Task A118_A119_A120_A121_远端隧道能力裁剪与逐次确认吊销()
     {
         var home = TempProfile();
         try
@@ -172,15 +193,17 @@ public sealed class RemoteAccessIntegrationTests
             var baseUrl = $"http://127.0.0.1:{port}";
             var uiSession = await ExchangeUiSessionAsync(baseUrl, ownerKey);
 
-            // Default OFF (R-51)
+            // Default OFF (R-73)
             Assert.False(remoteStore.Read().Enabled);
 
             // Non-127.0.0.1 Host & invalid Origin rejected 100% BEFORE enabling remote access
             Assert.Equal(HttpStatusCode.Forbidden, await SendRawHostOriginAsync(port, $"evil.example:{port}", null));
             Assert.Equal(HttpStatusCode.Forbidden, await SendRawHostOriginAsync(port, $"0.0.0.0:{port}", null));
             Assert.Equal(HttpStatusCode.Forbidden, await SendRawHostOriginAsync(port, $"127.0.0.1:{port}", "https://evil.example"));
+            await AssertRejectsOffLoopbackSourceAsync(port);
 
-            using var http = new HttpClient { BaseAddress = new Uri(baseUrl) };
+            using var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
+                { BaseAddress = new Uri(baseUrl) };
             HttpRequestMessage UiReq(HttpMethod m, string p, object? body = null)
             {
                 var r = new HttpRequestMessage(m, p);
@@ -207,7 +230,7 @@ public sealed class RemoteAccessIntegrationTests
                 return r;
             }
 
-            // lg cannot read or toggle remote access (R-51)
+            // lg cannot read or toggle remote access (R-73)
             using (var lgGet = await http.SendAsync(LgReq(HttpMethod.Get, "/api/remote")))
                 Assert.Equal(HttpStatusCode.Forbidden, lgGet.StatusCode);
             using (var lgEnable = await http.SendAsync(LgReq(HttpMethod.Post, "/api/remote/enabled", new { enabled = true, confirmed = true })))
@@ -222,9 +245,25 @@ public sealed class RemoteAccessIntegrationTests
                 new { enabled = true, confirmed = true, relayUrl = relay.WebSocketUri.ToString() })))
                 Assert.Equal(HttpStatusCode.OK, enableRes.StatusCode);
 
+            foreach (var endpoint in new string?[]{null,"ws://example.invalid/path", "ws://127.0.0.1:0",
+                "wss://relay.invalid/x?test=1","wss://relay.invalid/#pair=bad","wss://nobody@relay.invalid/"})
+            {
+                using var invalid = await http.SendAsync(UiReq(HttpMethod.Post,"/api/remote/pair",new { relayUrl = endpoint }));
+                Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+                Assert.Null(remoteTunnel.PendingId());
+            }
+            foreach (var rejectedEndpoint in new[] { "/wrong-relay", "/unavailable" })
+            {
+                using var unavailable = await http.SendAsync(UiReq(HttpMethod.Post, "/api/remote/pair",
+                    new { relayUrl = new Uri(relay.WebSocketUri, rejectedEndpoint).ToString() }));
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+                Assert.DoesNotContain("#pair=", await unavailable.Content.ReadAsStringAsync());
+                Assert.Null(remoteTunnel.PendingId());
+            }
             // Non-127.0.0.1 Host & invalid Origin STILL 100% rejected AFTER enabling remote access!
             Assert.Equal(HttpStatusCode.Forbidden, await SendRawHostOriginAsync(port, $"evil.example:{port}", null));
             Assert.Equal(HttpStatusCode.Forbidden, await SendRawHostOriginAsync(port, $"127.0.0.1:{port}", "https://evil.example"));
+            await AssertRejectsOffLoopbackSourceAsync(port);
 
             // Pair device 1 over 127.0.0.1 simulated relay
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -254,7 +293,7 @@ public sealed class RemoteAccessIntegrationTests
                 Assert.Equal("ask", statusBody.RootElement.GetProperty("accessMode").GetString());
             }
 
-            // A-103: ALL forbidden high-risk capabilities deterministically return 403 REMOTE_CAPABILITY_FORBIDDEN
+            // A-119: ALL forbidden high-risk capabilities deterministically return 403 REMOTE_CAPABILITY_FORBIDDEN
             var forbiddenCalls = new (string Method, string Path, object? Body)[]
             {
                 ("POST", "/api/terminal/open", new { client = "remote", cols = 80, rows = 24 }),
@@ -269,6 +308,9 @@ public sealed class RemoteAccessIntegrationTests
                 ("POST", "/api/preferences/instructions-folder", new { }),
                 ("POST", "/api/remote/enabled", new { enabled = false, confirmed = true }),
                 ("POST", "/api/shutdown", new { }),
+                ("POST", "/api/remote/write", new { targetVersion="v2", text="body", operation="terminal" }),
+                ("POST", "/api/call", new { mode="autoEdit", targetVersion="v2", text="body" }),
+                ("GET", "/api/remote", null),
                 ("GET", "/api/state", null) // wait — override with fullAccess header below
             };
             foreach (var (m, p, b) in forbiddenCalls.Take(forbiddenCalls.Length - 1))
@@ -290,7 +332,7 @@ public sealed class RemoteAccessIntegrationTests
                 Assert.Equal("REMOTE_CAPABILITY_FORBIDDEN", faDoc.RootElement.GetProperty("code").GetString());
             }
 
-            // A-104: Side-effect request requires one-shot confirmation card bound to (targetVersion, payloadHash)
+            // A-120: Side-effect request requires one-shot confirmation card bound to (targetVersion, payloadHash)
             var writePayload = new { targetVersion = "v2", text = "hello-bound" };
             var writeBytes = JsonSerializer.SerializeToUtf8Bytes(writePayload, DevelopmentProfile.Json);
             var expectedHash = RemoteAccessPolicy.HashPayloadSha256(writeBytes);
@@ -306,6 +348,15 @@ public sealed class RemoteAccessIntegrationTests
                 Assert.Equal(expectedHash, card.GetProperty("payloadHash").GetString());
             }
 
+            using (var status = await http.SendAsync(UiReq(HttpMethod.Get, "/api/remote")))
+            {
+                using var body = JsonDocument.Parse(await status.Content.ReadAsStringAsync());
+                var card = Assert.Single(body.RootElement.GetProperty("pendingCards").EnumerateArray());
+                Assert.Equal(cardId, card.GetProperty("cardId").GetString());
+                Assert.Equal(devId1, card.GetProperty("deviceId").GetString());
+                Assert.DoesNotContain("hello-bound", body.RootElement.GetRawText());
+                Assert.DoesNotContain(pairFrag1, body.RootElement.GetRawText());
+            }
             // Confirming with mismatched hash MUST fail
             using (var badHash = await http.SendAsync(UiReq(HttpMethod.Post, $"/api/remote/cards/{cardId}/confirm",
                 new { targetVersion = "v2", payloadHash = "0000" })))
@@ -316,52 +367,40 @@ public sealed class RemoteAccessIntegrationTests
                 new { targetVersion = "v2", payloadHash = expectedHash })))
                 Assert.Equal(HttpStatusCode.OK, goodConf.StatusCode);
 
-            // Submitting with matching card succeeds ONCE
-            var boundWrite = new { targetVersion = "v2", text = "hello-bound", cardId };
-            // Compute hash over the exact submitted payload bytes: confirm a fresh card bound to boundWrite bytes.
-            var (c2St, c2Doc) = await SendTunnelHttpAsync(ws1, sess1, "POST", "/api/remote/write", boundWrite, token: cts.Token);
-            string cardId2;
-            string hash2;
-            using (c2Doc)
+            // Entire round-trip via real encrypted requests, including the second leg.
+            var confirmation = new Dictionary<string,string> { ["X-Longe-Confirmation"] = cardId };
+            var (changed, changedBody) = await SendTunnelHttpAsync(ws1, sess1, "POST", "/api/remote/write",
+                new { targetVersion="v2", text="另一份载荷" }, confirmation, cts.Token);
+            using (changedBody) Assert.Equal(403,changed);
+            var (different, differentBody) = await SendTunnelHttpAsync(ws1, sess1, "POST", "/api/call",
+                writePayload, confirmation, cts.Token);
+            using (differentBody) Assert.Equal(403,different);
+            var (once, onceBody) = await SendTunnelHttpAsync(ws1, sess1, "POST", "/api/remote/write",
+                writePayload, confirmation, cts.Token);
+            using (onceBody)
             {
-                Assert.Equal(403, c2St);
-                var card2 = c2Doc.RootElement.GetProperty("confirmationCard");
-                cardId2 = card2.GetProperty("cardId").GetString()!;
-                hash2 = card2.GetProperty("payloadHash").GetString()!;
+                Assert.Equal(200,once);
+                Assert.True(onceBody.RootElement.GetProperty("authorized").GetBoolean());
+                Assert.False(onceBody.RootElement.GetProperty("applied").GetBoolean());
+                Assert.Equal(expectedHash, onceBody.RootElement.GetProperty("payloadHash").GetString());
             }
-            var exactPayload = new { targetVersion = "v2", text = "hello-bound", cardId = cardId2 };
-            var exactHash = RemoteAccessPolicy.HashPayloadSha256(JsonSerializer.SerializeToUtf8Bytes(exactPayload, DevelopmentProfile.Json));
-            var pendingExact = remoteStore.CreatePendingCard(devId1, devGen1, "POST /api/remote/write", "v2", exactHash);
-            using (var confExact = await http.SendAsync(UiReq(HttpMethod.Post, $"/api/remote/cards/{pendingExact.CardId}/confirm",
-                new { targetVersion = "v2", payloadHash = exactHash })))
-                Assert.Equal(HttpStatusCode.OK, confExact.StatusCode);
-            var okPayload = new { targetVersion = "v2", text = "hello-bound", cardId = pendingExact.CardId };
-            var exactPayloadHash = RemoteAccessPolicy.HashPayloadSha256(JsonSerializer.SerializeToUtf8Bytes(okPayload, DevelopmentProfile.Json));
-            // Confirm card matching okPayload bytes directly (including cardId field)
-            var directCard = remoteStore.CreatePendingCard(devId1, devGen1, "POST /api/remote/write", "v2", exactPayloadHash);
-            Assert.NotNull(directCard);
-            _ = hash2;
-            _ = cardId2;
-            // Use header/body where cardId is omitted from hashed payload or exact precomputed id via AuthorizeRemote directly:
-            Assert.Equal(RemoteDecision.AllowConfirmed, remoteStore.AuthorizeRemote(
-                new RemoteTunnelIdentity(devId1, devGen1, true),
-                RemoteCapability.ApproveConfirmedCard,
-                RemoteAccessMode.Ask,
-                hasSideEffect: true,
-                cardId: cardId,
-                targetVersion: "v2",
-                payloadHash: expectedHash));
-            // Replaying the same confirmed card MUST fail (one-shot!)
-            Assert.Equal(RemoteDecision.DenyNeedsConfirmation, remoteStore.AuthorizeRemote(
-                new RemoteTunnelIdentity(devId1, devGen1, true),
-                RemoteCapability.ApproveConfirmedCard,
-                RemoteAccessMode.Ask,
-                hasSideEffect: true,
-                cardId: cardId,
-                targetVersion: "v2",
-                payloadHash: expectedHash));
+            var (replayed, replayedBody) = await SendTunnelHttpAsync(ws1, sess1, "POST", "/api/remote/write",
+                writePayload, confirmation, cts.Token);
+            using (replayedBody) Assert.Equal(403,replayed);
+            Assert.Empty(remoteStore.PendingCards());
+            foreach (var endpoint in new[]{ "/api/state", "/api/catalogue" })
+            {
+                var (ok, status) = await SendTunnelHttpAsync(ws1, sess1, "GET", endpoint, token:cts.Token);
+                using (status)
+                {
+                    Assert.Equal(200, ok);
+                    Assert.Equal("ask", status.RootElement.GetProperty("accessMode").GetString());
+                    Assert.Equal(["accessMode","applicationCount","banner"],
+                        status.RootElement.EnumerateObject().Select(x => x.Name).Order(StringComparer.Ordinal).ToArray());
+                }
+            }
 
-            // A-105: Pair device 2 to verify single-device revoke isolates device 2 cleanly
+            // A-121: Pair device 2 to verify single-device revoke isolates device 2 cleanly
             string pairFrag2;
             using (var pairRes2 = await http.SendAsync(UiReq(HttpMethod.Post, "/api/remote/pair", new { relayUrl = relay.WebSocketUri.ToString() })))
             {
@@ -408,6 +447,16 @@ public sealed class RemoteAccessIntegrationTests
             Assert.Equal("auth_error", authErr3.Type);
             Assert.Equal("REMOTE_DEVICE_REVOKED", authErr3.Code);
 
+            // A new pairing may not take over an active ledger entry.
+            var pair4 = await remoteTunnel.CreatePairingAsync(relay.WebSocketUri.ToString());
+            var (ws4, sess4, auth4) = await ConnectRemotePeerAsync(relay.WebSocketUri, pair4.Fragment,
+                "同名设备", authOk2.DeviceId, cts.Token);
+            await using var cleanup4 = ws4;
+            using var close4 = sess4;
+            Assert.Equal("auth_error", auth4.Type);
+            Assert.Equal("REMOTE_DEVICE_ID_FORBIDDEN", auth4.Code);
+            var pending = await remoteTunnel.CreatePairingAsync(relay.WebSocketUri.ToString());
+            Assert.Equal(pending.PairingId, remoteTunnel.PendingId());
             // Global emergency disconnect immediately revokes device 2 with n_r-bound notice & disables remote access
             Assert.Single(remoteTunnel.ActiveSessions());
             using (var emRes = await http.SendAsync(UiReq(HttpMethod.Post, "/api/remote/emergency-disconnect", new { })))
@@ -418,6 +467,12 @@ public sealed class RemoteAccessIntegrationTests
             Assert.NotNull(notice2);
             Assert.Equal(RelayCloseReason.Revoked, sess2.HandleControlNotice(notice2!));
             Assert.True(sess2.IsClosed);
+            Assert.Null(remoteTunnel.PendingId());
+            var reopened = new RemoteAccessStore(home).Read();
+            Assert.False(reopened.Enabled);
+            Assert.Equal(2,reopened.Devices.Length);
+            Assert.All(reopened.Devices, device => Assert.True(device.Revoked));
+            Assert.DoesNotContain(pending.Fragment, File.ReadAllText(Path.Combine(home,RemoteAccessStore.FileName)));
 
             // Zero plaintext leak in simulated relay capture across the entire run
             var captured = string.Join("\n", relay.CapturedEnvelopes);
@@ -430,5 +485,47 @@ public sealed class RemoteAccessIntegrationTests
         {
             Cleanup(home);
         }
+    }
+
+    private sealed class TestClock : TimeProvider
+    {
+        private DateTimeOffset utc = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => utc;
+        public void Advance(TimeSpan by) => utc += by;
+    }
+
+    [Fact]
+    public void R76_旧的配对代次不可在重新开启后登记_过期和断开的卡不能复用()
+    {
+        var home = TempProfile();
+        try
+        {
+            var clock = new TestClock();
+            var store = new RemoteAccessStore(home, clock);
+            var first = store.SetEnabled(true);
+            var fp = new string('a',64);
+            var device = store.RegisterPairedDevice("验收",fp,first.EmergencyGeneration);
+            RemoteConfirmationCard Issue() => store.CreatePendingCard(device.DeviceId,device.Generation,
+                "POST /api/remote/write", "v2", fp);
+            var prior = Issue();
+            clock.Advance(TimeSpan.FromMinutes(5));
+            Assert.Null(store.ConfirmCard(prior.CardId,"v2",fp));
+            var ended = Issue();
+            store.EndSession(new(device.DeviceId,device.Generation));
+            Assert.Null(store.ConfirmCard(ended.CardId,"v2",fp));
+            var revoked = Issue();
+            store.EmergencyDisconnect();
+            store.SetEnabled(true);
+            Assert.Null(store.ConfirmCard(revoked.CardId,"v2",fp));
+            Assert.Equal("REMOTE_ACCESS_DISABLED",Assert.Throws<HostError>(() =>
+                store.RegisterPairedDevice("旧请求",fp,first.EmergencyGeneration)).Code);
+            Assert.Equal("REMOTE_DEVICE_REVOKED", Assert.Throws<HostError>(() => Issue()).Code);
+            Assert.True(Assert.Single(store.Read().Devices).Revoked);
+            File.WriteAllText(Path.Combine(home, RemoteAccessStore.FileName), """{"enabled":true}""");
+            var corrupt = new RemoteAccessStore(home);
+            Assert.False(corrupt.Read().Enabled);
+            Assert.Throws<HostError>(() => corrupt.SetEnabled(true));
+        }
+        finally { Cleanup(home); }
     }
 }

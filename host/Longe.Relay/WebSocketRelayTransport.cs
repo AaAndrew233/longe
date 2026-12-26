@@ -11,6 +11,13 @@ namespace Longe.Relay;
 public sealed class WebSocketRelayTransport : IAsyncDisposable
 {
     private readonly ClientWebSocket socket = new();
+    // Bind the upgrade to the destination selected by the owner, even on a redirect.
+    private readonly HttpMessageInvoker http = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        UseProxy = false
+    });
     private readonly string routingTokenHex;
     private readonly int maxEnvelopeBytes;
 
@@ -34,7 +41,7 @@ public sealed class WebSocketRelayTransport : IAsyncDisposable
         var builder = new UriBuilder(relayUri);
         var q = $"routingToken={routingTokenHex}&role={role}";
         builder.Query = string.IsNullOrEmpty(builder.Query) ? q : builder.Query.TrimStart('?') + "&" + q;
-        await socket.ConnectAsync(builder.Uri, token);
+        await socket.ConnectAsync(builder.Uri, http, token);
     }
 
     public async Task SendFrameAsync(byte[] wireBytes, CancellationToken token)
@@ -81,7 +88,10 @@ public sealed class WebSocketRelayTransport : IAsyncDisposable
         try
         {
             if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
-                await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "closed", CancellationToken.None);
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "closed", deadline.Token);
+            }
         }
         catch (Exception ex) when (ex is WebSocketException or IOException or ObjectDisposedException or OperationCanceledException)
         {
@@ -89,6 +99,7 @@ public sealed class WebSocketRelayTransport : IAsyncDisposable
         finally
         {
             socket.Dispose();
+            http.Dispose();
         }
     }
 }

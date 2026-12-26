@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Formal.Replay.Tests;
 
-/// <summary>Host R-51..R-54 (D-104, #247). Replay Formal.RemoteAccess on Longe.Core.RemoteAccessPolicy.</summary>
+/// <summary>Host R-73..R-76 (D-104, #247). Replay Formal.RemoteAccess on Longe.Core.RemoteAccessPolicy.</summary>
 public sealed class RemoteAccessFormalVectorTests
 {
     private const string FileName = "remote-access-vectors.json";
