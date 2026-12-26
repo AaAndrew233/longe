@@ -144,6 +144,13 @@ reading.addEventListener('scroll',()=>{
   pinned=reading.scrollHeight-reading.scrollTop-reading.clientHeight<36
   $('latest').hidden=pinned
 },{passive:true})
+// S-91..94. The group bar and composer can shrink the reading area without
+// appending a new message. Preserve a reader's position unless already at the end.
+new ResizeObserver(()=>{
+  if(view!=='chat'||!reading.clientHeight)return
+  if(pinned)latest()
+  else $('latest').hidden=reading.scrollHeight-reading.clientHeight-reading.scrollTop<36
+}).observe(reading)
 function renderSpace(){
   const shown=!!space&&['notice','severe','paused'].includes(space.status)&&spaceDismissed!==space.status
   // The element stays active here while the user types in the Host, so ask where the keyboard really is.
