@@ -6,7 +6,7 @@ using Xunit;
 
 namespace Formal.Replay.Tests;
 
-/// <summary>Host R-51..R-55 (#228). Replay Formal.References directly on Longe.Agent.Core.References.</summary>
+/// <summary>Host R-56..R-60 (#228). Replay Formal.References directly on Longe.Agent.Core.References.</summary>
 public sealed class ReferencesFormalVectorTests
 {
     private const string FileName = "references-vectors.json";
@@ -102,7 +102,7 @@ public sealed class ReferencesFormalVectorTests
                 var obj = ReadTarget(v.Element);
                 var actual = ReferencePolicy.Resolve(ctx, obj);
                 AssertOutcome(v.Expected, actual);
-                // R-53: card rendering outcome matches resolve identically.
+                // R-58: card rendering outcome matches resolve identically.
                 Assert.Equal(actual, ReferencePolicy.RenderCardOutcome(ctx, obj));
                 break;
             }

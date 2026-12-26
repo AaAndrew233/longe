@@ -2,7 +2,7 @@ using System.Text;
 
 namespace Longe.Agent.Core.References;
 
-// #228, Host R-51, T-61, T-62. Zero-IO pure core URI syntax, kind registry, and inline token parser.
+// #228, Host R-56, T-67, T-68. Zero-IO pure core URI syntax, kind registry, and inline token parser.
 // Shared across Longe.Core/Host, Longe.Agent, Longe.Worker, and parity-tested against web/references.js.
 
 public enum ReferenceScope
@@ -58,9 +58,9 @@ public sealed record InlineParseResult(
 
 public sealed class ReferenceRegistry
 {
-    /// <summary>R-51, #225. Rearview references may ONLY expose these four public columns.</summary>
+    /// <summary>R-56, #225. Rearview references may ONLY expose these four public columns.</summary>
     public static readonly IReadOnlyList<string> RearviewPublicFields =
-        ["bucket", "kind", "code", "receipt"];
+        ["minute", "id", "chain", "mark"];
 
     public static readonly IReadOnlyList<ReferenceKindSpec> BuiltInKinds =
     [
@@ -75,7 +75,7 @@ public sealed class ReferenceRegistry
         new("memory", "记忆", "longe://memory/", ReferenceScope.Project,
             "记忆条目指针；渲染与解析均受 EffectiveMaxSensitivity 水位限制。"),
         new("rearview", "足迹", "longe://rearview/", ReferenceScope.Global,
-            "倒后镜公开记录；强制仅暴露公开四列（bucket/kind/code/receipt），不含本地关联列。",
+            "倒后镜公开记录；强制仅暴露公开四列（minute/id/chain/mark），不含本地关联列。",
             BuiltIn: true, PublicOnly: true),
         new("app", "应用", "longe://app/", ReferenceScope.Global,
             "已安装应用指针；按当前接线与代次实时鉴权。")
@@ -106,7 +106,7 @@ public sealed class ReferenceRegistry
         specs.TryGetValue(kind, out spec);
 
     /// <summary>
-    /// R-51. Register M4 wiring-declared extension object kinds (e.g. note, meeting, writing).
+    /// R-56. Register M4 wiring-declared extension object kinds (e.g. note, meeting, writing).
     /// Built-in kinds cannot be overridden or weakened (in particular rearview stays PublicOnly).
     /// </summary>
     public ReferenceRegistry WithExtensions(IEnumerable<ReferenceKindSpec> extensions)
@@ -180,7 +180,7 @@ public static class ReferenceParser
         return null;
     }
 
-    /// <summary>R-51. Strictly parse a single <c>longe://&lt;kind&gt;/&lt;id&gt;</c> or
+    /// <summary>R-56. Strictly parse a single <c>longe://&lt;kind&gt;/&lt;id&gt;</c> or
     /// <c>longe://session/&lt;sessionId&gt;/slot/&lt;slotId&gt;</c> URI with zero IO.</summary>
     public static ReferenceParseResult ParseUri(string? raw, ReferenceRegistry? registry = null)
     {
@@ -260,7 +260,7 @@ public static class ReferenceParser
         return (count & 1) == 1;
     }
 
-    /// <summary>R-51. Linear single-pass tokenizer for inline <c>@[label](longe://...)</c> tokens.
+    /// <summary>R-56. Linear single-pass tokenizer for inline <c>@[label](longe://...)</c> tokens.
     /// Escapes <c>\[</c>, <c>\]</c>, <c>\\</c> inside labels; an odd run of <c>\</c> before <c>@[</c>
     /// escapes the entire token as literal text.</summary>
     public static InlineParseResult ParseInline(string? text, ReferenceRegistry? registry = null)
@@ -408,7 +408,7 @@ public static class ReferenceParser
         return new(tokens, rejected, unique);
     }
 
-    /// <summary>R-53. Ordered, deduplicated URI pointers to persist in Journal (never summary bodies).</summary>
+    /// <summary>R-58. Ordered, deduplicated URI pointers to persist in Journal (never summary bodies).</summary>
     public static string[] ExtractReferencedUris(string? text, ReferenceRegistry? registry = null) =>
         [.. ParseInline(text, registry).UniqueUris];
 }

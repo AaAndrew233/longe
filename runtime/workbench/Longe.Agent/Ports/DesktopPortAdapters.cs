@@ -256,7 +256,6 @@ internal static class DesktopOperationPolicy
             // Sandboxed workbench app page operations -> AccountDataPlane owner whitelist.
             (false, "list") => AgentOperationKind.SessionList,
             (false, "reference") => AgentOperationKind.SessionRead,
-            (false, "resolveReference") => AgentOperationKind.SessionRead,
             (false, "search") => AgentOperationKind.SessionSearch,
             (false, "find") => AgentOperationKind.SessionSearch,
             (false, "files") => AgentOperationKind.SessionRead,
@@ -283,8 +282,13 @@ internal static class DesktopOperationPolicy
             (false, "coldReviewStop") => AgentOperationKind.SessionStop,
             (false, "attributeDeviation") => AgentOperationKind.SessionSaveDraft,
             (false, "triageColdReview") => AgentOperationKind.ColdReviewTrigger,
+            (false, "memoryList") => AgentOperationKind.MemoryList,
+            (false, "memorySave") => AgentOperationKind.MemoryWrite,
+            (false, "memoryDelete") => AgentOperationKind.MemoryDelete,
+            (false, "memoryMaintain") => AgentOperationKind.MemoryWrite,
 
             // Trusted desktop Host shell operations -> DesktopHostOnly whitelist (host controls + owner approvals).
+            (true, "resolveReference") => AgentOperationKind.SessionRead,
             (true, "preview") => AgentOperationKind.SessionRead,
             (true, "review") => AgentOperationKind.DecisionApproveOrReject,
             (true, "decide") => AgentOperationKind.DecisionApproveOrReject,

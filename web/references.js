@@ -1,4 +1,4 @@
-// #228, Host R-51, T-61, T-62. Zero-IO pure JS URI syntax, kind registry, and inline token parser.
+// #228, Host R-56, T-67, T-68. Zero-IO pure JS URI syntax, kind registry, and inline token parser.
 // Strict parity with runtime/workbench/Longe.Agent.Core/References/ReferenceProtocol.cs.
 
 export const SCHEME = 'longe://'
@@ -11,7 +11,7 @@ export const MAX_PRIOR_TURN_CARDS = 16
 export const MISSING_PLACEHOLDER = '(MISSING)'
 export const PROVIDER_STOPPED_CODE = 'PROVIDER_STOPPED'
 
-export const REARVIEW_PUBLIC_FIELDS = Object.freeze(['bucket', 'kind', 'code', 'receipt'])
+export const REARVIEW_PUBLIC_FIELDS = Object.freeze(['minute', 'id', 'chain', 'mark'])
 
 export const BUILTIN_KINDS = Object.freeze([
   Object.freeze({
@@ -64,7 +64,7 @@ export const BUILTIN_KINDS = Object.freeze([
     label: '足迹',
     prefix: 'longe://rearview/',
     scope: 'global',
-    modelHint: '倒后镜公开记录；强制仅暴露公开四列（bucket/kind/code/receipt），不含本地关联列。',
+    modelHint: '倒后镜公开记录；强制仅暴露公开四列（minute/id/chain/mark），不含本地关联列。',
     builtIn: true,
     publicOnly: true
   }),

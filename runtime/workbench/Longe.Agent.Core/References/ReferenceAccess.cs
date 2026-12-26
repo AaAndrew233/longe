@@ -3,7 +3,7 @@ using Longe.Agent.Core.Ports;
 
 namespace Longe.Agent.Core.References;
 
-// #228, Host R-52, R-53, R-54. Real-time authorization, EffectiveMaxSensitivity watermark gate,
+// #228, Host R-57, R-58, R-59. Real-time authorization, EffectiveMaxSensitivity watermark gate,
 // PROVIDER_STOPPED vs (MISSING) indistinguishability, rearview public-four-column redaction,
 // compact <referenced_objects> block builder, and URI-only Journal replay.
 // Direct 1-to-1 mirror of formal/Formal/References.lean.
@@ -113,7 +113,7 @@ public static class ReferencePolicy
     public const string ProviderStoppedModelNotice =
         "[暂不可用: PROVIDER_STOPPED] 提供方页面未打开，请提示用户打开；严禁猜测或脑补内容。";
 
-    /// <summary>R-53 / R-54. Mirror of <c>Formal.References.scopeAllowed</c>.</summary>
+    /// <summary>R-58 / R-59. Mirror of <c>Formal.References.scopeAllowed</c>.</summary>
     public static bool ScopeAllowed(ReferenceAccessContext ctx, ReferenceTargetObject obj)
     {
         var sameSession = string.Equals(ctx.CallerSession, obj.TargetSession, StringComparison.Ordinal);
@@ -122,30 +122,30 @@ public static class ReferencePolicy
         return obj.Kind switch
         {
             "session" or "message" => ctx.CallerIncognito ? sameSession : sameProject,
-            "note" => sameSession,
+            "note" => !ctx.CallerIncognito && !obj.TargetIncognito && sameSession && sameProject,
             "memory" or "file" or "project" => !ctx.CallerIncognito && sameProject,
             "rearview" => true,
             _ => sameProject
         };
     }
 
-    /// <summary>R-52 / R-54. Mirror of <c>Formal.References.isAuthorized</c>.</summary>
+    /// <summary>R-57 / R-59. Mirror of <c>Formal.References.isAuthorized</c>.</summary>
     public static bool IsAuthorized(ReferenceAccessContext ctx, ReferenceTargetObject obj) =>
         ctx.Wiring == WiringAuthState.Active && ctx.HasResourceGrant && ScopeAllowed(ctx, obj);
 
-    /// <summary>R-52 / R-53 / R-54. Mirror of <c>Formal.References.resolveRef</c>.
+    /// <summary>R-57 / R-58 / R-59. Mirror of <c>Formal.References.resolveRef</c>.
     /// Strictly checks authorization FIRST so unauthorized callers cannot distinguish
     /// nonexistent objects from closed pages or high-sensitivity targets.</summary>
     public static ReferenceResolveOutcome Resolve(ReferenceAccessContext ctx, ReferenceTargetObject obj)
     {
         if (!IsAuthorized(ctx, obj)) return ReferenceResolveOutcome.Missing;
+        if (!obj.Exists) return ReferenceResolveOutcome.Missing;
+        if (!SensitivityPolicy.AllowsEgress(obj.Sensitivity, ctx.ModelMaxSensitivity))
+            return ReferenceResolveOutcome.Missing;
         if (ctx.IsPageOnlyProvider && ctx.ProviderRun == ProviderRunState.PageClosed)
             return ReferenceResolveOutcome.ProviderStopped;
         if (!ctx.IsPageOnlyProvider && ctx.ProviderRun == ProviderRunState.WorkerDown)
             return ReferenceResolveOutcome.ProviderStopped;
-        if (!obj.Exists) return ReferenceResolveOutcome.Missing;
-        if (!SensitivityPolicy.AllowsEgress(obj.Sensitivity, ctx.ModelMaxSensitivity))
-            return ReferenceResolveOutcome.Missing;
         return new ReferenceResolveOutcome(
             ReferenceOutcomeStatus.Card,
             "OK",
@@ -153,17 +153,17 @@ public static class ReferencePolicy
             PublicOnly: string.Equals(obj.Kind, "rearview", StringComparison.Ordinal));
     }
 
-    /// <summary>R-53. Mirror of <c>Formal.References.renderCard</c>.</summary>
+    /// <summary>R-58. Mirror of <c>Formal.References.renderCard</c>.</summary>
     public static ReferenceResolveOutcome RenderCardOutcome(ReferenceAccessContext ctx, ReferenceTargetObject obj) =>
         Resolve(ctx, obj);
 
-    /// <summary>R-53. Mirror of <c>Formal.References.nextWatermark</c>.</summary>
+    /// <summary>R-58. Mirror of <c>Formal.References.nextWatermark</c>.</summary>
     public static SensitivityLevel NextWatermark(SensitivityLevel current, ReferenceResolveOutcome outcome) =>
         outcome.Status == ReferenceOutcomeStatus.Card && outcome.EffectiveSensitivity is { } lvl
             ? SensitivityPolicy.Raise(current, lvl)
             : current;
 
-    /// <summary>R-53. Mirror of <c>Formal.References.replayRefs</c>.
+    /// <summary>R-58. Mirror of <c>Formal.References.replayRefs</c>.
     /// Journal stores URI references only; every subsequent turn re-evaluates live.</summary>
     public static ReferenceReplayResult Replay(
         ReferenceAccessContext ctx,
@@ -181,7 +181,7 @@ public static class ReferencePolicy
         return new ReferenceReplayResult(outcomes, watermark);
     }
 
-    /// <summary>R-51 / #225. Strip every field outside the four public rearview columns.</summary>
+    /// <summary>R-56 / #225. Strip every field outside the four public rearview columns.</summary>
     public static IReadOnlyDictionary<string, string> FilterRearviewPublicFields(
         IReadOnlyDictionary<string, string>? fields)
     {
@@ -210,7 +210,7 @@ public static class ReferencePolicy
         return sb.ToString();
     }
 
-    /// <summary>R-51 / R-53 / R-54. Build the non-authoritative <c>&lt;referenced_objects&gt;</c>
+    /// <summary>R-56 / R-58 / R-59. Build the non-authoritative <c>&lt;referenced_objects&gt;</c>
     /// block placed before the current user message (never mutating System Prompt).</summary>
     public static RenderedReferencesBlock BuildReferencedObjectsBlock(
         ReferenceAccessContext ctx,
@@ -240,6 +240,8 @@ public static class ReferencePolicy
         foreach (var uri in priorTurnUris)
         {
             if (priorSelected.Count >= MaxPriorTurnCards) break;
+            // D-110. A public ledger row still requires an explicit pointer in this turn.
+            if (ReferenceParser.ParseUri(uri, reg).Reference?.Kind == "rearview") continue;
             if (priorSeen.Add(uri)) priorSelected.Add(uri);
         }
 
@@ -252,12 +254,18 @@ public static class ReferencePolicy
                 return;
             }
             var resolved = resolver(parsed.Reference);
-            if (resolved is null)
+            if (resolved is null || resolved.Value.Target.Kind != parsed.Reference.Kind)
             {
                 entries.Add(new(uri, parsed.Reference.Kind, ReferenceOutcomeStatus.Missing, $"- {MissingPlaceholder}", false));
                 return;
             }
-            var effectiveCtx = resolved.Value.Context with { SessionWatermark = watermark };
+            var provided = resolved.Value.Context;
+            // A resolver describes the target and its grant. It cannot choose the caller or raise the egress cap.
+            var effectiveCtx = provided with {
+                CallerProject = ctx.CallerProject, CallerSession = ctx.CallerSession, CallerIncognito = ctx.CallerIncognito,
+                ModelMaxSensitivity = provided.ModelMaxSensitivity < ctx.ModelMaxSensitivity ?
+                    provided.ModelMaxSensitivity : ctx.ModelMaxSensitivity, SessionWatermark = watermark
+            };
             var target = resolved.Value.Target;
             var outcome = RenderCardOutcome(effectiveCtx, target);
 
@@ -331,17 +339,17 @@ public static class ReferencePolicy
     {
         if (string.IsNullOrWhiteSpace(value)) return "";
         var normalized = value.Replace('\r', ' ').Replace('\n', ' ').Replace('\0', ' ').Trim();
-        return ClipRunes(normalized, maxRunes);
+        return ClipRunes(normalized.Replace('<', '＜').Replace('>', '＞'), maxRunes);
     }
 
-    /// <summary>R-52 / R-54. Build structured read-only resolve response with zero existence leakage.</summary>
+    /// <summary>R-57 / R-59. Build structured read-only resolve response with zero existence leakage.</summary>
     public static ReferenceResolveResponse ToResponse(
         ParsedReference reference,
         ReferenceAccessContext ctx,
         ReferenceTargetObject target,
         bool full = false)
     {
-        var outcome = Resolve(ctx, target);
+        var outcome = reference.Kind == target.Kind ? Resolve(ctx, target) : ReferenceResolveOutcome.Missing;
         return outcome.Status switch
         {
             ReferenceOutcomeStatus.Missing => new("missing", MissingPlaceholder),

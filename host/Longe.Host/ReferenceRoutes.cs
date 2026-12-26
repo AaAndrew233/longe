@@ -1,13 +1,17 @@
+using System.Text.Json;
 using Longe.Agent.Core.Ports;
 using Longe.Agent.Core.References;
 using Longe.Core;
 
 namespace Longe.Host;
 
-// #228, Host R-51..R-54. Structured read-only reference resolution channel via WiringCenter.
+// #228, Host R-56..R-59. Structured read-only reference resolution channel via WiringCenter.
 // Strictly forbids Bash CLI resolution and guarantees unauthorized/nonexistent indistinguishability.
 internal static class ReferenceRoutes
 {
+    // This wire shape cannot select a provider, project, caller permissions or a trust level.
+    internal sealed record PointerRequest(string? Key, long Generation, string? Token, string? Session, string? Uri, bool Full=false);
+
     internal sealed record ResolveBody(
         string? Uri,
         bool Full = false,
@@ -23,8 +27,21 @@ internal static class ReferenceRoutes
 
     internal static void Map(WebApplication app, ApplicationCenter center)
     {
-        app.MapPost("/api/references/resolve", (ResolveBody input) =>
-            Results.Json(ResolveViaWiring(center, input, resolver: null)));
+        app.MapPost("/api/references/resolve", async (PointerRequest input, HttpRequest request, CancellationToken cancellation) =>
+        {
+            if (request.Headers["X-Longe-Client"]!="ui") throw new HostError("DENIED",403);
+            if (input.Key is {Length:>0} key && input.Token is {Length:64} token &&
+                input.Session is {Length:>0} session && input.Uri is {Length:>0} uri)
+            {
+                var body=JsonSerializer.SerializeToElement(new {session,uri,full=input.Full});
+                try
+                {
+                    return Results.Json(await center.ResolveReferenceAsync(new(key,input.Generation,token,"resolveReference",body),cancellation));
+                }
+                catch (HostError) { /* A stale lease carries no evidence that the target still exists. */ }
+            }
+            return Results.Json(new ReferenceResolveResponse("missing",ReferencePolicy.MissingPlaceholder));
+        });
     }
 
     internal static ReferenceResolveResponse ResolveViaWiring(

@@ -5,7 +5,7 @@ using Longe.Agent.Core.References;
 
 namespace Longe.Agent.Tests;
 
-// #228, Host R-51..R-55, A-102..A-105. End-to-end integration tests over real AgentDesk + immutable Journal.
+// #228, Host R-56..R-60, A-102..A-105. End-to-end integration tests over real AgentDesk + immutable Journal.
 public sealed class ReferenceIntegrationTests
 {
     private sealed class CapturingModel(string id, bool external = false) : IModel
@@ -22,7 +22,7 @@ public sealed class ReferenceIntegrationTests
 
     private static ReferenceRegistry ExtendedRegistry() =>
         ReferenceRegistry.Default.WithExtensions([
-            new ReferenceKindSpec("note", "笔记", "longe://note/", ReferenceScope.Project, "笔记扩展指针", BuiltIn: false)
+            new ReferenceKindSpec("article", "文章", "longe://article/", ReferenceScope.Project, "文章扩展指针", BuiltIn: false)
         ]);
 
     private static (string Root, string Store, DeskBinding Binding, AgentDesk Desk, CapturingModel Model) CreateDesk(
@@ -91,10 +91,10 @@ public sealed class ReferenceIntegrationTests
                     return (ctx, new ReferenceTargetObject(true, "rearview", "other", "other", false, SensitivityLevel.Public,
                         Fields: new Dictionary<string, string>
                         {
-                            ["bucket"] = "2026-12-25T10",
-                            ["kind"] = "wiring",
-                            ["code"] = "OK",
-                            ["receipt"] = "ok",
+                            ["minute"] = "2026-12-25T10:40Z",
+                            ["id"] = "abcdef012345",
+                            ["chain"] = "app_wire->reference",
+                            ["mark"] = "✓",
                             ["sessionId"] = "LEAK-SESSION-ID",
                             ["operationId"] = "LEAK-OP-ID"
                         },
@@ -117,9 +117,9 @@ public sealed class ReferenceIntegrationTests
             await WaitIdleAsync(desk, s0);
             var baselineSystem = model.Turns[^1].Messages[0].Content;
 
-            // Turn 1 with note + rearview references injects <referenced_objects> BEFORE user message
+            // Turn 1 with article + rearview references injects <referenced_objects> BEFORE user message
             // and leaves System Prompt byte-identical (KV Cache protected).
-            SendTurn(desk, s1, "请结合 @[周会纪要](longe://note/n-101) 和 @[足迹](longe://rearview/rv-1)");
+            SendTurn(desk, s1, "请结合 @[周会纪要](longe://article/n-101) 和 @[足迹](longe://rearview/abcdef012345)");
             await WaitIdleAsync(desk, s1);
 
             var turn1 = model.Turns[^1];
@@ -129,7 +129,7 @@ public sealed class ReferenceIntegrationTests
             Assert.Contains(secretSummary, turn1.Messages[^2].Content);
             Assert.DoesNotContain("LEAK-SESSION-ID", turn1.Messages[^2].Content);
             Assert.DoesNotContain("LEAK-OP-ID", turn1.Messages[^2].Content);
-            Assert.Contains("bucket=2026-12-25T10", turn1.Messages[^2].Content);
+            Assert.Contains("minute=2026-12-25T10:40Z", turn1.Messages[^2].Content);
             Assert.Equal("user", turn1.Messages[^1].Role);
 
             // Journal persists ONLY ordered URI pointers + watermark tag — ZERO summary body on disk.
@@ -139,7 +139,7 @@ public sealed class ReferenceIntegrationTests
             {
                 var conv = journal.Read(s1);
                 var accepted = conv.Events.First(e => e.Item.Kind == "accepted");
-                Assert.Equal(["longe://note/n-101", "longe://rearview/rv-1"], accepted.Item.ReferencedUris!);
+                Assert.Equal(["longe://article/n-101", "longe://rearview/abcdef012345"], accepted.Item.ReferencedUris!);
                 Assert.Equal(SensitivityLevel.Confidential, conv.ReferenceWatermark);
             }
 
@@ -150,19 +150,26 @@ public sealed class ReferenceIntegrationTests
             var turn2 = model.Turns[^1];
             Assert.DoesNotContain(secretSummary, turn2.Messages[^2].Content);
             Assert.Contains("(MISSING)", turn2.Messages[^2].Content);
+            Assert.DoesNotContain("minute=",turn2.Messages[^2].Content);
+            Assert.DoesNotContain("rearview",turn2.Messages[^2].Content);
 
-            // Re-enable wiring but lower EffectiveMaxSensitivity to Public: over-watermark card stays (MISSING).
+            // The next re-projection drops both the high card and any prior public ledger card.
+            // The model itself may not see even the prior replies on a lower-trust route.
             wiringState = WiringAuthState.Active;
             modelCap = SensitivityLevel.Public;
-            SendTurn(desk, s1, "切到低信任模型再问");
-            await WaitIdleAsync(desk, s1);
-            var turn3 = model.Turns[^1];
-            Assert.DoesNotContain(secretSummary, turn3.Messages[^2].Content);
-            Assert.Contains("(MISSING)", turn3.Messages[^2].Content);
-
-            // Watermark remains monotonically raised even after subsequent Public turns.
-            using (var journal = new Journal(store, binding.Identity, TimeProvider.System))
-                Assert.Equal(SensitivityLevel.Confidential, journal.Read(s1).ReferenceWatermark);
+            var sent=model.Turns.Count;
+            Assert.Equal("WATERMARK_EXCEEDED",Assert.Throws<DeskError>(()=>SendTurn(desk,s1,"切到低信任模型再问")).Message);
+            Assert.Equal(sent,model.Turns.Count);
+            using (var journal = new Journal(store,binding.Identity,TimeProvider.System))
+            {
+                var conv=journal.Read(s1);
+                Assert.Equal(SensitivityLevel.Confidential,conv.ReferenceWatermark);
+                Assert.Equal(SensitivityLevel.Confidential,conv.WatermarkLevel);
+                var projected=ReferenceContext.BuildForTurn(conv,[],modelCap,binding.ReferenceResolver,binding.ReferenceRegistry);
+                Assert.DoesNotContain(secretSummary,projected.BlockText);
+                Assert.Contains("(MISSING)",projected.BlockText);
+                Assert.Single(projected.Entries);
+            }
         }
         finally
         {
@@ -218,16 +225,16 @@ public sealed class ReferenceIntegrationTests
             Call(desk, "fork", new { session = parent, expected = snap.GetProperty("seq").GetInt64(), child });
 
             // Resolving parent's slot 1 and slot 2 inside parent works and skips retry/attemptFailed/summary.
-            var r1 = Call(desk, "resolveReference", new { session = parent, uri = $"longe://session/{parent}/slot/1" });
-            var r2 = Call(desk, "resolveReference", new { session = parent, uri = $"longe://session/{parent}/slot/2" });
+            var r1 = Call(desk, "resolveReference", new { session = parent, uri = $"longe://session/{parent}/slot/1" }, owner: true);
+            var r2 = Call(desk, "resolveReference", new { session = parent, uri = $"longe://session/{parent}/slot/2" }, owner: true);
             Assert.Equal("card", r1.GetProperty("status").GetString());
             Assert.Equal("card", r2.GetProperty("status").GetString());
             Assert.Contains($"session={parent}", r1.GetProperty("content").GetString());
             Assert.Contains($"session={parent}", r2.GetProperty("content").GetString());
 
             // Cross-fork lookup from parent to child (or child to parent) strictly collapses to (MISSING).
-            var cross1 = Call(desk, "resolveReference", new { session = parent, uri = $"longe://session/{child}/slot/1" });
-            var cross2 = Call(desk, "resolveReference", new { session = child, uri = $"longe://session/{parent}/slot/1" });
+            var cross1 = Call(desk, "resolveReference", new { session = parent, uri = $"longe://session/{child}/slot/1" }, owner: true);
+            var cross2 = Call(desk, "resolveReference", new { session = child, uri = $"longe://session/{parent}/slot/1" }, owner: true);
             Assert.Equal("(MISSING)", cross1.GetProperty("code").GetString());
             Assert.Equal("(MISSING)", cross2.GetProperty("code").GetString());
 
@@ -264,15 +271,15 @@ public sealed class ReferenceIntegrationTests
                     true, "rearview", "other", "other", false, SensitivityLevel.Public,
                     Fields: new Dictionary<string, string>
                     {
-                        ["bucket"] = "2026-12-25T10",
-                        ["kind"] = "ref",
-                        ["code"] = "OK",
-                        ["receipt"] = "ok",
+                        ["minute"] = "2026-12-25T10:40Z",
+                        ["id"] = "abcdef012345",
+                        ["chain"] = "app_wire->reference",
+                        ["mark"] = "✓",
                         ["sessionId"] = "HIDE-ME",
                         ["operationId"] = "HIDE-OP"
                     },
                     HasLocalCorrelation: true));
-            return (ctx, new ReferenceTargetObject(parsed.Id != "missing", parsed.Kind, "", "s1", false, SensitivityLevel.Public, "笔记标题", "笔记正文"));
+            return (ctx, new ReferenceTargetObject(parsed.Id != "missing", parsed.Kind, "", "s1", false, SensitivityLevel.Public, "文章标题", "文章正文"));
         });
 
         try
@@ -281,7 +288,10 @@ public sealed class ReferenceIntegrationTests
             Call(desk, "create", new { session = sid, tutorial = true });
 
             // Authorized pure-page provider closed -> PROVIDER_STOPPED with action="open", zero content leaked.
-            var stopped = Call(desk, "resolveReference", new { session = sid, uri = "longe://note/n1" });
+            Assert.Throws<DeskError>(()=>Call(desk,"resolveReference",new { session = sid, uri = "longe://article/n1" }));
+            var absent = Call(desk,"resolveReference",new {session=sid,uri="longe://article/missing"},owner:true);
+            Assert.Equal("(MISSING)",absent.GetProperty("code").GetString());
+            var stopped = Call(desk, "resolveReference", new { session = sid, uri = "longe://article/n1" }, owner: true);
             Assert.Equal("providerStopped", stopped.GetProperty("status").GetString());
             Assert.Equal("PROVIDER_STOPPED", stopped.GetProperty("code").GetString());
             Assert.Equal("open", stopped.GetProperty("action").GetString());
@@ -290,22 +300,24 @@ public sealed class ReferenceIntegrationTests
 
             // Unauthorized -> byte-identical (MISSING) for existing vs missing targets.
             granted = false;
-            var u1 = Call(desk, "resolveReference", new { session = sid, uri = "longe://note/n1" }).GetRawText();
-            var u2 = Call(desk, "resolveReference", new { session = sid, uri = "longe://note/missing" }).GetRawText();
+            var u1 = Call(desk, "resolveReference", new { session = sid, uri = "longe://article/n1" }, owner: true).GetRawText();
+            var u2 = Call(desk, "resolveReference", new { session = sid, uri = "longe://article/missing" }, owner: true).GetRawText();
             Assert.Equal(u1, u2);
             Assert.Contains("(MISSING)", u1);
 
             // Revoked wiring -> (MISSING).
             granted = true;
             wiring = WiringAuthState.Revoked;
-            Assert.Equal("(MISSING)", Call(desk, "resolveReference", new { session = sid, uri = "longe://note/n1" }).GetProperty("code").GetString());
+            Assert.Equal("(MISSING)", Call(desk, "resolveReference", new { session = sid, uri = "longe://article/n1" }, owner: true).GetProperty("code").GetString());
 
             // Rearview -> public four columns only.
             wiring = WiringAuthState.Active;
-            var rv = Call(desk, "resolveReference", new { session = sid, uri = "longe://rearview/rv-9" });
+            var rv = Call(desk, "resolveReference", new { session = sid, uri = "longe://rearview/rv-9" }, owner: true);
             Assert.True(rv.GetProperty("publicOnly").GetBoolean());
             var fields = rv.GetProperty("publicFields");
-            Assert.True(fields.TryGetProperty("bucket", out _));
+            Assert.Equal(new[] { "chain", "id", "mark", "minute" }, fields.EnumerateObject().Select(p=>p.Name).Order(StringComparer.Ordinal));
+            Assert.Equal("✓",fields.GetProperty("mark").GetString());
+            Assert.False(rv.TryGetProperty("content",out _));
             Assert.False(fields.TryGetProperty("sessionId", out _));
             Assert.False(fields.TryGetProperty("operationId", out _));
         }

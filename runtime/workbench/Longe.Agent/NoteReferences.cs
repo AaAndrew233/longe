@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using Longe.Agent.Core.Ports;
 using Longe.Agent.Core.References;
@@ -13,8 +12,12 @@ internal sealed record NoteReferencesInput(string Session);
 
 public sealed partial class AgentDesk
 {
-    private readonly ConcurrentDictionary<string, Dictionary<string, (ReferenceAccessContext Context, ReferenceTargetObject Target)?>> transientNoteRefs =
-        new(StringComparer.Ordinal);
+    // One immutable handoff per submission, never shared by session. No full text survives preload.
+    private sealed record NoteProjection(string GrantId,
+        IReadOnlyDictionary<string, (ReferenceAccessContext Context, ReferenceTargetObject Target)?> Cards);
+
+    // R-7. The read-only resource interface carries no trusted classification label.
+    private const SensitivityLevel NoteSensitivity = SensitivityLevel.Secret;
 
     private ReferenceRegistry EffectiveReferenceRegistry =>
         binding.ReferenceRegistry ?? ReferenceRegistry.WithNoteExtension;
@@ -22,29 +25,31 @@ public sealed partial class AgentDesk
     // Active single-book grant usable for @note: listing & longe://note/<bookId>/<noteId> live resolution.
     private (LiveResourceGrant? Grant, ExternalResourceProvider? Provider) ActiveNoteGrant(Conversation s)
     {
+        if (s.Archived || s.ReadOnly || s.Incognito) return (null, null);
         var grant = LatestResourceGrant(s);
         if (grant == null || grant.Revoked || grant.Ledger.State != GrantState.Approved || Now >= grant.Meta.Until)
             return (null, null);
         if (grant.Meta.Executor != "longe" || s.Executor != "longe")
             return (null, null);
         var provider = LiveProviderFor(grant.Meta.AppIdentity, grant.Meta.AppKey);
-        if (provider == null || provider.AppGeneration != grant.Meta.AppGeneration)
+        if (provider == null || !grant.Matches(provider) || (!provider.Usable && provider.StatusCode != "PROVIDER_STOPPED"))
             return (null, null);
         return (grant, provider);
     }
 
     private bool IsNoteGrantStillAllowed(string sessionId, string grantId, string bookId, string appIdentity, long appGeneration)
     {
+        LiveResourceGrant? g;
         lock (resourceSync)
         {
-            if (!resourceGrants.TryGetValue(sessionId, out var list)) return false;
-            var g = list.LastOrDefault(x => x.Meta.GrantId == grantId);
+            if (closed || !resourceGrants.TryGetValue(sessionId, out var list)) return false;
+            g = list.LastOrDefault(x => x.Meta.GrantId == grantId);
             if (g == null || g.Revoked || g.Ledger.State != GrantState.Approved || Now >= g.Meta.Until) return false;
             if (g.Meta.ResourceId != bookId || g.Meta.AppIdentity != appIdentity || g.Meta.AppGeneration != appGeneration)
                 return false;
         }
-        var p = LiveProviderFor(appIdentity, null);
-        return p != null && p.AppGeneration == appGeneration && p.Usable;
+        var p = LiveProviderFor(appIdentity, g.Meta.AppKey);
+        return g.Matches(p) && p?.Usable == true;
     }
 
     private static string ClipCardSummary(string? text)
@@ -96,6 +101,12 @@ public sealed partial class AgentDesk
         }
         catch (DeskError err) when (err.Code == "PROVIDER_STOPPED")
         {
+            lock (sync)
+            {
+                var (current, live) = ActiveNoteGrant(log.Read(req.Session));
+                if (current?.Meta.GrantId != grantId || live?.StatusCode != "PROVIDER_STOPPED")
+                    return new { status = "missing", items = Array.Empty<object>() };
+            }
             return new
             {
                 status = "PROVIDER_STOPPED",
@@ -110,7 +121,10 @@ public sealed partial class AgentDesk
         {
             return new { status = "missing", items = Array.Empty<object>() };
         }
-        if (!stillAllowed() || listed.Container == null)
+        token.ThrowIfCancellationRequested();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        if (!stillAllowed() || listed.Container?.Id != bookId || listed.Items == null ||
+            listed.Items.Any(item => item == null || !ResourceGrantTools.ValidResourceId(item.Id) || !seen.Add(item.Id)))
             return new { status = "missing", items = Array.Empty<object>() };
 
         return new
@@ -136,12 +150,13 @@ public sealed partial class AgentDesk
         CancellationToken token)
     {
         var missingCtx = new ReferenceAccessContext(
-            s.Workspace, s.Id, false, modelMaxSens, s.ReferenceWatermark,
+            s.Workspace, s.Id, s.Incognito, modelMaxSens, s.ReferenceWatermark,
             HasResourceGrant: false, Wiring: WiringAuthState.Revoked,
             ProviderRun: ProviderRunState.Running, IsPageOnlyProvider: true);
         var missingTarget = new ReferenceTargetObject(false, "note", s.Workspace, s.Id, false, SensitivityLevel.Public);
 
-        if (reference.Kind != "note" || !reference.IsItemAddress || string.IsNullOrEmpty(reference.ItemId))
+        if (reference.Kind != "note" || !reference.IsItemAddress || string.IsNullOrEmpty(reference.ItemId) ||
+            !SensitivityPolicy.AllowsEgress(NoteSensitivity, modelMaxSens))
             return (missingCtx, missingTarget);
 
         IExternalResourceBridge? bridge;
@@ -158,7 +173,7 @@ public sealed partial class AgentDesk
             return (missingCtx, missingTarget);
 
         var activeCtx = new ReferenceAccessContext(
-            s.Workspace, s.Id, false, modelMaxSens, s.ReferenceWatermark,
+            s.Workspace, s.Id, s.Incognito, modelMaxSens, s.ReferenceWatermark,
             HasResourceGrant: true, Wiring: WiringAuthState.Active,
             ProviderRun: provider.Usable ? ProviderRunState.Running : ProviderRunState.PageClosed,
             IsPageOnlyProvider: true);
@@ -167,7 +182,7 @@ public sealed partial class AgentDesk
         {
             var stoppedTarget = new ReferenceTargetObject(
                 Exists: true, Kind: "note", TargetProject: s.Workspace, TargetSession: s.Id,
-                TargetIncognito: false, Sensitivity: SensitivityLevel.Public,
+                TargetIncognito: false, Sensitivity: NoteSensitivity,
                 Title: grant.Meta.ResourceLabel, Summary: "");
             return (activeCtx, stoppedTarget);
         }
@@ -185,10 +200,16 @@ public sealed partial class AgentDesk
         }
         catch (DeskError err) when (err.Code == "PROVIDER_STOPPED")
         {
+            lock (sync)
+            {
+                var (current, live) = ActiveNoteGrant(log.Read(s.Id));
+                if (current?.Meta.GrantId != grantId || live?.StatusCode != "PROVIDER_STOPPED")
+                    return (missingCtx, missingTarget);
+            }
             var stoppedCtx = activeCtx with { ProviderRun = ProviderRunState.PageClosed };
             var stoppedTarget = new ReferenceTargetObject(
                 Exists: true, Kind: "note", TargetProject: s.Workspace, TargetSession: s.Id,
-                TargetIncognito: false, Sensitivity: SensitivityLevel.Public,
+                TargetIncognito: false, Sensitivity: NoteSensitivity,
                 Title: grant.Meta.ResourceLabel, Summary: "");
             return (stoppedCtx, stoppedTarget);
         }
@@ -197,14 +218,15 @@ public sealed partial class AgentDesk
             return (missingCtx, missingTarget);
         }
         // Re-check revocation/generation post-await so late results never leak.
-        if (!stillAllowed() || fetched.Container == null || fetched.Item == null)
+        token.ThrowIfCancellationRequested();
+        if (!stillAllowed() || fetched.Container?.Id != bookId || fetched.Item?.Id != reference.ItemId)
             return (missingCtx, missingTarget);
 
         var summary = ClipCardSummary(fetched.Item.Body);
         var fullTitle = $"{fetched.Container.Name} / {fetched.Item.Title}";
         var target = new ReferenceTargetObject(
             Exists: true, Kind: "note", TargetProject: s.Workspace, TargetSession: s.Id,
-            TargetIncognito: false, Sensitivity: SensitivityLevel.Public,
+            TargetIncognito: false, Sensitivity: NoteSensitivity,
             Title: fullTitle, Summary: summary,
             NextStepHint: "需要完整正文时请通过 Host 结构化只读 resolve 通道按需获取。",
             Fields: new Dictionary<string, string>(StringComparer.Ordinal)
@@ -234,87 +256,114 @@ public sealed partial class AgentDesk
                 return (ReferenceResolveResponse)ResolveReference(req);
             }
         }
+        var missing = new ReferenceResolveResponse("missing", ReferencePolicy.MissingPlaceholder);
         Conversation s;
         SensitivityLevel modelMax;
+        string grantId;
+        long seq;
         lock (sync)
         {
             if (closed) throw new DeskError("DENIED");
-            s = log.Read(req.Session);
-            var model = Resolve(s);
-            modelMax = binding.ModelMaxSensitivity?.Invoke(model?.Profile.Id ?? s.Model, model?.Profile.External ?? true)
-                ?? (model?.Profile.External ?? true ? SensitivityLevel.Public : SensitivityLevel.Secret);
+            if (!Wire.ValidId(req.Session)) return missing;
+            try { s = log.Read(req.Session); }
+            catch (DeskError) { return missing; }
+            var (active, _) = ActiveNoteGrant(s);
+            if (active == null || active.Meta.ResourceId != reference.Id) return missing;
+            grantId = active.Meta.GrantId;
+            seq = s.Seq;
+            modelMax = ReferenceLimit(Resolve(s));
         }
         var resolved = await ResolveOneNoteAsync(s, reference, modelMax, token).ConfigureAwait(false);
-        if (resolved is null)
-            return new("missing", ReferencePolicy.MissingPlaceholder);
-        var baseResp = ReferencePolicy.ToResponse(reference, resolved.Value.Context, resolved.Value.Target, req.Full);
-        if (baseResp.Status == "card" && req.Full && resolved.Value.Target.Fields?.TryGetValue("content", out var fullBody) == true)
-            return baseResp with { Content = fullBody };
-        if (baseResp.Status == "providerStopped")
-            return baseResp with { Hint = "拾页未打开，请点击「打开」后再读取；严禁猜测或脑补内容。" };
-        return baseResp;
+        if (resolved is null) return missing;
+        var answer = missing;
+        await binding.AtBoundary(() =>
+        {
+            lock (sync)
+            {
+                if (closed) return;
+                var current = log.Read(s.Id);
+                var (grant, provider) = ActiveNoteGrant(current);
+                if (grant == null || grant.Meta.GrantId != grantId || current.Seq != seq ||
+                    ReferenceLimit(Resolve(current)) != modelMax) return;
+                var response = ReferencePolicy.ToResponse(reference, resolved.Value.Context, resolved.Value.Target, req.Full);
+                if (response.Status == "providerStopped" && provider?.StatusCode == "PROVIDER_STOPPED")
+                    answer = response with { Hint = "拾页未打开，请点击「打开」后再读取。请勿猜测内容。" };
+                if (response.Status != "card" || provider?.Usable != true) return;
+                if (req.Full)
+                {
+                    if (resolved.Value.Target.Fields?.TryGetValue("content", out var body) != true) return;
+                    lock (resourceSync)
+                    {
+                        if (grant.Revoked || grant.Ledger.State != GrantState.Approved) return;
+                        grant.MarkConsumed(current.Seq);
+                    }
+                    response = response with { Content = body };
+                }
+                answer = response;
+            }
+        }, token).ConfigureAwait(false);
+        return answer;
     }
 
-    /// <summary>Preloads live note reference cards outside lock(sync) right before Submit, then clears immediately.</summary>
+    /// <summary>Fetch just the cards selected by the common display budgets before the final CAS.</summary>
     public async Task<object> SubmitWithReferencesAsync(JsonElement input, CancellationToken token)
     {
         var req = input.Input<Submission>();
         Conversation s;
         string[] uris;
         SensitivityLevel modelMax;
+        string grantId;
         lock (sync)
         {
             if (closed) throw new DeskError("DENIED");
             s = log.Read(req.Session);
-            var current = ReferenceContext.ExtractUris(req.Text, EffectiveReferenceRegistry);
-            var prior = ReferenceContext.PriorTurnUris(s);
-            uris = current.Concat(prior).Distinct(StringComparer.Ordinal).Where(u => u.StartsWith("longe://note/", StringComparison.Ordinal)).ToArray();
-            var model = Resolve(s);
-            modelMax = binding.ModelMaxSensitivity?.Invoke(model?.Profile.Id ?? s.Model, model?.Profile.External ?? true)
-                ?? (model?.Profile.External ?? true ? SensitivityLevel.Public : SensitivityLevel.Secret);
+            var (grant, _) = ActiveNoteGrant(s);
+            if (grant == null || !Wire.ValidId(req.Request) || string.IsNullOrEmpty(req.Text) || s.Requests.ContainsKey(req.Request) || req.Expected != s.Seq)
+                return Invoke("submit", input, false);
+            grantId = grant.Meta.GrantId;
+            modelMax = ReferenceLimit(Resolve(s));
+            var current = ReferenceContext.ExtractUris(req.Text, EffectiveReferenceRegistry)
+                .Distinct(StringComparer.Ordinal).Take(ReferencePolicy.MaxCurrentTurnCards).ToArray();
+            var prior = ReferenceContext.PriorTurnUris(s).Except(current, StringComparer.Ordinal)
+                .Take(ReferencePolicy.MaxPriorTurnCards);
+            uris = current.Concat(prior).Where(u => u.StartsWith("longe://note/", StringComparison.Ordinal)).ToArray();
+            if (uris.Length == 0) return Invoke("submit", input, false);
         }
         var map = new Dictionary<string, (ReferenceAccessContext Context, ReferenceTargetObject Target)?>(StringComparer.Ordinal);
         foreach (var uri in uris)
         {
+            token.ThrowIfCancellationRequested();
             var parsed = ReferenceParser.ParseUri(uri, EffectiveReferenceRegistry);
             if (!parsed.Ok || parsed.Reference is not { } reference) continue;
-            map[uri] = await ResolveOneNoteAsync(s, reference, modelMax, token).ConfigureAwait(false);
+            var resolved = await ResolveOneNoteAsync(s, reference, modelMax, token).ConfigureAwait(false);
+            if (resolved is { } pair) map[uri] = (pair.Context, pair.Target with { Fields = null });
         }
-        if (map.Count > 0) transientNoteRefs[s.Id] = map;
-        try
+        object? accepted = null;
+        await binding.AtBoundary(() =>
         {
-            return Invoke("submit", input, false);
-        }
-        finally
-        {
-            transientNoteRefs.TryRemove(s.Id, out _);
-        }
+            lock (sync)
+            {
+                if (closed) throw new DeskError("DENIED");
+                accepted = InvokeWithNotes("submit", input, false, new NoteProjection(grantId, map));
+            }
+        }, token).ConfigureAwait(false);
+        return accepted ?? throw new DeskError("DENIED");
     }
 
-    private RenderedReferencesBlock BuildReferencesForTurn(Conversation s, string[] currentTurnUris, SensitivityLevel modelMaxSens)
+    private RenderedReferencesBlock BuildReferencesForTurn(Conversation s, string[] currentTurnUris,
+        SensitivityLevel modelMaxSens, NoteProjection? notes)
     {
-        var reg = EffectiveReferenceRegistry;
-        transientNoteRefs.TryGetValue(s.Id, out var noteMap);
-        Func<ParsedReference, (ReferenceAccessContext Context, ReferenceTargetObject Target)?> resolver = parsed =>
+        (ReferenceAccessContext Context, ReferenceTargetObject Target)? Lookup(ParsedReference parsed)
         {
-            if (parsed.Kind == "note" && noteMap != null && noteMap.TryGetValue(parsed.Raw, out var preloaded))
-                return preloaded;
-            if (parsed.Kind == "note" && binding.ReferenceResolver is null)
-            {
-                // Synchronous fallback when Submit() is called directly without SubmitWithReferencesAsync:
-                // NEVER return cached note body; fail closed to (MISSING) or PROVIDER_STOPPED!
-                var (grant, provider) = ActiveNoteGrant(s);
-                if (grant == null || provider == null || !parsed.IsItemAddress || grant.Meta.ResourceId != parsed.Id)
-                    return (new ReferenceAccessContext(s.Workspace, s.Id, false, modelMaxSens, s.ReferenceWatermark,
-                        false, WiringAuthState.Revoked, ProviderRunState.Running, true),
-                        new ReferenceTargetObject(false, "note", s.Workspace, s.Id, false, SensitivityLevel.Public));
-                if (!provider.Usable)
-                    return (new ReferenceAccessContext(s.Workspace, s.Id, false, modelMaxSens, s.ReferenceWatermark,
-                        true, WiringAuthState.Active, ProviderRunState.PageClosed, true),
-                        new ReferenceTargetObject(true, "note", s.Workspace, s.Id, false, SensitivityLevel.Public, grant.Meta.ResourceLabel));
-            }
-            return binding.ReferenceResolver?.Invoke(parsed);
-        };
-        return ReferenceContext.BuildForTurn(s, currentTurnUris, modelMaxSens, resolver, reg);
+            if (parsed.Kind != "note") return binding.ReferenceResolver?.Invoke(parsed);
+            if (notes == null || !notes.Cards.TryGetValue(parsed.Raw, out var lookup) || lookup is not { } card)
+                return null;
+            var (grant, provider) = ActiveNoteGrant(s);
+            if (grant == null || provider == null || grant.Meta.GrantId != notes.GrantId ||
+                grant.Meta.ResourceId != parsed.Id || !card.Context.HasResourceGrant) return null;
+            if (provider.Usable != (card.Context.ProviderRun == ProviderRunState.Running)) return null;
+            return card;
+        }
+        return ReferenceContext.BuildForTurn(s, currentTurnUris, modelMaxSens, Lookup, EffectiveReferenceRegistry);
     }
 }

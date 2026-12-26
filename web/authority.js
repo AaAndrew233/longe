@@ -1124,15 +1124,17 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
       return
     }
     let chosenProvider=providers[0]
-    let chosenContainer=null
+    let chosenContainer=null, choice=null, listRequest=0
+    const publisher=info('发布者指纹',chosenProvider.publisher)
     let containers=[]
     let loadError=''
     const containerArea=node('section')
+    containerArea.setAttribute('aria-live','polite')
     const confirmBtn=commit('授权只读一次','resourceGrant',()=>{
-      if(!chosenProvider||!chosenContainer)throw {code:'BAD_INPUT'}
+      if(!chosenProvider||!chosenContainer||!choice||!hasModel)throw {code:'BAD_INPUT'}
       return {
         session,
-        providerKey:chosenProvider.appKey,
+        providerKey:chosenProvider.appKey,choice,
         resourceId:chosenContainer.id,
         resourceLabel:chosenContainer.name,
         executor:infoData.executor||'longe'
@@ -1141,7 +1143,7 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
     confirmBtn.disabled=true
     function renderContainers(){
       containerArea.textContent=''
-      containerArea.append(node('h3','选择要授权的一个容器（仅限单本只读）'))
+      containerArea.append(node('h3','选择一本笔记，只读一次'))
       if(loadError){
         containerArea.append(node('p',loadError,'ownerWarning'))
         confirmBtn.disabled=true
@@ -1155,41 +1157,51 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
       const counts=new Map()
       for(const c of containers)counts.set(c.name,(counts.get(c.name)||0)+1)
       const list=node('div',null,'ownerLines')
-      for(const [idx,c] of containers.entries()){
+      for(const c of containers){
         const label=node('label',null,'ownerItem')
         const radio=node('input')
         radio.type='radio';radio.name='resourceContainer';radio.value=c.id
-        radio.checked=chosenContainer?chosenContainer.id===c.id:idx===0
-        if(radio.checked)chosenContainer=c
-        radio.onchange=()=>{chosenContainer=c;confirmBtn.disabled=false}
+        radio.checked=chosenContainer?.id===c.id
+        radio.onchange=()=>{chosenContainer=c;confirmBtn.disabled=!hasModel||!choice}
         const dup=counts.get(c.name)>1?' · 同名区分':''
-        const short=c.id.length>12?c.id.slice(-8):c.id
-        label.append(radio,node('span',`${c.name}（编号 ${c.id} / ${short}${dup} · ${c.itemCount} 条）`))
+        label.classList.add('resourceChoice')
+        const text=node('span')
+        text.append(node('strong',c.name+' · '+c.itemCount+' 条'+dup),node('small','编号 '+c.id))
+        label.append(radio,text)
         list.append(label)
       }
       containerArea.append(list)
-      confirmBtn.disabled=!hasModel||!chosenContainer
+      confirmBtn.disabled=!hasModel||!chosenContainer||!choice
     }
     async function loadContainers(){
+      const request=++listRequest, provider=chosenProvider
+      publisher.lastElementChild.textContent=provider.publisher
       chosenContainer=null
+      choice=null
       containers=[]
       loadError=''
       confirmBtn.disabled=true
       containerArea.textContent=''
       containerArea.append(node('p','正在读取已保存的容器清单…','ownerNote'))
       try{
-        const res=await call('resourceContainers',{session,providerKey:chosenProvider.appKey})
+        const res=await call('resourceContainers',{session,providerKey:provider.appKey,stamp:provider.stamp})
+        if(closed||request!==listRequest)return
+        if(res.provider?.appKey!==provider.appKey||res.provider?.appIdentity!==provider.appIdentity||
+            res.provider?.appGeneration!==provider.appGeneration||!res.choice)throw {code:'STALE'}
+        choice=res.choice
         containers=res.containers||[]
       }catch(e){
+        if(closed||request!==listRequest)return
         loadError=explain(e)
       }
       renderContainers()
     }
     const provArea=node('section')
-    provArea.append(node('h3','提供方应用（不认应用，仅认身份与代次）'))
+    provArea.append(node('h3','选择提供资料的应用'))
     const provList=node('div',null,'ownerLines')
     for(const [idx,p] of providers.entries()){
       const label=node('label',null,'ownerItem')
+      label.classList.add('resourceChoice')
       const radio=node('input')
       radio.type='radio';radio.name='resourceProvider';radio.value=p.appKey;radio.checked=idx===0
       radio.onchange=()=>{chosenProvider=p;loadContainers()}
@@ -1200,8 +1212,8 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
     provArea.append(provList)
     const rows=[
       provArea,
-      info('发布者指纹',chosenProvider.publisher.slice(0,16)+'…'),
-      info('授权边界','仅当前会话 · 仅此一个容器 · 只读一次 · 仅 Longe Agent'),
+      publisher,
+      info('授权范围','仅当前会话的 Longe Agent 可读取所选资料一次，30 分钟内有效。'),
       node('p',modelNote+' 撤回授权会立刻阻止新的读取并丢弃尚未交付的旧结果。','ownerWarning'),
       containerArea
     ]

@@ -24,6 +24,7 @@ def kindName : RefKind → String
   | .memory => "memory"
   | .rearview => "rearview"
   | .app => "app"
+  | .note => "note"
   | .ext => "ext"
 
 def wiringName : WiringAuth → String
@@ -75,7 +76,7 @@ def slotEvJson (e : JournalSlotEvent) : String :=
   ",\"isCompacted\":" ++ boolJson e.isCompacted ++ "}"
 
 def allSens : List SensLevel := [.l0Public, .l1Internal, .l2Confidential, .l3Secret]
-def allKinds : List RefKind := [.session, .message, .file, .project, .memory, .rearview, .app, .ext]
+def allKinds : List RefKind := [.session, .message, .file, .project, .memory, .rearview, .app, .note, .ext]
 def allWirings : List WiringAuth := [.active, .revoked, .staleGen, .unconfirmed]
 def allRuns : List ProviderRun := [.running, .pageClosed, .workerDown]
 
@@ -90,7 +91,7 @@ def resolveVectors : List String :=
             let obj : TargetObj := ⟨ex, .ext, 1, 10, false, .l1Internal, false⟩
             let name := s!"auth_{wiringName w}_g{g}_{runName r}_p{pageOnly}_e{ex}"
             vec "resolve" name (ctxFields ctx ++ objFields obj) (outcomeJson (resolveRef ctx obj))) ++
-  -- 2. Kind × callerIncognito × targetIncognito × sameProject × sameSession (8 × 2 × 2 × 2 × 2 = 128)
+  -- 2. Kind × callerIncognito × targetIncognito × sameProject × sameSession (9 × 2 × 2 × 2 × 2 = 144)
   (allKinds.flatMap fun k =>
     [false, true].flatMap fun ci =>
       [false, true].flatMap fun ti =>

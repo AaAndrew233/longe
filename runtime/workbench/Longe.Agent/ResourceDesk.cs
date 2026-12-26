@@ -19,7 +19,11 @@ public sealed partial class AgentDesk
         internal ResourceGrantMeta Meta { get; private set; } = meta;
         internal AuthorizationProvenance Provenance { get; private set; } = provenance;
         internal GrantLedger Ledger { get; } = ledger;
-        internal bool Revoked { get; private set; }
+        internal volatile bool Revoked;
+        internal bool Matches(ExternalResourceProvider? p) => p != null &&
+            p.AppKey == Meta.AppKey && p.AppIdentity == Meta.AppIdentity &&
+            p.AppGeneration == Meta.AppGeneration && p.InterfaceId == Meta.InterfaceId &&
+            p.ProviderDigest == Meta.ProviderDigest;
         internal CancellationTokenSource? InFlight { get; set; }
 
         internal void MarkRevoked(long seq, DateTimeOffset _now)
@@ -33,7 +37,7 @@ public sealed partial class AgentDesk
 
         internal void MarkConsumed(long seq)
         {
-            Ledger.TryApply(GrantAction.Consume, seq, Provenance);
+            if (!Ledger.TryApply(GrantAction.Consume, seq, Provenance)) throw new DeskError("REVOKED");
             Provenance = Ledger.Provenance ?? Provenance;
             Meta = Meta with { State = "consumed" };
         }
@@ -41,6 +45,21 @@ public sealed partial class AgentDesk
 
     private readonly Dictionary<string, List<LiveResourceGrant>> resourceGrants = new(StringComparer.Ordinal);
     private readonly object resourceSync = new();
+
+    // Host-only, in memory. Never accept a caller-provided label or an unlisted resource identifier.
+    private sealed record ResourceChoice(string SessionId, string Stamp, DateTimeOffset Until,
+        Dictionary<string, string> Labels);
+    private readonly Dictionary<string, ResourceChoice> resourceChoices = new(StringComparer.Ordinal);
+
+    private void ForgetChoices(string sessionId)
+    {
+        foreach (var key in resourceChoices.Where(x => x.Value.SessionId == sessionId).Select(x => x.Key).ToArray())
+            resourceChoices.Remove(key);
+    }
+
+    private string ChoiceStamp(Conversation s, ExternalResourceProvider p) =>
+        Wire.Digest(new { s.Id, s.Seq, s.Executor, s.Model, Profile = Resolve(s)?.Profile, Provider = p });
+
 
     private IReadOnlyList<ExternalResourceProvider> WiredResourceProviders() =>
         binding.ExternalResources?.ListProviders() ?? [];
@@ -61,7 +80,7 @@ public sealed partial class AgentDesk
                 if (g.Revoked || g.Ledger.State != GrantState.Approved) continue;
                 if (Now >= g.Meta.Until) continue;
                 var provider = LiveProviderFor(g.Meta.AppIdentity, g.Meta.AppKey);
-                if (provider == null || provider.AppGeneration != g.Meta.AppGeneration) continue;
+                if (!g.Matches(provider) || provider?.Usable != true) continue;
                 if (executor != null && g.Meta.Executor != executor) continue;
                 return g;
             }
@@ -118,9 +137,22 @@ public sealed partial class AgentDesk
         lock (sync)
         {
             foreach (var job in active.Values.Where(j =>
-                j.Snapshot.ExternalTools?.Any(t => ids.Contains(t.GrantId)) == true).ToArray())
+                j.BoundResource is { } original && ids.Contains(original.GrantId)).ToArray())
                 Cancel(job, "REVOKED");
         }
+    }
+
+    // The read tool disappears once consumed. The right to use its output stays revocable.
+    // Check against the original grant, never a replacement grant for the same book.
+    private void CheckResourceDelivery(Job job)
+    {
+        if (job.BoundResource is not { } original) return;
+        var g = LatestResourceGrant(job.Session);
+        if (g == null || g.Revoked || g.Meta.GrantId != original.GrantId ||
+            Now >= g.Meta.Until || g.Meta.Executor != job.Executor || job.Session.Archived || job.Session.ReadOnly)
+            throw new DeskError("REVOKED");
+        var provider = LiveProviderFor(g.Meta.AppIdentity, g.Meta.AppKey);
+        if (!g.Matches(provider) || provider?.Usable != true) throw new DeskError("REVOKED");
     }
 
     private ExternalToolCapability[] ResourceCapabilitiesFor(Conversation session, string executor)
@@ -128,7 +160,7 @@ public sealed partial class AgentDesk
         var g = ActiveResourceGrant(session, executor);
         if (g == null) return [];
         var provider = LiveProviderFor(g.Meta.AppIdentity, g.Meta.AppKey);
-        if (provider == null) return [];
+        if (!g.Matches(provider) || provider?.Usable != true) return [];
         var avail = provider.Usable ? CapabilityAvailability.Available : CapabilityAvailability.Unavailable;
         var verif = provider.Usable ? VerificationStatus.Verified : VerificationStatus.Unverified;
         return [new ExternalToolCapability(
@@ -162,7 +194,7 @@ public sealed partial class AgentDesk
             providers = providers.Select(p => new
             {
                 p.AppKey, p.AppIdentity, p.AppName, p.Publisher, p.AppGeneration,
-                p.InterfaceId, p.StatusCode, p.Usable, p.ProviderUp
+                p.InterfaceId, p.StatusCode, p.Usable, p.ProviderUp, stamp = ChoiceStamp(s, p)
             }).ToArray()
         };
     }
@@ -175,22 +207,46 @@ public sealed partial class AgentDesk
         lock (sync)
         {
             if (closed) throw new DeskError("DENIED");
-            _ = log.Read(input.Session);
+            var s = log.Read(input.Session);
             bridge = binding.ExternalResources ?? throw new DeskError("WIRING_MISSING");
             provider = bridge.ListProviders().FirstOrDefault(p => p.AppKey == input.ProviderKey)
                 ?? throw new DeskError("WIRING_MISSING");
+            if (s.ReadOnly || s.Archived || input.Stamp != ChoiceStamp(s, provider)) throw new DeskError("STALE");
+            if (!provider.Usable) throw new DeskError("PROVIDER_STOPPED");
         }
-        var containers = await bridge.ListContainersAsync(provider.AppKey, provider.AppGeneration, null, token)
+        bool Current() => !closed && !token.IsCancellationRequested &&
+            LiveProviderFor(provider.AppIdentity, provider.AppKey) == provider;
+        var containers = await bridge.ListContainersAsync(provider.AppKey, provider.AppGeneration, Current, token)
             .ConfigureAwait(false);
-        return new
+        lock (sync)
         {
-            provider = new
+            if (!Current()) throw new DeskError("STALE");
+            var s = log.Read(input.Session);
+            var stamp = ChoiceStamp(s, provider);
+            if (s.ReadOnly || s.Archived || input.Stamp != stamp) throw new DeskError("STALE");
+            Dictionary<string, string> names = new(StringComparer.Ordinal);
+            foreach (var c in containers)
             {
-                provider.AppKey, provider.AppIdentity, provider.AppName, provider.Publisher,
-                provider.AppGeneration, provider.InterfaceId, provider.StatusCode, provider.Usable
-            },
-            containers
-        };
+                if (!ResourceGrantTools.ValidResourceId(c.Id) ||
+                    !names.TryAdd(c.Id, Wire.Plain(string.IsNullOrWhiteSpace(c.Name) ? c.Id : c.Name.Trim(), 80)))
+                    throw new DeskError("BAD_INPUT");
+            }
+            var choice = Wire.Id();
+            foreach (var key in resourceChoices.Where(x => Now >= x.Value.Until).Select(x => x.Key).ToArray())
+                resourceChoices.Remove(key);
+            if (resourceChoices.Count >= 64) resourceChoices.Remove(resourceChoices.MinBy(x => x.Value.Until).Key);
+            resourceChoices[choice] = new(s.Id, stamp, Now.AddMinutes(30), names);
+            return new
+            {
+                provider = new
+                {
+                    provider.AppKey, provider.AppIdentity, provider.AppName, provider.Publisher,
+                    provider.AppGeneration, provider.InterfaceId, provider.StatusCode, provider.Usable
+                },
+                containers = containers.Select(c => c with { Name = names[c.Id] }).ToArray(),
+                choice
+            };
+        }
     }
 
     // Trusted Host UI: issue single-resource session grant + #62 one-time AuthorizationProvenance receipt.
@@ -211,7 +267,11 @@ public sealed partial class AgentDesk
         var until = Now.AddMinutes(30);
         var grantId = Wire.Id();
         var revision = Wire.Id();
-        var label = string.IsNullOrWhiteSpace(input.ResourceLabel) ? input.ResourceId : Wire.Plain(input.ResourceLabel.Trim(), 80);
+        if (input.Choice == null || !resourceChoices.TryGetValue(input.Choice, out var preview) || preview.SessionId != s.Id ||
+            Now >= preview.Until || preview.Stamp != ChoiceStamp(s, provider) ||
+            !preview.Labels.TryGetValue(input.ResourceId, out var label) || input.ResourceLabel != label)
+            throw new DeskError("STALE");
+        ForgetChoices(s.Id);
         var schemaDigest = Contracts.ToolSchemaDigest(ResourceGrantPolicy.ToolName);
         // Freeze capability snapshot binding this exact provider + resource + #62 receipt ID.
         var provisionalCap = new ExternalToolCapability(
@@ -234,16 +294,16 @@ public sealed partial class AgentDesk
         log.Append(s, new Note("resourceGrant",
             $"已授权本会话只读一次：{provider.AppName} / {label}（{input.ResourceId}）",
             Step: revision, Generation: binding.Generation, Provenance: provenance, ResourceGrant: meta));
-        ledger.TryApply(GrantAction.Approve, s.Seq, provenance);
+        if (!ledger.TryApply(GrantAction.Approve, s.Seq, provenance)) throw new DeskError("DENIED");
         var live = new LiveResourceGrant(meta, ledger.Provenance ?? provenance, ledger);
+        List<LiveResourceGrant> replaced;
         lock (resourceSync)
         {
-            if (!resourceGrants.TryGetValue(s.Id, out var list))
-                resourceGrants[s.Id] = list = [];
-            foreach (var old in list.Where(x => !x.Revoked && x.Ledger.State == GrantState.Approved))
-                old.MarkRevoked(s.Seq, Now);
-            list.Add(live);
+            replaced = resourceGrants.GetValueOrDefault(s.Id) ?? [];
+            foreach (var old in replaced.Where(x => !x.Revoked)) old.MarkRevoked(s.Seq, Now);
+            resourceGrants[s.Id] = [live];
         }
+        CancelJobsUsingResource(replaced);
         return DescribeResourceState(s);
     }
 
@@ -251,6 +311,7 @@ public sealed partial class AgentDesk
     private object RevokeResource(ResourceRevokeInput input)
     {
         var s = log.Read(input.Session);
+        ForgetChoices(s.Id);
         List<LiveResourceGrant> revokedNow = [];
         lock (resourceSync)
         {
@@ -311,14 +372,14 @@ public sealed partial class AgentDesk
             };
         }
         var prov = LiveProviderFor(latest.Meta.AppIdentity, latest.Meta.AppKey);
-        var sameGen = prov != null && prov.AppGeneration == latest.Meta.AppGeneration;
+        var sameGen = latest.Matches(prov);
         var state = latest.Revoked ? "revoked" :
             latest.Ledger.State == GrantState.Consumed ? "consumed" :
             Now >= latest.Meta.Until ? "expired" :
             prov == null ? "void" :
             !sameGen ? "stale" :
             !prov.Usable ? "stopped" : "approved";
-        var usable = state == "approved" && sameGen && prov!.Usable && latest.Meta.Executor == s.Executor;
+        var usable = !s.Archived && !s.ReadOnly && state == "approved" && sameGen && prov!.Usable && latest.Meta.Executor == s.Executor;
         return new
         {
             hasGrant = true, hasProviders, usable, status = state,
@@ -375,11 +436,14 @@ public sealed partial class AgentDesk
             var sameExec = job.Executor == candidate.Meta.Executor && job.Executor == "longe";
             var sameSession = candidate.Provenance.SessionId == job.Session.Id;
             var sameIdentity = provider != null && provider.AppIdentity == candidate.Meta.AppIdentity;
-            var sameGen = provider != null && provider.AppGeneration == candidate.Meta.AppGeneration;
+            var sameGen = candidate.Matches(provider);
             var wiringUsable = provider != null && provider.Usable;
             var snapValid = !candidate.Revoked && Now < candidate.Meta.Until &&
                 (job.Snapshot.ExternalTools?.Any(t => t.GrantId == candidate.Meta.GrantId &&
-                    t.ResourceId == candidate.Meta.ResourceId && t.AppGeneration == candidate.Meta.AppGeneration) == true);
+                    t.ResourceId == candidate.Meta.ResourceId && t.AppGeneration == candidate.Meta.AppGeneration &&
+                    t.AppIdentity == candidate.Meta.AppIdentity && t.ProviderDigest == candidate.Meta.ProviderDigest &&
+                    t.InterfaceId == candidate.Meta.InterfaceId && t.Executor == candidate.Meta.Executor &&
+                    t.Action == candidate.Meta.Action && t.ToolId == ResourceGrantPolicy.ToolName) == true);
             var bindingsOk = ResourceGrantPolicy.BindingsMatch(
                 sameSession, sameIdentity, sameGen, sameResource, isRead, sameExec, wiringUsable, snapValid);
             var verdictCheck = ResourceGrantPolicy.AuthorizeRead(
@@ -407,15 +471,16 @@ public sealed partial class AgentDesk
                 }
                 candidate.InFlight = linked;
                 candidate.MarkConsumed(job.Session.Seq);
+                job.ResourceConsumed=true;
             }
         }
 
         bool StillAllowed()
         {
-            if (closed || linked.IsCancellationRequested || candidate.Revoked) return false;
+            if (closed || linked.IsCancellationRequested || candidate.Revoked || Now >= candidate.Meta.Until) return false;
             var p = LiveProviderFor(candidate.Meta.AppIdentity, candidate.Meta.AppKey);
             return ResourceGrantPolicy.DeliverResult(
-                candidate.Revoked, p?.Usable == true, candidate.Provenance.SessionId == job.Session.Id,
+                candidate.Revoked, candidate.Matches(p) && p?.Usable == true, candidate.Provenance.SessionId == job.Session.Id,
                 p?.AppIdentity == candidate.Meta.AppIdentity, p?.AppGeneration == candidate.Meta.AppGeneration,
                 args.EffectiveResourceId == candidate.Meta.ResourceId);
         }

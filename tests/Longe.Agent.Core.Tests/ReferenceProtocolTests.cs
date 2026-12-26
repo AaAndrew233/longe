@@ -4,7 +4,7 @@ using Longe.Agent.Core.References;
 
 namespace Longe.Agent.Core.Tests;
 
-// #228, Host R-51..R-55, A-102..A-105. Parity vector tests against contracts/reference-parser-vectors.json
+// #228, Host R-56..R-60, A-102..A-105. Parity vector tests against contracts/reference-parser-vectors.json
 // plus card limits, watermark monotonicity, rearview public-four-column redaction, and single-writer slotId checks.
 public sealed class ReferenceProtocolTests
 {
@@ -33,7 +33,7 @@ public sealed class ReferenceProtocolTests
     }
 
     [Fact]
-    public void SharedParserVectorsMatchCSharp_R51_A102()
+    public void SharedParserVectorsMatchCSharp_R56_A102()
     {
         var (doc, extended) = LoadFixture();
         using (doc)
@@ -100,7 +100,7 @@ public sealed class ReferenceProtocolTests
     }
 
     [Fact]
-    public void LabelCodePointBoundaryHandlesSurrogatePairs_R51()
+    public void LabelCodePointBoundaryHandlesSurrogatePairs_R56()
     {
         var okLabel = string.Concat(Enumerable.Repeat("🔖", 200));
         var tooLongLabel = string.Concat(Enumerable.Repeat("🔖", 201));
@@ -114,7 +114,7 @@ public sealed class ReferenceProtocolTests
     }
 
     [Fact]
-    public void RegistryPreventsOverridingBuiltInRearview_R51()
+    public void RegistryPreventsOverridingBuiltInRearview_R56()
     {
         var ex = Assert.Throws<ArgumentException>(() => ReferenceRegistry.Default.WithExtensions([
             new ReferenceKindSpec("rearview", "覆盖", "longe://rearview/", ReferenceScope.Global, "bad", BuiltIn: false, PublicOnly: false)
@@ -123,7 +123,7 @@ public sealed class ReferenceProtocolTests
     }
 
     [Fact]
-    public void ReferencedObjectsEnforcesLimitsWatermarkAndRearviewRedaction_R51_R53_A103()
+    public void ReferencedObjectsEnforcesLimitsWatermarkAndRearviewRedaction_R56_R58_A103()
     {
         var current = Enumerable.Range(1, 30).Select(i => $"longe://memory/cur-{i}").ToArray();
         var prior = Enumerable.Range(1, 20).Select(i => $"longe://memory/old-{i}").ToArray();
@@ -151,27 +151,38 @@ public sealed class ReferenceProtocolTests
 
         // Rearview strictly strips local correlation columns (sessionId, operationId).
         var rvBlock = ReferencePolicy.BuildReferencedObjectsBlock(
-            baseCtx, ["longe://rearview/rv-1"], [], _ => (
+            baseCtx, ["longe://rearview/abcdef012345"], [], _ => (
                 baseCtx,
                 new ReferenceTargetObject(true, "rearview", "other-proj", "other-sess", false, SensitivityLevel.Public,
                     Fields: new Dictionary<string, string>
                     {
-                        ["bucket"] = "2026-12-25T10",
-                        ["kind"] = "wiring",
-                        ["code"] = "OK",
-                        ["receipt"] = "ok",
+                        ["minute"] = "2026-12-25T10:40Z",
+                        ["id"] = "abcdef012345",
+                        ["chain"] = "app_wire->reference",
+                        ["mark"] = "✓",
                         ["sessionId"] = "SECRET-SESSION-999",
                         ["operationId"] = "SECRET-OP-888"
                     },
                     HasLocalCorrelation: true)));
         Assert.DoesNotContain("SECRET-SESSION-999", rvBlock.BlockText);
         Assert.DoesNotContain("SECRET-OP-888", rvBlock.BlockText);
-        Assert.Contains("bucket=2026-12-25T10", rvBlock.BlockText);
-        Assert.Contains("receipt=ok", rvBlock.BlockText);
+        Assert.Contains("minute=2026-12-25T10:40Z", rvBlock.BlockText);
+        Assert.Contains("mark=✓", rvBlock.BlockText);
+        // D-110 only covers an explicit reference in this turn. Historical mentions must never enumerate the ledger.
+        var replay=ReferencePolicy.BuildReferencedObjectsBlock(
+            baseCtx, [], ["longe://rearview/abcdef012345"], _=>throw new InvalidOperationException("implicit lookup"));
+        Assert.Empty(replay.Entries);
+        Assert.Empty(replay.BlockText);
+
+        var disguised=ReferencePolicy.BuildReferencedObjectsBlock(baseCtx,["longe://rearview/abcdef012345"],[],
+            _=>(baseCtx, new ReferenceTargetObject(true,"file",baseCtx.CallerProject,baseCtx.CallerSession,
+                false,SensitivityLevel.Public,Summary:"LOCAL-IDENTIFIER-CANARY")));
+        Assert.Contains("(MISSING)",disguised.BlockText);
+        Assert.DoesNotContain("LOCAL-IDENTIFIER-CANARY",disguised.BlockText);
     }
 
     [Fact]
-    public void ProviderStoppedVsMissingIndistinguishable_R54_A104()
+    public void ProviderStoppedVsMissingIndistinguishable_R59_A104()
     {
         var unauthClosed = new ReferenceAccessContext("p1", "s1", false, SensitivityLevel.Secret, SensitivityLevel.Public,
             false, WiringAuthState.Active, ProviderRunState.PageClosed, true);
@@ -187,6 +198,12 @@ public sealed class ReferenceProtocolTests
         Assert.Equal(r1, r3);
         Assert.Equal("(MISSING)", r1.Code);
 
+        Assert.Equal(r1, ReferencePolicy.Resolve(authClosed, missing));
+        Assert.Equal(r1, ReferencePolicy.Resolve(authClosed with { ModelMaxSensitivity = SensitivityLevel.Public },
+            existing with { Sensitivity = SensitivityLevel.Secret }));
+        var down = authClosed with { IsPageOnlyProvider = false, ProviderRun = ProviderRunState.WorkerDown };
+        Assert.Equal(r1, ReferencePolicy.Resolve(down, missing));
+        Assert.Equal(ReferenceOutcomeStatus.ProviderStopped, ReferencePolicy.Resolve(down, existing).Status);
         var rAuth = ReferencePolicy.Resolve(authClosed, existing);
         Assert.Equal(ReferenceOutcomeStatus.ProviderStopped, rAuth.Status);
         Assert.Equal("PROVIDER_STOPPED", rAuth.Code);
@@ -199,7 +216,7 @@ public sealed class ReferenceProtocolTests
     }
 
     [Fact]
-    public void SingleWriterSlotIdStableAcrossRetriesAndIsolatedFromFork_R55_A105()
+    public void SingleWriterSlotIdStableAcrossRetriesAndIsolatedFromFork_R60_A105()
     {
         var slots = ReferenceSlotResolver.ProjectSession("parent-s",
         [

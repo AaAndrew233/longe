@@ -32,13 +32,16 @@ public sealed class ShiyePointerTests : IDisposable
         public long Generation { get; set; } = 1;
         public bool Usable { get; set; } = true;
         public bool Wired { get; set; } = true;
+        public string ConsentDigest { get; set; } = new('c', 64);
+        public bool SendWrongBook { get; set; }
+        public int Reads { get; private set; }
         public string BookAName { get; set; } = "山谷书店";
         public string BookASentinel { get; set; } = "SHIYEX-ALPHA-BODY-77412 " + new string('甲', 700);
         public int SilentLaunchCalls { get; set; }
 
         public IReadOnlyList<ExternalResourceProvider> ListProviders() => Wired
             ? [new ExternalResourceProvider(AppKey, AppIdentity, AppName, "本机开发者", Generation,
-                new string('c', 64), ResourceGrantPolicy.InterfaceId, Usable ? "OK" : "PROVIDER_STOPPED", Usable, Usable)]
+                ConsentDigest, ResourceGrantPolicy.InterfaceId, Usable ? "OK" : "PROVIDER_STOPPED", Usable, Usable)]
             : [];
 
         public Task<ExternalResourceContainer[]> ListContainersAsync(string providerKey, long expectedGeneration, Func<bool>? stillAllowed, CancellationToken token) =>
@@ -69,6 +72,11 @@ public sealed class ShiyePointerTests : IDisposable
         public Task<ExternalResourceItemResult> ReadItemAsync(string providerKey, long expectedGeneration, string containerId, string itemId, Func<bool>? stillAllowed, CancellationToken token)
         {
             if (!Usable) { SilentLaunchCalls++; throw new DeskError("PROVIDER_STOPPED"); }
+            Reads++;
+            if (SendWrongBook)
+                return Task.FromResult(new ExternalResourceItemResult(
+                    new ExternalResourceContainer("bk_valley_beta0002", "同名异本", 1, ""),
+                    new ExternalResourceItem("nt_b1", "密记", "", "db1", "SHIYEX-UNAUTH-BETA-99142"), "db1"));
             if (containerId == "bk_valley_alpha001" && itemId == "nt_a1")
                 return Task.FromResult(new ExternalResourceItemResult(
                     new ExternalResourceContainer("bk_valley_alpha001", BookAName, 2, ""),
@@ -116,6 +124,44 @@ public sealed class ShiyePointerTests : IDisposable
             ExternalResources = bridge
         };
 
+    private static async Task GrantBook(AgentDesk desk, string sid, MockBridge bridge)
+    {
+        var info = Call(desk, "resourceProviders", new { session = sid }, true).GetProperty("providers")[0];
+        var input = Elem(new { session = sid, providerKey = info.GetProperty("appKey"), stamp = info.GetProperty("stamp") });
+        var listed = Elem(await desk.ResourceContainersHostAsync(input, default));
+        Call(desk, "resourceGrant", new
+        {
+            session = sid, providerKey = bridge.AppKey, choice = listed.GetProperty("choice").GetString(),
+            resourceId = "bk_valley_alpha001", resourceLabel = bridge.BookAName, executor = "longe"
+        }, true);
+    }
+
+    [Fact]
+    public async Task 未标密级的笔记按最高级处理且不接受跨本回包或同代次旧接线()
+    {
+        var bridge = new MockBridge();
+        var cap = SensitivityLevel.Public;
+        await using var desk = new AgentDesk(Binding(bridge) with { ModelMaxSensitivity = (_,_) => cap },
+            [new CapturingModel()], workspaceTools: false);
+        var sid = Wire.Id();
+        Call(desk, "create", new { session = sid, tutorial = true });
+        await GrantBook(desk, sid, bridge);
+        var request = Elem(new { session = sid, uri = "longe://note/bk_valley_alpha001/nt_a1", full = true });
+        var denied = await desk.ResolveReferenceAsync(request, default);
+        Assert.Equal("missing", denied.Status);
+        Assert.Equal(0, bridge.Reads);
+        cap = SensitivityLevel.Secret;
+        bridge.SendWrongBook = true;
+        Assert.Equal(denied, await desk.ResolveReferenceAsync(request, default));
+        Assert.Equal(1, bridge.Reads);
+        bridge.SendWrongBook = false;
+        bridge.ConsentDigest = new string('f', 64);
+        Assert.Equal(denied, await desk.ResolveReferenceAsync(request, default));
+        Assert.Equal(1, bridge.Reads);
+        Assert.Equal("missing", Elem(await desk.NoteReferencesAsync(Elem(new { session = sid }), default))
+            .GetProperty("status").GetString());
+    }
+
     [Fact]
     public async Task NotePointers_IsolateSameName_SurviveRename_HandleStopped_AndCollapseOnRevokeAndReinstall()
     {
@@ -130,10 +176,18 @@ public sealed class ShiyePointerTests : IDisposable
         Assert.Equal("missing", unauthList.GetProperty("status").GetString());
 
         // Grant book A (bk_valley_alpha001) only.
-        desk.Invoke("resourceGrant", Elem(new
+        await GrantBook(desk, sid, bridge);
+
+        // A grant for one conversation never follows the same URI into a sibling.
+        var sibling = Wire.Id();
+        desk.Invoke("create", Elem(new { session = sibling, tutorial = true }), false);
+        var foreign = await desk.ResolveReferenceAsync(Elem(new
         {
-            session = sid, providerKey = bridge.AppKey, resourceId = "bk_valley_alpha001", resourceLabel = "山谷书店", executor = "longe"
-        }), true);
+            session = sibling, uri = "longe://note/bk_valley_alpha001/nt_a1", full = true
+        }), default);
+        Assert.Equal("missing", foreign.Status);
+        Assert.Equal("(MISSING)", foreign.Code);
+        Assert.Equal(0, bridge.Reads);
 
         // @note: lists ONLY book A items; same-name book B is completely invisible.
         var listOk = Elem(await desk.NoteReferencesAsync(Elem(new { session = sid }), default));
@@ -169,6 +223,13 @@ public sealed class ShiyePointerTests : IDisposable
         Assert.Equal("card", renamedFull.Status);
         Assert.Contains("山谷书店·北街", renamedFull.Title);
         Assert.Contains("SHIYEX-ALPHA-BODY-77412", renamedFull.Content);
+
+        var reused = await desk.ResolveReferenceAsync(Elem(new
+        {
+            session = sid, uri = "longe://note/bk_valley_alpha001/nt_a1", full = true
+        }), default);
+        Assert.Equal("missing", reused.Status);
+        await GrantBook(desk, sid, bridge);
 
         // Turn 1: injects <=600-char compact card (NOT full 700+ char body) BEFORE user message, while Journal stores URI ONLY.
         var prompt1 = "请总结 @[冬季书单](longe://note/bk_valley_alpha001/nt_a1)";
@@ -223,10 +284,7 @@ public sealed class ShiyePointerTests : IDisposable
         Assert.DoesNotContain("SHIYEX-ALPHA-BODY-77412", t2Refs);
 
         // Re-grant on gen 1, then simulate uninstall/reinstall (generation bumps to 2) -> live collapse again!
-        desk.Invoke("resourceGrant", Elem(new
-        {
-            session = sid, providerKey = bridge.AppKey, resourceId = "bk_valley_alpha001", resourceLabel = "山谷书店·北街", executor = "longe"
-        }), true);
+        await GrantBook(desk, sid, bridge);
         bridge.Generation = 2;
         desk.ResourceGenerationChanged(bridge.AppIdentity, 2);
         var afterReinstallResolve = await desk.ResolveReferenceAsync(Elem(new { session = sid, uri = "longe://note/bk_valley_alpha001/nt_a1", full = true }), default);

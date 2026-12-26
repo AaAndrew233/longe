@@ -16,7 +16,9 @@ public sealed record ServiceBinding(AppOwner Owner, long Generation, string Dige
     // may use them, and only for the workbench it bundles. Never sessions or grants.
     public IReadOnlyList<AppOwner> Earlier { get; init; }=[];
 }
-public sealed record BundledPackage(byte[] PublicKey, string Publisher, SignedBundle Bundle, bool Home=false);
+// R-37. Program is the archive of the worker the signed manifest names. It is not part of the bundle.
+public sealed record BundledPackage(byte[] PublicKey, string Publisher, SignedBundle Bundle, bool Home=false,
+    byte[]? Program=null);
 public sealed record LaunchPlan(string? Key, string Action);
 public sealed record RetainedHistory(string Key, string Name);
 
@@ -65,6 +67,7 @@ internal static class ServiceProtocol
             [(false, "list")] = "sessions@1",
             [(false, "search")] = "sessions@1",
             [(false, "reference")] = "sessions@1",
+            [(true, "resolveReference")] = "sessions@1",
             [(false, "organize")] = "sessions@1",
             [(false, "fork")] = "sessions@1",
             [(false, "create")] = "sessions@1",
@@ -86,10 +89,13 @@ internal static class ServiceProtocol
             [(false, "reattach")] = "agent@1",
             [(false, "resourceState")] = "agent@1",
             [(false, "noteReferences")] = "agent@1",
-            [(false, "resolveReference")] = "agent@1",
             [(false, "coldReviewStop")] = "agent@1",
             [(false, "attributeDeviation")] = "agent@1",
             [(false, "triageColdReview")] = "agent@1",
+            [(false, "memoryList")] = "agent@1",
+            [(false, "memorySave")] = "agent@1",
+            [(false, "memoryDelete")] = "agent@1",
+            [(false, "memoryMaintain")] = "agent@1",
             [(false, "files")] = "materials@1",
             [(false, "find")] = "materials@1",
             [(true, "review")] = "agent@1",
@@ -140,7 +146,7 @@ public sealed partial class ApplicationCenter
     {
         var facts = Facts();
         var bundled = extensions?.Included.FirstOrDefault(p => p.Bundle == bundle);
-        if (bundled != null) return VerifiedPackage.Inspect(bundle,bundled.PublicKey,Signer.Bundled,facts);
+        if (bundled != null) return Complete(bundled,facts);
         // R-22. This profile's development key is trusted only while developer mode is on. Otherwise
         // the signature is simply untrusted, and the answer does not mention the mode.
         byte[] key;
@@ -154,7 +160,7 @@ public sealed partial class ApplicationCenter
     {
         try
         {
-            var package = VerifiedPackage.Inspect(p.Bundle,p.PublicKey,Signer.Bundled,Facts());
+            var package = Complete(p,Facts());
             return (object?)new { key=Key(package.Owner), name=package.Application!.Name, package.Version,
                 package.KeyFingerprint, p.Publisher, p.Bundle };
         }
@@ -276,7 +282,7 @@ public sealed partial class ApplicationCenter
     public async Task<object> ResolveReferenceAsync(ServiceRequest call, CancellationToken token)
     {
         if (call.Operation != "resolveReference") throw new HostError("DENIED",403);
-        return await await EnterAsync(call,false,scope => scope.ResolveReferenceAsync(call.Input,token));
+        return await await EnterAsync(call,true,scope => scope.ResolveReferenceAsync(call.Input,token));
     }
 
     public async Task<object> SubmitWithReferencesAsync(ServiceRequest call, CancellationToken token)

@@ -16,7 +16,12 @@ import Formal.WorkerConfigVectors
 import Formal.WorkerTaintVectors
 import Formal.WorkerLifecycleVectors
 import Formal.WiringVectors
+import Formal.AppWorkerVectors
 import Formal.LocalAgentVectors
+import Formal.MemoryPolicyVectors
+import Formal.WorkOwnershipVectors
+import Formal.CharterGateVectors
+import Formal.RearviewVectors
 import Formal.ResourceGrantVectors
 import Formal.ReferencesVectors
 
@@ -26,11 +31,13 @@ import Formal.ReferencesVectors
 -/
 
 def manifest : List Formal.VectorFile :=
-  [ Formal.Host.vectorFile, Formal.Workbench.vectorFile, Formal.Harness.vectorFile, Formal.Views.vectorFile, Formal.HarnessProtocol.vectorFile, Formal.Liupei.vectorFile,
+  [ Formal.Host.vectorFile, Formal.Workbench.vectorFile, Formal.Workbench.ledgerVectorFile, Formal.Harness.vectorFile, Formal.Views.vectorFile, Formal.HarnessProtocol.vectorFile, Formal.Liupei.vectorFile,
     Formal.Storage.vectorFile, Formal.LiupeiReins.vectorFile, Formal.Admission.vectorFile, Formal.Dependencies.vectorFile, Formal.DeveloperMode.vectorFile,
     Formal.TurnCheck.vectorFile, Formal.ColdReview.vectorFile,
     Formal.WorkerIsolation.vectorFile, Formal.WorkerConfig.vectorFile, Formal.WorkerTaint.vectorFile, Formal.WorkerLifecycle.vectorFile,
-    Formal.Wiring.vectorFile, Formal.LocalAgent.vectorFile, Formal.ResourceGrant.vectorFile, Formal.References.vectorFile ]
+    Formal.Wiring.vectorFile, Formal.AppWorker.vectorFile, Formal.LocalAgent.vectorFile,
+    Formal.MemoryPolicy.vectorFile, Formal.WorkOwnership.vectorFile, Formal.CharterGate.vectorFile,
+    Formal.Rearview.vectorFile, Formal.ResourceGrant.vectorFile, Formal.References.vectorFile ]
 
 def main (args : List String) : IO Unit :=
   Formal.writeVectorFiles (System.FilePath.mk (args.head?.getD "vectors")) manifest
