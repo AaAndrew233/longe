@@ -68,7 +68,8 @@ def checkAction
   | .explicitSubmit =>
     match actor with
     | .teamAgent => .denyAgentSubmit
-    | .member | .organizer => if humanConfirmed then .outboundExplicitSubmit else .stayLocal
+    | .member | .organizer => if !hasLocalModel then .privateDisabled
+      else if humanConfirmed then .outboundExplicitSubmit else .stayLocal
   | .publicMentionSubmit =>
     match actor with
     | .teamAgent => .denyAgentSubmit
@@ -109,21 +110,18 @@ theorem agent_never_submits_as_human
 theorem host_write_iff_human_confirmed_submit
     (action : LocalAction) (actor : ActorKind) (hasLocalModel humanConfirmed : Bool) :
     writesToHost (checkAction action actor hasLocalModel humanConfirmed) = true ↔
-      (action = .explicitSubmit ∨ action = .publicMentionSubmit) ∧
+      ((action = .explicitSubmit ∧ hasLocalModel = true) ∨ action = .publicMentionSubmit) ∧
       actor ≠ .teamAgent ∧
       humanConfirmed = true := by
   cases action <;> cases actor <;> cases hasLocalModel <;> cases humanConfirmed <;>
     simp [checkAction, writesToHost]
 
-/-- R-2 (D-104 Candidate A): Without a local model, only a human-confirmed explicit or public
-mention submit can ever reach the team host. -/
+/-- R-2 (D-104 Candidate A): Without a local model, only a confirmed public mention reaches the team host. -/
 theorem no_local_model_only_public_submit_writes
     (action : LocalAction) (actor : ActorKind) (humanConfirmed : Bool)
     (hWrite : writesToHost (checkAction action actor false humanConfirmed) = true) :
-    (action = .explicitSubmit ∨ action = .publicMentionSubmit) ∧
-      actor ≠ .teamAgent ∧
-      humanConfirmed = true :=
-  (host_write_iff_human_confirmed_submit action actor false humanConfirmed).mp hWrite
+    action = .publicMentionSubmit ∧ actor ≠ .teamAgent ∧ humanConfirmed = true := by
+  simpa using (host_write_iff_human_confirmed_submit action actor false humanConfirmed).mp hWrite
 
 /-- R-3. Coarse origin class of a `longe://` URI referenced inside a submission. -/
 inductive RefOrigin where

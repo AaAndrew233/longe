@@ -166,7 +166,7 @@ public static class TeamPromptBuilder
             foreach (var snippet in slot.Snippets)
             {
                 hasExcerpts = true;
-                var label = TeamHostPolicy.FormatPromptExcerptLabel(slot.AuthorDisplayName);
+                var label = TeamHostPolicy.FormatPromptExcerptLabel(slot.LastEditorDisplayName);
                 sb.AppendLine($"[本机摘录：{snippet.DisplayTitle} | {label}]");
                 sb.AppendLine(snippet.ExcerptText);
                 sb.AppendLine("[/本机摘录]");

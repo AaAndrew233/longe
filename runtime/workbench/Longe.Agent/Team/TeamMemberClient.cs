@@ -26,6 +26,7 @@ internal sealed class TeamMemberClient : IDisposable
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = false,
+        AllowDuplicateProperties = false,
         UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
     };
 
@@ -33,18 +34,23 @@ internal sealed class TeamMemberClient : IDisposable
     private readonly bool ownsHttp;
     private readonly TeamMemberCredentialStore credentials;
     private readonly Uri baseUri;
+    private readonly Func<bool> canDraft;
+    private string Origin=>baseUri.GetLeftPart(UriPartial.Authority);
 
     internal TeamMemberClient(
         string teamHostUrl,
         TeamMemberCredentialStore credentials,
-        HttpClient? httpClient = null)
+        HttpClient? httpClient = null, Func<bool>? canDraft = null)
     {
         if (!Uri.TryCreate(teamHostUrl?.TrimEnd('/'), UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            !string.IsNullOrEmpty(uri.UserInfo) || uri.AbsolutePath!="/" || uri.Query!="" || uri.Fragment!="" ||
+            (uri.Scheme != Uri.UriSchemeHttps && (uri.Scheme!=Uri.UriSchemeHttp ||
+                !IPAddress.TryParse(uri.IdnHost,out var loopback) || !IPAddress.IsLoopback(loopback))))
         {
-            throw new ArgumentException("Team host URL must be an absolute http/https URI.", nameof(teamHostUrl));
+            throw new ArgumentException("Team host requires an HTTPS origin or an explicit loopback HTTP endpoint.", nameof(teamHostUrl));
         }
         baseUri = uri;
+        this.canDraft=canDraft ?? (()=>false);
         this.credentials = credentials ?? throw new ArgumentNullException(nameof(credentials));
         if (httpClient is not null)
         {
@@ -53,7 +59,11 @@ internal sealed class TeamMemberClient : IDisposable
         }
         else
         {
-            http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+            http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect=false, UseCookies=false, UseProxy=false })
+            {
+                Timeout = TimeSpan.FromSeconds(30),
+                MaxResponseContentBufferSize=16*1024*1024
+            };
             ownsHttp = true;
         }
     }
@@ -70,9 +80,9 @@ internal sealed class TeamMemberClient : IDisposable
         var req = new TeamInviteRedeemRequest(inviteCode, displayName);
         var resp = await SendAsync<TeamInviteRedeemResponse>(
             HttpMethod.Post, "/team/api/invites/redeem", body: req, token: null, cancellationToken);
-        credentials.SaveToken(resp.TeamHostId, resp.MemberId, resp.MemberToken);
+        credentials.SaveToken(Origin,resp.TeamHostId, resp.MemberId, resp.MemberToken);
         return new TeamConnectionMetadata(
-            baseUri.ToString().TrimEnd('/'),
+            Origin,
             resp.TeamHostId,
             resp.TeamName,
             resp.MemberId,
@@ -107,6 +117,11 @@ internal sealed class TeamMemberClient : IDisposable
         bool hasLocalModel = true,
         CancellationToken cancellationToken = default)
     {
+        // The optional flag can narrow the trusted decision, never assert a model exists.
+        hasLocalModel=hasLocalModel && canDraft();
+        if (!hasLocalModel && (!isPublicMention || localSnippets is {Count:>0}) ||
+            isPublicMention && !TeamHostPolicy.IsPublicQuestion(bodyText))
+            throw new TeamProtocolException("PUBLIC_MENTION_REQUIRED",403,TeamHostPolicy.PrivateDisabledNotice);
         var action = isPublicMention ? TeamLocalAction.PublicMentionSubmit : TeamLocalAction.ExplicitSubmit;
         var decision = TeamHostPolicy.CheckAction(action, ParseRole(meta.Role), hasLocalModel, humanConfirmed);
         if (!TeamHostPolicy.WritesToHost(decision))
@@ -116,6 +131,7 @@ internal sealed class TeamMemberClient : IDisposable
             ? localSnippets.Select(s => TeamSnippetMaterializer.Materialize(s, meta.DisplayName).Snippet).ToArray()
             : [];
 
+        ValidatePublic(bodyText,materialized);
         var req = new TeamSubmitRequest(
             bodyText,
             materialized,
@@ -136,11 +152,13 @@ internal sealed class TeamMemberClient : IDisposable
     {
         if (!humanConfirmed)
             throw new TeamProtocolException("CONFIRMATION_REQUIRED", 400, "未经人工确认的修订不得发送至团队主机。");
+        if (!canDraft()) throw new TeamProtocolException("PUBLIC_MENTION_REQUIRED",403,TeamHostPolicy.PrivateDisabledNotice);
 
         var materialized = localSnippets is { Count: > 0 }
             ? localSnippets.Select(s => TeamSnippetMaterializer.Materialize(s, meta.DisplayName).Snippet).ToArray()
             : [];
 
+        ValidatePublic(bodyText,materialized);
         var req = new TeamReviseRequest(expectedSlotVersion, bodyText, materialized, HumanConfirmed: true);
         return SendAuthedAsync<TeamSlotView>(
             HttpMethod.Post,
@@ -185,6 +203,14 @@ internal sealed class TeamMemberClient : IDisposable
     internal Task<TeamAgentPromptContext> GetAgentPromptPreviewAsync(TeamConnectionMetadata meta, CancellationToken cancellationToken = default) =>
         SendAuthedAsync<TeamAgentPromptContext>(HttpMethod.Get, "/team/api/agent-prompt-preview", meta, body: null, cancellationToken);
 
+    private static void ValidatePublic(string text,IReadOnlyList<MaterializedSnippet> snippets)
+    {
+        var accepted=TeamSnippetMaterializer.ValidateSubmission(text,
+            snippets.Select(s=>JsonSerializer.SerializeToElement(s,JsonOptions)).ToArray(),"");
+        if (!accepted.Ok)
+            throw new TeamProtocolException(accepted.ErrorCode ?? "INVALID_REFERENCE",400,"请先移除本机路径或改为摘录。");
+    }
+
     private Task<T> SendAuthedAsync<T>(
         HttpMethod method,
         string path,
@@ -192,7 +218,9 @@ internal sealed class TeamMemberClient : IDisposable
         object? body,
         CancellationToken cancellationToken)
     {
-        var token = credentials.ResolveToken(meta.TeamHostId, meta.MemberId);
+        if (!string.Equals(Origin,meta.TeamHostUrl,StringComparison.Ordinal))
+            throw new TeamProtocolException("TEAM_CHANGED",403,"团队连接已更换，请重新加入。");
+        var token = credentials.ResolveToken(Origin,meta.TeamHostId, meta.MemberId);
         return SendAsync<T>(method, path, body, token, cancellationToken);
     }
 
@@ -204,6 +232,8 @@ internal sealed class TeamMemberClient : IDisposable
         CancellationToken cancellationToken)
     {
         var uri = new Uri(baseUri, path);
+        if (uri.GetLeftPart(UriPartial.Authority)!=Origin || !uri.AbsolutePath.StartsWith("/team/api/",StringComparison.Ordinal))
+            throw new TeamProtocolException("BAD_INPUT",400,"团队请求地址无效。");
         using var request = new HttpRequestMessage(method, uri);
         if (!string.IsNullOrEmpty(token))
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);

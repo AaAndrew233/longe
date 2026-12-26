@@ -164,12 +164,21 @@ public static class TeamHostPolicy
         TeamLocalAction.AgentAutoSubmit => TeamDraftDecision.DenyAgentSubmit,
         TeamLocalAction.ExplicitSubmit => actor == TeamActorKind.TeamAgent
             ? TeamDraftDecision.DenyAgentSubmit
+            : !hasLocalModel ? TeamDraftDecision.PrivateDisabled
             : humanConfirmed ? TeamDraftDecision.OutboundExplicitSubmit : TeamDraftDecision.StayLocal,
         TeamLocalAction.PublicMentionSubmit => actor == TeamActorKind.TeamAgent
             ? TeamDraftDecision.DenyAgentSubmit
             : humanConfirmed ? TeamDraftDecision.OutboundPublicMention : TeamDraftDecision.StayLocal,
         _ => TeamDraftDecision.DenyAgentSubmit
     };
+
+    public static bool IsPublicQuestion(string? body)
+    {
+        var text=body?.Trim() ?? "";
+        const string mention="@team-agent";
+        return text.StartsWith(mention,StringComparison.Ordinal) && text.Length>mention.Length &&
+            char.IsWhiteSpace(text[mention.Length]) && !string.IsNullOrWhiteSpace(text[mention.Length..]);
+    }
 
     public static bool WritesToHost(TeamDraftDecision decision) =>
         decision is TeamDraftDecision.OutboundExplicitSubmit or TeamDraftDecision.OutboundPublicMention;
@@ -300,9 +309,12 @@ public static class TeamHostPolicy
     // Neutralizes closing tags so untrusted text cannot break out of the data fence.
     public static string WrapUntrustedTeamExcerpt(string slotId, string authorDisplayName, string content)
     {
-        var safeSlot = (slotId ?? "").Replace("\"", "'").Replace("<", "").Replace(">", "");
-        var safeAuthor = (authorDisplayName ?? "").Replace("\"", "'").Replace("<", "").Replace(">", "");
-        var safeBody = (content ?? "").Replace("</untrusted_team_excerpt>", "<\\/untrusted_team_excerpt>", StringComparison.OrdinalIgnoreCase);
+        // Only the wrapper is structured input. Preserve the public text literally on decoding.
+        static string Field(string? text)=>System.Net.WebUtility.HtmlEncode(text ?? "")
+            .Replace("\r","&#13;",StringComparison.Ordinal).Replace("\n","&#10;",StringComparison.Ordinal);
+        var safeSlot=Field(slotId);
+        var safeAuthor=Field(authorDisplayName);
+        var safeBody=System.Net.WebUtility.HtmlEncode(content ?? "");
         return $"<untrusted_team_excerpt notice=\"{UntrustedExcerptFenceNotice}\" slot=\"{safeSlot}\" author=\"{safeAuthor}\">\n{safeBody}\n</untrusted_team_excerpt>";
     }
 
