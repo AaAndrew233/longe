@@ -884,6 +884,7 @@ test('A-18 / Embedded workbench page behaviour', async t => {
     await ui.getByTestId('composer-note').filter({ hasText: '还没收到回执' }).waitFor()
     assert.equal(await ui.getByTestId('composer-input').inputValue(), '只发一次')
     assert.equal(await ui.locator('.msg.user[data-status="unsure"]').count(), 1)
+    assert.doesNotMatch(await ui.locator('.msg.user[data-status="unsure"]').innerText(), /只发一次/)
     await poll(async () => (await api('GET', `/v1/sessions/${session.sessionId}`, tokenA)).turnRunning === false, 'Turn did not finish')
     await send(ui, '只发一次')
     await poll(async () => await ui.getByTestId('composer-input').inputValue() === '', 'Second send was not accepted')

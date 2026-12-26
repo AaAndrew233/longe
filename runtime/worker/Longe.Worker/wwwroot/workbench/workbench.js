@@ -101,7 +101,7 @@
   let cursorBySession = new Map();
   let streamConnection = 'idle';
   let turnStatus = '就绪';
-  let unsettled = null;
+  const unsettledBySession = new Map();
   let turnRunning = false;
   let streamingBubble = null;
   let streamingBuffer = '';
@@ -402,6 +402,7 @@
     sessions = [];
     drafts = new Map();
     cursorBySession = new Map();
+    unsettledBySession.clear();
     models = [];
     skillCatalog = emptySkillCatalog();
     sending = false;
@@ -1645,10 +1646,16 @@
         if (resp.status === 400) {
           // The server no longer accepts this cursor: take a fresh snapshot instead of guessing one.
           resp.body?.cancel().catch(() => {});
-          showSnapshot(await apiJson(sessionPath(sessionId), { signal }));
+          const fresh = await apiJson(sessionPath(sessionId), { signal });
+          if (signal.aborted || sessionId !== activeSessionId || fresh?.session?.sessionId !== sessionId) return;
+          showSnapshot(fresh);
         } else if (resp.status === 403 || resp.status === 404) {
           sseController = null;
           streamConnection = 'idle';
+          unsettledBySession.delete(sessionId);
+          drafts.delete(sessionId);
+          el.composerInput.value = '';
+          leaveSession();
           setNote(el.composerNote, '这个会话已不能读取', 'error');
           return;
         } else if (resp.ok && resp.body) {
@@ -1716,7 +1723,7 @@
   function handleSseFrame(sessionId, { id, event, data }) {
     if (sessionId !== activeSessionId) return;
     if (event === 'snapshot.resync') {
-      if (data.snapshot) {
+      if (data.snapshot?.session?.sessionId === sessionId && data.snapshot.eventEpoch === data.epoch) {
         showSnapshot(data.snapshot);
         // Card states may have moved while we were away.
         loadDecisions(sessionId, viewAbort.signal).then(() => {
@@ -1725,10 +1732,19 @@
           }
         }).catch(() => {});
       }
-    } else {
-      handleSessionEvent(event, data);
+      return;
     }
-    if (id) cursorBySession.set(sessionId, id);
+    // Only a new authoritative snapshot can change the stream epoch. A stale event must
+    // neither replace a warning nor roll back the cursor, even when it has a larger sequence.
+    if (!id) return;
+    const split = id.lastIndexOf(':');
+    const seq = Number(id.slice(split + 1));
+    const epoch = id.slice(0, split);
+    const cursor = cursorBySession.get(sessionId);
+    if (split < 1 || epoch !== activeSessionDetail?.eventEpoch || !cursor?.startsWith(epoch + ':') ||
+        !Number.isSafeInteger(seq) || seq <= Number(cursor.slice(epoch.length + 1))) return;
+    handleSessionEvent(event, data);
+    cursorBySession.set(sessionId, id);
     return event === 'turn.phishingBlocked' && data.terminal === true && data.source === 'assistant';
   }
 
@@ -1949,6 +1965,7 @@
     if (!text || sending || el.sendBtn.disabled) return;
 
     let destination = null;
+    let pending;
     let sendView = viewSerial;
     const epoch = principalEpoch;
     sending = true;
@@ -1990,11 +2007,16 @@
       }
       // R-2 §1: the answer may have been lost after the server took the message, so sending the same thing again keeps its id.
       const key = JSON.stringify([sessionId, body]);
-      if (unsettled?.key !== key) unsettled = { key, requestId: `req_${Date.now()}_${Math.random().toString(16).slice(2, 10)}` };
-      const resp = await apiJson(sessionPath(sessionId, '/turns'), { json: { requestId: unsettled.requestId, ...body } });
-      unsettled = null;
-      // Only clear the draft AFTER it was accepted, and only where it was written.
-      if (epoch !== principalEpoch) return;
+      pending = unsettledBySession.get(sessionId);
+      if (pending?.key !== key) {
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        pending = { sessionId, key, requestId: 'req_' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('') };
+        unsettledBySession.set(sessionId, pending);
+      }
+      const resp = await apiJson(sessionPath(sessionId, '/turns'), { json: { requestId: pending.requestId, ...body } });
+      // A late response cannot settle a different account or a later submission.
+      if (epoch !== principalEpoch || unsettledBySession.get(sessionId) !== pending) return;
+      unsettledBySession.delete(sessionId);
       if (drafts.get(sessionId) === original) drafts.delete(sessionId);
       if (activeSessionId !== sessionId || sendView !== viewSerial) return;
       if (el.composerInput.value === original) {
@@ -2002,10 +2024,14 @@
         selectSkill(null);
         updateSlashSkills();
       }
+      el.timeline.querySelector('.msg.user[data-status="unsure"]')?.remove();
       appendMessageBubble('user', text, resp.acceptedSeq);
       if (resp.skippedHighSensitivityMemoryCount > 0) showSkippedMemories(resp.skippedHighSensitivityMemoryCount);
     } catch (err) {
-      if (epoch !== principalEpoch || sendView !== viewSerial) return;
+      const uncertain = err instanceof TypeError || err?.status >= 500;
+      if (epoch !== principalEpoch || (pending && unsettledBySession.get(pending.sessionId) !== pending)) return;
+      if (pending && !uncertain) unsettledBySession.delete(pending.sessionId);
+      if (sendView !== viewSerial) return;
       if (err?.code === 'SECRET_SHAPE_BLOCKED') {
         showPhishingBanner('danger', err.message || PHISHING_OUTBOUND_BLOCK_MSG);
       } else if (err?.code === 'SECRET_SHAPE_CONFIRM_REQUIRED') {
@@ -2014,9 +2040,14 @@
         } else {
           setNote(el.composerNote, '没有发送，内容或发送目标已变化，请重新核对。', 'error');
         }
-      } else if (err instanceof TypeError || err?.status >= 500)
+      } else if (uncertain && pending) {
+        // Keep the draft intact, without echoing unconfirmed (possibly blocked) text in the timeline.
+        if (!el.timeline.querySelector('.msg.user[data-status="unsure"]')) {
+          const { box } = appendMessageBubble('user', '还没收到回执', null, '我 · 待确认');
+          box.dataset.status = 'unsure';
+        }
         setNote(el.composerNote, '还没收到回执，草稿已保留。原样再发一次不会重复。', 'error');
-      else if (!isDropped(err)) setNote(el.composerNote, `没有发送，草稿已保留：${describeError(err)}`, 'error');
+      } else if (!isDropped(err)) setNote(el.composerNote, `没有发送，草稿已保留：${describeError(err)}`, 'error');
     } finally {
       if (epoch === principalEpoch) {
         sending = false;
