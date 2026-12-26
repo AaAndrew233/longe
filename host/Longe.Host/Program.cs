@@ -29,6 +29,7 @@ try
     };
     await using var center = new ApplicationCenter(home,runtime,services,health,rearview);
     services.RunningApps=center.RunningPackages;
+    services.LibrarySource=(key,generation)=>new HostLibrarySource(center,key,generation);
     services.ResourceBridge=(userKey,userGeneration)=>new HostResourceBridge(center,userKey,userGeneration);
     center.OnPackageStopped=packageId=>
     {

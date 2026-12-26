@@ -27,6 +27,9 @@ import Formal
 #print axioms Formal.Host.home_is_management
 #print axioms Formal.Host.preparation_requires_fresh
 #print axioms Formal.Host.home_preserves_owner_choice
+#print axioms Formal.Host.beside_iff
+#print axioms Formal.Host.never_fresh_again
+#print axioms Formal.Host.prepared_at_most_once
 #print axioms Formal.Host.void_requires_unaccepted_idle_current
 #print axioms Formal.Host.void_exactly_when_executable
 #print axioms Formal.Host.pending_blocks_void
@@ -685,3 +688,9 @@ import Formal
 #print axioms Formal.TeamHost.cas_mismatch_never_overwrites
 #print axioms Formal.TeamHost.other_author_denied_when_policy_off
 #print axioms Formal.TeamHost.cas_accept_increments_version
+#print axioms Formal.LibrarySkill.step_keeps_block
+#print axioms Formal.LibrarySkill.never_restored
+#print axioms Formal.LibrarySkill.stale_never_admitted
+#print axioms Formal.LibrarySkill.selection_used_once
+#print axioms Formal.LibrarySkill.late_refresh_never_visible
+#print axioms Formal.LibrarySkill.disconnected_never_visible
