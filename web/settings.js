@@ -6,6 +6,7 @@ import { closePopup, node, picker, searchBox, switcher } from './controls.js'
 import { handleEmbeddedEscape, isEmbeddedHelpOpen, mountEmbeddedHelp, syncHelpPractice, unmountEmbeddedHelp } from './help.js'
 import { mountCentre } from './models.js'
 import { openUsage } from './usage.js'
+import { extractReferencedUris } from './references.js'
 import { LEVELS, RESUMED, cause, checkedAt, detailedSize, explain, size } from './storage.js'
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform)
@@ -32,6 +33,7 @@ const SEARCH_CATALOG = [
   { id: 'rail-grouping', tab: 'general', title: '会话分组方式', section: '会话列表', keywords: '项目 项目树 单列表 分组 侧栏' },
   { id: 'rail-sorting', tab: 'general', title: '会话排序方式', section: '会话列表', keywords: '排序 最近更新 创建时间 手动 拖动' },
   { id: 'rail-archive', tab: 'general', title: '已归档会话显示', section: '会话列表', keywords: '归档 隐藏 显示 筛选' },
+  { id: 'session-tags', tab: 'general', title: '会话标签管理', section: '会话标签', keywords: '标签 分组 会话组 首选 tag group 排序 重命名 删除' },
   { id: 'guard-repeated-call', tab: 'general', title: '同调用同结果退化守卫阈值', section: '高级设置 · 回合退化守卫', keywords: '高级 退化 守卫 空转 重复调用 20 loop guard repeated' },
   { id: 'guard-reasoning-span', tab: 'general', title: '推理逐字复读跨度阈值', section: '高级设置 · 回合退化守卫', keywords: '高级 退化 守卫 推理 复读 4000 reasoning loop' },
   { id: 'guard-runaway-args', tab: 'general', title: '工具参数失控尾部窗口', section: '高级设置 · 回合退化守卫', keywords: '高级 退化 守卫 参数 失控 重复 16384 runaway args' },
@@ -237,6 +239,11 @@ export function createSettingsPage(ctx) {
   let advancedOpen = false
   let advancedNotice = ''
   let advancedNoticeBad = false
+  let orgTagMessage = ''
+  let orgTagMessageBad = false
+  let orgTagBusy = false
+  let editingTagId = ''
+  let confirmingDeleteTagId = ''
   let highlightTimer = 0
   let jumpRaf = 0
 
@@ -726,7 +733,16 @@ export function createSettingsPage(ctx) {
       row({ id: 'user-instructions-dir', title: '用户级指令目录', hint: instrHint, control: instrControls, wrap: true })
     ))
 
-    // 4. D-108 (#273, #274). Advanced settings: turn degeneration guards (raise-only, never disableable) + stream watchdog.
+    // 4. D-106 / #261. Global custom session tags management (create, rename, reorder, delete).
+    const orgState = ctx.getOrganizationState?.()
+    const orgBridge = ctx.getOrganizationBridge?.()
+    const tagsCard = buildSessionTagsCard(orgState, orgBridge)
+    const tagsSection = section('会话标签', tagsCard, {
+      desc: '给同一件事里不同执行者的会话打上阶段或角色标签；拆散会话组后标签保留。',
+      count: orgState?.tags?.length ?? 0
+    })
+
+    // 5. D-108 (#273, #274). Advanced settings: turn degeneration guards (raise-only, never disableable) + stream watchdog.
     const GUARD_DEFAULTS = {
       repeatedCallThreshold: 20,
       reasoningLoopMinSpan: 4000,
@@ -912,12 +928,184 @@ export function createSettingsPage(ctx) {
     const advSection = section('高级设置', card(advFold))
 
     contentEl.replaceChildren(
-      pageHeader('通用', '调整消息输入、会话列表、用户级指令与高级护栏偏好。所有改动立即保存到本机配置。'),
+      pageHeader('通用', '调整消息输入、会话列表、会话标签、用户级指令与高级护栏偏好。所有改动立即保存到本机配置。'),
       inputSection,
       railSection,
+      tagsSection,
       instrSection,
       advSection
     )
+  }
+
+  function buildSessionTagsCard(orgState, orgBridge) {
+    const wrap = card()
+    wrap.dataset.settingId = 'session-tags'
+    if (!orgBridge || !orgState) {
+      wrap.append(row({
+        title: '自定义会话标签',
+        hint: '打开 Agent 工作台后，可在这里创建、重命名、调序或删除全局会话标签。'
+      }))
+      return wrap
+    }
+    if (orgState.organizationBroken) {
+      wrap.append(row({
+        title: '自定义会话标签（只读）',
+        hint: '会话组与标签元数据损坏，已切为只读展示，暂不能增删改标签。'
+      }))
+      return wrap
+    }
+
+    const tags = orgState.tags || []
+    const sessions = orgState.sessions || []
+    const usageCount = tagId => sessions.filter(s => !s.tutorial && Array.isArray(s.tagIds) && s.tagIds.includes(tagId)).length
+
+    const runOrgMutation = async (payload, okMsg) => {
+      if (orgTagBusy) return
+      orgTagBusy = true
+      orgTagMessage = ''
+      orgTagMessageBad = false
+      renderActiveTab()
+      try {
+        // Confirm the version the user saw. An intervening window must cause a fresh review.
+        await orgBridge.call({ expectedOrgRevision: orgState.orgRevision ?? 0, ...payload })
+        orgTagMessage = okMsg
+        orgTagMessageBad = false
+        editingTagId = ''
+        confirmingDeleteTagId = ''
+        ctx.onOrganizationChanged?.()
+      } catch (e) {
+        const code = e?.code || ''
+        orgTagMessage = code === 'DUPLICATE_NAME' || code === 'CONFLICT'
+          ? '已存在同名标签（忽略大小写），请换一个名称。'
+          : code === 'LIMIT'
+            ? '全局标签已达 64 枚上限。'
+            : code === 'STORAGE_PAUSED'
+              ? '本机存储空间不足，已暂停写入。'
+              : code === 'STALE'
+                ? '标签列表已被其他窗口更新，已重新核对，请再试一次。'
+                : '未能保存标签变更，请核对输入后再试。'
+        orgTagMessageBad = true
+        ctx.onOrganizationChanged?.()
+      } finally {
+        orgTagBusy = false
+        if (isOpen && activeTab === 'general') renderActiveTab()
+      }
+    }
+
+    const addBar = node('div', null, 'spTagAddRow')
+    const nameInput = node('input', null, 'spTagInput')
+    nameInput.id = 'newSessionTagInput'
+    nameInput.type = 'text'
+    nameInput.maxLength = 24
+    nameInput.placeholder = '输入新标签名（1–24 字，如 设计 / 实现 / Review）'
+    nameInput.setAttribute('aria-label', '新建会话标签名称')
+    nameInput.disabled = orgTagBusy || tags.length >= 64
+    const addBtn = actionBtn('新建标签', () => {
+      const clean = nameInput.value.trim()
+      if (!clean) return
+      runOrgMutation({ action: 'createTag', name: clean }, `已新建标签「${clean}」。`)
+    }, 'secondary', 'plus', 'addSessionTagBtn')
+    addBtn.disabled = orgTagBusy || tags.length >= 64
+    nameInput.onkeydown = e => {
+      if (e.key === 'Enter' && !e.isComposing && nameInput.value.trim() && !addBtn.disabled) addBtn.click()
+    }
+    addBar.append(nameInput, addBtn)
+    wrap.append(addBar)
+
+    if (!tags.length) {
+      const suggest = node('div', null, 'spTagSuggest')
+      suggest.append(node('span', '常用建议：', 'spRowHint'))
+      for (const word of ['设计', '实现', 'Review', '验证']) {
+        const chip = actionBtn('+ ' + word, () => {
+          runOrgMutation({ action: 'createTag', name: word }, `已新建标签「${word}」。`)
+        }, 'secondary spTagSuggestBtn')
+        chip.disabled = orgTagBusy
+        suggest.append(chip)
+      }
+      wrap.append(suggest)
+    } else {
+      for (let i = 0; i < tags.length; i++) {
+        const t = tags[i]
+        const used = usageCount(t.id)
+        const item = node('div', null, 'spRow spTagRow')
+        item.dataset.tagId = t.id
+
+        if (editingTagId === t.id) {
+          const editInput = node('input', null, 'spTagInput')
+          editInput.type = 'text'
+          editInput.maxLength = 24
+          editInput.value = t.name
+          editInput.setAttribute('aria-label', '重命名标签')
+          const saveBtn = actionBtn('保存', () => {
+            const clean = editInput.value.trim()
+            if (!clean) return
+            runOrgMutation({ action: 'renameTag', tagId: t.id, name: clean }, `已将标签重命名为「${clean}」。`)
+          }, 'primary')
+          const cancelBtn = actionBtn('取消', () => { editingTagId = ''; renderActiveTab() }, 'secondary')
+          editInput.onkeydown = e => {
+            if (e.key === 'Enter' && !e.isComposing && editInput.value.trim()) saveBtn.click()
+            else if (e.key === 'Escape') { e.stopPropagation(); cancelBtn.click() }
+          }
+          const box = node('div', null, 'spTagEditBar')
+          box.append(editInput, saveBtn, cancelBtn)
+          item.append(box)
+          requestAnimationFrame(() => { editInput.focus(); editInput.select() })
+        } else {
+          const text = node('div', null, 'spRowText')
+          text.append(node('span', t.name, 'spRowTitle'), node('span', used ? `已用于 ${used} 条会话` : '尚未贴在会话上', 'spRowHint'))
+          const controls = node('div', null, 'spRowControl spTagActions')
+          const upBtn = actionBtn('上移', () => {
+            const ids = tags.map(x => x.id)
+            ;[ids[i - 1], ids[i]] = [ids[i], ids[i - 1]]
+            runOrgMutation({ action: 'reorderTags', tagIds: ids }, '已调整标签顺序。')
+          }, 'icon', 'chevron-up')
+          upBtn.setAttribute('aria-label', `上移标签「${t.name}」`)
+          upBtn.disabled = orgTagBusy || i === 0
+
+          const downBtn = actionBtn('下移', () => {
+            const ids = tags.map(x => x.id)
+            ;[ids[i], ids[i + 1]] = [ids[i + 1], ids[i]]
+            runOrgMutation({ action: 'reorderTags', tagIds: ids }, '已调整标签顺序。')
+          }, 'icon', 'chevron-down')
+          downBtn.setAttribute('aria-label', `下移标签「${t.name}」`)
+          downBtn.disabled = orgTagBusy || i === tags.length - 1
+
+          const renameBtn = actionBtn('重命名', () => {
+            editingTagId = t.id
+            confirmingDeleteTagId = ''
+            renderActiveTab()
+          }, 'secondary')
+          renameBtn.disabled = orgTagBusy
+
+          controls.append(upBtn, downBtn, renameBtn)
+          if (confirmingDeleteTagId === t.id) {
+            const confirmBtn = actionBtn(`确认删除${used ? `（${used} 条受影响）` : ''}`, () => {
+              runOrgMutation({ action: 'deleteTag', tagId: t.id }, `已删除标签「${t.name}」。`)
+            }, 'danger')
+            confirmBtn.disabled = orgTagBusy
+            const cancelDel = actionBtn('取消', () => { confirmingDeleteTagId = ''; renderActiveTab() }, 'secondary')
+            controls.append(confirmBtn, cancelDel)
+          } else {
+            const delBtn = actionBtn('删除', () => {
+              confirmingDeleteTagId = t.id
+              editingTagId = ''
+              renderActiveTab()
+            }, 'secondary')
+            delBtn.disabled = orgTagBusy
+            controls.append(delBtn)
+          }
+          item.append(text, controls)
+        }
+        wrap.append(item)
+      }
+    }
+
+    if (orgTagMessage) {
+      const note = node('p', orgTagMessage, 'spStatusNote' + (orgTagMessageBad ? ' bad' : ''))
+      note.setAttribute('role', 'status')
+      wrap.append(note)
+    }
+    return wrap
   }
 
   function renderAppearance() {
@@ -1698,7 +1886,7 @@ export function createSettingsPage(ctx) {
   let storageOverview = null, storageOverviewPhase = 'idle', storageOverviewEpoch = 0
   let storageScope = 'expired', storageScan = null, storageScanning = false, storageConfirming = false, storageCleaning = false, storageArchOpen = false
   let storageScanEpoch = 0
-  let storageCleanSel = { safe: true, artifacts: true, practice: true, archived: new Set() }
+  let storageCleanSel = { safe: true, artifacts: true, practice: true, archived: new Set(), worktrees: new Set() }
   let storageCleanMessage = '', storageCleanError = false
   let autoPreviewData = null, autoPreviewLoading = false, autoPreviewPendingEnable = false, autoPreviewError = '', autoPreviewEpoch = 0
   let storageAuditData = null, storageAuditing = false, storageAuditEpoch = 0
@@ -1740,9 +1928,11 @@ export function createSettingsPage(ctx) {
           safe: data.safeResiduals.count > 0,
           artifacts: data.artifacts.count > 0,
           practice: data.practice.count > 0,
-          archived: new Set()
+          archived: new Set(),
+          worktrees: new Set()
         }
-        storageCleanMessage = data.totalCandidateBytes === 0 && data.archivedAttachments.length === 0
+        const wtEligibleCount = data.worktreesEligibleCount ?? 0
+        storageCleanMessage = data.totalCandidateBytes === 0 && data.archivedAttachments.length === 0 && wtEligibleCount === 0
           ? '扫描完成，当前没有可清理的冗余文件。' : ''
       },
       () => {
@@ -1767,6 +1957,9 @@ export function createSettingsPage(ctx) {
     for (const a of storageScan.archivedAttachments) {
       if (storageCleanSel.archived.has(a.id)) total += a.sizeBytes
     }
+    for (const w of (storageScan.worktrees || [])) {
+      if (w.eligible && storageCleanSel.worktrees.has(w.workspaceId)) total += w.sizeBytes
+    }
     return total
   }
 
@@ -1777,6 +1970,7 @@ export function createSettingsPage(ctx) {
     if (storageCleanSel.artifacts) count += storageScan.artifacts.count
     if (storageCleanSel.practice) count += storageScan.practice.count
     count += storageCleanSel.archived.size
+    count += storageCleanSel.worktrees.size
     return count
   }
 
@@ -1829,7 +2023,8 @@ export function createSettingsPage(ctx) {
       safe: storageCleanSel.safe,
       artifacts: storageCleanSel.artifacts,
       practice: storageCleanSel.practice,
-      archivedIds: [...storageCleanSel.archived]
+      archivedIds: [...storageCleanSel.archived],
+      worktreeWorkspaceIds: [...storageCleanSel.worktrees]
     }
     if (selectedCleanupCount() === 0) return
     let confirmDestructive = false
@@ -1861,12 +2056,13 @@ export function createSettingsPage(ctx) {
         includeArtifacts: selSnapshot.artifacts,
         includePractice: selSnapshot.practice,
         archivedAttachmentIds: selSnapshot.archivedIds,
-        confirmDestructive
+        confirmDestructive,
+        worktreeWorkspaceIds: selSnapshot.worktreeWorkspaceIds
       })
       storageOverview = res.overview
       storageOverviewPhase = 'loaded'
       storageScan = null
-      storageCleanSel = { safe: true, artifacts: true, practice: true, archived: new Set() }
+      storageCleanSel = { safe: true, artifacts: true, practice: true, archived: new Set(), worktrees: new Set() }
       storageCleanMessage = res.message
       updateNavBadges()
     } catch (err) {
@@ -1942,7 +2138,8 @@ export function createSettingsPage(ctx) {
 
     // 1. Overview breakdown (no flicker, tabular-nums)
     const breakdownText = ov
-      ? `受控产物 ${detailedSize(ov.artifactsBytes)} · 附件 ${detailedSize(ov.attachmentsBytes)} · 练习副本 ${detailedSize(ov.practiceBytes)} · 会话与回执 ${detailedSize(ov.sessionsAndReceiptsBytes)} · 倒后镜足迹 ${detailedSize(ov.rearviewBytes || 0)}`
+      ? `受控产物 ${detailedSize(ov.artifactsBytes)} · 附件 ${detailedSize(ov.attachmentsBytes)} · 练习副本 ${detailedSize(ov.practiceBytes)} · 会话与回执 ${detailedSize(ov.sessionsAndReceiptsBytes)} · 倒后镜足迹 ${detailedSize(ov.rearviewBytes || 0)}` +
+        (ov.worktreesCount > 0 ? ` · 托管工作树 ${detailedSize(ov.worktreesBytes || 0)}` : '')
       : '正在统计 Longe 本机档案占用…'
     const totalControl = node('div', null, 'spCleanupOverviewVal')
     totalControl.append(node('span', ov ? detailedSize(ov.totalBytes) : '—', 'spInfoValue spNums'))
@@ -2035,6 +2232,37 @@ export function createSettingsPage(ctx) {
         archWrap.append(archList)
       }
       list.append(archWrap)
+
+      // R-55 (#230): Archived Longe-managed Git worktrees (default unchecked, non-forced, branch preserved).
+      const wtAll = sc.worktrees || []
+      if (wtAll.length > 0) {
+        const wtEligible = wtAll.filter(w => w.eligible)
+        const wtProtected = wtAll.filter(w => !w.eligible && w.reason !== 'AlreadyCleaned')
+        const wtWrap = node('details', null, 'spCleanupArchived')
+        wtWrap.open = true
+        const wtSum = node('summary', null, 'spCleanupArchivedHead')
+        wtSum.append(
+          node('span', '已归档的托管工作树（保留分支，绝不强制删除脏改动）'),
+          node('span', `${wtEligible.length} 项可清理 · ${detailedSize(sc.worktreesEligibleBytes || 0)}`, 'spCleanupMeta spNums')
+        )
+        wtWrap.append(wtSum)
+        if (wtEligible.length === 0) {
+          wtWrap.append(node('p', '当前没有满足五重保守准入条件的可清理托管工作树。', 'spCleanupHint'))
+        } else {
+          const wtList = node('div', null, 'spCleanupArchList')
+          for (const wt of wtEligible) {
+            wtList.append(makeCheck(storageCleanSel.worktrees.has(wt.workspaceId), false,
+              `分支 ${wt.branchName || '（未命名）'} · ${wt.worktreePath}`,
+              detailedSize(wt.sizeBytes),
+              v => { if (v) storageCleanSel.worktrees.add(wt.workspaceId); else storageCleanSel.worktrees.delete(wt.workspaceId) }))
+          }
+          wtWrap.append(wtList)
+        }
+        if (wtProtected.length > 0) {
+          wtWrap.append(node('p', `另有 ${wtProtected.length} 个托管工作树未满足五重准入条件（活跃会话、静默期未满、分离头指针或终端/工具占用），已自动保护跳过。`, 'spCleanupHint'))
+        }
+        list.append(wtWrap)
+      }
 
       if (sc.protectedCount > 0) {
         const forkNote = sc.protectedForkAttachmentCount > 0
@@ -2144,6 +2372,30 @@ export function createSettingsPage(ctx) {
       box.append(rowBtns)
       blocks.push(box)
     }
+
+    // 3b. Default-off managed worktree auto-cleanup switch (R-55, #230)
+    const wtAutoOn = !!(prefs?.autoCleanupWorktrees ?? ov?.autoCleanupWorktrees)
+    const wtQuiet = prefs?.worktreeQuietMinutes ?? ov?.worktreeQuietMinutes ?? 60
+    const wtAutoSw = switcher('自动清理已归档的托管工作树', wtAutoOn, next => {
+      savePref({ autoCleanupWorktrees: next }, next ? '已开启托管工作树自动清理' : '已关闭托管工作树自动清理').then(ok => {
+        if (!ok) return
+        storageCleanError = false
+        storageCleanMessage = next
+          ? '已开启托管工作树自动清理（五重保守准入、非强制移除、保留分支与会话日志）。'
+          : '已关闭托管工作树自动清理（不再后台扫描工作树）。'
+        refreshStorageOverview(true)
+        paintStorageCleanup()
+      })
+    })
+    wtAutoSw.id = 'settingsAutoCleanWorktreesToggle'
+    wtAutoSw.disabled = ctx.isUnavailable() || paused
+    blocks.push(row({
+      title: '自动清理已归档的托管工作树（默认关闭）',
+      hint: paused
+        ? '暂停保护期间无法修改设置；仍可在上方手动勾选清理托管工作树释放空间。'
+        : `关闭时零后台扫描。开启后仅清理满足五重准入（托管登记、全部归档空闲、静默满 ${wtQuiet} 分钟、非分离头指针、无终端/工具占用）且干净的工作树，绝不加 --force 或删除分支。`,
+      control: wtAutoSw
+    }))
 
     // 4. Read-only storage audit
     const auditBtn = node('button', storageAuditing ? '体检中…' : '开始体检', 'secondary')
@@ -2278,6 +2530,69 @@ export function createSettingsPage(ctx) {
     return rows
   }
 
+  // The frozen preview is not an authorization. Resolve one explicitly selected ID
+  // against the current lease before offering a pointer. Never write into a draft.
+  function trailReference(snapshot) {
+    const panel = node('div', null, 'spTrailReference')
+    const field = node('input')
+    field.autocomplete = 'off'
+    field.spellcheck = false
+    field.placeholder = '足迹编号'
+    field.setAttribute('aria-label', '要引用的足迹编号')
+    const text = snapshot.text.trimEnd()
+    field.value = text.slice(text.lastIndexOf('\n') + 1).split('\t')[1] || ''
+    const output = node('input')
+    output.setAttribute('aria-label', '可复制的足迹引用')
+    output.readOnly = true
+    output.hidden = true
+    output.onfocus = () => output.select()
+    const hint = node('p', '填入快照中的足迹编号。生成后可复制到其他项目的会话中。', 'spCleanupHint')
+    hint.setAttribute('role', 'status')
+    let serial = 0
+    function reset() {
+      serial++
+      output.hidden = true
+      output.value = ''
+      resolve.textContent = '生成引用'
+      resolve.setAttribute('aria-busy', 'false')
+      resolve.setAttribute('aria-disabled', 'false')
+    }
+    const resolve = actionBtn('生成引用', async () => {
+      if (resolve.getAttribute('aria-disabled') === 'true' || snapshot !== rearviewSnapshot || rearviewLoading) return
+      reset()
+      const id = field.value.trim()
+      if (!/^[a-f0-9]{12,32}$/.test(id) || !snapshot.text.includes('\t' + id + '\t')) {
+        hint.textContent = '请填写这份快照中的足迹编号。'
+        field.focus()
+        return
+      }
+      const attempt = serial
+      const uri = 'longe://rearview/' + id
+      const token = '@[足迹](' + uri + ')'
+      resolve.textContent = '核对中…'
+      resolve.setAttribute('aria-busy', 'true')
+      resolve.setAttribute('aria-disabled', 'true')
+      hint.textContent = '正在按当前会话核对足迹…'
+      let card = null
+      try { card = await ctx.resolveTrail(uri) } catch { /* Do not disclose the provider or the object. */ }
+      if (attempt !== serial || !panel.isConnected || !isOpen || rearviewSnapshot !== snapshot) return
+      reset()
+      if (!card?.publicOnly || card.status !== 'card' || card.kind !== 'rearview' ||
+          card.publicFields?.id !== id || extractReferencedUris(token)[0] !== uri) {
+        hint.textContent = '无法生成引用。请打开可用的工作台会话，重新预览后再试。'
+        return
+      }
+      hint.textContent = '已生成。复制到会话并发送时，只引用公开四列。'
+      output.value = token
+      output.hidden = false
+      if (document.activeElement === resolve || document.activeElement === field) output.focus()
+    }, 'secondary', null, 'settingsTrailResolve')
+    field.oninput = () => { reset(); hint.textContent = '只填写当前快照里的足迹编号。' }
+    field.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); resolve.click() } }
+    panel.append(field, resolve, output, hint)
+    return panel
+  }
+
   function rearviewSection() {
     const refreshBtn = actionBtn('刷新统计', () => refreshRearviewSummary(true), 'secondary', 'refresh', 'settingsRearviewRefresh')
     const actions = node('div', null, 'spRearviewActions')
@@ -2325,6 +2640,17 @@ export function createSettingsPage(ctx) {
       if (pre) pre.replaceWith(next)
       else foot.after(next)
     }
+    let pointer = sec.querySelector('.spTrailReference')
+    if (!rearviewSnapshot?.lines || pointer?.snapshot !== rearviewSnapshot) {
+      pointer?.remove()
+      if (rearviewSnapshot?.lines) {
+        pointer = trailReference(rearviewSnapshot)
+        pointer.snapshot = rearviewSnapshot
+        sec.querySelector('#settingsRearviewText').after(pointer)
+      }
+    }
+    const resolve = sec.querySelector('#settingsTrailResolve')
+    if (resolve) resolve.disabled = unavailable || rearviewLoading
     const msg = sec.querySelector('.spRearviewMessage')
     msg.classList.toggle('bad', rearviewError)
     if (msg.textContent !== rearviewMessage) msg.textContent = rearviewMessage
@@ -2549,6 +2875,7 @@ export function createSettingsPage(ctx) {
     rearviewLoading = rearviewError = false
     rearviewMessage = ''
     contentEl.querySelector('#settingsRearviewText')?.remove()
+    contentEl.querySelector('.spTrailReference')?.remove()
     appsNotice = ''
     appsNoticeBad = false
     paintAppsNotice()
@@ -2692,6 +3019,8 @@ export function createSettingsPage(ctx) {
         renderActiveTab()
       } else if (reason === 'rail' && activeTab === 'general') {
         renderActiveTab()
+      } else if (reason === 'sessions' && activeTab === 'general') {
+        if (!contentEl.contains(document.activeElement) || document.activeElement?.tagName !== 'INPUT') renderActiveTab()
       } else if (reason === 'state' && ['apps', 'about'].includes(activeTab)) {
         renderActiveTab()
       }

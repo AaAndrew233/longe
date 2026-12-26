@@ -14,7 +14,7 @@ internal sealed record Line(string Role,string Content,ToolCall[]? Calls=null,st
     [property:System.Text.Json.Serialization.JsonIgnore] bool CacheBreakpoint=false);
 internal sealed record Turn(string Session,string Task,string Step,Stage Stage,string Question,Line[] Messages,
     SourceStamp[] Sources,string? Target,string[] Tools,SkillUse? Skill=null,MethodStamp? Method=null,
-    string Executor="longe")
+    string Executor="longe",ExternalToolCapability[]? ExternalResources=null)
 {
     // R-9. Transport-only authorization for the optional cache_control retry. Never model input or history.
     [System.Text.Json.Serialization.JsonIgnore]
@@ -69,10 +69,11 @@ internal static class Contracts
     // TurnToolGate returns a fresh copy and TurnSkillGate enforces zero model-callable load_skill tools (R-13/D-70/D-78/D-88).
     internal static string[] Tools(Stage stage,AccessGrant grant,MethodStamp? method=null,bool dialogue=false,
         ProjectTools? project=null,bool extraGraph=false,string executor="longe",bool hasActivePlan=false,
-        bool memoryTools=false)
+        bool memoryTools=false,ExternalToolCapability[]? externalResources=null)
     {
         string[] raw=[
             ..grant.Materials.Length>0 ? new[]{Read} : Array.Empty<string>(),
+            ..executor=="longe" && externalResources is { Length:>0 } ? new[]{ResourceGrantPolicy.ToolName} : Array.Empty<string>(),
             ..executor=="liupei" && (extraGraph || grant.Materials.Any(m=>!m.Source.Instruction)) ? new[]{Harness} : Array.Empty<string>(),
             ..executor=="longe" && method!=null && (extraGraph || grant.Materials.Any(m=>!m.Source.Instruction)) ? new[]{Graph} : Array.Empty<string>(),
             ..stage==Stage.Propose && grant.Target!=null ? new[]{Propose} : Array.Empty<string>(),
@@ -98,7 +99,7 @@ internal static class Contracts
 
     internal static string Instruction(Stage stage,AccessGrant grant,SkillProfile? skill=null,MethodStamp? method=null,
         bool dialogue=false,ProjectTools? project=null,SourceStamp[]? extraGraphSources=null,string executor="longe",
-        ProjectPlanRecord? activePlan=null)
+        ProjectPlanRecord? activePlan=null,ExternalToolCapability[]? externalResources=null)
     {
         var mode=stage switch
         {
@@ -126,7 +127,14 @@ internal static class Contracts
             (executor=="longe" && method!=null ? "\n"+(hasGraph ? Method+(graphRefs.Length==0 ? "" : " 依赖表索引 "+Wire.Text(graphRefs)) : MethodChat) : "")+
             (activeDialogue ? "\n"+Dialogue.Guide : "")+(activeProject==null ? "" : "\n"+activeProject.Guide)+
             (activeDialogue && activeProject!=null && !activeProject.ProbesOnly && activeProject.Mode==AccessMode.Plan ? "\n"+ProjectPlan.Guide : "")+
-            (activeProject!=null && activePlan!=null ? "\n"+ProjectPlan.ActiveContractPrompt(activePlan)+"\n"+ProjectPlan.AmendGuide : "");
+            (activeProject!=null && activePlan!=null ? "\n"+ProjectPlan.ActiveContractPrompt(activePlan)+"\n"+ProjectPlan.AmendGuide : "")+
+            (executor=="longe" && externalResources is { Length:>0 }
+                ? "\n当前会话仅授权只读一个外部资源容器："+Wire.Text(externalResources.Select(r=>new
+                {
+                    tool=r.ToolId,provider=r.AppName,appIdentity=r.AppIdentity,appGeneration=r.AppGeneration,
+                    resourceId=r.ResourceId,label=r.ResourceLabel,action=r.Action
+                }))+"。请使用 "+ResourceGrantPolicy.ToolName+" 只读读取该编号，回答时注明来源（展示名、稳定编号与摘要），禁止猜测或请求其他编号，禁止声称已修改原内容。"
+                : "");
     }
 
     // R-18, R-19, D-40. The model may only relay the kernel's result in plain words. It cannot add or
@@ -319,6 +327,11 @@ internal static class Contracts
                 if (turn.Executor!="longe") errors[call.Id]="错误：当前执行者不允许调用 amend_plan。";
                 else if (!ProjectPlan.TryParseAmend(call,AmendProbe,out _,out var err,projectRoot)) errors[call.Id]="错误："+err;
             }
+            else if (call.Name==ResourceGrantPolicy.ToolName)
+            {
+                if (turn.Executor!="longe") errors[call.Id]="错误：当前执行者无权调用外部只读资源工具。";
+                else if (!ResourceGrantTools.TryParse(call,out _,out var err)) errors[call.Id]="错误："+err;
+            }
             else if (Longe.Agent.Memory.DesktopMemoryTools.Known(call.Name))
             {
                 if (!Longe.Agent.Memory.DesktopMemoryTools.TryValidate(call,out var err)) errors[call.Id]="错误："+err;
@@ -395,6 +408,11 @@ internal static class Contracts
                 // D-89 (#178). Read-only exclusive-step plan amendment when an active frozen plan is bound.
                 if (reply.Calls.Length!=1 || turn.Executor!="longe") throw new ModelError("DENIED",true);
                 ProjectPlan.ParseAmend(call,AmendProbe);
+            }
+            else if (call.Name==ResourceGrantPolicy.ToolName)
+            {
+                if (turn.Executor!="longe" || !ResourceGrantTools.TryParse(call,out _,out _))
+                    throw new ModelError(turn.Executor!="longe" ? "DENIED" : "INVALID_TOOL_ARGUMENTS",true);
             }
             else if (Longe.Agent.Memory.DesktopMemoryTools.Known(call.Name))
             {
