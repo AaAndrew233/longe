@@ -190,6 +190,8 @@ public sealed class PhishingDefenseIntegrationTests
         using (var answer = await host.SendAsync(HttpMethod.Post, $"{path}/interviews/i-1/answer", user,
                    new { freeText = draftText, selectedOptions = Array.Empty<string>(), continueTurn = false }))
             Assert.Equal(HttpStatusCode.BadRequest, answer.StatusCode);
+        using (var fork = await host.SendAsync(HttpMethod.Post, $"{path}/fork", user, new { title = draftText }))
+            Assert.Equal(HttpStatusCode.BadRequest, fork.StatusCode);
         using (var title = await host.SendAsync(HttpMethod.Post, "/v1/sessions", user,
                    new { title = draftText, profileId = "ext-block" }))
             Assert.Equal(HttpStatusCode.BadRequest, title.StatusCode);
@@ -681,5 +683,104 @@ public sealed class PhishingDefenseIntegrationTests
                 if (File.Exists(f)) File.Delete(f);
             }
         }
+    }
+
+    [Theory]
+    [InlineData("session", nameof(IWorkerStore.CreateSessionAsync), "off", "block")]
+    [InlineData("fork", nameof(IWorkerStore.ForkSessionAsync), "off", "block")]
+    [InlineData("draft", nameof(IWorkerStore.SaveDraftAsync), "off", "warnConfirm")]
+    [InlineData("summary", nameof(IWorkerStore.AppendEntryAsync), "off", "block")]
+    [InlineData("interview", nameof(IWorkerStore.AppendEntryAsync), "off", "block")]
+    [InlineData("turn", nameof(IWorkerStore.CommitTurnAsync), "off", "warnConfirm")]
+    [InlineData("turn", nameof(IWorkerStore.CommitTurnAsync), "warnConfirm", "block")]
+    [InlineData("accepted", nameof(IWorkerStore.CommitTurnAsync), "off", "block")]
+    [InlineData("accepted", nameof(IWorkerStore.CommitTurnAsync), "warnConfirm", "block")]
+    public async Task A22_ProfileTightensAtWrite_EnforceCurrentBoundary(
+        string operation, string method, string previous, string current)
+    {
+        await using var host = await WorkerTestHost.StartAsync(configureServices: InterceptedStore.Register);
+        await host.SeedAccountAsync("tenant-fence", "emp-fence");
+        var user = host.IssueDataToken("tenant-fence", "client-web", "emp-fence");
+        var admin = host.IssueAdminToken(WorkerAdminKind.TenantAdmin, "admin-fence", "tenant-fence");
+
+        async Task PublishAsync(string mode)
+        {
+            using var publish = await host.SendAsync(HttpMethod.Post, "/admin/v1/tenants/tenant-fence/profiles/guard/publish",
+                admin, new { phishingDefenseMode = mode, allowedModelAliases = new[] { "internal-default" } });
+            Assert.Equal(HttpStatusCode.OK, publish.StatusCode);
+        }
+
+        await PublishAsync(previous);
+        var session = await CreateProfileSessionAsync(host, user, "原会话", "guard");
+        var path = $"/v1/sessions/{session}";
+        using (var saved = await host.SendAsync(HttpMethod.Put, $"{path}/draft", user, new { text = "保留原草稿" }))
+            Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var before = (await host.Store.GetSessionByIdAsync(session))!;
+        var calls = new List<CoreModelRequest>();
+        host.ModelClient.SetHandler((input, _, _) =>
+        {
+            calls.Add(input);
+            return Task.FromResult(new CoreModelResponse("已收到", [], new CoreModelUsage(1, 1)));
+        });
+        var switched = 0;
+        async Task TightenAsync(string name, object?[] args)
+        {
+            if (name == method && Interlocked.Exchange(ref switched, 1) == 0)
+                await PublishAsync(current);
+        }
+        var intercepted = InterceptedStore.Of(host);
+        if (operation == "accepted") intercepted.After = TightenAsync;
+        else intercepted.Before = TightenAsync;
+        var suspicious = $"报错凭据 {SyntheticSecret}";
+        const string id = "req-fence";
+        using var result = await (operation switch
+        {
+            "session" => host.SendAsync(HttpMethod.Post, "/v1/sessions", user, new { title = suspicious, profileId = "guard" }),
+            "fork" => host.SendAsync(HttpMethod.Post, $"{path}/fork", user, new { title = suspicious }),
+            "draft" => host.SendAsync(HttpMethod.Put, $"{path}/draft", user, new { text = suspicious }),
+            "summary" => host.SendAsync(HttpMethod.Post, $"{path}/compact", user, new { summaryText = suspicious }),
+            "interview" => host.SendAsync(HttpMethod.Post, $"{path}/interviews/i-1/answer", user,
+                new { freeText = suspicious, selectedOptions = Array.Empty<string>(), continueTurn = false }),
+            _ => host.SendAsync(HttpMethod.Post, $"{path}/turns", user,
+                new { requestId = id, userText = suspicious, confirmSecretWarning = true })
+        });
+        Assert.Equal(1, switched);
+        if (operation != "accepted")
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
+            using var error = await WorkerTestHost.ParseJsonAsync(result);
+            Assert.Equal("SECRET_SHAPE_BLOCKED", error.RootElement.GetProperty("errorCode").GetString());
+            Assert.DoesNotContain(SyntheticSecret, error.RootElement.GetRawText());
+            Assert.Empty(calls);
+            var after = (await host.Store.GetSessionByIdAsync(session))!;
+            Assert.Equal(before.DraftText, after.DraftText);
+            Assert.Equal(before.DraftVersion, after.DraftVersion);
+            Assert.Equal(before.Revision, after.Revision);
+            Assert.Null(await host.Store.LookupRequestReceiptAsync(session, id));
+            Assert.Empty(await host.Store.GetEntriesAsync(session, 0));
+            using var list = await host.SendAsync(HttpMethod.Get, "/v1/sessions", user);
+            Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+            Assert.DoesNotContain(SyntheticSecret, await list.Content.ReadAsStringAsync());
+        }
+        else
+        {
+            Assert.Equal(HttpStatusCode.Accepted, result.StatusCode);
+            var frames = await host.ReadSseUntilAsync(user, session, 0, f => f.EventType is "turn.failed" or "turn.completed");
+            Assert.Empty(calls);
+            Assert.Equal("turn.failed", frames[^1].EventType);
+            Assert.Contains("SECRET_SHAPE_BLOCKED", frames[^1].DataJson);
+            Assert.DoesNotContain(SyntheticSecret, frames[^1].DataJson);
+            Assert.Equal("failed", (await host.Store.LookupRequestReceiptAsync(session, id))!.Status);
+            Assert.Contains(await host.Store.GetEntriesAsync(session, 0), e => e.Content == suspicious);
+            using var safe = await host.SendAsync(HttpMethod.Post, $"{path}/turns", user,
+                new { requestId = "req-followup", userText = "继续看已脱敏的错误" });
+            Assert.Equal(HttpStatusCode.Accepted, safe.StatusCode);
+            await host.ReadSseUntilAsync(user, session, frames[^1].Id!.Value, f => f.EventType == "turn.completed");
+            var followup = Assert.Single(calls);
+            Assert.DoesNotContain(followup.Messages, m => m.Content.Contains(SyntheticSecret, StringComparison.Ordinal));
+            Assert.Contains(followup.Messages, m => m.Content.Contains("继续看已脱敏的错误", StringComparison.Ordinal));
+        }
+        var audits = await host.Store.ListAuditLogsAsync("tenant-fence", 50);
+        Assert.DoesNotContain(SyntheticSecret, JsonSerializer.Serialize(audits));
     }
 }
