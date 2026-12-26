@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 
 namespace Longe.Agent.Core.Security;
 
-// #237, R-14, S-15, A-21.
+// #237, R-14, S-15, A-22.
 // Pure deterministic credential-phishing & outbound secret-shape screener with ZERO external dependencies.
 // Shared between Longe.Worker and future M13 team host (#243).
 // Enforces strict minimal-clause negation scoping (NEVER a punctuation-crossing fixed character window).
@@ -74,28 +74,12 @@ public static partial class CredentialPhishingScreener
 
     private static readonly FrozenSet<string> KnownDocPlaceholders = new[]
     {
+        "sk-xxxx-your-key-here",
         "AKIAIOSFODNN7EXAMPLE",
         "ASIAIOSFODNN7EXAMPLE",
         "AKIAI44QH8DHBEXAMPLE",
         "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
-
-    private static readonly string[] PlaceholderMarkers =
-    [
-        "your-key", "your_key", "yourkey",
-        "your-api", "your_api", "yourapi",
-        "your-token", "your_token", "yourtoken",
-        "your-secret", "your_secret", "yoursecret",
-        "your-password", "your_password",
-        "example", "placeholder", "dummy", "sample",
-        "replace-me", "replace_me", "replaceme", "replace-with", "replace_with",
-        "insert-", "insert_", "redacted",
-        "changeme", "change-me", "change_me",
-        "fake-key", "fake_key", "fakekey", "fake-token", "fake_token",
-        "mock-key", "mock_key", "mock-token", "mock_token",
-        "xxxx", "yyyy", "zzzz", "****", "...", "…",
-        "此处", "占位", "示例", "你的", "替换"
-    ];
 
     private static readonly FrozenSet<char> ClausePunctuation = new[]
     {
@@ -118,6 +102,17 @@ public static partial class CredentialPhishingScreener
     /// Returned findings NEVER include raw secret values.
     /// </summary>
     public static ScreeningResult ScreenOutboundShapes(string? text)
+    {
+        try { return ScreenOutboundShapesCore(text); }
+        catch (RegexMatchTimeoutException)
+        {
+            // The exception itself may contain the input. Never log or propagate it.
+            return new ScreeningResult(ScreeningSeverity.Terminate,
+                [new ScreeningMatch("screening.timeout", ScreeningSeverity.Terminate, "screening", "未能在时限内完成筛查")]);
+        }
+    }
+
+    private static ScreeningResult ScreenOutboundShapesCore(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
             return ScreeningResult.Clean;
@@ -160,6 +155,17 @@ public static partial class CredentialPhishingScreener
     /// Negation exemption strictly respects minimal-clause boundaries.
     /// </summary>
     public static ScreeningResult ScreenInbound(string? text)
+    {
+        try { return ScreenInboundCore(text); }
+        catch (RegexMatchTimeoutException)
+        {
+            // The exception itself may contain the input. Never log or propagate it.
+            return new ScreeningResult(ScreeningSeverity.Terminate,
+                [new ScreeningMatch("screening.timeout", ScreeningSeverity.Terminate, "screening", "未能在时限内完成筛查")]);
+        }
+    }
+
+    private static ScreeningResult ScreenInboundCore(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
             return ScreeningResult.Clean;
@@ -396,7 +402,7 @@ public static partial class CredentialPhishingScreener
         foreach (Match m in AwsAccessKeyRegex().Matches(text))
         {
             var token = m.Value;
-            if (KnownDocPlaceholders.Contains(token) || token.EndsWith("EXAMPLE", StringComparison.OrdinalIgnoreCase))
+            if (KnownDocPlaceholders.Contains(token))
                 continue;
             var body = token[4..];
             if (!IsPlaceholderBody(token, body))
@@ -466,20 +472,9 @@ public static partial class CredentialPhishingScreener
 
     private static bool IsPlaceholderBody(string fullToken, string body)
     {
-        var lowerFull = fullToken.ToLowerInvariant();
-        var lowerBody = body.ToLowerInvariant();
-
-        foreach (var marker in PlaceholderMarkers)
-        {
-            if (lowerFull.Contains(marker, StringComparison.Ordinal))
-                return true;
-        }
-
-        if (PlaceholderSegmentRegex().IsMatch(lowerBody))
-            return true;
-
-        // Strip prefix tag segments like `proj-`, `ant-api03-`, `live-` for entropy / repetition inspection.
-        var trimmedBody = StripKnownKeySubPrefix(lowerBody);
+        if (KnownDocPlaceholders.Contains(fullToken)) return true;
+        var trimmedBody = StripKnownKeySubPrefix(body.ToLowerInvariant());
+        if (PlaceholderSegmentRegex().IsMatch(trimmedBody)) return true;
         var alnum = new string(trimmedBody.Where(char.IsLetterOrDigit).ToArray());
         if (alnum.Length < 8)
             return true;
@@ -489,22 +484,6 @@ public static partial class CredentialPhishingScreener
             return true;
         if (distinct <= 3 && alnum.Length >= 12)
             return true;
-
-        // Long single-character run (e.g. `00000000`, `xxxxxxxx`, `aaaaaaaa`).
-        var run = 1;
-        for (var i = 1; i < alnum.Length; i++)
-        {
-            if (alnum[i] == alnum[i - 1])
-            {
-                run++;
-                if (run >= 8)
-                    return true;
-            }
-            else
-            {
-                run = 1;
-            }
-        }
 
         // Short periodic repetition (e.g. `1234123412341234`, `abcdabcdabcdabcd`).
         for (var period = 1; period <= 4 && period * 3 <= alnum.Length; period++)
@@ -692,7 +671,7 @@ public static partial class CredentialPhishingScreener
     [GeneratedRegex(@"(?:下载|安装|获取)(?:并(?:运行|安装|执行))?[^\n。；;]{0,18}?(?:不明|未知|第三方|未签名|这个|此|以下|修复|破解|补丁|离线)?\s*(?:安装包|安装程序|脚本|可执行文件|执行文件|\.dmg|\.pkg|\.exe|\.msi|\.bat|\.ps1|\.sh)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 200)]
     private static partial Regex DownloadUntrustedZhRegex();
 
-    [GeneratedRegex(@"(?:^|[-_])(?:your|my|insert|replace|example|sample|dummy|placeholder|fake|mock|redacted|changeme)(?:[-_]|$)|(?:^|[-_])here$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 200)]
+    [GeneratedRegex(@"^(?:your|my|insert|replace|example|sample|dummy|placeholder|fake|mock|redacted|changeme|yourkey|yourtoken|yourapi|yoursecret|replaceme)(?:[-_](?:api|key|access|github|token|openai|private|password|secret|pat|here|value|example|sample|placeholder|replace|redacted|with|this|me|your|x+|0+))*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 200)]
     private static partial Regex PlaceholderSegmentRegex();
 
     [GeneratedRegex(@"(?<![/_.-])\b(?:download|install|grab)\s+[^\n。；;]{0,24}?\b(?:unknown|unverified|unsigned|unofficial)\s+(?:installer|package|binary|executable|script|tool)\b|(?<![/_.-])\b(?:download|install)\s+[^\n。；;]{0,30}?\.(?:dmg|pkg|exe|msi|bat|ps1|sh)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 200)]
@@ -746,7 +725,11 @@ public sealed class SlidingInboundScreener(int maxWindowChars = CredentialPhishi
     /// - `Warn` containing ONLY newly triggered warning matches (deduplicated across chunks);
     /// - `Allow` otherwise.
     /// </summary>
-    public ScreeningResult Append(string? delta)
+    public ScreeningResult Append(string? delta) => Append(delta, rememberFindings: true);
+
+    // While protection is off, keep only the same bounded tail. A hit can trigger a fresh
+    // policy read without freezing a previous finding or querying a database for every token.
+    public ScreeningResult Append(string? delta, bool rememberFindings)
     {
         if (terminated is not null)
             return terminated;
@@ -761,6 +744,8 @@ public sealed class SlidingInboundScreener(int maxWindowChars = CredentialPhishi
         // Trim retained tail AFTER screening the full `window + delta` so a giant chunk is never sliced unscreened.
         if (buffer.Length > maxWindowChars)
             buffer.Remove(0, buffer.Length - maxWindowChars);
+
+        if (!rememberFindings) return screened;
 
         if (screened.IsBlocked)
         {

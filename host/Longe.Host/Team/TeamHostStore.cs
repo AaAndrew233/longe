@@ -1,8 +1,10 @@
+using Longe.Agent.Team;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Longe.Agent.Core.Team;
+using Longe.LocalStorage;
 
 namespace Longe.Host.Team;
 
@@ -59,9 +61,11 @@ internal sealed record TeamStoredPolicy(
     List<string> DesignatedMemberIds,
     List<string> TeamCapabilityWhitelist);
 
-internal sealed class TeamHostStateFile
+internal sealed record TeamHostStateFile
 {
     public string TeamHostId { get; set; } = "";
+    public string? LocalOwner { get; set; }
+    public int LocalPort { get; set; }
     public string TeamName { get; set; } = "Longe 团队空间";
     public DateTimeOffset CreatedAtUtc { get; set; }
     public TeamStoredPolicy Policy { get; set; } = new(
@@ -82,7 +86,7 @@ internal sealed record TeamAuthenticatedMember(
     TeamActorKind Role,
     long AuthGen);
 
-internal sealed class TeamHostStore
+internal sealed class TeamHostStore : IDisposable
 {
     internal const int DefaultInviteTtlSeconds = 300;
     internal const int MaxInviteTtlSeconds = 900;
@@ -97,6 +101,7 @@ internal sealed class TeamHostStore
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = false,
+        AllowDuplicateProperties = false,
         WriteIndented = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
@@ -113,32 +118,73 @@ internal sealed class TeamHostStore
     private readonly Dictionary<string, Queue<DateTimeOffset>> attemptHistory = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (int Failures, DateTimeOffset? LockedUntilUtc)> failureState = new(StringComparer.Ordinal);
     private TeamHostStateFile state;
+    private readonly LocalPathIdentity rootIdentity;
+    private LocalPathIdentity? lastFile;
+    private readonly FileStream writer;
+    private readonly string root;
+    private bool disposed;
+    private bool uncertain;
+    internal Action? BeforePublish { get; init; }
+
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            if (disposed) return;
+            disposed=true;
+            writer.Dispose();
+        }
+    }
+
+    private void RequireStore()
+    {
+        if (disposed || uncertain) throw new TeamProtocolException("STORAGE",503,"团队档案不可用，请重新打开。");
+        OwnerOnlyPath.ValidateDirectory(root,rootIdentity,false);
+        OwnerOnlyPath.ValidateFile(writer,OwnerOnlyPath.CaptureFile(Path.Combine(root,"team-writer.lock"),false));
+        if (lastFile!=null) OwnerOnlyPath.ValidateFile(stateFilePath,lastFile,false);
+    }
 
     internal TeamHostStore(string directory, string teamName = "Longe 团队空间", TimeProvider? clock = null)
     {
         if (string.IsNullOrWhiteSpace(directory))
             throw new ArgumentException("Team host storage directory is required.", nameof(directory));
-        Directory.CreateDirectory(directory);
-        if (!OperatingSystem.IsWindows())
-        {
-            try { File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
-            catch (IOException) { }
-        }
-        stateFilePath = Path.Combine(directory, "team-host-state.json");
+        root=Path.GetFullPath(directory);
+        OwnerOnlyPath.EnsureDirectory(root);
+        rootIdentity=OwnerOnlyPath.CaptureDirectory(root,false);
+        stateFilePath = Path.Combine(root, "team-host-state.json");
         this.clock = clock ?? TimeProvider.System;
-        state = LoadOrCreate(teamName);
+        writer=OwnerOnlyPath.OpenExclusiveLease(Path.Combine(root,"team-writer.lock"));
+        try { state = LoadOrCreate(teamName); }
+        catch { writer.Dispose(); throw; }
     }
 
     internal string StateFilePath => stateFilePath;
     internal string TeamHostId { get { lock (gate) return state.TeamHostId; } }
     internal string TeamName { get { lock (gate) return state.TeamName; } }
 
+    // A vault error can leave an empty directory or an old, ownerless ledger. Reading status
+    // does not bind a port, create a lock, or prompt for a device credential.
+    internal static bool HasOwner(string directory)
+    {
+        var file = Path.Combine(directory, "team-host-state.json");
+        if (!File.Exists(file)) return false;
+        var expected = OwnerOnlyPath.CaptureFile(file, false);
+        using var input = OwnerOnlyPath.OpenFile(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        OwnerOnlyPath.ValidateFile(input, expected);
+        var saved = JsonSerializer.Deserialize<TeamHostStateFile>(input, StoreJsonOptions)
+            ?? throw new TeamProtocolException("STORAGE", 503, "团队档案不可用。");
+        return saved.LocalOwner != null && saved.LocalPort is > 0 and <= 65535 &&
+            saved.Members.Any(m => m.MemberId == saved.LocalOwner && m.Role == "organizer" && m.Status == "active");
+    }
+
     private TeamHostStateFile LoadOrCreate(string teamName)
     {
-        if (File.Exists(stateFilePath))
+        if (OwnerOnlyPath.ValidateFileIfExists(stateFilePath,false))
         {
-            var raw = File.ReadAllText(stateFilePath, Encoding.UTF8);
-            return JsonSerializer.Deserialize<TeamHostStateFile>(raw, StoreJsonOptions)
+            lastFile=OwnerOnlyPath.CaptureFile(stateFilePath,false);
+            using var input=OwnerOnlyPath.OpenFile(stateFilePath,FileMode.Open,FileAccess.Read,FileShare.Read | FileShare.Delete);
+            OwnerOnlyPath.ValidateFile(input,lastFile);
+            return JsonSerializer.Deserialize<TeamHostStateFile>(input, StoreJsonOptions)
                 ?? throw new InvalidOperationException("Corrupted team host state file.");
         }
 
@@ -148,25 +194,31 @@ internal sealed class TeamHostStore
             TeamName = string.IsNullOrWhiteSpace(teamName) ? "Longe 团队空间" : teamName.Trim(),
             CreatedAtUtc = clock.GetUtcNow()
         };
-        SaveLocked(fresh);
+        // The first durable record must contain the organizer. A rejected vault operation
+        // must not pin an empty team name, inaccessible listener or stale invitation.
         return fresh;
     }
 
     private void SaveLocked(TeamHostStateFile target)
     {
-        var tmp = stateFilePath + ".tmp." + Guid.NewGuid().ToString("N");
-        var json = JsonSerializer.Serialize(target, StoreJsonOptions);
-        File.WriteAllText(tmp, json, new UTF8Encoding(false));
-        if (!OperatingSystem.IsWindows())
+        RequireStore();
+        var expected=lastFile==null ? AtomicFileTargetExpectation.Missing : AtomicFileTargetExpectation.Existing(lastFile);
+        var bytes=JsonSerializer.SerializeToUtf8Bytes(target,StoreJsonOptions);
+        BeforePublish?.Invoke();
+        // Publish a new value before exposing it to observers. On an ambiguous disk fault the
+        // writer is quarantined until reopen. It must not continue from a possibly stale snapshot.
+        try
         {
-            try { File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite); }
-            catch (IOException) { }
+            AtomicFile.WriteAsync(stateFilePath,(stream,ct)=>stream.WriteAsync(bytes,ct),
+                AtomicFilePermissions.OwnerOnly,expected,CancellationToken.None).AsTask().GetAwaiter().GetResult();
+            OwnerOnlyPath.SyncDirectory(root);
+            lastFile=OwnerOnlyPath.CaptureFile(stateFilePath,false);
+            state=target;
         }
-        File.Move(tmp, stateFilePath, overwrite: true);
-        if (!OperatingSystem.IsWindows())
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            try { File.SetUnixFileMode(stateFilePath, UnixFileMode.UserRead | UnixFileMode.UserWrite); }
-            catch (IOException) { }
+            uncertain=true;
+            throw new TeamProtocolException("STORAGE",503,"团队档案写入未确认，请重新打开后核对。");
         }
     }
 
@@ -199,10 +251,12 @@ internal sealed class TeamHostStore
     }
 
     /// <summary>Bootstraps the initial organizer member and returns the one-time token strictly to the host creator.</summary>
-    internal (TeamMemberView Member, string Token) EnsureBootstrapOrganizer(string displayName)
+    internal (TeamMemberView Member, string Token) EnsureBootstrapOrganizer(string displayName,
+        Action<TeamMemberView, string>? register = null, int localPort = 0)
     {
         lock (gate)
         {
+            RequireStore();
             var existing = state.Members.FirstOrDefault(m => m.Role == "organizer" && m.Status == "active");
             if (existing is not null)
                 throw new TeamProtocolException("ALREADY_INITIALIZED", 409, "团队主机已存在活跃组织者。");
@@ -217,16 +271,31 @@ internal sealed class TeamHostStore
                 AuthGen: 1,
                 TokenSha256Hex: hash,
                 JoinedAtUtc: now);
-            state.Members.Add(member);
-            SaveLocked(state);
+            // R-8. Never publish an owner whose token could not be put in the OS vault.
+            register?.Invoke(ToMemberView(member), token);
+            SaveLocked(state with { Members = [..state.Members, member],
+                LocalOwner = register == null ? null : member.MemberId, LocalPort = localPort });
             return (ToMemberView(member), token);
         }
     }
 
     /// <summary>R-7. Issues a high-entropy (&gt;= 192 bit), short-TTL one-time invite code; stores ONLY its SHA-256 hash.</summary>
+    internal TeamConnectionMetadata? LocalOwner()
+    {
+        lock (gate)
+        {
+            RequireStore();
+            if (state.LocalOwner == null) return null;
+            var owner = state.Members.SingleOrDefault(m => m.MemberId == state.LocalOwner);
+            if (owner is not { Status: "active", Role: "organizer" } || state.LocalPort is < 1 or > 65535)
+                throw new TeamProtocolException("REVOKED", 403, "本机组织者身份已失效。");
+            return new($"http://127.0.0.1:{state.LocalPort}", state.TeamHostId, state.TeamName, owner.MemberId,
+                owner.DisplayName, owner.Role, owner.AuthGen);
+        }
+    }
+
     internal TeamInviteIssueResponse IssueInvite(TeamAuthenticatedMember actor, TeamInviteIssueRequest request)
     {
-        EnsureAuthorized(actor, TeamHostOp.IssueInvite);
         var role = string.Equals(request.Role, "organizer", StringComparison.OrdinalIgnoreCase) ? "organizer" : "member";
         var ttlSeconds = request.TtlSeconds ?? DefaultInviteTtlSeconds;
         if (ttlSeconds < 30 || ttlSeconds > MaxInviteTtlSeconds)
@@ -247,6 +316,7 @@ internal sealed class TeamHostStore
 
         lock (gate)
         {
+            EnsureAuthorized(actor, TeamHostOp.IssueInvite);
             var now = clock.GetUtcNow();
             var expires = now.AddSeconds(ttlSeconds);
             var record = new TeamInviteRecord(
@@ -257,8 +327,7 @@ internal sealed class TeamHostStore
                 CreatedAtUtc: now,
                 ExpiresAtUtc: expires,
                 Redeemed: false);
-            state.Invites.Add(record);
-            SaveLocked(state);
+            SaveLocked(state with { Invites=[..state.Invites,record] });
             return new TeamInviteIssueResponse(record.InviteId, inviteCode, record.Role, expires, state.TeamHostId, state.TeamName);
         }
     }
@@ -266,12 +335,13 @@ internal sealed class TeamHostStore
     /// <summary>R-7, R-8. Atomic single-use invite redemption with sliding-window rate limit and failure lockout.</summary>
     internal TeamInviteRedeemResponse RedeemInvite(string clientKey, TeamInviteRedeemRequest request)
     {
-        var now = clock.GetUtcNow();
         lock (gate)
         {
+            RequireStore();
+            var now = clock.GetUtcNow();
             var lockedOut = IsLockedOutLocked(clientKey, now);
             var rateLimited = !lockedOut && IsRateLimitedLocked(clientKey, now);
-            RecordAttemptLocked(clientKey, now);
+            if (!lockedOut && !rateLimited) RecordAttemptLocked(clientKey, now);
 
             if (lockedOut || rateLimited)
             {
@@ -302,7 +372,7 @@ internal sealed class TeamHostStore
                 ? TeamInviteState.Unknown
                 : match.Redeemed
                     ? TeamInviteState.Redeemed
-                    : now > match.ExpiresAtUtc
+                    : now >= match.ExpiresAtUtc
                         ? TeamInviteState.Expired
                         : TeamInviteState.Unused;
 
@@ -318,8 +388,7 @@ internal sealed class TeamHostStore
                 };
             }
 
-            // Reset failures on success and atomically mark invite redeemed before releasing lock.
-            failureState.Remove(clientKey);
+            // Publish the member and redeemed invite in the same durable state transition.
             var memberId = "mem-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6));
             var displayName = NormalizeName(request.DisplayName, match.DisplayNameHint);
             var token = MintMemberToken(out var tokenHash);
@@ -332,9 +401,10 @@ internal sealed class TeamHostStore
                 TokenSha256Hex: tokenHash,
                 JoinedAtUtc: now);
 
-            state.Invites[matchIndex] = match with { Redeemed = true, RedeemedByMemberId = memberId };
-            state.Members.Add(member);
-            SaveLocked(state);
+            var invites=new List<TeamInviteRecord>(state.Invites);
+            invites[matchIndex]=match with { Redeemed = true, RedeemedByMemberId = memberId };
+            SaveLocked(state with { Invites=invites, Members=[..state.Members,member] });
+            failureState.Remove(clientKey);
 
             return new TeamInviteRedeemResponse(
                 state.TeamHostId,
@@ -357,6 +427,7 @@ internal sealed class TeamHostStore
         var candidateHash = Sha256Hex(rawToken.Trim());
         lock (gate)
         {
+            RequireStore();
             TeamMemberRecord? matched = null;
             foreach (var m in state.Members)
             {
@@ -395,10 +466,17 @@ internal sealed class TeamHostStore
         }
     }
 
-    private static void EnsureAuthorized(TeamAuthenticatedMember actor, TeamHostOp op)
+    private void EnsureAuthorized(TeamAuthenticatedMember actor, TeamHostOp op)
     {
+        // The HTTP handler may have awaited input, validation or storage since authentication.
+        // This check and the read/publication share the revoke and version-CAS critical section.
+        RequireStore();
+        var saved=state.Members.SingleOrDefault(m=>m.MemberId==actor.MemberId);
+        if (saved==null || saved.Status!="active" || saved.AuthGen!=actor.AuthGen ||
+            saved.DisplayName!=actor.DisplayName || actor.Role==TeamActorKind.Organizer && saved.Role!="organizer")
+            throw new TeamProtocolException("UNAUTHORIZED",401,"成员令牌无效或已撤销。");
         var auth = TeamHostPolicy.CheckMemberAccess(
-            TeamMemberStatus.Active, tokenHashMatches: true, actor.AuthGen, actor.AuthGen, actor.Role, op);
+            TeamMemberStatus.Active, tokenHashMatches: true, actor.AuthGen, saved.AuthGen, actor.Role, op);
         if (auth != TeamAuthDecision.Allow)
             throw new TeamProtocolException("FORBIDDEN", 403, "当前角色无权执行该操作。");
     }
@@ -406,9 +484,9 @@ internal sealed class TeamHostStore
     /// <summary>R-8. Revokes a member immediately (zero future reads/writes) while preserving historical attribution.</summary>
     internal TeamMemberView RevokeMember(TeamAuthenticatedMember actor, string targetMemberId)
     {
-        EnsureAuthorized(actor, TeamHostOp.RevokeMember);
         lock (gate)
         {
+            EnsureAuthorized(actor, TeamHostOp.RevokeMember);
             var idx = state.Members.FindIndex(m => string.Equals(m.MemberId, targetMemberId, StringComparison.Ordinal));
             if (idx < 0)
                 throw new TeamProtocolException("NOT_FOUND", 404, "未找到指定成员。");
@@ -422,16 +500,20 @@ internal sealed class TeamHostStore
                 AuthGen = existing.AuthGen + 1,
                 RevokedAtUtc = clock.GetUtcNow()
             };
-            state.Members[idx] = updated;
-            SaveLocked(state);
+            var changed=new List<TeamMemberRecord>(state.Members);
+            changed[idx]=updated;
+            SaveLocked(state with { Members=changed });
             return ToMemberView(updated);
         }
     }
 
-    internal TeamMemberView[] ListMembers()
+    internal TeamMemberView[] ListMembers(TeamAuthenticatedMember actor)
     {
         lock (gate)
+        {
+            EnsureAuthorized(actor, TeamHostOp.ReadFeed);
             return state.Members.Select(ToMemberView).ToArray();
+        }
     }
 
     /// <summary>R-1, R-3, R-4, R-8. Explicit human-confirmed submission; ignores client-claimed authorId or clock.</summary>
@@ -449,6 +531,8 @@ internal sealed class TeamHostStore
             throw new TeamProtocolException("FORBIDDEN", 403, "团队 Agent 不能代成员提交发言。");
         if (!TeamHostPolicy.WritesToHost(draftDec))
             throw new TeamProtocolException("CONFIRMATION_REQUIRED", 400, "团队主机唯一写入口是经人显式确认的提交。");
+        if (isPublicMention && !TeamHostPolicy.IsPublicQuestion(bodyText))
+            throw new TeamProtocolException("PUBLIC_MENTION_REQUIRED",400,"请公开 @team-agent 并写下问题。");
 
         var text = (bodyText ?? "").Trim();
         if (text.Length == 0 && (rawSnippets is null || rawSnippets.Count == 0))
@@ -463,7 +547,9 @@ internal sealed class TeamHostStore
 
         lock (gate)
         {
+            EnsureAuthorized(actor, TeamHostOp.SubmitMessage);
             var now = clock.GetUtcNow();
+            VerifyHostReferences(validation);
             var slotId = "slot-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
             var version = new TeamSlotVersionView(
                 Version: 1,
@@ -484,8 +570,7 @@ internal sealed class TeamHostStore
                 CreatedAtUtc: now,
                 UpdatedAtUtc: now,
                 Versions: [version]);
-            state.Slots.Add(slot);
-            SaveLocked(state);
+            SaveLocked(state with { Slots=[..state.Slots,slot] });
             return ToSlotView(slot);
         }
     }
@@ -518,6 +603,8 @@ internal sealed class TeamHostStore
 
         lock (gate)
         {
+            EnsureAuthorized(actor, TeamHostOp.ReviseSlot);
+            VerifyHostReferences(validation);
             var idx = state.Slots.FindIndex(s => string.Equals(s.SlotId, slotId, StringComparison.Ordinal));
             if (idx < 0)
                 throw new TeamProtocolException("NOT_FOUND", 404, "未找到指定槽位。");
@@ -537,11 +624,24 @@ internal sealed class TeamHostStore
                     $"版本冲突：当前槽位已更新至 v{slot.CurrentVersion}，请比对合并后再提交。",
                     currentSlot: ToSlotView(slot));
 
+            // Body-only edits preserve the exact excerpts from the CAS-checked version.
+            // An explicit array replaces them, including [] to remove all excerpts.
+            var retained = rawSnippets is null ? slot.Versions[^1].Snippets : validation.AcceptedSnippets;
+            if (rawSnippets is null && retained.Count != 0)
+            {
+                TeamOutboundGuard.EnsureSafeForTeam(text, retained);
+                var combined = TeamSnippetMaterializer.ValidateSubmission(text,
+                    retained.Select(x => JsonSerializer.SerializeToElement(x, JsonSerializerOptions.Web)).ToArray(),
+                    actor.DisplayName, scanner);
+                if (!combined.Ok)
+                    throw new TeamProtocolException(combined.ErrorCode ?? "INVALID_REFERENCE", 400, "原摘录已无法通过校验。");
+                VerifyHostReferences(combined);
+            }
             var now = clock.GetUtcNow();
             var nextEntry = new TeamSlotVersionView(
                 Version: nextVersion,
                 Body: text,
-                Snippets: validation.AcceptedSnippets,
+                Snippets: retained,
                 EditorMemberId: actor.MemberId,
                 EditorDisplayName: actor.DisplayName,
                 RecordedAtUtc: now,
@@ -555,16 +655,18 @@ internal sealed class TeamHostStore
                 UpdatedAtUtc = now,
                 Versions = versions
             };
-            state.Slots[idx] = updated;
-            SaveLocked(state);
+            var changed=new List<TeamSlotRecord>(state.Slots);
+            changed[idx]=updated;
+            SaveLocked(state with { Slots=changed });
             return ToSlotView(updated);
         }
     }
 
-    internal TeamFeedResponse GetFeed()
+    internal TeamFeedResponse GetFeed(TeamAuthenticatedMember actor)
     {
         lock (gate)
         {
+            EnsureAuthorized(actor, TeamHostOp.ReadFeed);
             return new TeamFeedResponse(
                 state.TeamHostId,
                 state.TeamName,
@@ -579,45 +681,73 @@ internal sealed class TeamHostStore
 
     internal TeamSharedObjectView PutHostObject(TeamAuthenticatedMember actor, string kind, string id, string title, string body)
     {
-        EnsureAuthorized(actor, TeamHostOp.SubmitMessage);
-        if (!TeamSnippetMaterializer.HostObjectKinds.Contains(kind))
+        if (kind == "team-message" ||
+            TeamSnippetMaterializer.ParseHostReference($"longe://{kind}/{id}") is not { } item ||
+            item.Kind != kind || item.Id != id)
             throw new TeamProtocolException("BAD_INPUT", 400, "只能创建主机共享对象类型。");
         lock (gate)
         {
+            EnsureAuthorized(actor, TeamHostOp.SubmitMessage);
             var now = clock.GetUtcNow();
+            var validation = TeamSnippetMaterializer.ValidateSubmission(title + "\n" + body, null, actor.DisplayName);
+            if (!validation.Ok)
+                throw new TeamProtocolException(validation.ErrorCode!, 400, "共享对象内容未经物化。");
+            VerifyHostReferences(validation);
+            if (state.Objects.Any(o => o.Kind == kind && o.Id == id))
+                throw new TeamProtocolException("OBJECT_EXISTS", 409, "共享对象已存在。");
             var record = new TeamSharedObjectRecord(kind, id, title, body, actor.MemberId, actor.DisplayName, now);
-            state.Objects.RemoveAll(o => o.Kind == kind && o.Id == id);
-            state.Objects.Add(record);
-            SaveLocked(state);
+            var objects = state.Objects.ToList();
+            objects.Add(record);
+            SaveLocked(state with { Objects=objects });
             return ToObjectView(record);
         }
     }
 
-    internal TeamSharedObjectView GetHostObject(string kind, string id)
+    internal TeamSharedObjectView GetHostObject(TeamAuthenticatedMember actor, string kind, string id)
     {
         lock (gate)
         {
-            var obj = state.Objects.FirstOrDefault(o =>
-                string.Equals(o.Kind, kind, StringComparison.Ordinal) &&
-                string.Equals(o.Id, id, StringComparison.Ordinal));
-            if (obj is null)
+            EnsureAuthorized(actor, TeamHostOp.ReadObject);
+            return FindHostObject(kind, id) ??
                 throw new TeamProtocolException("NOT_FOUND", 404, "未找到指定团队对象。");
-            return ToObjectView(obj);
         }
     }
 
-    internal TeamParticipationPolicyDto GetPolicy()
+    private TeamSharedObjectView? FindHostObject(string kind, string id)
+    {
+        if (kind == "team-message")
+        {
+            var slot = state.Slots.FirstOrDefault(s => s.SlotId == id);
+            return slot == null ? null : new(kind, id, $"longe://team-message/{id}",
+                Attribution(slot),
+                slot.Versions[^1].Body, slot.AuthorMemberId, slot.AuthorDisplayName, slot.CreatedAtUtc);
+        }
+        var obj = state.Objects.FirstOrDefault(o => o.Kind == kind && o.Id == id);
+        return obj == null ? null : ToObjectView(obj);
+    }
+
+    private void VerifyHostReferences(TeamRefValidationResult validation)
+    {
+        foreach (var item in validation.HostReferences)
+            if (FindHostObject(item.Kind, item.Id) == null)
+                throw new TeamProtocolException("UNKNOWN_HOST_REFERENCE", 400, "该团队引用不存在或已不可用。");
+    }
+
+    internal TeamParticipationPolicyDto GetPolicy(TeamAuthenticatedMember actor)
     {
         lock (gate)
+        {
+            EnsureAuthorized(actor, TeamHostOp.ReadFeed);
             return ToPolicyDto(state.Policy);
+        }
     }
 
     /// <summary>R-12. Organizer-only participation policy update; members and teamAgent deterministically receive 403.</summary>
     internal TeamParticipationPolicyDto UpdatePolicy(TeamAuthenticatedMember actor, TeamPolicyUpdateRequest patch)
     {
-        EnsureAuthorized(actor, TeamHostOp.ManagePolicy);
         lock (gate)
         {
+            EnsureAuthorized(actor, TeamHostOp.ManagePolicy);
             var current = state.Policy;
             var modeStr = current.Mode;
             if (patch.Mode is not null)
@@ -637,8 +767,7 @@ internal sealed class TeamHostStore
                 TopicRateLimitPerHour: rate,
                 DesignatedMemberIds: patch.DesignatedMemberIds?.Distinct(StringComparer.Ordinal).ToList() ?? current.DesignatedMemberIds,
                 TeamCapabilityWhitelist: patch.TeamCapabilityWhitelist?.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.Ordinal).ToList() ?? current.TeamCapabilityWhitelist);
-            state.Policy = updated;
-            SaveLocked(state);
+            SaveLocked(state with { Policy=updated });
             return ToPolicyDto(updated);
         }
     }
@@ -647,6 +776,7 @@ internal sealed class TeamHostStore
     {
         lock (gate)
         {
+            EnsureAuthorized(actor, TeamHostOp.ReadFeed);
             var roleAllowed = actor.Role == TeamActorKind.Organizer
                 ? OrganizerRoleAllowedCapabilities
                 : MemberRoleAllowedCapabilities;
@@ -661,8 +791,8 @@ internal sealed class TeamHostStore
         }
     }
 
-    internal TeamAgentPromptContext GetAgentPromptPreview() =>
-        TeamPromptBuilder.BuildContext(GetFeed().Slots);
+    internal TeamAgentPromptContext GetAgentPromptPreview(TeamAuthenticatedMember actor) =>
+        TeamPromptBuilder.BuildContext(GetFeed(actor).Slots);
 
     private bool IsLockedOutLocked(string key, DateTimeOffset now)
     {
@@ -679,7 +809,7 @@ internal sealed class TeamHostStore
     private bool IsRateLimitedLocked(string key, DateTimeOffset now)
     {
         if (!attemptHistory.TryGetValue(key, out var q)) return false;
-        while (q.Count > 0 && now - q.Peek() > RateLimitWindow)
+        while (q.Count > 0 && now - q.Peek() >= RateLimitWindow)
             q.Dequeue();
         return q.Count >= RateLimitMaxAttempts;
     }
@@ -691,7 +821,7 @@ internal sealed class TeamHostStore
             q = new Queue<DateTimeOffset>();
             attemptHistory[key] = q;
         }
-        while (q.Count > 0 && now - q.Peek() > RateLimitWindow)
+        while (q.Count > 0 && now - q.Peek() >= RateLimitWindow)
             q.Dequeue();
         q.Enqueue(now);
     }
@@ -708,11 +838,26 @@ internal sealed class TeamHostStore
     {
         var value = raw?.Trim();
         if (string.IsNullOrEmpty(value)) return fallback;
-        return value.Length > 48 ? value[..48] : value;
+        if (value.Length > 48 || value.Any(c => char.IsControl(c) ||
+            char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format ||
+            c is '<' or '>' or '[' or ']' or '|') ||
+            TeamSnippetMaterializer.ContainsAbsoluteLocalPath(value) ||
+            value.Contains("longe://", StringComparison.OrdinalIgnoreCase))
+            throw new TeamProtocolException("BAD_INPUT", 400, "成员名称需为 1 至 48 字的单行文字，不能包含路径或引用。");
+        return value;
     }
 
     private static TeamMemberView ToMemberView(TeamMemberRecord m) =>
         new(m.MemberId, m.DisplayName, m.Role, m.Status, m.AuthGen, m.JoinedAtUtc, m.RevokedAtUtc);
+
+    private static string Attribution(TeamSlotRecord slot)
+    {
+        // The signed-in member id determines whether the editor differs. A display name is not unique.
+        if (slot.AuthorMemberId != slot.LastEditorMemberId && slot.AuthorDisplayName == slot.LastEditorDisplayName)
+            return $"{slot.AuthorDisplayName}（{slot.AuthorMemberId}）提交 · " +
+                $"{slot.LastEditorDisplayName}（{slot.LastEditorMemberId}）修订 (v{slot.CurrentVersion})";
+        return TeamHostPolicy.FormatDualAttribution(slot.AuthorDisplayName, slot.LastEditorDisplayName, slot.CurrentVersion);
+    }
 
     private static TeamSlotView ToSlotView(TeamSlotRecord s)
     {
@@ -724,7 +869,7 @@ internal sealed class TeamHostStore
             s.LastEditorMemberId,
             s.LastEditorDisplayName,
             s.CurrentVersion,
-            TeamHostPolicy.FormatDualAttribution(s.AuthorDisplayName, s.LastEditorDisplayName, s.CurrentVersion),
+            Attribution(s),
             s.IsPublicMention,
             s.IsPublicMention ? TeamHostPolicy.PublicMentionDisclosure : "",
             s.CreatedAtUtc,

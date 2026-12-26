@@ -1,3 +1,4 @@
+using Longe.Agent.Core.References;
 using System.Collections.Frozen;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -38,7 +39,10 @@ public sealed record TeamRefValidationResult(
     bool Ok,
     string? ErrorCode,
     string? Detail,
-    IReadOnlyList<MaterializedSnippet> AcceptedSnippets);
+    IReadOnlyList<MaterializedSnippet> AcceptedSnippets)
+{
+    public IReadOnlyList<ParsedReference> HostReferences { get; init; } = [];
+}
 
 public static partial class TeamSnippetMaterializer
 {
@@ -50,6 +54,17 @@ public static partial class TeamSnippetMaterializer
         "team-file",
         "team-project"
     }.ToFrozenSet(StringComparer.Ordinal);
+
+    // The extension registry belongs to the isolated team boundary only.
+    private static readonly ReferenceRegistry TeamRegistry = ReferenceRegistry.Default.WithExtensions(
+        HostObjectKinds.Select(kind => new ReferenceKindSpec(kind, "团队对象", $"longe://{kind}/",
+            ReferenceScope.Project, "仅按成员当前权限读取本团队对象。", BuiltIn: false)));
+
+    public static ParsedReference? ParseHostReference(string uri)
+    {
+        var parsed = ReferenceParser.ParseUri(uri, TeamRegistry);
+        return parsed.Ok && parsed.Reference is { } item && HostObjectKinds.Contains(item.Kind) ? item : null;
+    }
 
     public static readonly FrozenSet<string> AllowedSnippetJsonFields = new[]
     {
@@ -94,7 +109,7 @@ public static partial class TeamSnippetMaterializer
             var list = new List<(string RawUri, string Kind)>();
             foreach (Match m in LongeUriRegex().Matches(text))
             {
-                list.Add((m.Value, m.Groups["kind"].Value));
+                list.Add((m.Value, ParseHostReference(m.Value)?.Kind ?? ""));
             }
             return list;
         }
@@ -127,12 +142,8 @@ public static partial class TeamSnippetMaterializer
         var candidate = !string.IsNullOrWhiteSpace(rawTitle) ? rawTitle.Trim() : (fallbackAbsolutePath ?? "").Trim();
         if (candidate.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
             candidate = candidate["file://".Length..];
-        if (candidate.StartsWith("longe://", StringComparison.OrdinalIgnoreCase))
-        {
-            var slash = candidate.IndexOf('/', "longe://".Length);
-            candidate = slash >= 0 ? candidate[(slash + 1)..] : "excerpt";
-        }
-        candidate = candidate.Replace('\\', '/');
+        if (candidate.StartsWith("longe://", StringComparison.OrdinalIgnoreCase)) return "本机摘录";
+        candidate = candidate.Replace('\\', '/').TrimEnd('/');
         var lastSlash = candidate.LastIndexOf('/');
         if (lastSlash >= 0 && lastSlash < candidate.Length - 1)
             candidate = candidate[(lastSlash + 1)..];
@@ -148,12 +159,13 @@ public static partial class TeamSnippetMaterializer
     public static string RedactLocalPathsAndUris(string? text)
     {
         if (string.IsNullOrEmpty(text)) return "";
-        var clean = PosixHomePathRegex().Replace(text, "[已剥离本机路径]");
+        var clean = FileUriRegex().Replace(text, "[已剥离本机路径]");
+        clean = PosixHomePathRegex().Replace(clean, "[已剥离本机路径]");
         clean = PosixTempPathRegex().Replace(clean, "[已剥离本机路径]");
         clean = WindowsUserPathRegex().Replace(clean, "[已剥离本机路径]");
-        clean = FileUriRegex().Replace(clean, "[已剥离本机路径]");
+
         clean = LongeUriRegex().Replace(clean, m =>
-            HostObjectKinds.Contains(m.Groups["kind"].Value) ? m.Value : "[本机引用已摘录]");
+            ParseHostReference(m.Value) != null ? m.Value : "[本机引用已摘录]");
         return clean;
     }
 
@@ -178,8 +190,18 @@ public static partial class TeamSnippetMaterializer
         if (source.LocalTags is { Count: > 0 })
             stripped.Add("localTags");
 
-        var title = ExtractRelativeDisplayTitle(source.DisplayTitle, source.AbsolutePath);
-        var body = RedactLocalPathsAndUris((source.ExcerptText ?? "").Trim());
+        // Materialized fields can repeat private metadata as visible text. Remove those values too.
+        var withheld=new[] {source.SessionId,source.MemoryId,source.SensitivityTag,source.RawUri,source.AbsolutePath}
+            .Concat(source.LocalTags ?? []).Where(x=>!string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal)
+            .OrderByDescending(x=>x!.Length).Take(128).ToArray();
+        if ((source.LocalTags?.Count ?? 0)>120) throw new TeamProtocolException("BAD_INPUT",400,"本机标签过多。");
+        string Scrub(string value)
+        {
+            foreach (var token in withheld) value=value.Replace(token!,"[已剥离]",StringComparison.Ordinal);
+            return RedactLocalPathsAndUris(value);
+        }
+        var title = Scrub(ExtractRelativeDisplayTitle(source.DisplayTitle, source.AbsolutePath));
+        var body = Scrub((source.ExcerptText ?? "").Trim());
         if (body.Length > 8000) body = body[..8000];
         var label = TeamHostPolicy.FormatHonestExcerptLabel(memberDisplayName);
         return new MaterializationResult(
@@ -217,18 +239,30 @@ public static partial class TeamSnippetMaterializer
         string authenticatedAuthorName,
         ITeamUriScanner? scanner = null)
     {
-        var uriScanner = scanner ?? DefaultUriScanner;
+        IEnumerable<(string RawUri,string Kind)> Scan(string value) =>
+            scanner==null ? DefaultUriScanner.ScanUris(value) : DefaultUriScanner.ScanUris(value).Concat(scanner.ScanUris(value));
+        var references = new Dictionary<string, ParsedReference>(StringComparer.Ordinal);
+        bool ValidReference(string rawUri, string kind)
+        {
+            if (ParseHostReference(rawUri) is not { } parsed || kind != parsed.Kind ||
+                TeamHostPolicy.CheckReference(ClassifyKind(kind), TeamMaterialization.Unmaterialized)
+                    != TeamSubmitRefDecision.AllowHostRef)
+                return false;
+            references.TryAdd(rawUri, parsed);
+            return true;
+        }
         if (!string.IsNullOrEmpty(bodyText))
         {
-            foreach (var (rawUri, kind) in uriScanner.ScanUris(bodyText))
+            if (ContainsAbsoluteLocalPath(bodyText))
+                return new TeamRefValidationResult(false,"UNSANITIZED_SNIPPET","请先去掉本机路径。",[]);
+            foreach (var (uri, kind) in Scan(bodyText))
             {
-                var origin = ClassifyKind(kind);
-                if (TeamHostPolicy.CheckReference(origin, TeamMaterialization.Unmaterialized) != TeamSubmitRefDecision.AllowHostRef)
+                if (!ValidReference(uri, kind))
                 {
                     return new TeamRefValidationResult(
                         Ok: false,
                         ErrorCode: "UNMATERIALIZED_LOCAL_URI",
-                        Detail: $"提交包含未物化的本机引用：{rawUri}",
+                        Detail: "提交包含未物化的本机引用。",
                         AcceptedSnippets: []);
                 }
             }
@@ -244,16 +278,19 @@ public static partial class TeamSnippetMaterializer
 
                 string? displayTitle = null;
                 string? excerptText = null;
+                var fields = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var prop in el.EnumerateObject())
                 {
-                    if (!AllowedSnippetJsonFields.Contains(prop.Name) || ForbiddenMetadataFields.Contains(prop.Name))
+                    if (!fields.Add(prop.Name) || !AllowedSnippetJsonFields.Contains(prop.Name) || ForbiddenMetadataFields.Contains(prop.Name))
                     {
                         return new TeamRefValidationResult(
                             Ok: false,
                             ErrorCode: "UNSANITIZED_SNIPPET",
-                            Detail: $"摘录包含禁止上送的本机私有字段：{prop.Name}",
+                            Detail: "摘录字段重复或包含禁止上送的本机私有字段。",
                             AcceptedSnippets: []);
                     }
+                    if (prop.Value.ValueKind!=JsonValueKind.String)
+                        return new TeamRefValidationResult(false,"UNSANITIZED_SNIPPET","摘录字段应为文字。",[]);
                     if (prop.Name == "displayTitle" && prop.Value.ValueKind == JsonValueKind.String)
                         displayTitle = prop.Value.GetString();
                     if (prop.Name == "excerptText" && prop.Value.ValueKind == JsonValueKind.String)
@@ -266,7 +303,8 @@ public static partial class TeamSnippetMaterializer
                     }
                 }
 
-                if (string.IsNullOrWhiteSpace(displayTitle) || string.IsNullOrWhiteSpace(excerptText))
+                if (string.IsNullOrWhiteSpace(displayTitle) || string.IsNullOrWhiteSpace(excerptText) ||
+                    displayTitle.Length>120 || excerptText.Length>8000)
                     return new TeamRefValidationResult(false, "UNSANITIZED_SNIPPET", "摘录必须包含可见标题与正文。", []);
 
                 if (ContainsAbsoluteLocalPath(displayTitle) || ContainsAbsoluteLocalPath(excerptText))
@@ -278,14 +316,14 @@ public static partial class TeamSnippetMaterializer
                         AcceptedSnippets: []);
                 }
 
-                foreach (var (_, kind) in uriScanner.ScanUris(displayTitle))
+                foreach (var (uri, kind) in Scan(displayTitle))
                 {
-                    if (ClassifyKind(kind) != TeamRefOrigin.HostObject)
+                    if (!ValidReference(uri, kind))
                         return new TeamRefValidationResult(false, "UNMATERIALIZED_LOCAL_URI", "摘录标题包含未物化的本机引用。", []);
                 }
-                foreach (var (_, kind) in uriScanner.ScanUris(excerptText))
+                foreach (var (uri, kind) in Scan(excerptText))
                 {
-                    if (ClassifyKind(kind) != TeamRefOrigin.HostObject)
+                    if (!ValidReference(uri, kind))
                         return new TeamRefValidationResult(false, "UNMATERIALIZED_LOCAL_URI", "摘录正文包含未物化的本机引用。", []);
                 }
 
@@ -298,19 +336,19 @@ public static partial class TeamSnippetMaterializer
             }
         }
 
-        return new TeamRefValidationResult(true, null, null, accepted);
+        return new TeamRefValidationResult(true, null, null, accepted) { HostReferences = references.Values.ToArray() };
     }
 
-    [GeneratedRegex(@"longe://(?<kind>[a-z][a-z0-9-]{0,31})/[^\s\]\)\>\""']+")]
+    [GeneratedRegex(@"(?i:longe)://[^\s\]\)>""'，。；、！？）】]*")]
     private static partial Regex LongeUriRegex();
 
-    [GeneratedRegex(@"(?<!\w)/(?:Users|home)/[^\s\""'<>\\]+")]
+    [GeneratedRegex(@"(?<![A-Za-z0-9_/:.-])/(?:Users|home|tmp|private|opt|var|Volumes|etc|root|srv|mnt|usr|Applications|Library)/[^\s\""'<>\\]+")]
     private static partial Regex PosixHomePathRegex();
 
-    [GeneratedRegex(@"(?<!\w)/(?:private/var|private/tmp|var/folders)/[^\s\""'<>\\]+")]
+    [GeneratedRegex(@"(?<![\w/:.-])/(?!/)(?:[^\s/<>]+/)+[^\s\""'<>\\]+")]
     private static partial Regex PosixTempPathRegex();
 
-    [GeneratedRegex(@"[A-Za-z]:\\(?:Users|Documents and Settings)\\[^\s\""'<>]+", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?<![A-Za-z0-9])(?:[A-Za-z]:[\\/]|\\\\)[^\s\""'<>]+", RegexOptions.IgnoreCase)]
     private static partial Regex WindowsUserPathRegex();
 
     [GeneratedRegex(@"file://[^\s\""'<>]+", RegexOptions.IgnoreCase)]

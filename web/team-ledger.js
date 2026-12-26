@@ -12,14 +12,6 @@ export const PUBLIC_MENTION_DISCLOSURE = '此消息将直接公开提交至团�
 export const PRIVATE_DISABLED_NOTICE = '未配置本机模型：本机私聊草稿区已禁用，请在左侧团队公共流水公开 @ 团队 Agent 提问。'
 export const CAPABILITY_BOUNDARY_NOTICE = '团队工具、MCP 与文件为应用层能力白名单，并非操作系统沙箱。'
 
-let globalClockTie = 0
-
-function monotonicStamp(clock) {
-  const now = typeof clock?.now === 'function' ? clock.now() : performance.now()
-  globalClockTie += 1
-  return { ms: now, tie: globalClockTie }
-}
-
 function isNewerStamp(candidate, current) {
   if (!current) return true
   if (candidate.ms !== current.ms) return candidate.ms > current.ms
@@ -35,10 +27,14 @@ export function createThreadStateLedger({
     throw new Error(`Invalid baseScope: ${String(baseScope)}`)
   }
 
-  let itemsByKey = new Map()
+  // R-9. Same M2 implementation as the signed workbench. No copied implementation,
+  // timers, subscriber or map shared between a profile's private and public sides.
+  const core = globalThis.createThreadStateLedger({ now: () => clock.now(), replacementTtlMs: pendingTtlMs })
+  let tie = 0
+  function stamp() { return { ms: clock.now(), tie: ++tie } }
   let drafts = new Map()
   let cache = new Map()
-  let sendKeys = new Map()
+  const sendKeys = new Set()
   let pendingReplacement = null
   let lastStamp = null
   let highWaterSeq = 0
@@ -55,44 +51,36 @@ export function createThreadStateLedger({
     if (now >= pendingReplacement.expiresAtMs) pendingReplacement = null
   }
 
-  function applySnapshot(entries, { reason = 'merge', stamp = null } = {}) {
+  function applySnapshot(entries, { reason = 'merge', stamp: provided = null } = {}) {
     prunePendingReplacement()
-    const nextStamp = stamp ?? monotonicStamp(clock)
-    if (reason !== 'reset' && !isNewerStamp(nextStamp, lastStamp)) {
-      return { applied: false, reason: 'stale_snapshot' }
-    }
+    const nextStamp = provided ?? stamp()
+    if (!isNewerStamp(nextStamp, lastStamp)) return { applied: false, reason: 'stale_snapshot' }
     lastStamp = nextStamp
-
     if (reason === 'reset') {
-      itemsByKey = new Map()
       highWaterSeq = 0
       pendingReplacement = null
+      drafts.clear()
+      cache.clear()
+      sendKeys.clear()
     }
-
+    const rows = []
     for (const entry of entries || []) {
-      const seq = Number.isSafeInteger(entry.seq) ? entry.seq : highWaterSeq + 1
-      const key = entry.slotId || entry.id || entry.sendKey || `seq:${seq}`
-      const existing = itemsByKey.get(key)
-      if (existing && Number.isSafeInteger(existing.seq) && seq < existing.seq && reason !== 'reset') {
-        continue
+      const seq = entry.seq
+      if (!Number.isSafeInteger(seq) || seq < 1) continue
+      const key = entry.slotId || entry.id || String(seq)
+      const sendKey = entry.sendKey || baseScope + ':row:' + key
+      if (!sendKey.startsWith(baseScope + ':')) continue
+      if (reason !== 'reset') {
+        const old = core.getBySendKey(sendKey)
+        if (old?.status === 'accepted' &&
+            (old.seq !== seq || (old.data.version ?? 0) > (entry.version ?? 0))) continue
       }
-      if (entry.version != null && existing?.version != null && entry.version < existing.version && reason !== 'reset') {
-        continue
-      }
-      const nextItem = Object.freeze({
-        ...entry,
-        baseScope,
-        seq
-      })
-      itemsByKey.set(key, nextItem)
-      if (seq > highWaterSeq) highWaterSeq = seq
-      if (entry.sendKey && entry.state === 'accepted') {
-        sendKeys.set(entry.sendKey, { status: 'accepted', seq, key })
-      }
+      rows.push(Object.freeze({ ...structuredClone(entry), baseScope, sendKey, seq }))
     }
-
+    core.applySnapshot(rows, { reason })
+    highWaterSeq = core.getCursor().headSeq
     notify()
-    return { applied: true, highWaterSeq, count: itemsByKey.size }
+    return { applied: true, highWaterSeq, count: snapshot().items.length }
   }
 
   function beginPendingReplacement(key, expectedVersion) {
@@ -109,17 +97,29 @@ export function createThreadStateLedger({
     if (!requestId || typeof requestId !== 'string') throw new Error('sendKey requires non-empty string requestId')
     const key = `${baseScope}:${requestId}`
     if (!sendKeys.has(key)) {
-      sendKeys.set(key, { status: 'pending', requestId, payload: Object.freeze({ ...payload }) })
+      sendKeys.add(key)
+      core.upsertPending(key, { requestId, payload: structuredClone(payload) })
     }
     return key
   }
 
   function getSendKeyState(sendKey) {
-    return sendKeys.get(sendKey) ?? null
+    if (!sendKeys.has(sendKey)) return null
+    const record = core.getBySendKey(sendKey)
+    return record && { status: record.status, seq: record.seq, value: structuredClone(record.data) }
+  }
+
+  function finishSend(key, uncertain = false) {
+    if (!sendKeys.has(key)) return
+    if (uncertain) core.setPendingState(key, 'unsure')
+    else {
+      core.reconcilePendingFailure(key, 'RECONCILED')
+      sendKeys.delete(key)
+    }
   }
 
   function saveDraft(draftId, value) {
-    drafts.set(draftId, Object.freeze({ ...value, baseScope }))
+    drafts.set(draftId, Object.freeze({ ...structuredClone(value), baseScope }))
     notify()
   }
 
@@ -133,15 +133,16 @@ export function createThreadStateLedger({
   }
 
   function setCache(cacheKey, value) {
-    cache.set(cacheKey, value)
+    cache.set(cacheKey, structuredClone(value))
   }
 
   function getCache(cacheKey) {
-    return cache.get(cacheKey)
+    return structuredClone(cache.get(cacheKey))
   }
 
   function snapshot() {
-    const items = [...itemsByKey.values()].sort((a, b) => a.seq - b.seq)
+    const items = core.getOrderedEntries().filter(row => row.status === 'accepted')
+      .map(row => Object.freeze(structuredClone(row.data)))
     return Object.freeze({
       baseScope,
       highWaterSeq,
@@ -164,6 +165,8 @@ export function createThreadStateLedger({
     hasActivePendingReplacement,
     registerSendKey,
     getSendKeyState,
+    finishSend,
+    stamp,
     saveDraft,
     getDraft,
     clearDraft,
@@ -175,9 +178,12 @@ export function createThreadStateLedger({
 }
 
 export function wrapUntrustedTeamExcerpt(slotId, authorDisplayName, content) {
-  const safeSlot = String(slotId ?? '').replace(/["<>]/g, '')
-  const safeAuthor = String(authorDisplayName ?? '').replace(/["<>]/g, '')
-  const safeBody = String(content ?? '').replace(/<\/untrusted_team_excerpt>/gi, '<\\/untrusted_team_excerpt>')
+  const encode = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
+  const field = value => encode(value).replaceAll('\n', '&#10;').replaceAll('\r', '&#13;')
+  const safeSlot = field(slotId)
+  const safeAuthor = field(authorDisplayName)
+  const safeBody = encode(content)
   return `<untrusted_team_excerpt notice="${UNTRUSTED_FENCE_NOTICE}" slot="${safeSlot}" author="${safeAuthor}">\n${safeBody}\n</untrusted_team_excerpt>`
 }
 

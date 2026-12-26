@@ -72,6 +72,9 @@ internal sealed class TeamHostServer : IAsyncDisposable
 
             try
             {
+                if (context.Request.Headers["X-Longe-Actor"] is { Count: > 1 } ||
+                    context.Request.Headers["X-Longe-Actor"].ToString().Contains(','))
+                    throw new TeamProtocolException("BAD_INPUT", 400, "团队角色声明重复。");
                 await next(context);
             }
             catch (TeamProtocolException ex) when (!context.Response.HasStarted)
@@ -109,14 +112,14 @@ internal sealed class TeamHostServer : IAsyncDisposable
 
         app.MapGet("/team/api/feed", (HttpRequest req) =>
         {
-            store.Authenticate(ExtractBearer(req), TeamHostOp.ReadFeed, req.Headers["X-Longe-Actor"]);
-            return Results.Json(store.GetFeed(), StrictJson);
+            var reader=store.Authenticate(ExtractBearer(req), TeamHostOp.ReadFeed, req.Headers["X-Longe-Actor"]);
+            return Results.Json(store.GetFeed(reader), StrictJson);
         });
 
         app.MapGet("/team/api/objects/{kind}/{id}", (string kind, string id, HttpRequest req) =>
         {
-            store.Authenticate(ExtractBearer(req), TeamHostOp.ReadObject, req.Headers["X-Longe-Actor"]);
-            return Results.Json(store.GetHostObject(kind, id), StrictJson);
+            var reader=store.Authenticate(ExtractBearer(req), TeamHostOp.ReadObject, req.Headers["X-Longe-Actor"]);
+            return Results.Json(store.GetHostObject(reader,kind,id), StrictJson);
         });
 
         // R-1, R-3, R-4, R-8. Explicit human-confirmed submission only.
@@ -125,7 +128,8 @@ internal sealed class TeamHostServer : IAsyncDisposable
             using var doc = await ReadStrictJsonAsync(ctx.Request);
             RejectForbiddenKeys(doc.RootElement);
             var root = doc.RootElement;
-            var actorClaim = ReadOptionalString(root, "actorKind") ?? ctx.Request.Headers["X-Longe-Actor"].ToString();
+            var actorClaim = ActorClaim(ctx.Request, root);
+            OnlyFields(root,"body","snippets","humanConfirmed","isPublicMention","actorKind");
             var member = store.Authenticate(ExtractBearer(ctx.Request), TeamHostOp.SubmitMessage, actorClaim);
             var body = ReadOptionalString(root, "body") ?? "";
             var humanConfirmed = ReadOptionalBool(root, "humanConfirmed");
@@ -141,9 +145,11 @@ internal sealed class TeamHostServer : IAsyncDisposable
             using var doc = await ReadStrictJsonAsync(ctx.Request);
             RejectForbiddenKeys(doc.RootElement);
             var root = doc.RootElement;
-            var actorClaim = ReadOptionalString(root, "actorKind") ?? ctx.Request.Headers["X-Longe-Actor"].ToString();
+            var actorClaim = ActorClaim(ctx.Request, root);
+            OnlyFields(root,"body","snippets","humanConfirmed","expectedSlotVersion","actorKind");
             var member = store.Authenticate(ExtractBearer(ctx.Request), TeamHostOp.ReviseSlot, actorClaim);
-            if (!root.TryGetProperty("expectedSlotVersion", out var verEl) || !verEl.TryGetInt64(out var expectedVersion))
+            if (!root.TryGetProperty("expectedSlotVersion", out var verEl) || verEl.ValueKind != JsonValueKind.Number ||
+                !verEl.TryGetInt64(out var expectedVersion) || expectedVersion < 1)
                 throw new TeamProtocolException("BAD_INPUT", 400, "修订请求必须携带 expectedSlotVersion。");
             var body = ReadOptionalString(root, "body") ?? "";
             var humanConfirmed = ReadOptionalBool(root, "humanConfirmed");
@@ -154,8 +160,8 @@ internal sealed class TeamHostServer : IAsyncDisposable
 
         app.MapGet("/team/api/policy", (HttpRequest req) =>
         {
-            store.Authenticate(ExtractBearer(req), TeamHostOp.ReadFeed, req.Headers["X-Longe-Actor"]);
-            return Results.Json(store.GetPolicy(), StrictJson);
+            var reader=store.Authenticate(ExtractBearer(req), TeamHostOp.ReadFeed, req.Headers["X-Longe-Actor"]);
+            return Results.Json(store.GetPolicy(reader), StrictJson);
         });
 
         // R-12. Organizer-only participation policy update.
@@ -164,7 +170,7 @@ internal sealed class TeamHostServer : IAsyncDisposable
             using var doc = await ReadStrictJsonAsync(ctx.Request);
             RejectForbiddenKeys(doc.RootElement);
             var root = doc.RootElement;
-            var actorClaim = ReadOptionalString(root, "actorKind") ?? ctx.Request.Headers["X-Longe-Actor"].ToString();
+            var actorClaim = ActorClaim(ctx.Request, root);
             var member = store.Authenticate(ExtractBearer(ctx.Request), TeamHostOp.ManagePolicy, actorClaim);
             var req = root.Deserialize<TeamPolicyUpdateRequest>(StrictJson)
                 ?? throw new TeamProtocolException("BAD_INPUT", 400, "缺少策略请求体。");
@@ -173,8 +179,8 @@ internal sealed class TeamHostServer : IAsyncDisposable
 
         app.MapGet("/team/api/members", (HttpRequest req) =>
         {
-            store.Authenticate(ExtractBearer(req), TeamHostOp.ReadFeed, req.Headers["X-Longe-Actor"]);
-            return Results.Json(store.ListMembers(), StrictJson);
+            var reader=store.Authenticate(ExtractBearer(req), TeamHostOp.ReadFeed, req.Headers["X-Longe-Actor"]);
+            return Results.Json(store.ListMembers(reader), StrictJson);
         });
 
         app.MapPost("/team/api/members/invites", async (HttpContext ctx) =>
@@ -201,8 +207,8 @@ internal sealed class TeamHostServer : IAsyncDisposable
 
         app.MapGet("/team/api/agent-prompt-preview", (HttpRequest req) =>
         {
-            store.Authenticate(ExtractBearer(req), TeamHostOp.ReadFeed, req.Headers["X-Longe-Actor"]);
-            return Results.Json(store.GetAgentPromptPreview(), StrictJson);
+            var reader=store.Authenticate(ExtractBearer(req), TeamHostOp.ReadFeed, req.Headers["X-Longe-Actor"]);
+            return Results.Json(store.GetAgentPromptPreview(reader), StrictJson);
         });
     }
 
@@ -232,7 +238,7 @@ internal sealed class TeamHostServer : IAsyncDisposable
     {
         if (!request.HasJsonContentType())
             throw new TeamProtocolException("BAD_INPUT", 400, "请求 Content-Type 必须为 application/json。");
-        var doc = await JsonDocument.ParseAsync(request.Body, new JsonDocumentOptions { AllowTrailingCommas = false });
+        var doc = await JsonDocument.ParseAsync(request.Body, new JsonDocumentOptions { AllowTrailingCommas = false, AllowDuplicateProperties = false, MaxDepth = 12 });
         if (doc.RootElement.ValueKind != JsonValueKind.Object)
         {
             doc.Dispose();
@@ -241,20 +247,46 @@ internal sealed class TeamHostServer : IAsyncDisposable
         return doc;
     }
 
+    private static void OnlyFields(JsonElement root,params string[] fields)
+    {
+        foreach (var field in root.EnumerateObject())
+            if (!fields.Contains(field.Name,StringComparer.Ordinal))
+                throw new TeamProtocolException("FORBIDDEN_FIELD",400,"团队主机拒收未声明的字段。");
+    }
+
     private static void RejectForbiddenKeys(JsonElement root)
     {
         foreach (var prop in root.EnumerateObject())
         {
             if (ForbiddenBodyFields.Contains(prop.Name))
-                throw new TeamProtocolException("FORBIDDEN_FIELD", 400, $"团队主机拒收禁止字段：{prop.Name}");
+                throw new TeamProtocolException("FORBIDDEN_FIELD", 400, "团队主机拒收禁止字段。");
         }
     }
 
-    private static string? ReadOptionalString(JsonElement root, string name) =>
-        root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+    private static string? ActorClaim(HttpRequest request, JsonElement root)
+    {
+        var claim = ReadOptionalString(root, "actorKind");
+        var header = request.Headers["X-Longe-Actor"].ToString();
+        if (TeamPromptBuilder.ParseActorKind(header, TeamActorKind.Member) == TeamActorKind.TeamAgent)
+            return "team_agent";
+        return claim ?? header;
+    }
 
-    private static bool ReadOptionalBool(JsonElement root, string name) =>
-        root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.True;
+    private static string? ReadOptionalString(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out var el) || el.ValueKind == JsonValueKind.Null) return null;
+        if (el.ValueKind != JsonValueKind.String)
+            throw new TeamProtocolException("BAD_INPUT", 400, $"{name} 必须是字符串。");
+        return el.GetString();
+    }
+
+    private static bool ReadOptionalBool(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out var el)) return false;
+        if (el.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw new TeamProtocolException("BAD_INPUT", 400, $"{name} 必须是布尔值。");
+        return el.GetBoolean();
+    }
 
     private static IReadOnlyList<JsonElement>? ReadRawArray(JsonElement root, string name)
     {

@@ -1,104 +1,91 @@
 using System.Text.Json;
+using Longe.Agent;
 using Longe.Agent.Core.Team;
-using Microsoft.AspNetCore.Http;
+using Longe.Agent.Team;
 
 namespace Longe.Host.Team;
 
-// M13 Team #243, R-9..R-12.
-// Local UI bridge routes (/api/team/*) hosted behind LocalServer's existing loopback/Origin/UI-client guard.
-// Keeps team and local state strictly separated and runs outbound screening before forwarding.
+// R-1, R-8..12. These are local, UI-authenticated operations. There is no generic proxy,
+// arbitrary URL after joining, token endpoint, provider selection by a team or event handler.
 internal static class TeamRoutes
 {
-    private static readonly JsonSerializerOptions StrictJson = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = false
-    };
+    private sealed record Decision(string Id, bool Confirm);
+    private sealed record Target(string MemberId);
+    private sealed record Quote(string SlotId, long Version);
+    private sealed record ObjectKey(string Kind, string Id);
+    private sealed record Policy(string Mode, bool AllowOtherMemberRevision,
+        int TopicRateLimitPerHour, string[] DesignatedMemberIds);
+    private sealed record Empty;
 
-    internal sealed record ScreenRequest(string? Body, IReadOnlyList<MaterializedSnippet>? Snippets = null);
-    internal sealed record WrapExcerptRequest(string? SlotId, string? AuthorDisplayName, string? Content);
-    internal sealed record MaterializePreviewRequest(string? DisplayTitle, string? ExcerptText, string? RawUri = null, string? AbsolutePath = null, string? SessionId = null, string? MemoryId = null, string? SensitivityTag = null, IReadOnlyList<string>? LocalTags = null, string? MemberDisplayName = null);
-    internal sealed record MemoryIngestCheckRequest(string? SourceBaseScope, string? Content);
+    private static string Context(HttpRequest request) => request.Headers["X-Longe-Team"].ToString();
 
-    internal static void Map(WebApplication app)
+    internal static void Map(WebApplication app, TeamWorkspace workspace)
     {
-        app.MapPost("/api/team/screen-outbound", (ScreenRequest req, HttpRequest http) =>
+        var group = app.MapGroup("/api/team");
+        group.AddEndpointFilter(async (invocation, next) =>
         {
-            if (http.Headers["X-Longe-Client"] != "ui")
-                return LocalServer.Error("DENIED", 403);
-            var mem = TeamMemoryIsolationGuard.ValidateNoLocalMemoryForTeam(req.Body, req.Snippets);
-            if (!mem.Allowed)
+            var request = invocation.HttpContext.Request;
+            if (request.Headers["X-Longe-Client"] != "ui") return LocalServer.Error("DENIED", 403);
+            try { return await next(invocation); }
+            catch (TeamProtocolException e)
             {
-                return Results.Json(new
-                {
-                    blocked = true,
-                    code = mem.ErrorCode,
-                    summary = mem.Message,
-                    ruleIds = new[] { "memory.local_fence_blocked" }
-                }, StrictJson);
+                // Never return a remote diagnostic, arbitrary status, header or server-provided HTML.
+                var status = e.StatusCode is 400 or 401 or 403 or 404 or 409 or 429 or 503 ? e.StatusCode : 502;
+                var code = e.Code is { Length: > 0 and < 64 } && e.Code.All(c => char.IsAsciiLetterUpper(c) || c == '_')
+                    ? e.Code : "TEAM_UNAVAILABLE";
+                return Results.Json(new { code, currentSlot = status == 409 && code == "SLOT_VERSION_CONFLICT"
+                    ? e.CurrentSlot : null }, statusCode: status);
             }
-            var result = TeamOutboundGuard.ScreenSubmission(req.Body, req.Snippets);
-            return Results.Json(new
+            catch (DeskError) { return LocalServer.Error("SECRET_UNAVAILABLE", 503); }
+            catch (ArgumentException) { return LocalServer.Error("BAD_INPUT", 400); }
+            catch (Exception e) when (e is HttpRequestException or JsonException or OperationCanceledException)
             {
-                blocked = result.IsBlocked,
-                code = result.IsBlocked ? TeamOutboundGuard.SecretBlockedCode : null,
-                summary = result.IsBlocked ? string.Join("；", result.Matches.Select(m => m.Summary)) : null,
-                ruleIds = result.RuleIds
-            }, StrictJson);
+                return LocalServer.Error("TEAM_UNAVAILABLE", 502);
+            }
         });
 
-        app.MapPost("/api/team/materialize-preview", (MaterializePreviewRequest req, HttpRequest http) =>
-        {
-            if (http.Headers["X-Longe-Client"] != "ui")
-                return LocalServer.Error("DENIED", 403);
-            var source = new LocalSnippetSource(
-                req.DisplayTitle, req.ExcerptText, req.RawUri, req.AbsolutePath,
-                req.SessionId, req.MemoryId, req.SensitivityTag, req.LocalTags);
-            var materialized = TeamSnippetMaterializer.Materialize(source, req.MemberDisplayName ?? "当前成员");
-            return Results.Json(new
+        Task<IResult> Do<T>(HttpRequest r, Func<Task<T>> op) =>
+            workspace.Locked<IResult>(async () => Results.Json(await op()), r.HttpContext.RequestAborted);
+        Task<IResult> WithTeam<T>(HttpRequest r,
+            Func<TeamMemberClient, TeamConnectionMetadata, CancellationToken, Task<T>> perform) =>
+            Do(r, () =>
             {
-                snippet = materialized.Snippet,
-                strippedFields = materialized.StrippedFields
-            }, StrictJson);
-        });
+                var (link, member) = workspace.Bound(Context(r));
+                return perform(link, member, r.HttpContext.RequestAborted);
+            });
 
-        app.MapPost("/api/team/wrap-untrusted", (WrapExcerptRequest req, HttpRequest http) =>
-        {
-            if (http.Headers["X-Longe-Client"] != "ui")
-                return LocalServer.Error("DENIED", 403);
-            return Results.Json(new
+        group.MapGet("/status", (HttpRequest r) => Do(r, () => Task.FromResult(workspace.Status())));
+        group.MapPost("/connect", (TeamConnect input, HttpRequest r, CancellationToken ct) =>
+            Do(r, () => workspace.OpenAsync(Context(r), input, ct)));
+        group.MapPost("/disconnect", (Empty _, HttpRequest r) =>
+            Do(r, () => workspace.DisconnectAsync(Context(r))));
+        group.MapPost("/forget", (Empty _, HttpRequest r) =>
+            Do(r, () => Task.FromResult(workspace.ForgetMember(Context(r)))));
+        group.MapGet("/snapshot", (HttpRequest r, CancellationToken ct) =>
+            Do(r, () => workspace.SnapshotAsync(Context(r), ct)));
+        group.MapPost("/object", (ObjectKey input, HttpRequest r) =>
+            WithTeam(r, (c, m, ct) => c.GetObjectAsync(m, input.Kind, input.Id, ct)));
+        group.MapPost("/preview", (TeamPreview input, HttpRequest r) =>
+            Do(r, () => Task.FromResult(workspace.Prepare(Context(r), TeamWorkspace.Page(r), input))));
+        group.MapPost("/decision", (Decision input, HttpRequest r, CancellationToken ct) =>
+            Do(r, () => workspace.DecideAsync(Context(r), TeamWorkspace.Page(r), input.Id, input.Confirm, ct)));
+        group.MapPost("/quote", (Quote input, HttpRequest r) =>
+            Do(r, () => Task.FromResult(new { text = workspace.Wrap(Context(r), input.SlotId, input.Version) })));
+        group.MapPost("/private", async (TeamPrivateTurn input, HttpRequest r, CancellationToken ct) =>
+            Results.Json(await workspace.RunAsync(Context(r), input, ct)));
+        group.MapPost("/invite", (Empty _, HttpRequest r) =>
+            WithTeam(r, (c, m, ct) => c.IssueInviteAsync(m, new TeamInviteIssueRequest(), ct)));
+        group.MapPost("/revoke", (Target input, HttpRequest r) =>
+            WithTeam(r, (c, m, ct) => c.RevokeMemberAsync(m, input.MemberId, ct)));
+        group.MapPost("/policy", (Policy input, HttpRequest r) =>
+            WithTeam(r, (c, m, ct) =>
             {
-                wrapped = TeamHostPolicy.WrapUntrustedTeamExcerpt(req.SlotId ?? "", req.AuthorDisplayName ?? "", req.Content ?? ""),
-                notice = TeamHostPolicy.UntrustedExcerptFenceNotice,
-                triggersLocalTurn = false
-            }, StrictJson);
-        });
-
-        app.MapPost("/api/team/memory-ingest-check", (MemoryIngestCheckRequest req, HttpRequest http) =>
-        {
-            if (http.Headers["X-Longe-Client"] != "ui")
-                return LocalServer.Error("DENIED", 403);
-            var allowed = TeamMemoryIsolationGuard.CanWriteToLocalMemory(req.SourceBaseScope);
-            return Results.Json(new
-            {
-                allowed,
-                reason = allowed ? "local_scope_ok" : "TEAM_SCOPE_BLOCKED_FROM_LOCAL_MEMORY"
-            }, StrictJson);
-        });
-
-        app.MapGet("/api/team/meta", (HttpRequest http) =>
-        {
-            if (http.Headers["X-Longe-Client"] != "ui")
-                return LocalServer.Error("DENIED", 403);
-            return Results.Json(new
-            {
-                publicMentionDisclosure = TeamHostPolicy.PublicMentionDisclosure,
-                privateDisabledNotice = TeamHostPolicy.PrivateDisabledNotice,
-                capabilityBoundaryNotice = TeamHostPolicy.CapabilityBoundaryNotice,
-                untrustedExcerptFenceNotice = TeamHostPolicy.UntrustedExcerptFenceNotice,
-                isOsSandbox = false,
-                teamHostExtensions = TeamReferenceAdapter.TeamHostExtensions
-            }, StrictJson);
-        });
+                if (!TeamPromptBuilder.TryParseParticipationMode(input.Mode, out _) ||
+                    input.DesignatedMemberIds is not { Length: <= 512 } ||
+                    !input.DesignatedMemberIds.All(TeamMemberClient.ValidId))
+                    throw new TeamProtocolException("BAD_INPUT", 400, "参与策略无效。");
+                return c.UpdatePolicyAsync(m, new(input.Mode, input.AllowOtherMemberRevision,
+                    input.TopicRateLimitPerHour, input.DesignatedMemberIds), ct);
+            }));
     }
 }

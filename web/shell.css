@@ -47,9 +47,9 @@ button {
   display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;
   padding:0 16px;font-weight:var(--weight-medium);font-size:var(--text-base);line-height:var(--leading-tight);border-radius:var(--r);white-space:nowrap;
 }
-button:disabled { opacity:.5;cursor:default }
-button:not(:disabled):hover { background:var(--hover);color:var(--ink) }
-button:not(:disabled):active { background:var(--active) }
+button:disabled,#modal button[aria-disabled=true] { opacity:.5;cursor:default }
+button:not(:disabled):not([aria-disabled=true]):hover { background:var(--hover);color:var(--ink) }
+button:not(:disabled):not([aria-disabled=true]):active { background:var(--active) }
 :where(button,input,summary,[tabindex="0"]):focus-visible { outline:2px solid var(--focus);outline-offset:1px }
 :where(h1,h2):focus { outline:none }
 button.primary { color:var(--paper);background:var(--ink);box-shadow:inset 0 1px 0 rgb(255 255 255 / 12%),0 1px 2px rgb(24 22 18 / 10%) }
@@ -482,7 +482,8 @@ details .relations { margin-top:0 }
 .flagNote svg { margin-top:2px }
 .flagNote strong { font-size:var(--text-base);font-weight:var(--weight-semibold) }
 .flagNote p { color:inherit;margin-top:2px }
-.flagNote .links { display:flex;flex-wrap:wrap;gap:8px;margin-top:8px }
+.flagNote .links,.flagNote [role=status] { margin-top:8px }
+.flagNote .links { display:flex;flex-wrap:wrap;gap:8px }
 dd .hint { display:block;color:var(--muted);font-size:var(--text-xs);margin-top:2px }
 /* S-28..S-38. One wiring per line: who uses whom, how it stands and why, then what the owner can do. */
 #wirings { margin-top:32px;padding-top:20px;border-top:1px solid var(--line) }
@@ -718,7 +719,7 @@ footer:empty { display:none }
   --shadow-lift:0 1px 2px rgb(24 30 34 / 5%);--shadow-chip:0 0 0 1px rgb(24 30 34 / 8%),var(--shadow-lift);
   --outline-image:rgb(0 0 0 / 10%);
 }
-#layout.dark,#layout.dark ~ :is(#deskStyles,#pagesMenu,#settingsPage,#modal,#runtimeDialog,#railTooltip,dialog.ownerSheet,#helpReader.detachedHelp,.modelPicker,.modelCentre,.usageCentre,.accessPicker,.uiDialog,.uiPopup) {
+html.teamDark,#layout.dark,#layout.dark ~ :is(#deskStyles,#pagesMenu,#settingsPage,#modal,#runtimeDialog,#railTooltip,dialog.ownerSheet,#helpReader.detachedHelp,.modelPicker,.modelCentre,.usageCentre,.accessPicker,.uiDialog,.uiPopup) {
   /* Exact sRGB equivalents of DESIGN.md Dark (月夜青墨, OKLCH H=240 / accent H=26). */
   color-scheme:dark;
   --ink:#e5eaee;--ink-hover:#cfd6dc;--muted:#aeb5bb;--line:#282f34;
@@ -1013,3 +1014,10 @@ footer:empty { display:none }
   #reattachView { width:44px;min-height:44px;padding:0 }
   #detachedInspector { padding:16px 12px 28px }
 }
+
+#teamEntry { display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding-block:20px;border-block-start:1px solid var(--line);margin-top:20px }
+#teamEntry h2 { color:var(--ink);font-size:var(--text-md);margin:0 0 4px }
+#teamEntry p { color:var(--muted);font-size:var(--text-sm);margin:0 }
+#teamEntry a { color:var(--ink);border:1px solid var(--control);text-decoration:none;border-radius:var(--r);padding:8px 14px;font-size:var(--text-base) }
+#teamEntry a:hover { background:var(--hover) }
+#teamEntry a:focus-visible { outline:2px solid var(--focus);outline-offset:3px }

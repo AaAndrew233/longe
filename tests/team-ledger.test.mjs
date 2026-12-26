@@ -1,3 +1,4 @@
+import '../apps/workbench/thread-state-ledger.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -25,6 +26,9 @@ test('local and team ledgers share zero drafts, caches, items, or SendKey maps',
   local.ledger.applySnapshot([{ id: 'm1', seq: 1, body: 'local msg' }])
 
   assert.equal(team.ledger.getDraft('composer'), null)
+  assert.equal(local.ledger.getSendKeyState(localKey).status, 'pending')
+  team.ledger.applySnapshot([{ seq: 1, slotId: 'x', sendKey: localKey, body: '不可混用' }])
+  assert.equal(team.ledger.snapshot().items.length, 0)
   assert.equal(team.ledger.getCache('k1'), undefined)
   assert.equal(team.ledger.getSendKeyState(localKey), null)
   assert.equal(team.ledger.snapshot().items.length, 0)
@@ -59,9 +63,15 @@ test('ThreadStateLedger enforces monotonic performance.now() + tie-breaker, seq 
   now = 700
   assert.equal(ledger.hasActivePendingReplacement('s1'), false)
 
-  // Explicit reason: 'reset' clears items.
+  // Explicit reset clears connection-bounded drafts, caches and pending sends.
+  ledger.saveDraft('draft', { text: '旧团队' })
+  ledger.setCache('old', { data: true })
+  const staleKey = ledger.registerSendKey('stale', {})
   ledger.applySnapshot([{ slotId: 's9', seq: 1, version: 1, body: 'fresh' }], { reason: 'reset' })
   assert.deepEqual(ledger.snapshot().items.map(i => i.slotId), ['s9'])
+  assert.equal(ledger.getDraft('draft'), null)
+  assert.equal(ledger.getCache('old'), undefined)
+  assert.equal(ledger.getSendKeyState(staleKey), null)
 })
 
 test('team events never auto-trigger local turns and never write local memory', () => {

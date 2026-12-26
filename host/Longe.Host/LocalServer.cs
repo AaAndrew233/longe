@@ -174,6 +174,8 @@ internal static class LocalServer
             ("/connection.js", "connection.js", "text/javascript; charset=utf-8"),
             ("/wiring.js", "wiring.js", "text/javascript; charset=utf-8"),
             ("/wirings.js", "wirings.js", "text/javascript; charset=utf-8"),
+            ("/appworker.js", "appworker.js", "text/javascript; charset=utf-8"),
+            ("/references.js", "references.js", "text/javascript; charset=utf-8"),
             ("/detached.js", "detached.js", "text/javascript; charset=utf-8"),
             ("/storage.js", "storage.js", "text/javascript; charset=utf-8"),
             ("/shell.js", "shell.js", "text/javascript; charset=utf-8"),
@@ -192,6 +194,7 @@ internal static class LocalServer
             ("/terminal.css", "terminal.css", "text/css; charset=utf-8"),
             ("/rightpanel.js", "rightpanel.js", "text/javascript; charset=utf-8"),
             ("/rightpanel.css", "rightpanel.css", "text/css; charset=utf-8"),
+            ("/team-thread-state-ledger.js", "team-thread-state-ledger.js", "text/javascript; charset=utf-8"),
             ("/team", "team.html", "text/html; charset=utf-8"),
             ("/team.css", "team.css", "text/css; charset=utf-8"),
             ("/team.js", "team.js", "text/javascript; charset=utf-8"),
@@ -209,7 +212,7 @@ internal static class LocalServer
         return app;
     }
 
-    internal static async Task RunAsync(WebApplication app, LocalAccess access, string home)
+    internal static async Task RunAsync(WebApplication app, LocalAccess access, LocalEndpoint endpoint)
     {
         await app.StartAsync();
         try
@@ -219,14 +222,22 @@ internal static class LocalServer
             var uri = new Uri(bound);
             if (uri.Scheme != "http" || uri.Host != "127.0.0.1" || uri.Port < 1024)
                 throw new InvalidOperationException("Unexpected listener.");
-            DevelopmentProfile.Store(home, DevelopmentProfile.Endpoint,
-                new { port = uri.Port, instance = access.Instance });
+            endpoint.Announce(uri.Port, access.Instance);
             await app.WaitForShutdownAsync();
         }
         finally
         {
-            File.Delete(Path.Combine(home, DevelopmentProfile.Endpoint));
             await app.StopAsync();
         }
     }
+}
+
+// The file that tells the launcher and lg where this Longe answers. It is taken back last, after the workers
+// have stopped (R-38): whoever sees it gone can start Longe again at once.
+internal sealed class LocalEndpoint(string home) : IDisposable
+{
+    internal void Announce(int port, string instance) =>
+        DevelopmentProfile.Store(home, DevelopmentProfile.Endpoint, new { port, instance });
+
+    public void Dispose() => File.Delete(Path.Combine(home, DevelopmentProfile.Endpoint));
 }

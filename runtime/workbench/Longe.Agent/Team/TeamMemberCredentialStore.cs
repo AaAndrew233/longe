@@ -19,9 +19,11 @@ internal sealed class TeamMemberCredentialStore
         this.factory = factory ?? CreatePlatformSecret;
     }
 
-    internal static string PartitionFor(string teamHostId, string memberId)
+    internal static string PartitionFor(string origin, string teamHostId, string memberId)
     {
-        var input = $"{teamHostId.Trim()}:{memberId.Trim()}";
+        // A remote host controls its own identifiers. They must never select an existing
+        // connection's token on another origin or collide across delimiter boundaries.
+        var input = System.Text.Json.JsonSerializer.Serialize(new[]{origin,teamHostId,memberId});
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(input)));
     }
 
@@ -32,10 +34,10 @@ internal sealed class TeamMemberCredentialStore
         return new DeviceKeychain(partition, ServiceName, MaxStoredBytes);
     }
 
-    internal bool Available(string teamHostId, string memberId) =>
-        factory(PartitionFor(teamHostId, memberId)).Available;
+    internal bool Available(string origin, string teamHostId, string memberId) =>
+        factory(PartitionFor(origin, teamHostId, memberId)).Available;
 
-    internal void SaveToken(string teamHostId, string memberId, string base64UrlToken)
+    internal void SaveToken(string origin, string teamHostId, string memberId, string base64UrlToken)
     {
         if (string.IsNullOrWhiteSpace(base64UrlToken))
             throw new DeskError("BAD_CREDENTIAL");
@@ -50,7 +52,7 @@ internal sealed class TeamMemberCredentialStore
         var rawBytes = Encoding.ASCII.GetBytes(base64UrlToken);
         try
         {
-            factory(PartitionFor(teamHostId, memberId)).Save(rawBytes);
+            factory(PartitionFor(origin, teamHostId, memberId)).Save(rawBytes);
         }
         finally
         {
@@ -58,9 +60,9 @@ internal sealed class TeamMemberCredentialStore
         }
     }
 
-    internal string ResolveToken(string teamHostId, string memberId)
+    internal string ResolveToken(string origin, string teamHostId, string memberId)
     {
-        var bytes = factory(PartitionFor(teamHostId, memberId)).Resolve();
+        var bytes = factory(PartitionFor(origin, teamHostId, memberId)).Resolve();
         try
         {
             var token = Encoding.ASCII.GetString(bytes);
@@ -76,8 +78,8 @@ internal sealed class TeamMemberCredentialStore
         }
     }
 
-    internal void ClearToken(string teamHostId, string memberId) =>
-        factory(PartitionFor(teamHostId, memberId)).Clear();
+    internal void ClearToken(string origin, string teamHostId, string memberId) =>
+        factory(PartitionFor(origin, teamHostId, memberId)).Clear();
 
     internal static byte[] DecodeBase64Url(string value)
     {
