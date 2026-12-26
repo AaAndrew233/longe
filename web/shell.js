@@ -71,7 +71,7 @@ let companion, choosing = false, sideRequest = 0
 const isDetachedWindow = new URLSearchParams(location.search).has('view')
 if (isDetachedWindow) el('layout').classList.add('detachedWindow')
 let onUnauthorized = null
-const workspace = createLayout(toggleSide,renderPages,patch=>savePreferences(patch).catch(()=>{}))
+const workspace = createLayout(toggleSide,renderPages,saveLayout)
 let navigationId = 0, detailView
 const connection = observeConnection({
   read: () => api('state'), accept: acceptState, report,
@@ -469,6 +469,8 @@ function renderConnection() {
 let preferences={revision:-1,showTutorial:false,themeMode:null,showLandscape:true,showSolarTermName:true,chatWidth:'standard',sendShortcut:'enter',terminalFontSize:13,userInstructionsDir:null,
   layoutNav:'left',layoutSide:'right',layoutNavWidth:null,layoutSideWidth:360,layoutSideHeight:330,layoutRail:true,layoutTabs:true,rightPanelWidth:0,
   deskStyle:'lacquer',deskOpen:true,deskHints:true,deskPassed:[],steward:'longe'}
+// R-63. Paint immediately, but only a Host acknowledgement can replace this fallback.
+let confirmedPreferences = preferences
 // The host path of the user instructions folder stays in the trusted shell; sandboxed pages never get it (D-83).
 // Neither do the marks of reminders the owner turned down (R-50) or host window geometry (R-63).
 const sandboxPreferences=()=>{const {userInstructionsDir:_hostOnly,deskPassed:_marks,
@@ -642,6 +644,7 @@ let themeMode='light'
   const boot=document.documentElement.dataset.bootTheme || globalThis.__LONGE_BOOT_THEME__
   if (['light','dark','system'].includes(boot)) themeMode=boot
 }
+const startupThemeMode = themeMode
 const resolveDark=()=>themeMode==='dark' || (themeMode==='system' && systemDarkMedia.matches)
 let dark=resolveDark()
 function notifyShellTheme(mode) {
@@ -845,7 +848,7 @@ const rightPanel=createRightPanel({
     homePage()?.port?.postMessage({selection:{action:'panelAction',...action}})
   },
   onLayoutChange() { syncWorkbenchChrome() },
-  onPersistWidth(next) { savePreferences({rightPanelWidth:next}).catch(()=>{}) }
+  onPersistWidth(next) { saveLayout({rightPanelWidth:next}) }
 })
 const terminals=createTerminals({
   container:rightPanel.terminalContainer,
@@ -885,7 +888,8 @@ function applyPreferences(value) {
   }
   workspace.applyPreferences(preferences)
   rightPanel.setWidth(preferences.rightPanelWidth)
-  if (preferences.themeMode && preferences.themeMode!==themeMode) setThemeMode(preferences.themeMode)
+  const chosenTheme = preferences.themeMode || (isDetachedWindow ? themeMode : startupThemeMode)
+  if (chosenTheme !== themeMode) setThemeMode(chosenTheme)
   season.setVisible(preferences.showLandscape)
   season.setAlmanacVisible(preferences.showSolarTermName)
   if (!isDetachedWindow) deskband.apply(preferences)
@@ -899,15 +903,24 @@ function applyPreferences(value) {
   }
   settingsPage?.sync({reason:'preferences'})
 }
+function confirmPreferences(value) {
+  if (value.revision >= confirmedPreferences.revision) confirmedPreferences = value
+}
 async function readPreferences() {
   try {
-    const value = await api('preferences')
-    if (pendingPrefWrites>0) {
-      if (value.revision>=preferences.revision) preferences.revision=value.revision
-      return
-    }
-    applyPreferences(value)
-  } catch { /* Settings page reports save/read failures inline when open. */ }
+    confirmPreferences(await api('preferences'))
+    // A newer revision read from another window is evidence for recovery,
+    // never authority to submit an older pending edit with that revision.
+    if (!pendingPrefWrites) applyPreferences(confirmedPreferences)
+  } catch { /* A failed read cannot erase the last confirmed layout. */ }
+}
+const layoutWarning = '布局保存未确认，请核对后重试。'
+function saveLayout(patch) {
+  savePreferences(patch).then(() => {
+    if (el('note').textContent === layoutWarning) notice()
+  }, () => {
+    if (!connection.ended) notice(layoutWarning, true)
+  })
 }
 function optimisticPreferences(patch) {
   const next = { ...preferences, ...patch, revision: preferences.revision }
@@ -1132,26 +1145,35 @@ function addApplication() {
 }
 let prefQueue = Promise.resolve()
 let pendingPrefWrites = 0
+let prefFailure = null
 function savePreferences(patch) {
   pendingPrefWrites++
-  if (preferences.revision>=0) optimisticPreferences(patch)
+  if (preferences.revision >= 0 && !prefFailure) optimisticPreferences(patch)
   const run = async () => {
-    if (preferences.revision<0) {
-      await readPreferences()
-      optimisticPreferences(patch)
-    }
-    const baseRevision=preferences.revision
     try {
-      const next=await api('preferences',{revision:baseRevision,...patch})
-      if (pendingPrefWrites===1) applyPreferences(next)
-      else if (next.revision>=preferences.revision) preferences.revision=next.revision
+      if (prefFailure) throw prefFailure
+      if (preferences.revision < 0) {
+        confirmPreferences(await api('preferences'))
+        applyPreferences(confirmedPreferences)
+        optimisticPreferences(patch)
+      }
+      const next = await api('preferences', {...patch, revision: preferences.revision})
+      confirmPreferences(next)
+      // Only this queue's own receipt may advance the next edit's base.
+      preferences = {...preferences, revision: next.revision}
       changes.postMessage('preferences')
       return next
     } catch (error) {
-      if (pendingPrefWrites===1) await readPreferences()
+      if (!prefFailure) {
+        prefFailure = error
+        await readPreferences()
+      }
       throw error
     } finally {
-      pendingPrefWrites=Math.max(0,pendingPrefWrites-1)
+      if (--pendingPrefWrites === 0) {
+        prefFailure = null
+        applyPreferences(confirmedPreferences)
+      }
     }
   }
   const result = prefQueue.then(run, run)

@@ -136,6 +136,12 @@ def audit(work: Path, runs: int) -> dict:
     if result.returncode or "A-106 authenticated empty management window, no profile written" not in result.stdout:
         raise RuntimeError("R2R empty management regression (rerun tests/browser/production_entry.py)")
     report["r2rEmptyManagement"] = True
+    layout = subprocess.run([sys.executable, "-B", "tests/browser/production_layout.py"],
+                            cwd=ROOT, env=dict(os.environ, LONGE_HOST_BIN=str(work / selected / "Longe.Host")),
+                            capture_output=True, text=True, timeout=210)
+    if layout.returncode or "A-108 independent stores" not in layout.stdout:
+        raise RuntimeError("R2R layout regression (rerun tests/browser/production_layout.py)")
+    report["r2rLayoutRecovery"] = True
     return report
 
 
