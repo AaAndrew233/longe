@@ -50,6 +50,15 @@
   "STORAGE_PAUSED": "本机存储空间不足，已暂停新的写入。请释放空间后在设置的「运行状态与关于」里重新检查。",
   "WORKTREE_CLEANED": "原隔离工作树已清理。请选择「从保留分支重建隔离工作树」或「确认切换到父项目当前目录」。",
   "WORKTREE_REBUILD_FAILED": "未能从保留分支重建隔离工作树，请确认父项目和保留分支仍在。",
+  "PROFILE_TOO_NEW": "本机档案格式高于当前版本支持范围。为避免损坏数据，已只读拒绝打开，请升级 Longe 后再试。",
+  "INVALID_PROFILE": "本机档案目录不安全或标记不符，已拒绝打开。",
+  "HOST_LOCKED": "上一个 Longe 服务实例仍在占用档案锁，请稍后重试。",
+  "PIPE_REQUIRED": "正式版服务需要由桌面外壳通过双匿名管道拉起。",
+  "DEBUG_ARG_FORBIDDEN": "正式版拒绝调试或覆盖参数。",
+  "DEBUG_HEADER_FORBIDDEN": "正式版拒绝调试请求头。",
+  "LG_FORBIDDEN": "正式版不接受调试命令客户端。",
+  "LG_ROUTE_FORBIDDEN": "正式版已禁用该调试控制入口。",
+  "DEV_CERT_FORBIDDEN": "正式版拒绝开发签名证书。",
   "DELETING": "该会话正在删除占位中，拒绝并发修改。",
   "NOT_ARCHIVED": "只能永久删除已归档的空闲会话。"
 }

@@ -171,10 +171,16 @@ public sealed partial class AgentDesk
             return baseText+"\n\n"+PinnedInstructions.PinnedBlock;
         }
         // The instruction as kept in the session record: the pinned file text is replaced by a description (R-22).
-        internal string RecordedInstruction(string sent)=>
-            PinnedInstructions is {PinnedBlock.Length:>0} p && sent.EndsWith("\n\n"+p.PinnedBlock,StringComparison.Ordinal)
-                ? sent[..^p.PinnedBlock.Length]+Longe.Agent.PinnedInstructions.Describe(p)
-                : sent;
+        internal string RecordedInstruction(string sent)
+        {
+            if (PinnedInstructions is {PinnedBlock.Length:>0} p && sent.EndsWith("\n\n"+p.PinnedBlock,StringComparison.Ordinal))
+                sent=sent[..^p.PinnedBlock.Length]+Longe.Agent.PinnedInstructions.Describe(p);
+            if (Skill is not {FromLibrary:true}) return sent;
+            // R-4. A format change must not silently put private skill content into the journal.
+            var section=SkillCatalog.Instruction(Skill);
+            var receipt=SkillCatalog.Instruction(Skill,record:true);
+            return sent.Contains(section,StringComparison.Ordinal) ? sent.Replace(section,receipt,StringComparison.Ordinal) : receipt;
+        }
         internal Turn NextTurn(Line[]? overrideMessages=null)=>Case is { } c ? LoadingTurn(c,overrideMessages) :
             new(Session.Id,Id,Step,Stage,Question,
             [new("system",SystemInstruction()),..(overrideMessages ?? Messages.ToArray()),
