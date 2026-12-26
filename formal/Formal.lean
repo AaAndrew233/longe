@@ -56,3 +56,5 @@ import Formal.SessionOrganization
 import Formal.SessionOrganizationVectors
 import Formal.TeamHost
 import Formal.TeamHostVectors
+import Formal.M3Update
+import Formal.M3UpdateVectors

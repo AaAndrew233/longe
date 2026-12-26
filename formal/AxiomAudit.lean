@@ -685,3 +685,18 @@ import Formal
 #print axioms Formal.TeamHost.cas_mismatch_never_overwrites
 #print axioms Formal.TeamHost.other_author_denied_when_policy_off
 #print axioms Formal.TeamHost.cas_accept_increments_version
+
+-- M3 S-22 / S-28 (R-14, R-61, R-62, #46, #47)
+#print axioms Formal.M3Update.bad_integrity_always_rejects
+#print axioms Formal.M3Update.unaccepted_always_rejects
+#print axioms Formal.M3Update.new_permission_requires_separate_confirm
+#print axioms Formal.M3Update.interrupted_switch_rolls_back
+#print axioms Formal.M3Update.activate_requires_all_guards
+#print axioms Formal.M3Update.non_activate_preserves_version
+#print axioms Formal.M3Update.revoked_tool_never_restored_on_rollback
+#print axioms Formal.M3Update.rollback_ignores_restored_flag
+#print axioms Formal.M3Update.missing_basis_never_substitutes_active
+#print axioms Formal.M3Update.archived_basis_never_substitutes_active
+#print axioms Formal.M3Update.update_preserves_all_protected_assets
+#print axioms Formal.M3Update.partial_never_reports_complete
+#print axioms Formal.M3Update.zero_approved_not_complete

@@ -1,6 +1,6 @@
 /* S-6. The introduction and reader share the same native dialog and keyboard shortcuts. */
 #helpReader:not([data-view="intro"]) :is(#helpCover,.coverTools,.helpBrand),
-#helpReader[data-view="intro"] :is(#helpHome,.helpFind,#helpMenu,.helpBody) { display:none }
+#helpReader[data-view="intro"] :is(#helpHome,.helpFind,#helpMenu,.helpBody,#helpUpdates) { display:none }
 #helpHome { justify-self:start;padding-inline:8px }
 #helpReader[data-view="intro"] {
   /* Longe Xiliu, day palette. See brand/README.md. */

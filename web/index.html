@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="/terminal.css">
   <link rel="stylesheet" href="/help.css">
   <link rel="stylesheet" href="/help-cover.css">
+  <link rel="stylesheet" href="/m3-panels.css">
   <script type="module" src="/shell.js"></script>
   <script type="module" src="/help.js"></script>
 </head>
@@ -491,6 +492,9 @@
         <button id="helpClear" class="icon" aria-label="清除搜索" hidden><svg aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <div class="helpEnd">
+        <button id="helpUpdates" type="button" aria-label="版本与更新" title="分别更新技能与教程，核对旧任务依据">
+          <svg aria-hidden="true"><use href="#i-refresh"/></svg><span>版本与更新</span>
+        </button>
         <button id="helpDetach" aria-label="拆出帮助窗口" title="在独立窗口打开帮助">
           <svg aria-hidden="true"><use href="#i-detach"/></svg><span>拆出窗口</span>
         </button>
@@ -591,6 +595,13 @@
             <p>新版本试启动失败时，继续使用之前可用的版本。查看详情中的「当前版本」和「最近操作」，确认实际生效的版本。</p>
             <p>如果显示「需修复」，请打开详情。若有「恢复到」选项，可恢复到指定版本。也可以重新选择安装包。需要先取回内容时，查看<button data-topic="guideData">导出数据与重装</button>。</p>
           </section>
+          <section>
+            <h2>技能与教程分别更新</h2>
+            <p>语义技能与内置教程包各自固定版本、来源、文件摘要与兼容范围，可独立更新与回退，无需重发桌面版。旧任务始终锁定原始依据。</p>
+            <div class="helpPracticeActions">
+              <button type="button" class="secondary" data-m3-updates>打开版本与更新</button>
+            </div>
+          </section>
         </article>
         <article data-group="应用与数据" id="guideAccess" hidden>
           <h1 tabindex="-1">权限与运行状态</h1>
@@ -678,6 +689,7 @@
         </article>
         <article data-group="语义软件设计" id="guideLesson" hidden>
           <h1 tabindex="-1">会议室练习</h1>
+          <p class="helpOfflineBadge" id="helpOfflineBadge">离线练习 · 仅修改练习副本，零模型请求、零预订、零项目修改</p>
           <p>同一间会议室，上一场在 10:00 结束。下一场时长固定，也没有其他预订。你觉得 10:00 能开始吗？</p>
           <section>
             <h2>两场之间要留多久</h2>
@@ -687,6 +699,42 @@
             </div>
             <p id="helpRule"></p>
           </section>
+          <section id="helpPredictSection">
+            <h2>先预测 10:00 能否开始</h2>
+            <p class="helpPredictPrompt">先选你的预测，再揭示八格判定表与翻转结果。切换间隔不会清空预测。</p>
+            <div class="helpOptions helpPredictChoices" role="group" aria-label="预测 10:00 能否开始">
+              <button type="button" data-predict="允许" aria-pressed="false">预测：允许</button>
+              <button type="button" data-predict="拒绝" aria-pressed="false">预测：拒绝</button>
+            </div>
+            <div class="helpPredictActions">
+              <button type="button" id="helpReveal" class="primary">揭示结果</button>
+              <button type="button" id="helpLessonReset" class="secondary">重置练习</button>
+            </div>
+            <p id="helpPredictStatus" role="status"></p>
+            <div id="helpRevealPanel" hidden>
+              <div class="helpMatrixWrap">
+                <table id="helpMatrix" aria-label="会议室八格判定表">
+                  <thead>
+                    <tr>
+                      <th scope="col">最小间隔</th>
+                      <th scope="col">09:59</th>
+                      <th scope="col">10:00</th>
+                      <th scope="col">10:09</th>
+                      <th scope="col">10:10</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+              <p id="helpFlipSummary"></p>
+              <ul class="helpBoundaryNotes">
+                <li><strong>09:59（未变 · 拒绝）：</strong>上一场还没有结束，两场仍重叠 1 分钟。</li>
+                <li><strong>10:00（翻转）：</strong>无需间隔时正好达到开始时刻（允许）；留出 10 分钟时变为拒绝。</li>
+                <li><strong>10:09（翻转）：</strong>无需间隔时已结束（允许）；留出 10 分钟时仍差 1 分钟（拒绝）。</li>
+                <li><strong>10:10（未变 · 允许）：</strong>恰好满足较严的 10 分钟间隔规则。</li>
+              </ul>
+            </div>
+          </section>
           <section>
             <h2>选择开始时间</h2>
             <div id="helpTimes" role="group" aria-label="下一场的开始时间"></div>
@@ -695,7 +743,15 @@
           <section>
             <h2>哪些结果改变了</h2>
             <p>09:59 仍有重叠，10:10 已留足时间。切换间隔后，只有 10:00 和 10:09 的结果会变。这两个例子能区分两种规则。</p>
-            <p class="helpSource">练习取材于 XNoetic Platform 公开示例。只在本页演算，不会提交预订或修改项目。</p>
+            <p class="helpSource">练习仅使用 Longe 自有内置说明与会议室示例（不含待裁定 8 阻塞的 XP 私有正文）。只在本页演算，不会提交预订或修改项目。</p>
+          </section>
+          <section id="helpTransferSection">
+            <h2>把找反例的方法带到自己的项目</h2>
+            <p>练习里「空就能订」会在 10 分钟间隔规则下失败；放到项目里，同样要把「没装就重装」拆成<strong>首次未装</strong>与<strong>主动卸载后能否自动装回</strong>。迁移的是找反例的方法，绝不带入 10 分钟或示例编号。</p>
+            <div class="helpPracticeActions">
+              <button type="button" class="secondary" id="helpBringToProject">带到我的项目</button>
+            </div>
+            <p class="helpPracticeHint">尚未选项目前不会读取任何文件，取消后直接返回当前练习。</p>
           </section>
           <section id="helpWorkbenchPractice">
             <h2>在工作台中实操练习</h2>

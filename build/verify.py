@@ -351,10 +351,17 @@ def formal():
     memory_policy_runs = [r.attrib["testName"] for r in cases if "MemoryPolicyFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(memory_policy_cases) != 1107 or len(memory_policy_runs) != len(memory_policy_cases) or len(set(memory_policy_runs)) != len(memory_policy_cases):
         raise ValueError("Incomplete or duplicate memory-policy replay")
+    # S-22, S-28 / R-14, R-61, R-62 (#46, #47). M3 independent package update, rollback & transfer progress.
+    m3_update = (ROOT / "formal/vectors/m3-update-vectors.json").read_bytes()
+    m3_update_cases = json.loads(m3_update)["vectors"]
+    m3_update_runs = [r.attrib["testName"] for r in cases if "M3UpdateFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    if len(m3_update_cases) != 213 or len(m3_update_runs) != len(m3_update_cases) or len(set(m3_update_runs)) != len(m3_update_cases):
+        raise ValueError("Incomplete or duplicate m3-update replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)
-                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + 3),
+                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(m3_update_cases) + len(rearview_cases) + len(org_cases) + 3),
             "collaboration":collab_vectors,
+            "m3UpdateVectors":len(m3_update_cases), "m3UpdateSha256":sha256(m3_update).hexdigest(),
             "resourceGrantVectors":len(resource_grant_cases), "resourceGrantSha256":sha256(resource_grant).hexdigest(),
             "referencesJsParity": ref_js,
             "worker":worker_vectors,
@@ -468,6 +475,21 @@ def browser():
     help_detail = len(list(ET.parse(output("help-detail.xml")).iter("testcase")))
     if help_detail < 2:
         raise ValueError("Missing help detail checks")
+    # S-27 (#41), S-28 (#46), S-22 (#47). Pure meeting-room core + strict mutant check, and real E2E flow.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "m3-lesson-core.xml"),"tests/m3/lesson-core.test.mjs"])
+    run(["python3","-B","build/check-results.py","m3-lesson-core.xml"])
+    m3_lesson_core = len(list(ET.parse(output("m3-lesson-core.xml")).iter("testcase")))
+    if m3_lesson_core < 3:
+        raise ValueError("Missing M3 lesson-core unit checks")
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "m3-lesson-transfer-updates.xml"),
+         "tests/browser/m3-lesson-transfer-updates.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","m3-lesson-transfer-updates.xml"])
+    m3_e2e = len(list(ET.parse(output("m3-lesson-transfer-updates.xml")).iter("testcase")))
+    if m3_e2e < 1:
+        raise ValueError("Missing M3 lesson/transfer/updates browser check")
     # S-10 / R-15. Real separate OS windows verified via CDP windowId on the prebuilt Host.
     run(["node","--test","--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "windows.xml"),"tests/browser/windows.test.mjs"],
@@ -558,6 +580,9 @@ def browser():
                  "shiye-app-light","shiye-app-dark","shiye-grant-light","shiye-grant-dark",
                  # M6 #229. Shiye @note: picker, PROVIDER_STOPPED prompt and isolated listing, light and dark.
                  "shiye-pointers-light","shiye-pointers-dark",
+                 # M3 #41, #46, #47. Offline lesson, isolated project transfer and independent package updates.
+                 "m3-lesson-1120","m3-lesson-390","m3-transfer-1120","m3-transfer-dark-390",
+                 "m3-updates-1120","m3-updates-dark-390",
                  # M4, S-19..S-24. Developer mode, packing, dependencies and refusals, light and dark.
                  "developer-dialog-1120","developer-empty-390","developer-preview-1120","developer-refused-1120",
                  "developer-dependencies-1120","developer-dependencies-390","developer-depended-1120","developer-close-1120",
@@ -587,6 +612,8 @@ def browser():
     evidence["threadLedger"] = {"cases": len(ledger_rows), "replayed": len(expected)}
     evidence["mainSuiteSeconds"] = main_suite_seconds
     evidence["helpDetail"] = help_detail
+    evidence["m3LessonCore"] = m3_lesson_core
+    evidence["m3LessonTransferUpdates"] = m3_e2e
     windows = json.loads(output("windows.json").read_bytes())
     window_checks = {"independentBoundsVerified": True, "tutorialReattached": True, "sameSessionTasks": 1,
                      "closeViewPreservedTask": True, "explicitStopTerminated": True, "crossWorkspaceLeaks": 0,
