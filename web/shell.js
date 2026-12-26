@@ -17,6 +17,7 @@ import { createWirings } from './wirings.js'
 import { createAppWorkers } from './appworker.js'
 import { createDeskband } from './deskband.js'
 import { agentMark } from './deskart.js'
+import { createRemoteController } from './remote.js'
 const el = id => document.getElementById(id)
 const credential = 'longe:session'
 const pendingKey = 'longe:operation'
@@ -901,6 +902,16 @@ async function readDeveloper() {
   try { applyDeveloper(await api('developer')) }
   catch (error) { if (error.code === 'UNAUTHORIZED') throw error }
 }
+let remoteSettingsRef = null
+const remote = createRemoteController({
+  api, modal, close, notice, report,
+  onState: () => {
+    if (remoteSettingsRef?.openState && remoteSettingsRef.activeTab === 'apps') {
+      remoteSettingsRef.sync({ reason: 'state' })
+    }
+  },
+  onChange: () => changes.postMessage('remote')
+})
 function applyDeveloper(view) {
   if (typeof view?.enabled !== 'boolean') return
   developer = view
@@ -1313,6 +1324,8 @@ const settingsPage=createSettingsPage({
   canExportApp:app=>exportable(app),
   developerState:()=>developer,
   developerHint,
+  remoteState:()=>remote.getState(),
+  remoteSection:args=>remote.renderSection(args),
   isBusy:()=>isBusy(),
   toggleDeveloper:()=>toggleDeveloper(),
   packFolder:()=>packFolder().catch(report),
@@ -1368,6 +1381,7 @@ const settingsPage=createSettingsPage({
     el('openUsage').setAttribute('aria-expanded',String(open && tab==='usage'))
   }
 })
+remoteSettingsRef = settingsPage
 workspace.onChange(()=>settingsPage.sync({reason:'layout'}))
 el('openSettings').onclick=()=>{
   if (settingsPage.openState && settingsPage.activeTab==='general') settingsPage.close()
@@ -2957,7 +2971,7 @@ async function openWindow(home) {
   if (!retry.hidden) el('hint').textContent = '正在连接…'
   windowPhase = home ? 'launching' : 'booting'
   try {
-    const [state] = await Promise.all([api('state'),readPreferences(),readRail(),readRailGroups(),readDeveloper()])
+    const [state] = await Promise.all([api('state'),readPreferences(),readRail(),readRailGroups(),readDeveloper(),remote.refresh()])
     if (connection.ended) return
     // Preparing the home app can take longer than the read. Retire the
     // recovery action before the first launch or it could start a second one.
@@ -3094,6 +3108,7 @@ if (!isDetachedWindow) {
     if (event.data==='developer') { readDeveloper().catch(report);return }
     if (event.data==='rail') { readRail();return }
     if (event.data==='railGroups') { readRailGroups();return }
+    if (event.data==='remote') { remote.refresh().catch(report);return }
     if (event.data==='sessions') { homePage()?.port?.postMessage({selection:{action:'refresh',reason:'sync'}});return }
     pollUsageBadges()
     autoRefresh(true)

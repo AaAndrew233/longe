@@ -694,3 +694,18 @@ import Formal
 #print axioms Formal.LibrarySkill.selection_used_once
 #print axioms Formal.LibrarySkill.late_refresh_never_visible
 #print axioms Formal.LibrarySkill.disconnected_never_visible
+#print axioms Formal.RemoteAccess.disabled_remote_always_denied
+#print axioms Formal.RemoteAccess.remote_forbidden_caps_never_allowed
+#print axioms Formal.RemoteAccess.remote_never_exceeds_ceiling
+#print axioms Formal.RemoteAccess.remote_never_full_access
+#print axioms Formal.RemoteAccess.remote_full_access_request_never_allowed
+#print axioms Formal.RemoteAccess.remote_side_effect_requires_bound_confirmation
+#print axioms Formal.RemoteAccess.revoked_device_not_live
+#print axioms Formal.RemoteAccess.revoked_device_always_denied
+#print axioms Formal.RemoteAccess.emergency_disconnect_kills_all_sessions
+#print axioms Formal.RemoteAccess.emergency_disconnect_denies_all_remote
+#print axioms Formal.RemoteAccess.revoke_one_monotone_and_isolated
+
+#print axioms Formal.RemoteAccess.expired_ticket_closed
+#print axioms Formal.RemoteAccess.old_ticket_closed_after_reenable
+#print axioms Formal.RemoteAccess.wrong_action_or_spent

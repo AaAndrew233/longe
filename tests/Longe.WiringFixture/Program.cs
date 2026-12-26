@@ -7,6 +7,15 @@ using Longe.Host;
 using Longe.LocalStorage;
 using Longe.PluginArtifacts;
 
+// Only a loopback relay, without starting or opening any Host profile.
+if (args is ["--test-relay"])
+{
+    await using var relay = await Longe.Relay.Tests.LoopbackRelayServer.StartAsync();
+    Console.WriteLine(relay.WebSocketUri);
+    await Console.In.ReadLineAsync();
+    return;
+}
+
 // The real Host, journals, consent file and trusted page, with a catalogue the product does not have yet. Only
 // tests/browser starts this, on a throwaway profile.
 //   dotnet Longe.WiringFixture.dll <user identity> <provider identity> <interface>
@@ -50,6 +59,7 @@ app.MapGet("/api/preferences",() => Results.Json(settings.Read()));
 app.MapGet("/api/rail",() => Results.Json(rail.Read()));
 var groups = new RailGroupSettings(home);
 app.MapGet("/api/rail/groups",() => Results.Json(groups.Read()));
+app.MapGet("/api/remote",() => Results.Json(RemoteAccessState.Default));
 app.MapGet("/api/developer",() => Results.Json(center.DeveloperState()));
 app.MapGet("/api/catalogue",() => Results.Json(center.Catalogue()));
 app.MapPost("/api/preview",(SignedBundle package) => Results.Json(center.Inspect(package)));

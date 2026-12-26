@@ -54,6 +54,8 @@ try
         borrowDesk:services.BorrowWorkbenchDesk,
         getActiveTerminalFolders:terminals.ActiveFolders);
     await using var app = LocalServer.Create(access,port,health);
+    var remoteStore = new RemoteAccessStore(home, TimeProvider.System, health);
+    await using var remoteTunnel = new RemoteTunnelService(remoteStore, center, TimeProvider.System);
     TerminalRoutes.Map(app,access,center,terminals,home,health);
     UsageRoutes.Map(app,center);
     WiringRoutes.Map(app,access,center);
@@ -62,6 +64,7 @@ try
     DeskRoutes.Map(app,center);
     await using var teams = new Longe.Host.Team.TeamWorkspace(home, new Longe.Host.Team.TeamPrivateDesk(services));
     Longe.Host.Team.TeamRoutes.Map(app, teams);
+    RemoteAccessRoutes.Map(app,remoteStore,remoteTunnel);
 
     // R-6/R-9. Startup only reconciles already accepted installations. GET cannot install.
     app.MapGet("/api/state", () => Results.Json(center.State()));

@@ -289,7 +289,8 @@ def formal():
                                 ("wiring-vectors.json", "WiringFormalVectorTests", 274),
                                 ("references-vectors.json", "ReferencesFormalVectorTests", 308),
                                 ("library-skill-vectors.json", "LibrarySkillFormalVectorTests", 40),
-                                ("app-worker-vectors.json", "AppWorkerFormalVectorTests", 1209)):
+                                ("app-worker-vectors.json", "AppWorkerFormalVectorTests", 1209),
+                                ("remote-access-vectors.json", "RemoteAccessFormalVectorTests", 333)):
         raw = (ROOT / "formal/vectors" / file).read_bytes()
         rows = json.loads(raw)["vectors"]
         runs = [r.attrib["testName"] for r in cases if f"{cls}.MatchesLean" in r.attrib["testName"]]
@@ -572,6 +573,13 @@ def browser():
     run(["python3","-B","build/check-results.py","session-groups.xml"])
     if len(list(ET.parse(output("session-groups.xml")).iter("testcase"))) < 2:
         raise ValueError("Missing D-106 session groups browser checks")
+    # Host S-70 to S-72 / R-73 to R-76 (D-104, #247). Personal remote access UI in light/dark themes.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "remote-access.xml"),"tests/browser/remote-access.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","remote-access.xml"])
+    if len(list(ET.parse(output("remote-access.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing remote access UI checks")
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
                  "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
                  "agent-liupei-agent-1024","agent-liupei-agent-702",

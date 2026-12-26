@@ -247,3 +247,16 @@ R-51 至 R-55 在倒后镜模型 [`Rearview.lean`](../../formal/Formal/Rearview.
 | R-60 单写者 slotId 寻址作用域 | 在 M2/M10 单写者会话中，`longe://session/<sessionId>/slot/<slotId>` 仅在指定 `sessionId` 内按逻辑轮次槽位解析，跳过 `retry`、`attemptFailed` 与压缩序号偏移，绝不跨 `Fork` 自动跳转至其他 `sessionId`。不改写已落盘的 `Entry.Seq = 1..N` 与哈希链（保留 S-11 / S-12 单链不可变模型）。多成员同槽位版本演进留给 M13（`#243`）。 | 命中结果恒满足同 `sessionId`、同 `slotId` 且非重试/失败记录；追加重试、压缩标记或分叉会话记录不改变原槽位解析结果。 | 是 |
 
 R-56 至 R-60 的安全、隔离、水位单调与单写者槽位性质在 [`References.lean`](../../formal/Formal/References.lean) 中先证（零 `sorry`、仅标准公理），确定性向量在 `Formal.Replay.Tests` 上回放一致。
+
+## 个人桌面远端接入
+
+依据 [D-104](../decisions.md) 与 `#247`，传输层零知识加密见[中继规则](../relay/03-rules.md)。
+
+| 编号 | 判定与拒绝 | 待证明的性质 | 形式化 |
+| --- | --- | --- | --- |
+| R-73 显式开关与回环基线 | 个人桌面远端接入默认关闭，仅可由本机受信界面（`X-Longe-Client: ui`）显式确认开启或关闭；`lg` 与 `RemoteTunnel` 一律无权修改。开启前后 `LocalServer` 仍只监听 `127.0.0.1`，继续硬拒所有非 `127.0.0.1` 的 `Host`、`RemoteIpAddress` 或非法 `Origin` 请求（`403 INVALID_TARGET`）。 | 开关关闭时，任意 `RemoteTunnel` 请求一律被拒（`REMOTE_ACCESS_DISABLED`）。 | 是 |
+| R-74 独立调用源与默认能力天花板 | 经由外连 `relayE2E/v1` 隧道进入的请求显式标记 `RemoteTunnel(deviceId, sessionGen)`，经由独立的内部派发门处理，绝不复用 `ui`/`lg` 凭据。以下高危能力对 `RemoteTunnel` 一律确定性返回 `403 REMOTE_CAPABILITY_FORBIDDEN`：`TerminalHub` 交互终端、开发者模式打包、安装应用、卸载/停用应用、修改模型密钥（R-8）、新增本机目录授权及远端设置管理接口。 | 任意被放行的 `RemoteTunnel` 请求均不落在禁用高危能力集合内，能力上界单调不扩权。 | 是 |
+| R-75 禁完全访问与逐次确认卡 | `RemoteTunnel` 会话的有效访问档位上限锁定为逐次询问（`ask`），禁止自动进入 `fullAccess`（完全访问）。状态读取只暴露受限模式和应用数量，禁止披露名称、路径、模型配置、接线和业务内容。涉及本机文件修改或外部副作用的远端请求必须携带绑定设备、代次、方法、路径、目标版本与原始载荷 SHA-256 哈希且由本机单独确认的一次性结构化确认卡。卡号置于独立请求头 X-Longe-Confirmation，不计入载荷。当前只确认授权条件，回执声明 applied=false，未接通任何通用文件写入、模型、终端或外部执行入口，否则返回 `403 REMOTE_CONFIRMATION_REQUIRED`。 | `effectiveMode .remoteTunnel m ≠ .fullAccess`；无匹配版本与载荷哈希确认卡的副作用请求永不放行。 | 是 |
+| R-76 设备账本与即时吊销 | 本机显式填入中继地址并确认。仅接受不含凭据、查询和片段的 wss 地址，纯本机验收允许 ws://127.0.0.1。禁止跟随重定向。中继连接建立且仍在本次申请的有效期内才交给本机界面配对码，连接失败、用户取消或超时都收回名额。紧急断开优先于等待中的配对请求，旧响应不得恢复开关、配对码或活跃设备。仅保留一个待配对名额，十分钟到期，双向握手后按本机代次再验一次。配对使用 `relayE2E/v1` 规定的 `≥ 128-bit` CSPRNG 随机码，完成后 Host 仅落盘设备记录（设备名、公钥指纹、单调配对代次、最近活跃时间、吊销标志），不保留明文配对码。单设备吊销或全局紧急断开立刻将 `revoked := true` 且 `gen := gen + 1`，通过绑定存活会话 `n_r` 的一次性 `MSG_CONTROL_NOTICE` 切断对应活跃隧道，在途与后续请求一律返回 `403 REMOTE_DEVICE_REVOKED`。 | 吊销设备后旧代次及更早代次的活跃隧道与在途请求即刻全部拒收；全局紧急断开使所有远端会话与请求失效；吊销单设备不影响其他未吊销设备的代次与状态。 | 是 |
+
+R-73 至 R-76 在 [`RemoteAccess.lean`](../../formal/Formal/RemoteAccess.lean) 里证明（仅标准公理、零 `sorry`），并通过穷尽向量在 `Longe.Core.RemoteAccessPolicy` 上逐条回放。拒绝代码：`REMOTE_ACCESS_DISABLED`、`REMOTE_CAPABILITY_FORBIDDEN`、`REMOTE_DEVICE_REVOKED`、`REMOTE_CONFIRMATION_REQUIRED`。
