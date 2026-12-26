@@ -338,9 +338,13 @@ public sealed partial class AgentDesk
         SetHistory(trial,rows);
         if (!Fits(trial,trial.NextTurn()))
         {
-            // Carrying everything may need the same local summary that sending would make (S-11).
+            // Carrying everything may need the same local summary that sending would make (S-11, D-111 #301).
             if (!input.All) throw new DeskError("CAPACITY");
-            try { SetHistory(trial,[new(s.Seq+1,"summary",ContextView.Compact(s,rows).Text),..rows[^2..]]); }
+            try
+            {
+                var condensed=ContextView.Compact(s,rows,effectiveMaxInputTokens:RetainWindowTokensOf(trialSnapshot));
+                SetHistory(trial,[new(s.Seq+1,"summary",condensed.Text),..rows[^condensed.RetainedCount..]]);
+            }
             catch (DeskError) { throw new DeskError("CAPACITY"); }
             if (!Fits(trial,trial.NextTurn())) throw new DeskError("CAPACITY");
         }

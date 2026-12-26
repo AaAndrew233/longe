@@ -868,12 +868,14 @@ public sealed partial class AgentDesk : IAsyncDisposable
             var dialogue=executor!="liupei" && group.Profile.Dialogue && snapshot.Capabilities.ToolCalling.Availability != CapabilityAvailability.Unavailable;
             var activeProject=dialogue ? project : null;
             var extraStamps=hasExtraGraph ? graphInputs!.Values.Select(v=>v.Stamp).ToArray() : [];
-            var instructionBytes=Wire.Utf8.GetByteCount(Contracts.Instruction(stage,grant,skill,method,dialogue,activeProject,extraStamps,executor,carriedPlan,extResources));
-            var toolsBytes=Contracts.Tools(stage,grant,method,dialogue,activeProject,hasExtraGraph,executor,carriedPlan!=null,memoryToolsEnabled,extResources)
-                .Sum(name=>Wire.Utf8.GetByteCount(Wire.Text(GoModel.Tool(name))));
+            var instructionTokens=Longe.Agent.Core.ContextBudgetCore.EstimateTextTokens(
+                Contracts.Instruction(stage,grant,skill,method,dialogue,activeProject,extraStamps,executor,carriedPlan,extResources));
+            var toolsTokens=Contracts.Tools(stage,grant,method,dialogue,activeProject,hasExtraGraph,executor,carriedPlan!=null,memoryToolsEnabled,extResources)
+                .Sum(name=>Longe.Agent.Core.ContextBudgetCore.EstimateTextTokens(Wire.Text(GoModel.Tool(name)))+24);
+            var historyTokens=History(s,view).Sum(r=>Longe.Agent.Core.ContextBudgetCore.EstimateRowTokens(r.Text));
+            var questionTokens=Longe.Agent.Core.ContextBudgetCore.EstimateRowTokens(input.Text);
             model=providers!.Start(group,s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="modelIntent")?.Item.Model,
-                instructionBytes+toolsBytes+Wire.Utf8.GetByteCount(Wire.Text(ContextView.Lines(History(s,view))))+
-                Wire.Utf8.GetByteCount(input.Text),s.Effort);
+                checked(instructionTokens+toolsTokens+historyTokens+questionTokens+128),s.Effort);
             snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,project,hasExtraGraph,executor,loading,carriedPlan!=null,memoryToolsEnabled,extResources);
             ValidateModel(model,snapshot,grant,input.Write,s.Id);
             if (executor=="longe" && !s.Tutorial && !s.Incognito &&
@@ -883,9 +885,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         }
         var userInstructionsDir=executor!="liupei" && !s.Tutorial && model.Profile.Dialogue
             ? ReadUserInstructionsDir() : null;
-        var effectiveMaxInput=snapshot.Capacity>0
-            ? Math.Min(snapshot.MaxInput,Math.Max(0,snapshot.Capacity-snapshot.Reserve))
-            : snapshot.MaxInput;
+        var effectiveMaxInput=EffectiveMaxInputOf(snapshot);
         var pinnedInstructions=executor!="liupei" && !s.Tutorial && model.Profile.Dialogue &&
             (project!=null || !string.IsNullOrEmpty(userInstructionsDir))
             ? PinnedInstructions.Discover(project?.Root,userInstructionsDir,effectiveMaxInput)

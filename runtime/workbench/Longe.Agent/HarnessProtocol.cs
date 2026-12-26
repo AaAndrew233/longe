@@ -346,7 +346,9 @@ internal sealed record RuntimeCapabilitySnapshot(
     ModelCapabilities Capabilities,
     int SchemaVersion = 1,
     // M6 #136, D-71 §7, D-105. Frozen read-only external resource tool capabilities for this turn.
-    ExternalToolCapability[]? ExternalTools = null)
+    ExternalToolCapability[]? ExternalTools = null,
+    // D-111 (#299). Frozen dynamic per-request output ceiling flag from ModelProfile.
+    bool DynamicOutputCeiling = false)
 {
     internal bool ContextKnown =>
         Capacity > 0 && Reserve > 0 && MaxInput > 0 &&
@@ -375,6 +377,7 @@ internal sealed record RuntimeCapabilitySnapshot(
             profile.Capacity,
             profile.Reserve,
             profile.MaxInput,
+            profile.DynamicOutputCeiling,
             caps.Streaming,
             caps.Cancellation,
             caps.Resume,
@@ -391,7 +394,8 @@ internal sealed record RuntimeCapabilitySnapshot(
         return new(snapshotId, "longe-agent", caps.RuntimeVersion, app.Generation, caps.ProviderId,
             profile.Id, profile.Label, profile.Destination, profile.External, caps.ProtocolId,
             caps.ProtocolVersion, caps.AdapterBuild, contractDigest, toolCatalogDigest,
-            profile.Capacity, profile.Reserve, profile.MaxInput, now, caps);
+            profile.Capacity, profile.Reserve, profile.MaxInput, now, caps,
+            DynamicOutputCeiling: profile.DynamicOutputCeiling);
     }
 
     internal static RuntimeCapabilitySnapshot FreezeWithExternal(RuntimeCapabilitySnapshot baseSnap,
