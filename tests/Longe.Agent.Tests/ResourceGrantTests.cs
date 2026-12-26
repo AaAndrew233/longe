@@ -35,6 +35,8 @@ public sealed class ResourceGrantTests : IDisposable
         public string AppIdentity { get; set; } = "ai.longe.shiye@" + new string('b', 64);
         public string AppName { get; set; } = "拾页笔记";
         public long Generation { get; set; } = 1;
+        public string ConsentDigest { get; set; } = new('c',64);
+        public bool DuplicateIds { get; set; }
         public bool Usable { get; set; } = true;
         public string StatusCode { get; set; } = "OK";
         public bool Wired { get; set; } = true;
@@ -44,14 +46,14 @@ public sealed class ResourceGrantTests : IDisposable
 
         public IReadOnlyList<ExternalResourceProvider> ListProviders() => Wired
             ? [new ExternalResourceProvider(AppKey, AppIdentity, AppName, "本机开发者", Generation,
-                new string('c', 64), ResourceGrantPolicy.InterfaceId, StatusCode, Usable, Usable)]
+                ConsentDigest, ResourceGrantPolicy.InterfaceId, StatusCode, Usable, Usable)]
             : [];
 
         public Task<ExternalResourceContainer[]> ListContainersAsync(string providerKey, long expectedGeneration, Func<bool>? stillAllowed, CancellationToken token) =>
             Task.FromResult(new[]
             {
                 new ExternalResourceContainer("bk_alpha", "山谷书店", 2, "2026-12-25T09:00:00Z"),
-                new ExternalResourceContainer("bk_beta", "山谷书店", 1, "2026-12-25T10:00:00Z")
+                new ExternalResourceContainer(DuplicateIds ? "bk_alpha" : "bk_beta", "山谷书店", 1, "2026-12-25T10:00:00Z")
             });
 
         public Task<ExternalResourceListResult> ListItemsAsync(string providerKey, long expectedGeneration, string containerId, Func<bool>? stillAllowed, CancellationToken token) =>
@@ -106,6 +108,21 @@ public sealed class ResourceGrantTests : IDisposable
     private static JsonElement Call(AgentDesk desk, string operation, object input, bool trusted = false) =>
         Elem(desk.Invoke(operation, Elem(input), trusted));
 
+    private static async Task<string> Choice(AgentDesk desk, string sid)
+    {
+        var info = Call(desk, "resourceProviders", new { session = sid }, true).GetProperty("providers")[0];
+        var input = Elem(new { session=sid, providerKey=info.GetProperty("appKey"), stamp=info.GetProperty("stamp") });
+        var listed = Elem(await desk.ResourceContainersHostAsync(input, default));
+        return listed.GetProperty("choice").GetString()!;
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        private DateTimeOffset now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => now;
+        public void Expire() => now=now.AddMinutes(30);
+    }
+
     private static string NewSession(AgentDesk desk, string? agent = null)
     {
         var sid = Wire.Id();
@@ -139,7 +156,7 @@ public sealed class ResourceGrantTests : IDisposable
         var sid2 = NewSession(desk);
         var grant2 = Call(desk, "resourceGrant", new
         {
-            session = sid2, providerKey = bridge.AppKey, resourceId = "bk_alpha", resourceLabel = "山谷书店", executor = "longe"
+            session = sid2, providerKey = bridge.AppKey, choice = await Choice(desk,sid2), resourceId = "bk_alpha", resourceLabel = "山谷书店", executor = "longe"
         }, true);
         Assert.True(grant2.GetProperty("usable").GetBoolean());
         Assert.Equal("approved", grant2.GetProperty("status").GetString());
@@ -188,7 +205,7 @@ public sealed class ResourceGrantTests : IDisposable
         var sid = NewSession(desk);
         desk.Invoke("resourceGrant", Elem(new
         {
-            session = sid, providerKey = bridge.AppKey, resourceId = "bk_alpha", resourceLabel = "山谷书店", executor = "longe"
+            session = sid, providerKey = bridge.AppKey, choice = await Choice(desk,sid), resourceId = "bk_alpha", resourceLabel = "山谷书店", executor = "longe"
         }), true);
         desk.Invoke("draft", Elem(new { session = sid, version = 0L, text = "尝试越权" }), false);
         var snap = Call(desk, "snapshot", new { session = sid, after = 0 });
@@ -229,7 +246,7 @@ public sealed class ResourceGrantTests : IDisposable
         var sid = NewSession(desk);
         desk.Invoke("resourceGrant", Elem(new
         {
-            session = sid, providerKey = bridge.AppKey, resourceId = "bk_alpha", resourceLabel = "山谷书店", executor = "longe"
+            session = sid, providerKey = bridge.AppKey, choice = await Choice(desk,sid), resourceId = "bk_alpha", resourceLabel = "山谷书店", executor = "longe"
         }), true);
         desk.Invoke("draft", Elem(new { session = sid, version = 0L, text = "总结甲本" }), false);
         var snap = Call(desk, "snapshot", new { session = sid, after = 0 });
@@ -267,7 +284,7 @@ public sealed class ResourceGrantTests : IDisposable
         var sid = NewSession(desk);
         desk.Invoke("resourceGrant", Elem(new
         {
-            session = sid, providerKey = bridge.AppKey, resourceId = "bk_alpha", resourceLabel = "山谷书店", executor = "longe"
+            session = sid, providerKey = bridge.AppKey, choice = await Choice(desk,sid), resourceId = "bk_alpha", resourceLabel = "山谷书店", executor = "longe"
         }), true);
         Assert.True(Call(desk, "resourceState", new { session = sid }).GetProperty("usable").GetBoolean());
 
@@ -281,11 +298,82 @@ public sealed class ResourceGrantTests : IDisposable
         // Re-grant on gen 2, then uninstall -> wiring disappears.
         desk.Invoke("resourceGrant", Elem(new
         {
-            session = sid, providerKey = bridge.AppKey, resourceId = "bk_alpha", resourceLabel = "山谷书店", executor = "longe"
+            session = sid, providerKey = bridge.AppKey, choice = await Choice(desk,sid), resourceId = "bk_alpha", resourceLabel = "山谷书店", executor = "longe"
         }), true);
         bridge.Wired = false;
         desk.PackageStopped("ai.longe.shiye");
         var afterUninstall = Call(desk, "resourceState", new { session = sid });
         Assert.False(afterUninstall.GetProperty("usable").GetBoolean());
+    }
+
+    [Fact]
+    public async Task R54_ConfirmationRequiresDisplayedBookOriginalConsentAndUnexpiredSingleUseChoice()
+    {
+        var bridge = new MockBridge();
+        var clock = new Clock();
+        await using var desk = new AgentDesk(Binding(bridge), [new PracticeModel()], clock, workspaceTools: false);
+        var sid = NewSession(desk);
+        JsonElement Confirm(string? choice, string id="bk_alpha", string label="山谷书店") =>
+            Call(desk,"resourceGrant",new {session=sid,providerKey=bridge.AppKey,choice,resourceId=id,resourceLabel=label},true);
+        Assert.Equal("STALE",Assert.Throws<DeskError>(()=>Confirm(null)).Code);
+        var preview = await Choice(desk,sid);
+        Assert.Throws<DeskError>(()=>Confirm(preview,"unlisted"));
+        Assert.Throws<DeskError>(()=>Confirm(preview,label:"伪造的标签"));
+        bridge.ConsentDigest = new('d',64);
+        Assert.Equal("STALE",Assert.Throws<DeskError>(()=>Confirm(preview)).Code);
+        var expired = await Choice(desk,sid);
+        clock.Expire();
+        Assert.Equal("STALE",Assert.Throws<DeskError>(()=>Confirm(expired)).Code);
+        var valid = await Choice(desk,sid);
+        Assert.True(Confirm(valid).GetProperty("usable").GetBoolean());
+        Assert.Equal("STALE",Assert.Throws<DeskError>(()=>Confirm(valid)).Code);
+        bridge.ConsentDigest = new('e',64);
+        Assert.False(Call(desk,"resourceState",new{session=sid}).GetProperty("usable").GetBoolean());
+        bridge.DuplicateIds = true;
+        Assert.Equal("BAD_INPUT",(await Assert.ThrowsAsync<DeskError>(()=>Choice(desk,sid))).Code);
+        Assert.Equal(0,bridge.ReadCalls);
+    }
+
+    [Theory]
+    [InlineData("expire")]
+    [InlineData("rewire")]
+    [InlineData("consume")]
+    public async Task R54_RecheckAfterProviderAwaitAndRetireConsumedTool(string action)
+    {
+        var bridge = new MockBridge
+        {
+            HoldNextRead = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            ReadEntered = new(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        var clock = new Clock();
+        var seen = new List<Turn>();
+        var model = new OneShotToolModel(turn =>
+        {
+            seen.Add(turn);
+            return seen.Count == 1
+                ? new("",[new ToolCall("r","read_resource",Wire.Text(new{resourceId="bk_alpha"}))],new(0,0))
+                : new("只读摘要",[],new(0,0));
+        });
+        await using var desk = new AgentDesk(Binding(bridge), [model], clock, workspaceTools:false);
+        var sid = NewSession(desk);
+        Call(desk,"resourceGrant",new {session=sid,providerKey=bridge.AppKey,choice=await Choice(desk,sid),
+            resourceId="bk_alpha",resourceLabel="山谷书店"},true);
+        desk.Invoke("draft",Elem(new {session=sid,version=0L,text="摘要"}),false);
+        var snap=Call(desk,"snapshot",new {session=sid,after=0});
+        desk.Invoke("submit",Elem(new {session=sid,request=Wire.Id(),expected=snap.GetProperty("seq").GetInt64(),
+            draftVersion=snap.GetProperty("draftVersion").GetInt64(),revision=snap.GetProperty("revision").GetString(),
+            model="practice",text="摘要"}),false);
+        await bridge.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (action == "expire") clock.Expire();
+        if (action == "rewire") bridge.ConsentDigest = new('d',64);
+        bridge.HoldNextRead.SetResult(new ExternalResourceReadResult(
+            new ExternalResourceContainer("bk_alpha","山谷书店",1,""),
+            [new ExternalResourceItem("nt_late","迟到","","digest","DROPPED-RESOURCE-CANARY")],"digest"));
+        await WaitIdleAsync(desk,sid);
+        Assert.Single(seen,t=>t.Tools.Contains("read_resource"));
+        Assert.Equal(1,bridge.ReadCalls);
+        Assert.Equal(action=="consume" ? 2 : 1,seen.Count);
+        Assert.Equal(action=="consume",seen.Any(t=>t.Messages.Any(m=>m.Content.Contains("DROPPED-RESOURCE-CANARY"))));
+        Assert.DoesNotContain("DROPPED-RESOURCE-CANARY", Call(desk,"snapshot",new{session=sid,after=0}).GetRawText());
     }
 }

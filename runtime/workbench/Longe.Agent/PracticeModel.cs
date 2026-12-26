@@ -35,7 +35,7 @@ internal sealed class PracticeModel(bool alternate=false) : IModel
         var outputs=t.Messages.Where(l=>l.Role=="tool").Select(l=>l.Content).ToArray();
         if (t.Executor=="liupei") return Harness(t,outputs);
         if (t.Method!=null) return Kernel(t,outputs);
-        if (t.ExternalResources is { Length:>0 } resources && t.Tools.Contains(ResourceGrantPolicy.ToolName))
+        if (t.ExternalResources is { Length:>0 } resources && (outputs.Length>0 || t.Tools.Contains(ResourceGrantPolicy.ToolName)))
             return SummarizeExternalResource(resources[0],outputs);
         if (t.Sources.Length>0 && outputs.Length==0)
             return new("",t.Sources.Select((s,n)=>new ToolCall("read-"+n,Contracts.Read,

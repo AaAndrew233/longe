@@ -139,8 +139,8 @@ internal sealed record ResourceGrantMeta(
     string State);
 
 internal sealed record ResourceProvidersInput(string Session);
-internal sealed record ResourceContainersInput(string Session, string ProviderKey);
-internal sealed record ResourceGrantInput(string Session, string ProviderKey, string ResourceId, string ResourceLabel = "", string? Executor = null);
+internal sealed record ResourceContainersInput(string Session, string ProviderKey, string? Stamp = null);
+internal sealed record ResourceGrantInput(string Session, string ProviderKey, string ResourceId, string ResourceLabel = "", string? Executor = null, string? Choice = null);
 internal sealed record ResourceRevokeInput(string Session, string? GrantId = null);
 internal sealed record ResourceStatusInput(string Session);
 

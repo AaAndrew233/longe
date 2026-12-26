@@ -220,6 +220,11 @@ test('M6 #136 / Shiye Notes single-book grant, same-name isolation, cross-window
   assert.ok(modalText.includes('bk_valley_beta0002'))
   assert.ok(modalText.includes('同名区分'))
   assert.ok(!modalText.includes('「」'))
+  const confirmOnce=sheet.getByRole('button', { name:'授权只读一次' })
+  assert.equal(await confirmOnce.isDisabled(),true)
+  assert.equal(await sheet.locator('input[name=resourceContainer]:checked').count(),0)
+  await sheet.locator('input[value="bk_valley_alpha001"]').press('Space')
+  assert.equal(await confirmOnce.isEnabled(),true)
   await page.screenshot({ path: join(report, 'shiye-grant-light.png') })
 
   // Authorize alpha explicitly (one-time receipt).
@@ -263,7 +268,11 @@ test('M6 #136 / Shiye Notes single-book grant, same-name isolation, cross-window
   await press(page, wbAfter.locator('#add'))
   await press(page, wbAfter.getByText('授权外部资料…'))
   await sheet.locator('input[value="bk_valley_alpha001"]').waitFor()
+  assert.equal(await confirmOnce.isDisabled(),true)
+  await page.setViewportSize({width:390,height:844})
+  assert.ok(await sheet.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
   await page.screenshot({ path: join(report, 'shiye-grant-dark.png') })
+  await page.setViewportSize({width:1280,height:860})
   await sheet.locator('input[value="bk_valley_alpha001"]').check()
   await sheet.getByRole('button', { name: '授权只读一次' }).click()
   await sheet.waitFor({ state: 'hidden' })

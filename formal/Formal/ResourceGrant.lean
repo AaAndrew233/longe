@@ -14,6 +14,7 @@ Shiye & app-agnostic external read-only resource grants (M6 #136, D-64, D-68, D-
 
 * `sameSession`、`sameAppIdentity`、`sameAppGeneration`、`sameResourceId`、`sameExecutor`、`wiringUsable`、
   `snapshotValid` 与 `revoked` 均由可信宿主与单一写入者日志比对后产生，不由应用页面或模型提供。
+* `wiringUsable` 要求原接线同意序号与接口摘要仍匹配。失效或过期的回执按 `revoked` 处理。
 * 密码学指纹、沙箱隔离、跨进程原子性、磁盘 `draft.json` 保留与浏览器跨窗口撤权时序由单测、宿主测试与浏览器回归验证。
 -/
 namespace Formal.ResourceGrant
@@ -107,6 +108,12 @@ theorem revoked_never_delivers
     (wu ss ai ag ri : Bool) :
     deliverResult true wu ss ai ag ri = false := by
   simp [deliverResult]
+
+theorem expired_or_rewired_never_delivers
+    (rv expired sameConsent available ss ai ag ri : Bool)
+    (h : expired = true ∨ sameConsent = false) :
+    deliverResult (rv || expired) (sameConsent && available) ss ai ag ri = false := by
+  rcases h with h | h <;> simp [deliverResult, h]
 
 theorem stale_generation_never_delivers
     (rv wu ss ai ri : Bool) :

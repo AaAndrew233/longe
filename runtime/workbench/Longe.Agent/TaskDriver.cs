@@ -93,6 +93,9 @@ public sealed partial class AgentDesk
         // Only refreshed within the same authorized GroupModel when smart routing switches sources (D-35).
         internal readonly string Selection=model.Selection;
         internal RuntimeCapabilitySnapshot Snapshot=snapshot;
+        internal readonly ExternalToolCapability? BoundResource=snapshot.ExternalTools?.SingleOrDefault();
+        internal bool ResourceConsumed;
+        internal ExternalToolCapability[]? OfferedResources=>ResourceConsumed ? null : Snapshot.ExternalTools;
         internal readonly string Question=question;
         internal readonly LineFile[]? Files=files is {Length:>0} ? files.Select(f=>new LineFile(f)).ToArray() : null;
         internal readonly IReadOnlyDictionary<string,(SourceStamp Stamp,string Text)>? GraphInputs=graphInputs;
@@ -130,6 +133,8 @@ public sealed partial class AgentDesk
         internal readonly Dictionary<Line,ArtifactRef> ToolArtifacts=new(ReferenceEqualityComparer.Instance);
         internal int IneffectiveCheckpoints;
         internal int ConsecutiveToolErrors;
+        // #224: Set ONLY on intra-turn auto-compaction continuation (never on idle manual compress).
+        internal bool AutoCompacted;
         internal readonly CancellationTokenSource Cancel=new();
         internal Task Cleanup=Task.CompletedTask;
         // R-51..R-55 (#225). Local Rearview correlation handle; never sent to models or written to Journal.
@@ -156,7 +161,7 @@ public sealed partial class AgentDesk
             : Grant.Materials.Select(m=>m.Source).ToArray();
         private string SystemInstruction()
         {
-            var baseText=Contracts.Instruction(Stage,Grant,Skill,Method,UsesDialogue,ActiveProject,ExtraGraphStamps,Executor,ActivePlan,Snapshot.ExternalTools);
+            var baseText=Contracts.Instruction(Stage,Grant,Skill,Method,UsesDialogue,ActiveProject,ExtraGraphStamps,Executor,ActivePlan,OfferedResources);
             if (PinnedInstructions==null || string.IsNullOrEmpty(PinnedInstructions.PinnedBlock)) return baseText;
             return baseText+"\n\n"+PinnedInstructions.PinnedBlock;
         }
@@ -167,10 +172,11 @@ public sealed partial class AgentDesk
                 : sent;
         internal Turn NextTurn(Line[]? overrideMessages=null)=>Case is { } c ? LoadingTurn(c,overrideMessages) :
             new(Session.Id,Id,Step,Stage,Question,
-            [new("system",SystemInstruction()),..(overrideMessages ?? Messages.ToArray())],
+            [new("system",SystemInstruction()),..(overrideMessages ?? Messages.ToArray()),
+                ..AutoCompacted && overrideMessages==null ? new[]{new Line("system",Longe.Agent.Core.ActiveWorkCompactor.AutoContinuationHint)} : Array.Empty<Line>()],
             TurnSources,Stage==Stage.Propose ? Grant.TargetId : null,
-            Contracts.Tools(Stage,Grant,Method,UsesDialogue,ActiveProject,ExtraGraphStamps.Length>0,Executor,ActivePlan!=null,MemoryToolsEnabled,Snapshot.ExternalTools),
-            Skill==null ? null : Contracts.Use(Skill),Method,Executor,Snapshot.ExternalTools);
+            Contracts.Tools(Stage,Grant,Method,UsesDialogue,ActiveProject,ExtraGraphStamps.Length>0,Executor,ActivePlan!=null,MemoryToolsEnabled,OfferedResources),
+            Skill==null ? null : Contracts.Use(Skill),Method,Executor,BoundResource is { } original ? [original] : null);
 
         // R-40. Only the tools of the move the program allows this round.
         private Turn LoadingTurn(LiupeiCase c,Line[]? overrideMessages)
@@ -206,8 +212,8 @@ public sealed partial class AgentDesk
         return bytes>=0 && bytes<=s.MaxInput && (long)bytes+s.Reserve<=s.Capacity;
     }
 
-    private static HistoryItem[] History(Conversation s,Access view)=>
-        ContextView.Authorized(s,view.From,view.Handoff);
+    private HistoryItem[] History(Conversation s,Access view)=>
+        ContextView.Authorized(s,view.From,view.Handoff,ErasedIn(s).ToHashSet(StringComparer.Ordinal));
 
     private object Compress(SessionVersion input)
     {
@@ -219,7 +225,10 @@ public sealed partial class AgentDesk
             !ResolveSnapshot(adapter,view.Grant,false,ReadEditor()).AllowsCompaction)
             throw new DeskError("UNSUPPORTED");
         view.Grant.Check();
-        var result=ContextView.Compact(s,History(s,view));
+        var erased=ErasedIn(s).ToHashSet(StringComparer.Ordinal);
+        var redacted=Math.Max(s.Origin?.RedactedThrough ?? 0,s.Events.LastOrDefault(e=>e.Item.Kind=="revoke")?.Seq ?? 0);
+        var sidecar=s.Incognito ? null : ActiveWorkSidecar.ReadFiltered(log.DirectoryPath,s.Id,redacted,s.Seq,erased);
+        var result=ContextView.Compact(s,History(s,view),previousSidecar:sidecar,erasedIds:erased,authorizedAfter:view.From);
         Summarize(s,result);
         return new {s.Seq,result.Before,result.After,result.References};
     }
@@ -229,9 +238,11 @@ public sealed partial class AgentDesk
         // Pure local projection, separate from provider usage. References preserve the original order.
         log.Append(s,new Note("summary",result.Text,Code:"LOCAL_BYTES",References:result.References,
             Usage:new Usage(result.Before,result.After)));
+        if (!s.Incognito && result.ActiveWork!=null)
+            ActiveWorkSidecar.TrySave(log.DirectoryPath,s.Id,result.ActiveWork,binding.Space);
     }
 
-    // R-2, R-10. Only builds the context. The caller persists the summary after every
+    // R-2, R-10, #224. Only builds the context. The caller persists the summary after every
     // admission check has passed, so a refused submission leaves the journal unchanged.
     private Condensed? Prepare(Job job,Access view,bool ignoreBusy=false)
     {
@@ -240,10 +251,15 @@ public sealed partial class AgentDesk
         SetHistory(job,rows);
         if (Fits(job,job.NextTurn())) return null;
         if (!job.Snapshot.AllowsCompaction) throw new DeskError("CAPACITY");
+        var erased=ErasedIn(s).ToHashSet(StringComparer.Ordinal);
+        var redacted=Math.Max(s.Origin?.RedactedThrough ?? 0,s.Events.LastOrDefault(e=>e.Item.Kind=="revoke")?.Seq ?? 0);
+        var sidecar=s.Incognito ? null : ActiveWorkSidecar.ReadFiltered(log.DirectoryPath,s.Id,redacted,s.Seq,erased);
         Condensed result;
-        try { result=ContextView.Compact(s,rows,ignoreBusy); }
+        try { result=ContextView.Compact(s,rows,ignoreBusy,previousSidecar:sidecar,erasedIds:erased,authorizedAfter:view.From); }
         catch (DeskError) { throw new DeskError("CAPACITY"); }
         SetHistory(job,[new(s.Seq+1,"summary",result.Text),..rows[^2..]]);
+        // R-10. Admission is a new user intent, even when the history
+        // needed to shrink first. Only a committed intra-turn checkpoint resumes.
         if (!Fits(job,job.NextTurn())) throw new DeskError("CAPACITY");
         return result;
     }
@@ -700,6 +716,10 @@ public sealed partial class AgentDesk
             job.Messages.Clear();
             job.Messages.AddRange(proposedMessages);
             job.IneffectiveCheckpoints=0;
+            // #224: Append ephemeral continuation hint only when the post-checkpoint turn still fits the window.
+            job.AutoCompacted=true;
+            if (!Fits(job,job.NextTurn()))
+                job.AutoCompacted=false;
             return true;
         }
     }
@@ -722,7 +742,7 @@ public sealed partial class AgentDesk
             if (job.Messages[i].PrivateReasoning!=null)
                 job.Messages[i]=job.Messages[i] with {PrivateReasoning=null};
         job.Snapshot=ResolveSnapshot(job.Model,job.Grant,job.Write,ReadEditor(),job.Method,job.Project,
-            job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled);
+            job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources);
         // M11 R-1 §2 / R-4 §3 / D-107 #1: Re-evaluate desktop EgressTrustLevel & unified live eviction gate on failover
         // without duplicating job.Question or wiping in-turn assistant/tool messages!
         ReprojectMemoryOnHandover(job);
@@ -781,11 +801,12 @@ public sealed partial class AgentDesk
                         Check(job);
                         binding.Space.RequireRequest();
                         ApplyHandover(job);
-                        if (job.Project!=null)
+                        CheckResourceDelivery(job);
+                        if (job.Project!=null || job.BoundResource!=null)
                         {
                             // D-45. Refresh the tool catalog digest when live access mode switches between Plan and writable modes.
                             var refreshed=ResolveSnapshot(job.Model,job.Grant,job.Write,ReadEditor(),job.Method,job.Project,
-                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled);
+                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources);
                             if (refreshed.ToolCatalogDigest!=job.Snapshot.ToolCatalogDigest)
                                 job.Snapshot=refreshed;
                         }
@@ -797,7 +818,7 @@ public sealed partial class AgentDesk
                                 if (job.Messages[i].PrivateReasoning!=null)
                                     job.Messages[i]=job.Messages[i] with {PrivateReasoning=null};
                             job.Snapshot=ResolveSnapshot(job.Model,job.Grant,job.Write,ReadEditor(),job.Method,job.Project,
-                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null);
+                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources);
                             log.Append(job.Session,new Note("retry",checkedHandover,job.Id,Code:"SOURCE_SWITCH",Generation:binding.Generation));
                             ValidateModel(job.Model,job.Snapshot,job.Grant,job.Write,job.Session.Id,job.Id);
                         }
@@ -807,6 +828,11 @@ public sealed partial class AgentDesk
                         turn=isolatedTurn?.Invoke() ?? job.NextTurn();
                         if (!Fits(job,turn) && job.Project!=null && isolatedTurn==null) turn=Shorten(job,turn);
                         if (!Fits(job,turn)) throw new DeskError("CAPACITY");
+                        // R-9. Bind the optional retry to this exact payload, including isolated 六辔 steps.
+                        var prior=job.Executor=="longe" && job.Messages.Count<=job.HistoryPrefixCount
+                            ? job.PreTurnWatermark : job.Session.WatermarkLevel;
+                        turn=turn with { CacheRetryWatermark=Longe.Agent.Core.Ports.SensitivityPolicy.Raise(
+                            prior,job.MemoryProjection?.HighestInjectedSensitivity ?? prior) };
                         job.Model.Preflight(turn);
                         // D-28 / #63. Capture the actual step from the frozen capability snapshot.
                         var s=job.Snapshot;
@@ -822,6 +848,7 @@ public sealed partial class AgentDesk
                         log.Append(job.Session,new Note("dispatch",Task:job.Id,Step:step,
                             Generation:binding.Generation));
                         started=time.GetTimestamp();
+                        CheckResourceDelivery(job);
                         pending=job.Model.BeginAsync(turn,OnText,token);
                         phase=AttemptPhase.Dispatched;
                     }
@@ -962,9 +989,21 @@ public sealed partial class AgentDesk
             log.Append(job.Session,new Note("tool",text,job.Id,Step:key,Todos:items,Generation:binding.Generation));
             log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:key,Generation:binding.Generation));
             log.Append(job.Session,new Note("toolResult",text,job.Id,Step:key,Generation:binding.Generation));
+            SaveTodoSidecar(job.Session,items,job.Session.Seq-2);
             said[call.Id]=text;
         }
         return said;
+    }
+
+    private void SaveTodoSidecar(Conversation s,TodoItem[] items,long sourceSeq)
+    {
+        if (s.Incognito || !binding.Space.AllowsChange) return;
+        var redacted=Math.Max(s.Origin?.RedactedThrough ?? 0,s.Events.LastOrDefault(e=>e.Item.Kind=="revoke")?.Seq ?? 0);
+        var erased=ErasedIn(s).ToHashSet(StringComparer.Ordinal);
+        var awTodos=items.Select(i=>new Longe.Agent.Core.ActiveWorkTodoItem(i.Text,i.Status,sourceSeq)).ToArray();
+        var res=Longe.Agent.Core.ActiveWorkCompactor.Compact([],new Longe.Agent.Core.ActiveWorkOptions(
+            RedactedThroughSeq:redacted,ThroughSeq:s.Seq,ErasedAttachmentIds:erased,Todos:awTodos));
+        ActiveWorkSidecar.TrySave(log.DirectoryPath,s.Id,res.Snapshot,binding.Space);
     }
 
     private async Task ReadAsync(Job job,Turn turn,Completion reply)
@@ -1007,6 +1046,7 @@ public sealed partial class AgentDesk
                 log.Append(job.Session,new Note("tool",text,job.Id,Step:note.Key,Todos:note.Items,Generation:binding.Generation));
                 log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:note.Key,Generation:binding.Generation));
                 log.Append(job.Session,new Note("toolResult",text,job.Id,Step:note.Key,Generation:binding.Generation));
+                SaveTodoSidecar(job.Session,note.Items,job.Session.Seq-2);
                 job.Messages.Add(new("tool",text,Correlation:note.Call.Id));
             }
             foreach (var mc in memCalls)
@@ -1027,6 +1067,7 @@ public sealed partial class AgentDesk
                     job.Session.Phase==JobState.Running;
                 if (alive && job.PendingTools.Contains(ext.Key))
                 {
+                    CheckResourceDelivery(job);
                     log.Append(job.Session,new Note("toolResult",
                         failed ? "外部只读资料读取未通过" : "已读取 "+(stamps.Length>0 ? stamps[0].Name : "外部资料"),
                         job.Id,Sources:stamps.Length>0 ? stamps : null,Step:ext.Key,

@@ -568,7 +568,10 @@ public sealed partial class ApplicationCenter
                     party.Name,
                     party.Publisher,
                     provider.Generation,
-                    c.Digest,
+                    // A reconfirmation can have the very same interface digest. Do not revive
+                    // receipts tied to the previous consent, even within one application generation.
+                    Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
+                        c.Digest + ":" + c.Serial.ToString(System.Globalization.CultureInfo.InvariantCulture)))),
                     c.Interface,
                     Refusal(status,provider),
                     status == WiringStatus.Usable,
@@ -602,7 +605,9 @@ public sealed partial class ApplicationCenter
                 c.Interface == Admission.ResourceReadInterface && Wiring.Live(userNode,provider,c))
                 ?? throw new HostError("WIRING_MISSING",404);
             if (Wiring.Widened(userNode,provider,consent)) throw new HostError("WIRING_RECONFIRM",409);
-            if (stillAllowed?.Invoke() == false) throw new HostError("REVOKED",403);
+            if (token.IsCancellationRequested || stillAllowed?.Invoke() == false) throw new HostError("REVOKED",403);
+            if (flights.Values.Count(f => f.Caller == null && f.User == userNode.Id) >= MaxFlights)
+                throw new HostError("UNAVAILABLE",429);
             if (!provider.Up) throw new HostError("PROVIDER_STOPPED",409);
             var callee = ReadyPage(providerKey,provider.Generation) ?? throw new HostError("PROVIDER_STOPPED",409);
             var structure = callee.Lease.Provides.FirstOrDefault(p => p.Interface == Admission.ResourceReadInterface)?
