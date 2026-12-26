@@ -221,7 +221,7 @@ internal sealed class SessionOrganization
     private readonly Action ownWriter;
     private readonly IStorageGate storage;
     private readonly TimeProvider clock;
-    private readonly List<ReconciledDetachment> pendingNoticeDetachments = [];
+    private readonly HashSet<ReconciledDetachment> pendingNoticeDetachments = [];
 
     internal Action<string>? Fault { get; init; }
     internal string FilePath => filePath;
@@ -270,7 +270,7 @@ internal sealed class SessionOrganization
     {
         var state = LoadAndReconcile(liveSessions, persistReconcile, excludePendingSession: null, out var detachments);
         if (detachments.Count > 0)
-            pendingNoticeDetachments.AddRange(detachments);
+            pendingNoticeDetachments.UnionWith(detachments);
 
         ReconciledDetachment[] notice;
         if (consumeDetachNotice)
@@ -896,6 +896,17 @@ internal sealed class SessionOrganization
         }
     }
 
+    // On a first submit, most conversations have no group intent. Under AgentDesk's
+    // single-writer lock we can rule those out before opening any other session's journal.
+    internal SubmitOrgSyncResult PromotePendingIntentOnSubmit(
+        string sessionId, Func<IReadOnlyDictionary<string, OrganizationSessionFact>> liveSessions)
+    {
+        var raw = LoadRaw(out var broken);
+        if (broken) return new(false, null, [], "ORGANIZATION_BROKEN", 0);
+        if (!raw.PendingIntents.ContainsKey(sessionId)) return new(false, null, [], null, raw.Revision);
+        return PromotePendingIntentOnSubmit(sessionId, liveSessions());
+    }
+
     /// <summary>R-58 §3 &amp; §4. Promotes pendingIntents on initial blank -> first accepted transition.
     /// Must NOT be invoked on idempotent Submit replay; never fails an already-persisted Submit.</summary>
     internal SubmitOrgSyncResult PromotePendingIntentOnSubmit(
@@ -1055,11 +1066,14 @@ internal sealed class SessionOrganization
 
         var tagIds = new HashSet<string>(StringComparer.Ordinal);
         var tagNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Null elements are legal JSON even with strict constructor binding. Never sort or
+        // repair a structurally invalid catalogue. R-58 requires the exact bytes to survive.
+        if (file.Tags.Any(tag => tag is null)) return false;
         var orderedTags = file.Tags.OrderBy(t => t.Order).ToList();
         for (var i = 0; i < orderedTags.Count; i++)
         {
             var tag = orderedTags[i];
-            if (tag == null || !ValidOrgId(tag.Id) || !tagIds.Add(tag.Id)) return false;
+            if (tag.Order != i || !ValidOrgId(tag.Id) || !tagIds.Add(tag.Id)) return false;
             try
             {
                 var clean = NormalizeTagName(tag.Name);
@@ -1067,7 +1081,6 @@ internal sealed class SessionOrganization
                 if (!tagNames.Add(clean)) return false;
             }
             catch (DeskError) { return false; }
-            orderedTags[i] = tag with { Order = i };
         }
 
         var groupIds = new HashSet<string>(StringComparer.Ordinal);
