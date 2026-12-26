@@ -621,7 +621,7 @@ export function createSettingsPage(ctx) {
       prefMessageBad = false
       if (queuedPatch) ctx.optimisticPreferences?.(queuedPatch)
     } catch {
-      prefMessage = '设置可能已变化，已重新核对，请再试一次。'
+      prefMessage = '设置保存未确认，请核对后重试。'
       prefMessageBad = true
       await ctx.reloadPreferences?.()
     } finally {
@@ -636,7 +636,9 @@ export function createSettingsPage(ctx) {
         queuedPatch = null
         queuedNote = ''
         queuedResolvers = []
-        flushPref(nextPatch, nextNote, nextResolvers)
+        // All queued choices were made against the same, now unconfirmed base.
+        if (ok) flushPref(nextPatch, nextNote, nextResolvers)
+        else for (const resolve of nextResolvers) resolve(false)
       }
     }
     return ok
