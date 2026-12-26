@@ -48,5 +48,13 @@ import Formal.CharterGate
 import Formal.CharterGateVectors
 import Formal.Rearview
 import Formal.RearviewVectors
+import Formal.ResourceGrant
+import Formal.ResourceGrantVectors
+import Formal.References
+import Formal.ReferencesVectors
+import Formal.SessionOrganization
+import Formal.SessionOrganizationVectors
+import Formal.TeamHost
+import Formal.TeamHostVectors
 import Formal.TurnSteering
 import Formal.TurnSteeringVectors

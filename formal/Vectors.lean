@@ -22,6 +22,10 @@ import Formal.MemoryPolicyVectors
 import Formal.WorkOwnershipVectors
 import Formal.CharterGateVectors
 import Formal.RearviewVectors
+import Formal.ResourceGrantVectors
+import Formal.ReferencesVectors
+import Formal.SessionOrganizationVectors
+import Formal.TeamHostVectors
 import Formal.TurnSteeringVectors
 
 /-!
@@ -36,7 +40,8 @@ def manifest : List Formal.VectorFile :=
     Formal.WorkerIsolation.vectorFile, Formal.WorkerConfig.vectorFile, Formal.WorkerTaint.vectorFile, Formal.WorkerLifecycle.vectorFile,
     Formal.Wiring.vectorFile, Formal.AppWorker.vectorFile, Formal.LocalAgent.vectorFile,
     Formal.MemoryPolicy.vectorFile, Formal.WorkOwnership.vectorFile, Formal.CharterGate.vectorFile,
-    Formal.Rearview.vectorFile, Formal.TurnSteering.vectorFile ]
+    Formal.Rearview.vectorFile, Formal.ResourceGrant.vectorFile, Formal.References.vectorFile,
+    Formal.SessionOrganization.vectorFile, Formal.TeamHost.vectorFile, Formal.TurnSteering.vectorFile ]
 
 def main (args : List String) : IO Unit :=
   Formal.writeVectorFiles (System.FilePath.mk (args.head?.getD "vectors")) manifest

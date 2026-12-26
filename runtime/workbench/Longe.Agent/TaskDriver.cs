@@ -1,6 +1,8 @@
 using System.Text;
 using Longe.Agent.Core;
 
+using Longe.Agent.Core.References;
+
 namespace Longe.Agent;
 
 public sealed partial class AgentDesk
@@ -86,7 +88,8 @@ public sealed partial class AgentDesk
         IReadOnlyDictionary<string,(SourceStamp Stamp,string Text)>? graphInputs=null,
         PinnedInstructionsSnapshot? pinnedInstructions=null,
         ProjectPlanRecord? activePlan=null,
-        bool memoryToolsEnabled=false)
+        bool memoryToolsEnabled=false,
+        RenderedReferencesBlock? referencesBlock=null)
     {
         internal readonly Conversation Session=s;
         internal readonly string Id=id;
@@ -96,10 +99,15 @@ public sealed partial class AgentDesk
         // Only refreshed within the same authorized GroupModel when smart routing switches sources (D-35).
         internal readonly string Selection=model.Selection;
         internal RuntimeCapabilitySnapshot Snapshot=snapshot;
+        internal readonly ExternalToolCapability? BoundResource=snapshot.ExternalTools?.SingleOrDefault();
+        internal bool ResourceConsumed;
+        internal ExternalToolCapability[]? OfferedResources=>ResourceConsumed ? null : Snapshot.ExternalTools;
         internal readonly string Question=question;
         internal readonly LineFile[]? Files=files is {Length:>0} ? files.Select(f=>new LineFile(f)).ToArray() : null;
         internal readonly IReadOnlyDictionary<string,(SourceStamp Stamp,string Text)>? GraphInputs=graphInputs;
         internal readonly PinnedInstructionsSnapshot? PinnedInstructions=pinnedInstructions;
+        internal readonly RenderedReferencesBlock? ReferencesBlock=referencesBlock;
+        internal NoteProjection? Notes { get; init; }
         internal readonly bool Write=write;
         internal readonly string Editor=editor;
         internal readonly SkillProfile? Skill=skill;
@@ -166,7 +174,7 @@ public sealed partial class AgentDesk
             : Grant.Materials.Select(m=>m.Source).ToArray();
         private string SystemInstruction()
         {
-            var baseText=Contracts.Instruction(Stage,Grant,Skill,Method,UsesDialogue,ActiveProject,ExtraGraphStamps,Executor,ActivePlan);
+            var baseText=Contracts.Instruction(Stage,Grant,Skill,Method,UsesDialogue,ActiveProject,ExtraGraphStamps,Executor,ActivePlan,OfferedResources);
             if (PinnedInstructions==null || string.IsNullOrEmpty(PinnedInstructions.PinnedBlock)) return baseText;
             return baseText+"\n\n"+PinnedInstructions.PinnedBlock;
         }
@@ -180,8 +188,8 @@ public sealed partial class AgentDesk
             [new("system",SystemInstruction()),..(overrideMessages ?? Messages.ToArray()),
                 ..AutoCompacted && overrideMessages==null ? new[]{new Line("system",Longe.Agent.Core.ActiveWorkCompactor.AutoContinuationHint)} : Array.Empty<Line>()],
             TurnSources,Stage==Stage.Propose ? Grant.TargetId : null,
-            Contracts.Tools(Stage,Grant,Method,UsesDialogue,ActiveProject,ExtraGraphStamps.Length>0,Executor,ActivePlan!=null,MemoryToolsEnabled),
-            Skill==null ? null : Contracts.Use(Skill),Method,Executor);
+            Contracts.Tools(Stage,Grant,Method,UsesDialogue,ActiveProject,ExtraGraphStamps.Length>0,Executor,ActivePlan!=null,MemoryToolsEnabled,OfferedResources),
+            Skill==null ? null : Contracts.Use(Skill),Method,Executor,BoundResource is { } original ? [original] : null);
 
         // R-40. Only the tools of the move the program allows this round.
         private Turn LoadingTurn(LiupeiCase c,Line[]? overrideMessages)
@@ -198,6 +206,12 @@ public sealed partial class AgentDesk
     // R-22. Work in a project takes many small steps.
     private const int ProjectSteps=100,ProjectRounds=200;
 
+    private static void InsertReferences(Job job)
+    {
+        if (job.ReferencesBlock is { BlockText.Length: > 0 } block)
+            job.Messages.Insert(job.Messages.Count-1,new("user",block.BlockText));
+    }
+
     private void SetHistory(Job job,HistoryItem[] rows)
     {
         job.PreTurnHistoryRows=rows;
@@ -206,6 +220,7 @@ public sealed partial class AgentDesk
         job.Messages.AddRange(BuildHistoryLinesWithMemorySnapshots(
             rows,job.MemoryProjection,job.Question,job.Files,
             tagSourceSeq:job.MemoryToolsEnabled,currentAcceptedSeq:job.AcceptedUserSeq,session:job.Session));
+        InsertReferences(job);
         Materialize(job);
         job.HistoryPrefixCount=job.Messages.Count;
     }
@@ -437,7 +452,7 @@ public sealed partial class AgentDesk
                     if (await WorkAsync(job,turn,reply).ConfigureAwait(false)) left=steps;
                     continue;
                 }
-                if (reply.Calls.Length>0 && reply.Calls.All(c=>c.Name is Contracts.Read or Contracts.Graph or Contracts.Harness or Dialogue.Todo ||
+                if (reply.Calls.Length>0 && reply.Calls.All(c=>c.Name is Contracts.Read or Contracts.Graph or Contracts.Harness or Dialogue.Todo or ResourceGrantPolicy.ToolName ||
                     Longe.Agent.Memory.DesktopMemoryTools.Known(c.Name)))
                 {
                     await ReadAsync(job,turn,reply).ConfigureAwait(false);
@@ -846,7 +861,7 @@ public sealed partial class AgentDesk
             if (job.Messages[i].PrivateReasoning!=null)
                 job.Messages[i]=job.Messages[i] with {PrivateReasoning=null};
         job.Snapshot=ResolveSnapshot(job.Model,job.Grant,job.Write,ReadEditor(),job.Method,job.Project,
-            job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled);
+            job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources);
         // M11 R-1 §2 / R-4 §3 / D-107 #1: Re-evaluate desktop EgressTrustLevel & unified live eviction gate on failover
         // without duplicating job.Question or wiping in-turn assistant/tool messages!
         ReprojectMemoryOnHandover(job);
@@ -923,11 +938,12 @@ public sealed partial class AgentDesk
                         Check(job);
                         binding.Space.RequireRequest();
                         ApplyHandover(job);
-                        if (job.Project!=null)
+                        CheckResourceDelivery(job);
+                        if (job.Project!=null || job.BoundResource!=null)
                         {
                             // D-45. Refresh the tool catalog digest when live access mode switches between Plan and writable modes.
                             var refreshed=ResolveSnapshot(job.Model,job.Grant,job.Write,ReadEditor(),job.Method,job.Project,
-                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled);
+                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources);
                             if (refreshed.ToolCatalogDigest!=job.Snapshot.ToolCatalogDigest)
                                 job.Snapshot=refreshed;
                         }
@@ -939,10 +955,11 @@ public sealed partial class AgentDesk
                                 if (job.Messages[i].PrivateReasoning!=null)
                                     job.Messages[i]=job.Messages[i] with {PrivateReasoning=null};
                             job.Snapshot=ResolveSnapshot(job.Model,job.Grant,job.Write,ReadEditor(),job.Method,job.Project,
-                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null);
+                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources);
                             log.Append(job.Session,new Note("retry",checkedHandover,job.Id,Code:"SOURCE_SWITCH",Generation:binding.Generation));
                             ValidateModel(job.Model,job.Snapshot,job.Grant,job.Write,job.Session.Id,job.Id);
                         }
+                        CheckReferences(job);
                         // R-3, R-10, R-25, R-51, D-109 (#278). Deliver queued steering inputs ONLY at a verified
                         // safe boundary and ONLY after R-25 materialization, capacity fit, and model preflight pass.
                         List<Line>? steerProposedMessages=null;
@@ -969,6 +986,7 @@ public sealed partial class AgentDesk
                         // R-9. Bind the optional retry to this exact payload, including isolated 六辔 steps.
                         var prior=job.Executor=="longe" && job.Messages.Count<=job.HistoryPrefixCount
                             ? job.PreTurnWatermark : job.Session.WatermarkLevel;
+                        prior=Longe.Agent.Core.Ports.SensitivityPolicy.Raise(prior,job.Session.ReferenceWatermark);
                         var retryWatermark=Longe.Agent.Core.Ports.SensitivityPolicy.Raise(
                             prior,job.MemoryProjection?.HighestInjectedSensitivity ?? prior);
                         if (steerProposedMessages!=null)
@@ -1019,6 +1037,8 @@ public sealed partial class AgentDesk
                         log.Append(job.Session,new Note("dispatch",Task:job.Id,Step:step,
                             Generation:binding.Generation));
                         started=time.GetTimestamp();
+                        CheckResourceDelivery(job);
+                        CheckReferences(job);
                         job.Streaming=true;
                         pending=job.Model.BeginAsync(turn,OnText,token);
                         phase=AttemptPhase.Dispatched;
@@ -1030,6 +1050,7 @@ public sealed partial class AgentDesk
                     observing=false;
                     job.Streaming=false;
                     Check(job);
+                    CheckReferences(job);
                     Dictionary<string,string>? callErrors=null;
                     if (job.Executor=="longe" && job.Stage!=Stage.Propose && job.Model.Profile.Dialogue &&
                         turn!.Tools.Length>0 && reply.Calls.Length>0)
@@ -1183,13 +1204,22 @@ public sealed partial class AgentDesk
     {
         var all=reply.Calls.Select((c,i)=>(Call:c,Key:turn.Step+"/"+i+"/"+c.Id)).ToArray();
         var notes=all.Where(c=>c.Call.Name==Dialogue.Todo).Select(c=>(c.Call,c.Key,Items:Dialogue.Todos(c.Call))).ToArray();
+        var externalCalls=all.Where(c=>c.Call.Name==ResourceGrantPolicy.ToolName).ToArray();
         var memCalls=all.Where(c=>Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).ToArray();
         // Project tools of the same step follow in WorkAsync, under the same assistant message.
-        var calls=all.Where(c=>c.Call.Name!=Dialogue.Todo && !ProjectTools.Known(c.Call.Name) && !Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).Select(c=>(c.Call,Id:Contracts.Parse<Contracts.ReadArgs>(c.Call).MaterialId,
+        var calls=all.Where(c=>c.Call.Name!=Dialogue.Todo && c.Call.Name!=ResourceGrantPolicy.ToolName && !ProjectTools.Known(c.Call.Name) && !Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).Select(c=>(c.Call,Id:Contracts.Parse<Contracts.ReadArgs>(c.Call).MaterialId,
             c.Key,Graph:c.Call.Name==Contracts.Graph,Harness:c.Call.Name==Contracts.Harness)).ToArray();
         lock (sync)
         {
             Check(job);
+            foreach (var ext in externalCalls)
+            {
+                log.Append(job.Session,new Note("tool","读取外部资料",job.Id,
+                    Step:ext.Key,Code:ResourceGrantPolicy.ToolName,Generation:binding.Generation));
+                job.PendingTools.Add(ext.Key);
+            }
+            foreach (var ext in externalCalls)
+                log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:ext.Key,Generation:binding.Generation));
             foreach (var call in calls)
             {
                 var source=turn.Sources.Single(m=>m.Id==call.Id);
@@ -1219,6 +1249,29 @@ public sealed partial class AgentDesk
                 log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:mc.Key,Generation:binding.Generation));
             }
         }
+        if (externalCalls.Length>0 || calls.Length>0 || all.Any(c=>ProjectTools.Known(c.Call.Name))) job.TurnHadExternalOrToolOutput=true;
+        // M6 #136. Execute single-resource read-only tool calls with strict pre- & post-await checks.
+        foreach (var ext in externalCalls)
+        {
+            var (output,stamps,failed)=await ExecuteResourceReadAsync(job,ext.Call,job.Cancel.Token).ConfigureAwait(false);
+            lock (sync)
+            {
+                var alive=!closed && job.Session.Task==job.Id && !job.Session.ReadOnly &&
+                    active.TryGetValue(job.Session.Id,out var cur) && ReferenceEquals(cur,job) &&
+                    job.Session.Phase==JobState.Running;
+                if (alive && job.PendingTools.Contains(ext.Key))
+                {
+                    CheckResourceDelivery(job);
+                    log.Append(job.Session,new Note("toolResult",
+                        failed ? "外部只读资料读取未通过" : "已读取 "+(stamps.Length>0 ? stamps[0].Name : "外部资料"),
+                        job.Id,Sources:stamps.Length>0 ? stamps : null,Step:ext.Key,
+                        Code:failed ? "TOOL_FAILED" : null,Generation:binding.Generation));
+                    job.PendingTools.Remove(ext.Key);
+                    job.Messages.Add(new("tool",output,Correlation:ext.Call.Id));
+                    if (!failed) job.ReceivedEvidence=true;
+                }
+            }
+        }
         foreach (var mc in memCalls)
         {
             var memResult=await ExecuteDesktopMemoryToolAsync(job,mc.Call,mc.Key).ConfigureAwait(false);
@@ -1229,8 +1282,6 @@ public sealed partial class AgentDesk
             }
         }
         if (calls.Length==0) return;
-        // Reading external materials, dependency graphs, or harness outputs taints subsequent propose_memory calls (R-2 §2).
-        job.TurnHadExternalOrToolOutput=true;
         // Run independent reads concurrently. Never let completion order reassign a correlation.
         var token=job.Cancel.Token;
         var tasks=calls.Select(call=>Task.Run<(SourceStamp Source,Material? Item,MethodFact? Fact)>(()=>

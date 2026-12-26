@@ -3,6 +3,8 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Longe.Agent.Core.Ports;
+using Longe.Agent.Core.References;
 using Longe.LocalStorage;
 
 namespace Longe.Agent;
@@ -24,6 +26,12 @@ public sealed record DeskBinding(string Identity, string Store, long Generation,
     // desk. Only the Host fills these in, and only for the bundled workbench.
     public Func<IReadOnlyCollection<string>>? RunningApps { get; init; }
     public Func<string?>? Steward { get; init; }
+    // M6 #136, D-105. Host-trusted bridge for longe.resource.read@1 wired providers.
+    public IExternalResourceBridge? ExternalResources { get; init; }
+    // #228, Host R-56..R-59. Optional structured reference resolver, extension registry, and model sensitivity cap.
+    public ReferenceRegistry? ReferenceRegistry { get; init; }
+    public Func<ParsedReference, (ReferenceAccessContext Context, ReferenceTargetObject Target)?>? ReferenceResolver { get; init; }
+    public Func<string, bool, SensitivityLevel>? ModelMaxSensitivity { get; init; }
 }
 // R-8, D-41, D-59. Only the Host names this place, and only for the workbench bundled with it. Earlier lists
 // the partitions the same bundled workbench used under older development signatures.
@@ -129,7 +137,12 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     bool? Incognito=null,
     Longe.Agent.Core.Ports.SensitivityLevel? Watermark=null,
     Longe.Agent.Core.Memory.MemorySnapshotRef[]? MemorySnapshot=null,
-    MemoryNoticeRecord? MemoryNotice=null);
+    MemoryNoticeRecord? MemoryNotice=null,
+    // M6 #136, D-71 §7, D-105. Opaque metadata for single-resource grants (never stores note bodies).
+    ResourceGrantMeta? ResourceGrant=null,
+    // #228, Host R-58. Ordered URI pointers ONLY (never 600-char card summaries) + monotonic sensitivity watermark.
+    string[]? ReferencedUris=null,
+    SensitivityLevel? ReferenceWatermark=null);
 internal sealed record MemoryNoticeRecord(
     string Kind,
     string? MemoryId=null,
@@ -231,6 +244,8 @@ internal sealed class Conversation(string id)
     internal DocumentFact? Document { get; private set; }
     // T-98 (#156). Active frozen project plan contract (reference + Turn Check comparison baseline).
     internal ProjectPlanRecord? ActiveProjectPlan { get; private set; }
+    // #228, Host R-58. Monotonic sensitivity watermark raised when high-sensitivity reference cards are injected.
+    internal SensitivityLevel ReferenceWatermark { get; private set; } = SensitivityLevel.Public;
     internal bool Busy => Phase is JobState.Accepted or JobState.Running or JobState.Waiting or JobState.Stopping;
     internal bool Torn { get; private set; }
     internal bool Broken { get; private set; }
@@ -367,6 +382,8 @@ internal sealed class Conversation(string id)
             "plan" or "read"=>AccessMode.Plan, "ask"=>AccessMode.Ask,
             "acceptEdits"=>AccessMode.AcceptEdits, _=>AccessMode.Full
         };
+        if (note.ReferenceWatermark is { } wm)
+            ReferenceWatermark=SensitivityPolicy.Raise(ReferenceWatermark,wm);
         if (note.Kind=="agent") Executor=note.Code ?? "longe";
         // D-27. Older records used the local script implicitly. No new conversation does.
         if (note.Kind=="created")
