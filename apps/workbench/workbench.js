@@ -30,7 +30,10 @@ const causes={NO_TURN:'当前会话还没有已结束的轮次。',WORKSPACE:'�
   ERASED:'附件内容已由用户删除。',
   ATTACHMENT_BROKEN:'内容为空或不完整，无法读取。',NO_IMAGES:'当前模型不支持图片，请换用支持图片的模型或移除图片。',
   ATTACHMENT_LIMIT:'超出上限。图片 20 MB，文本 256 KB，每条消息最多 10 个附件，合计 16 MB。',
-  FOLDER:'项目文件夹已移动或改变。请重新选择文件夹后再发送。',TOOL_FAILED:'工具没有完成这次操作。',
+  FOLDER:'项目文件夹已移动或改变。请重新选择文件夹后再发送。',
+  WORKTREE_CLEANED:'原隔离工作树已清理。为避免误写父项目主目录，请选择重建隔离工作树或确认切换目录。',
+  WORKTREE_REBUILD_FAILED:'未能从保留分支重建隔离工作树，请确认父项目和保留分支仍在。',
+  TOOL_FAILED:'工具没有完成这次操作。',
   DECISION_FAILED:'本次决定未能完成，请核对原操作。',CANCELLED:'已停止本次请求。',
   MODEL_NOT_STARTED:'请求尚未发送。',MODEL_OUTCOME_UNKNOWN:'请求已发出，结果未知。',INTERRUPTED:'执行已中断。',SOURCE_SWITCH:'自动换来源',
   STEP_LIMIT:'连续执行已达步数上限，请核对进展后再发新请求。',CANCELLATION_UNPROVEN:'停止请求已发出，缺少终止证据，状态待核对。',
@@ -46,7 +49,9 @@ const causes={NO_TURN:'当前会话还没有已结束的轮次。',WORKSPACE:'�
   REVOKED:'原有授权已变更或撤回，请重新确认模型和材料后再发送。',CREDENTIAL_CHANGED:'密钥已变更，原授权已撤回。请重新选择模型。',
   KEYCHAIN:'无法读取设备安全存储里的密钥。请解锁后再试。',NO_KEYCHAIN:'当前设备没有可用的安全存储。',
   BAD_CREDENTIAL:'保存的密钥格式有误，请在模型提供方里重新保存。',
-  SAME_ORIGIN:'所选复核模型与作者同源，请先在受信确认页明确勾选确认。'}
+  SAME_ORIGIN:'所选复核模型与作者同源，请先在受信确认页明确勾选确认。',
+  CROSS_PROJECT:'不能把不同项目的会话放进同一个会话组。请先移出冲突项目会话，或单独建组。',
+  DUPLICATE_NAME:'已存在同名标签（忽略大小写），请换一个名称。'}
 const noteLabels={accepted:'你',answer:'Longe Agent',plan:'拟定计划',declined:'未采纳',published:'已发布',
   review:'文档提案',access:'访问模式',approvedPlan:'已接受计划',revisePlan:'修改计划的意见',answered:'访谈已确认',retry:'等待重试',failed:'执行中断',attemptFailed:'已中断的片段',
   interrupt:'上次执行已中断',stopped:'已终止',route:'模型',revoke:'授权',summary:'历史摘录',receipt:'发布回执',
@@ -142,6 +147,13 @@ reading.addEventListener('scroll',()=>{
   pinned=reading.scrollHeight-reading.scrollTop-reading.clientHeight<36
   $('latest').hidden=pinned
 },{passive:true})
+// S-91..94. The group bar and composer can shrink the reading area without
+// appending a new message. Preserve a reader's position unless already at the end.
+new ResizeObserver(()=>{
+  if(view!=='chat'||!reading.clientHeight)return
+  if(pinned)latest()
+  else $('latest').hidden=reading.scrollHeight-reading.clientHeight-reading.scrollTop<36
+}).observe(reading)
 function renderSpace(){
   const shown=!!space&&['notice','severe','paused'].includes(space.status)&&spaceDismissed!==space.status
   // The element stays active here while the user types in the Host, so ask where the keyboard really is.
@@ -229,6 +241,9 @@ function actions(){
   $('model').disabled=locked||spacePaused()||state.readOnly||state.busy||!!pending
   $('clearSkill').disabled=locked||state.readOnly||state.busy||!!pending
   if($('clearPlanCarry'))$('clearPlanCarry').disabled=locked||state.readOnly||state.busy||!!pending
+  if($('clearPendingOrg'))$('clearPendingOrg').disabled=locked||spacePaused()||state.readOnly||state.busy||!!pending
+  if($('pendingOrgEdit'))$('pendingOrgEdit').disabled=locked||spacePaused()||state.readOnly||state.busy||!!pending
+  if($('clearResource'))$('clearResource').disabled=locked||state.readOnly||!!pending
   $('confirm').disabled=locked||!!pending
   $('agent').disabled=locked||state.readOnly||state.busy||!!pending
   $('permissions').disabled=isLocalAgent(activeAgentId())||locked||spacePaused()||state.readOnly||!!pending
@@ -264,6 +279,9 @@ function render(){
   $('agentSlot').hidden=!has
   renderAgent()
   renderSkill()
+  renderGroupBar()
+  renderPendingOrgChip()
+  renderResourceChip()
   if(first&&!s.tutorial&&!s.readOnly&&!catalog)loadSkills().then(()=>{if(!aborted)renderSkillSuggestions()}).catch(()=>{})
   $('intro').hidden=$('scope').hidden=has||!!pending
   $('tabs').hidden=first
@@ -344,12 +362,16 @@ function blank() {
 }
 async function list() {
   const epoch=++listEpoch
-  const {sessions,model,locals,steward:keeper}=await call('list',{})
+  const {sessions,model,locals,steward:keeper,orgRevision,organizationBroken,tags,groups,reconciledDetachments}=await call('list',{})
   if(aborted)return directory
   // The caller acts on the answer it asked for. The page only ever moves on to a newer one.
   if(epoch<listShown)return sessions
   listShown=epoch
   directory=sessions
+  orgState={orgRevision:orgRevision??0,organizationBroken:!!organizationBroken,tags:tags||[],groups:groups||[]}
+  if(Array.isArray(reconciledDetachments)&&reconciledDetachments.length){
+    toast(reconciledDetachments.map(d=>'已将跨项目会话移出「'+(d.groupName||'会话组')+'」，原有标签已保留').join('；'),null,null,4800)
+  }
   preferredModel=model||null
   localAgents=locals||[]
   if(steward!==(keeper||'longe')){
@@ -368,6 +390,8 @@ async function list() {
     $('projectLabel').textContent=projectTitle(state)
     if(!state.archived)$('project').textContent=projectTitle(state)
   }
+  renderGroupBar()
+  renderPendingOrgChip()
   // A task left running in another conversation still reports its progress to the rail.
   clearTimeout(watching)
   if(!aborted&&sessions.some(r=>r.busy&&r.session!==session))watching=setTimeout(()=>list().catch(()=>{}),2000)
@@ -405,6 +429,11 @@ function sync(initial){
       if(!catalog&&data.history.some(entry=>entry.item.skill)){
         await loadSkills().catch(()=>{})
         if(session!==selected||aborted)return
+      }
+      if(data.history.some(entry=>entry.item.skill?.provider)){
+        const rows=await libraryRows(true).catch(()=>null)
+        if(session!==selected||aborted)return
+        libraryHistory=rows
       }
       // R-16. Keep the stream and draft revision paired with the server cursor.
       if(data.seq < ledger.getCursor().headSeq || data.through < through)return
@@ -526,6 +555,17 @@ async function settled(result){
   // R-13. A direct receipt and a lookup of this exact request consume the same choice.
   if(result.state==='accepted'&&matched.skill)pick(null)
   if(result.state==='accepted'&&matched.continuePlanSeq!=null)setContinuePlan(null)
+  if(result.state==='accepted'&&(result.promotedGroupId||result.groupAttachSkipped))listed=null
+  if(result.state==='accepted'&&result.groupAttachSkipped){
+    const reason={
+      GROUP_GONE:'原会话组已拆散，未自动加入分组',
+      LIMIT:'原会话组已满 50 条上限，未自动加入分组',
+      CROSS_PROJECT:'当前项目与原会话组不一致，未自动加入分组',
+      READ_ONLY:'组织目录当前只读，未自动加入分组',
+      STORAGE_PAUSED:'存储暂停期间未同步分组'
+    }[result.groupAttachSkipped]||'组织目录暂未同步，可稍后手动加入分组'
+    toast('消息已发送；'+reason,null,null,4800)
+  }
   if(result.state==='voided'){
     ledger.reconcilePendingFailure(matched.request,'voided')
     removePendingSend(matched.request)
@@ -549,6 +589,11 @@ async function send(){
     // A new conversation starts on the saved default, so it has to exist before asking for a model.
     if(!session)await ensureSession()
     if(aborted)return
+    if(state.worktreeCleaned){
+      await flush()
+      if(!aborted&&!dirty&&!conflict)alertBox(msg('WORKTREE_CLEANED'),'选择继续方式',()=>present('worktree'))
+      return
+    }
     if(!state.model||state.external&&!state.authorized){
       delegatedToModelPicker=true
       sending=false
@@ -564,11 +609,12 @@ async function send(){
     }
     pinned=true
     const exec=activeAgentId()
-    const writeMode=exec!=='liupei'&&!isLocalAgent(exec)&&!!state.canWrite&&!skill
+    const writeMode=exec!=='liupei'&&!isLocalAgent(exec)&&!!state.canWrite&&(!skill||!!skill.library)
     const carry=continuePlanSeq!=null&&exec==='longe'&&!writeMode&&!skill&&state.bound?continuePlanSeq:null
     pending={session,request:id(),expected:state.seq,draftVersion:version,revision:state.revision,
       model:state.model,text:input.value,write:writeMode,
-      skill:skill?{id:skill.id,digest:skill.digest,catalog:catalog.catalog}:null,method:null,
+      skill:skill?{id:skill.id,digest:skill.digest,catalog:skill.catalog||catalog.catalog,
+        ...(skill.library?{library:skill.library}:{})}:null,method:null,
       attachments:draftFiles().length?draftFiles().map(f=>f.id):null,
       executor:exec,methodOptions:methodOptionsPayload(),
       ...(carry!=null?{continuePlanSeq:carry}:{})}
@@ -588,8 +634,12 @@ async function send(){
       }
       if(e?.message==='STORAGE_PAUSED')spaceRefused()
       else if(e?.message==='STALE'&&skill){
-        await loadSkills(true)
+        if(skill.library){pick(null);forgetLibrary()}
+        else await loadSkills(true)
         alertBox(skill?msg(e):'技能目录已更新，请重新选择技能。草稿已保留。')
+      }
+      else if(e?.message==='WORKTREE_CLEANED'){
+        alertBox(msg(e),'选择继续方式',()=>present('worktree'))
       }
       else if(e?.message==='FOLDER'){
         alertBox(msg(e),'重新选择项目文件夹',()=>present('project'))
@@ -634,6 +684,10 @@ async function present(view,material,targetTask){
     if((view==='project'||view==='materials')&&answer){staleFiles();sideVersion=''}
     await fresh()
     if(session!==selected||aborted)return
+    if(view==='project'&&answer&&typeof answer==='object'){
+      if(answer.detached)toast('已绑定新项目；会话已自动移出「'+(answer.detachedFromGroupName||'会话组')+'」，原有标签已保留',null,null,4800)
+      else if(answer.organizationSyncPending)toast('已绑定新项目；会话组将在下次刷新时同步',null,null,4200)
+    }
     if(view==='review'&&answer)pinned=true
   }finally{
     presenting=null
@@ -763,6 +817,8 @@ window.addEventListener('longe:workspace',({detail:{selection,preferences,storag
 click('model',()=>present('model'))
 click('clearSkill',()=>{pick(null);input.focus({preventScroll:true})})
 click('clearPlanCarry',()=>{setContinuePlan(null);input.focus({preventScroll:true})})
+click('clearPendingOrg',clearPendingOrg)
+click('pendingOrgEdit',()=>{if(session)return openTagDialog([session],{pending:true})})
 click('closeTerm',()=>$('termCard').close())
 click('latest',latest)
 click('hideError',hide)
@@ -797,7 +853,8 @@ Longe.signal.addEventListener('abort',()=>{
   openedColdReviews.clear()
   openedTurnChecks.clear()
   openedCalls.clear()
-  catalog=skill=null
+  catalog=skill=libraryHistory=null
+  forgetLibrary()
   setContinuePlan(null)
   preferredAgent='longe'
   resetLiupeiOptions()
