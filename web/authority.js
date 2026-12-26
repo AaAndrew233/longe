@@ -1326,7 +1326,140 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
       commit('撤回授权','resourceRevoke',()=>({session,grantId:st.grantId}))
     ])
   }
+  function presetField(label,initialValue='',placeholder='',type='text'){
+    const f=field(label,placeholder,type)
+    f.item.value=initialValue
+    return f
+  }
+  async function leadConfig(){
+    resetViewClass()
+    let selectedMode='acceptEdits'
+    const modeField=node('div',null,'ownerField')
+    modeField.append(node('span','子线程最高权限上限'))
+    const modeGroup=node('div',null,'ownerRow')
+    modeGroup.setAttribute('role','radiogroup')
+    modeGroup.setAttribute('aria-label','子线程最高权限上限')
+    const modeButtons=[]
+    for(const opt of accessOptions){
+      const b=document.createElement('button')
+      b.type='button'
+      b.className='ownerChoice'
+      b.textContent=opt.label
+      b.setAttribute('role','radio')
+      const sync=()=>{
+        const active=selectedMode===opt.id
+        b.setAttribute('aria-checked',active?'true':'false')
+        b.classList.toggle('active',active)
+      }
+      b.onclick=()=>{ selectedMode=opt.id;for(const fn of modeButtons)fn() }
+      modeButtons.push(sync)
+      sync()
+      modeGroup.append(b)
+    }
+    modeField.append(modeGroup)
+    const destBox=presetField('允许派发的模型 / 本机执行者（逗号分隔）','longe','例如 longe, agent:codex')
+    const reqBox=presetField('总请求预算上限','20','20')
+    const tokBox=presetField('总 Token 预算上限','200000','200000')
+    const confirm=toggle('确认在宿主受信面预授以上子线程权限天花板与目的地',false)
+    page('配置 Lead 协调者预授权限',[
+      node('p','Lead 会话本身物理不含写文件与命令工具；子线程实际权限严格取 min(用户上限, 简报收窄档位)，越权传参将被确定性拒绝。','ownerNote'),
+      modeField,destBox.box,reqBox.box,tokBox.box,confirm.box
+    ],[
+      back(),
+      commit('保存预授上限','leadConfigure',()=>{
+        const dests=destBox.item.value.split(',').map(x=>x.trim()).filter(Boolean)
+        if(!confirm.item.checked||!dests.length)throw {code:'DENIED'}
+        return {
+          session,
+          maxChildAccessMode:selectedMode,
+          allowedDestinations:dests,
+          maxBudgetRequests:Math.max(1,parseInt(reqBox.item.value,10)||20),
+          maxBudgetTokens:Math.max(1,parseInt(tokBox.item.value,10)||200000),
+          confirmedByOwner:true
+        }
+      })
+    ])
+  }
+  async function leadStop(){
+    resetViewClass()
+    page('停止全部子线程（原子级联中止）',[
+      node('p','将原子级联取消全部在途子线程（含外部执行者进程树收割）并撤回所有未决「需要你介入」审批；已完工有回执的子线程保持 done 终态。','ownerWarning')
+    ],[
+      back(),
+      commit('立即级联中止','leadStop',()=>({session,trigger:'lead_stop',reason:'USER_STOP'}))
+    ])
+  }
+  async function legionConfig(){
+    resetViewClass()
+    const scan=await call('legionScan',{session})
+    const p=scan.preview
+    const squadBox=presetField('小队标识','default','default')
+    const cmdBox=presetField('指挥官（cmd，复用 Lead）',p.suggestedRoster.cmdExecutor,'longe')
+    const engBox=presetField('工兵（eng）',p.suggestedRoster.engExecutor,'longe')
+    const revBox=presetField('审查官（rev，默认异构）',p.suggestedRoster.revExecutor,'agent:codex')
+    const scoBox=presetField('斥候（sco，只读）',p.suggestedRoster.scoExecutor,'longe')
+    const verifyBox=presetField('冻结客观验收命令（每行一条）',(p.detectedVerifyCommands||[]).join('\n'),'bash build/verify.sh','textarea')
+    const confirm=toggle('确认以上小队编制与常备军令（执行期默认禁止一切远端 git push）',false)
+    page('Legion 常备小队扫描预览与确认',[
+      node('p',scan.roleBoundaryNote,'ownerNote'),
+      info('识别目录',(p.detectedDirectories||[]).join('、')||'无'),
+      squadBox.box,cmdBox.box,engBox.box,revBox.box,scoBox.box,verifyBox.box,confirm.box
+    ],[
+      back(),
+      commit('确认并启用小队','legionConfirm',()=>{
+        const cmds=verifyBox.item.value.split('\n').map(x=>x.trim()).filter(Boolean)
+        if(!confirm.item.checked||!cmds.length)throw {code:'DENIED'}
+        return {
+          session,
+          squadId:squadBox.item.value.trim()||'default',
+          roster:{
+            cmdExecutor:cmdBox.item.value.trim()||'longe',
+            engExecutor:engBox.item.value.trim()||'longe',
+            revExecutor:revBox.item.value.trim()||'longe',
+            scoExecutor:scoBox.item.value.trim()||'longe'
+          },
+          orders:{
+            ...p.suggestedOrders,
+            frozenVerifyCommands:cmds,
+            blockAllRemotePush:true
+          },
+          confirmedByOwner:true
+        }
+      })
+    ])
+  }
+  async function legionVerify(){
+    resetViewClass()
+    const squadBox=presetField('小队标识','default','default')
+    const runBox=presetField('行动标识','run-1','run-1')
+    const baseBox=presetField('基线提交（baseCommit）','HEAD','HEAD')
+    page('Legion 宿主客观验收',[
+      node('p','宿主受信层将在目标工作树直接以 set -o pipefail 独立执行冻结验收命令，并机械核对 diff：凡触碰受保护门禁脚本、测试预期或军令配置者，强制标为「门禁被修改，需人工单审」。','ownerNote'),
+      squadBox.box,runBox.box,baseBox.box
+    ],[
+      back(),
+      commit('执行宿主客观验收','legionVerify',()=>({
+        session,
+        squadId:squadBox.item.value.trim()||'default',
+        runId:runBox.item.value.trim()||'run-1',
+        baseCommit:baseBox.item.value.trim()||'HEAD'
+      }))
+    ])
+  }
+  async function legionAdopt(){
+    resetViewClass()
+    const squadBox=presetField('小队标识','default','default')
+    const runBox=presetField('行动标识','run-1','run-1')
+    page('记录交付采纳状态',[
+      node('p','仅经宿主客观验证通过且被用户采纳的交付计入有效交付比，不含军衔或模型自评分。','ownerNote'),
+      squadBox.box,runBox.box
+    ],[
+      back(),
+      commit('标记已采纳','legionAdopt',()=>({session,squadId:squadBox.item.value.trim()||'default',runId:runBox.item.value.trim()||'run-1',adoptionState:'adopted'})),
+      commit('标记已退回','legionAdopt',()=>({session,squadId:squadBox.item.value.trim()||'default',runId:runBox.item.value.trim()||'run-1',adoptionState:'rejected'}))
+    ])
+  }
   // Not awaited: a view closed during its first read is over at once, however long that read takes.
-  run(({agent,materials,editor,review,publication,project,material:showMaterial,file:projectFile,export:exportSession,coldReview,hostVerify,normsCheckup,resourceGrant,resourceRevoke})[view],true)
+  run(({agent,materials,editor,review,publication,project,material:showMaterial,file:projectFile,export:exportSession,coldReview,hostVerify,normsCheckup,resourceGrant,resourceRevoke,leadConfig,leadStop,legionConfig,legionVerify,legionAdopt})[view],true)
   return result
 }

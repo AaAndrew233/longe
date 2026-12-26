@@ -1,0 +1,245 @@
+// Collaboration M9 07/09 (#232, #233).
+// Lead Coordinator (brain/hands separation, visible briefs, longe://session/<id> pointers,
+// grouped live summary, atomic cascade stop) and Legion Standing Squads (4 roles with explicit
+// rev vs #68 blindTester boundary, 4 formations, host-trusted frozen verify verdict & Journal scoreboard).
+
+let collabTab='lead'
+let collabLeadState=null
+let collabLegionState=null
+let collabStatusMsg=''
+
+const clbModeLabels={plan:'计划模式',ask:'默认权限',acceptEdits:'允许编辑',full:'完全访问'}
+const clbAdoptLabels={pending:'待采纳',adopted:'已采纳',rejected:'已退回'}
+const clbFormLabels={relay:'relay · 接力',pincer:'pincer · 钳击',race:'race · 赛马',cover:'cover · 掩护'}
+
+function clbEl(tag,className,text){
+  const el=document.createElement(tag)
+  if(className)el.className=className
+  if(text!==undefined&&text!==null)el.textContent=String(text)
+  return el
+}
+
+async function refreshCollabState(){
+  if(!session||state?.tutorial){
+    collabLeadState=null
+    collabLegionState=null
+    return
+  }
+  try{
+    const [lead,legion]=await Promise.all([
+      call('leadState',{session}).catch(()=>null),
+      call('legionState',{session}).catch(()=>null)
+    ])
+    collabLeadState=lead
+    collabLegionState=legion
+    collabStatusMsg=''
+  }catch{
+    collabStatusMsg='协作状态暂不可用。'
+  }
+}
+
+function setCollabTab(next){
+  collabTab=next
+  for(const tab of ['lead','legion']){
+    const btn=$('collabTab-'+tab)
+    if(!btn)continue
+    const active=tab===collabTab
+    btn.setAttribute('aria-selected',active?'true':'false')
+    btn.tabIndex=active?0:-1
+  }
+  renderCollabBody()
+}
+
+function renderLeadPanel(root){
+  const data=collabLeadState
+  const toolsSec=clbEl('section','clbSection')
+  const toolsHead=clbEl('div','clbSectionHead')
+  toolsHead.append(clbEl('h3','','Lead 物理工具目录（大脑与双手分离）'))
+  const cfgBtn=clbEl('button','outline','配置权限天花板…')
+  cfgBtn.id='collabLeadConfigBtn'
+  cfgBtn.type='button'
+  cfgBtn.onclick=async()=>{
+    await present('leadConfig')
+    await refreshCollabState()
+    renderCollabBody()
+  }
+  toolsHead.append(cfgBtn)
+  toolsSec.append(toolsHead)
+  const chips=clbEl('div','clbChips')
+  const allowed=data?.tools||['decompose','dispatch','read_child_status','follow_up','summarize']
+  for(const name of allowed)chips.append(clbEl('span','clbChip ok',name))
+  chips.append(clbEl('span','clbChip danger','已剥离：write_file / edit_file / run_command / git_push'))
+  toolsSec.append(chips)
+  const grant=data?.preGrant
+  toolsSec.append(clbEl('p','clbMeta',grant
+    ?`宿主预授上限：${clbModeLabels[grant.maxChildAccessMode]||grant.maxChildAccessMode} · 允许目的地：${(grant.allowedDestinations||[]).join('、')} · 预算上限：${grant.maxBudgetRequests} 次 / ${grant.maxBudgetTokens} tokens`
+    :'尚未在宿主受信面预授子线程权限上限与目的地，派发前必须先由用户授予。'))
+  root.append(toolsSec)
+
+  const sumSec=clbEl('section','clbSection')
+  const sumHead=clbEl('div','clbSectionHead')
+  sumHead.append(clbEl('h3','','实时分组进度摘要（单条真相源 · 指针引用）'))
+  const stopBtn=clbEl('button','outline','停止全部（级联中止）')
+  stopBtn.id='collabLeadStopBtn'
+  stopBtn.type='button'
+  stopBtn.onclick=async()=>{
+    await present('leadStop')
+    await refreshCollabState()
+    renderCollabBody()
+  }
+  sumHead.append(stopBtn)
+  sumSec.append(sumHead)
+
+  const grouped=data?.grouped||{needsYou:[],completed:[],inProgress:[],cascadeCancelled:[],unverified:[]}
+  const buckets=[
+    ['needsYou','需要你介入',grouped.needsYou||[]],
+    ['inProgress','进行中',grouped.inProgress||[]],
+    ['completed','已完成（有回执）',grouped.completed||[]],
+    ['unverified','未核验（缺证据）',grouped.unverified||[]],
+    ['cascadeCancelled','级联中止',grouped.cascadeCancelled||[]]
+  ]
+  const groupsWrap=clbEl('div','clbGroups')
+  for(const [key,title,items] of buckets){
+    const card=clbEl('div','clbGroupCard')
+    card.dataset.bucket=key
+    const head=clbEl('div','clbGroupHead')
+    head.append(clbEl('b','',title),clbEl('span','clbCount',items.length))
+    card.append(head)
+    if(!items.length){
+      card.append(clbEl('p','clbEmpty','暂无子线程'))
+    }else{
+      for(const ch of items){
+        const row=clbEl('div','clbChild')
+        row.append(clbEl('span','clbPointer',`${ch.pointerUri} · ${clbModeLabels[ch.effectiveMode]||ch.effectiveMode}`))
+        if(ch.brief?.goal){
+          row.append(clbEl('p','clbBrief',`简报：${ch.brief.goal}｜判据：${(ch.brief.acceptanceCriteria||[]).join('；')}｜禁碰：${(ch.brief.forbiddenPaths||[]).join('、')||'无'}｜接缝：${(ch.brief.seamInvariants||[]).join('；')}`))
+        }
+        if(ch.lastReplySummary)row.append(clbEl('p','clbSummary',ch.lastReplySummary))
+        card.append(row)
+      }
+    }
+    groupsWrap.append(card)
+  }
+  sumSec.append(groupsWrap)
+  root.append(sumSec)
+}
+
+function renderLegionPanel(root){
+  const data=collabLegionState
+  const boundaryNote=data?.roleBoundaryNote||'rev 承担零历史知情代码/diff 评审（剥离工兵对话历史与自我辩解），不等同于 #68「不见 diff、只从用户入口实测」的独立盲测体验者。'
+  const noteSec=clbEl('section','clbSection')
+  const head=clbEl('div','clbSectionHead')
+  head.append(clbEl('h3','','Legion 常备小队四角色编制'))
+  const actions=clbEl('div','clbActions')
+  const cfgBtn=clbEl('button','outline','扫描并确认小队…')
+  cfgBtn.id='collabLegionConfigBtn'
+  cfgBtn.type='button'
+  cfgBtn.onclick=async()=>{
+    await present('legionConfig')
+    await refreshCollabState()
+    renderCollabBody()
+  }
+  const verifyBtn=clbEl('button','outline','宿主客观验收…')
+  verifyBtn.id='collabLegionVerifyBtn'
+  verifyBtn.type='button'
+  verifyBtn.onclick=async()=>{
+    await present('legionVerify')
+    await refreshCollabState()
+    renderCollabBody()
+  }
+  actions.append(cfgBtn,verifyBtn)
+  head.append(actions)
+  noteSec.append(head)
+  noteSec.append(clbEl('p','clbNote',boundaryNote))
+
+  const roster=data?.config?.roster
+  const rosterGrid=clbEl('div','clbRoster')
+  const roles=[
+    ['cmd',roster?.cmdExecutor||'未配置','指挥官（复用 Lead）'],
+    ['eng',roster?.engExecutor||'未配置','工兵（隔离 Worktree）'],
+    ['rev',roster?.revExecutor||'未配置',roster?(roster.engExecutor!==roster.revExecutor?'异构 · 零历史 diff 评审':'同构 · 零历史 diff 评审'):'零历史知情评审'],
+    ['sco',roster?.scoExecutor||'未配置','斥候（只读调研）']
+  ]
+  for(const [code,val,hint] of roles){
+    const box=clbEl('div','clbRole')
+    box.append(clbEl('span','clbRoleCode',code),clbEl('span','clbRoleVal',val),clbEl('span','clbRoleHint',hint))
+    rosterGrid.append(box)
+  }
+  noteSec.append(rosterGrid)
+
+  const formChips=clbEl('div','clbChips')
+  for(const k of ['relay','pincer','race','cover'])formChips.append(clbEl('span','clbChip',clbFormLabels[k]))
+  noteSec.append(formChips)
+  noteSec.append(clbEl('p','clbMeta','常备军令：自动执行期确定性禁止一切远端 git push；冻结验收命令由宿主受信层以 set -o pipefail 独立执行，触碰门禁/测试预期/军令配置强制标「门禁被修改，需人工单审」。'))
+  root.append(noteSec)
+
+  const repSec=clbEl('section','clbSection')
+  repSec.append(clbEl('h3','','行动结算与有效交付比（单一 Journal，无军衔与自评分）'))
+  const reports=data?.reports||[]
+  if(!reports.length){
+    repSec.append(clbEl('p','clbEmpty','暂无已记录的 Legion 行动结算。'))
+  }else{
+    const wrap=clbEl('div','clbTableWrap')
+    const table=clbEl('table','clbTable')
+    const thead=document.createElement('thead')
+    const hr=document.createElement('tr')
+    for(const col of ['行动','阵型','宿主客观验收','总成本','失败/重试','采纳状态'])hr.append(clbEl('th','',col))
+    thead.append(hr)
+    table.append(thead)
+    const tbody=document.createElement('tbody')
+    for(const r of reports){
+      const tr=document.createElement('tr')
+      tr.append(clbEl('td','',r.runId))
+      tr.append(clbEl('td','',r.formation))
+      const vtd=document.createElement('td')
+      const vCls=r.verifyVerdict==='gateModifiedManualReview'?'clbChip danger':
+        r.verifyVerdict==='objectivePass'?'clbChip ok':'clbChip warn'
+      vtd.append(clbEl('span',vCls,r.hostVerifyLabel||'未验证'))
+      tr.append(vtd)
+      tr.append(clbEl('td','num',`${r.totalRequests} 次 / ${r.totalTokens}`))
+      tr.append(clbEl('td','num',`${r.retryAndFailRequests} 次 / ${r.retryAndFailTokens}`))
+      tr.append(clbEl('td','',clbAdoptLabels[r.adoptionState]||r.adoptionState))
+      tbody.append(tr)
+    }
+    table.append(tbody)
+    wrap.append(table)
+    repSec.append(wrap)
+  }
+  root.append(repSec)
+}
+
+function renderCollabBody(){
+  const body=$('collabDialogBody')
+  if(!body)return
+  body.textContent=''
+  if(collabStatusMsg)body.append(clbEl('p','clbMeta',collabStatusMsg))
+  if(collabTab==='lead')renderLeadPanel(body)
+  else renderLegionPanel(body)
+}
+
+async function openCollabDialog(initialTab='lead'){
+  const dlg=$('collabDialog')
+  if(!dlg)return
+  collabTab=initialTab
+  await refreshCollabState()
+  setCollabTab(collabTab)
+  if(!dlg.open)dlg.showModal()
+}
+
+function syncCollabHeader(){
+  const btn=$('openCollab')
+  if(btn)btn.hidden=!!state?.tutorial||!session
+}
+
+function initCollab(){
+  const btn=$('openCollab')
+  if(btn)btn.onclick=()=>openCollabDialog('lead')
+  const close=$('closeCollabDialog')
+  if(close)close.onclick=()=>{ const dlg=$('collabDialog');if(dlg?.open)dlg.close() }
+  const leadTab=$('collabTab-lead')
+  const legionTab=$('collabTab-legion')
+  if(leadTab)leadTab.onclick=()=>setCollabTab('lead')
+  if(legionTab)legionTab.onclick=()=>setCollabTab('legion')
+  const dlg=$('collabDialog')
+  if(dlg)backdropClose(dlg,()=>dlg.close())
+}

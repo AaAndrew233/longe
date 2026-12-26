@@ -142,7 +142,10 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     ResourceGrantMeta? ResourceGrant=null,
     // #228, Host R-58. Ordered URI pointers ONLY (never 600-char card summaries) + monotonic sensitivity watermark.
     string[]? ReferencedUris=null,
-    SensitivityLevel? ReferenceWatermark=null);
+    SensitivityLevel? ReferenceWatermark=null,
+    // #232, #233 (CR-24..CR-33). Structured Lead coordinator and Legion squad events on the single Journal.
+    LeadJournalEvent? LeadEvent=null,
+    LegionJournalEvent? LegionEvent=null);
 internal sealed record MemoryNoticeRecord(
     string Kind,
     string? MemoryId=null,

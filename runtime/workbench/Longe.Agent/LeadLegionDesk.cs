@@ -1,0 +1,286 @@
+namespace Longe.Agent;
+
+// Collaboration CR-24..CR-33 · #232 · #233.
+// AgentDesk surface wiring for Lead Coordinator mode and Legion Standing Squads.
+// All records persist on the single authoritative Journal (no second log).
+internal sealed record LeadConfigureInput(
+    string Session,
+    AccessMode MaxChildAccessMode,
+    string[] AllowedDestinations,
+    int MaxBudgetRequests,
+    long MaxBudgetTokens,
+    bool ConfirmedByOwner,
+    bool AllowParallelWorktrees = true,
+    bool AllowDisjointLeases = true);
+
+internal sealed record LeadDispatchInput(
+    string Session,
+    string ChildSession,
+    LeadBrief Brief);
+
+internal sealed record LeadStopInput(
+    string Session,
+    string Trigger = "lead_stop",
+    string Reason = "USER_STOP");
+
+internal sealed record LegionScanInput(string Session);
+
+internal sealed record LegionConfirmInput(
+    string Session,
+    string SquadId,
+    LegionRoleRoster Roster,
+    LegionStandingOrders Orders,
+    bool ConfirmedByOwner);
+
+internal sealed record LegionVerifyInput(
+    string Session,
+    string SquadId,
+    string RunId,
+    string BaseCommit,
+    string[]? Commands = null);
+
+internal sealed record LegionAdoptInput(
+    string Session,
+    string SquadId,
+    string RunId,
+    string AdoptionState);
+
+public sealed partial class AgentDesk
+{
+    private readonly Dictionary<string, LeadCoordinatorService> leadCoordinators = new(StringComparer.Ordinal);
+    private readonly LegionSquadService legionSquads = new(TimeProvider.System);
+
+    private LeadCoordinatorService GetOrCreateLead(string sessionId)
+    {
+        if (!leadCoordinators.TryGetValue(sessionId, out var svc))
+        {
+            svc = new LeadCoordinatorService(sessionId, "lead-" + sessionId, TimeProvider.System);
+            // Replay existing Lead configuration/briefs/statuses from Journal on reopen.
+            try
+            {
+                var s = log.Read(sessionId);
+                foreach (var entry in s.OwnEvents)
+                {
+                    var ev = entry.Item.LeadEvent;
+                    if (ev == null) continue;
+                    if (ev.Action == "configure" && ev.CeilingMode is { } ceil && ev.AllowedDestinations is { Length: > 0 } dests &&
+                        ev.MaxBudgetRequests > 0 && ev.MaxBudgetTokens > 0)
+                    {
+                        svc.ConfigurePreGrant(new LeadPreGrant(
+                            ceil, dests, ev.MaxBudgetRequests, ev.MaxBudgetTokens, true, entry.Time,
+                            ev.AllowParallelWorktrees, ev.AllowDisjointLeases), fromTrustedSurface: true);
+                    }
+                    else if (ev.Action == "dispatch" && ev.ChildSessionId is { Length: > 0 } cid && ev.Brief is { } brief)
+                    {
+                        svc.Dispatch(cid, brief, callerIsLead: true);
+                    }
+                    else if (ev.Action == "status" && ev.ChildSessionId is { Length: > 0 } sid &&
+                             Enum.TryParse<LeadChildState>(ev.Status, ignoreCase: true, out var st))
+                    {
+                        svc.UpdateStatus(sid, st, ev.Summary);
+                    }
+                    else if (ev.Action == "cascade" && Enum.TryParse<LeadCascadeTrigger>(ev.Trigger, ignoreCase: true, out var trig))
+                    {
+                        svc.CascadeCancel(trig, ev.Summary ?? "REPLAY");
+                    }
+                }
+            }
+            catch (DeskError) { }
+            leadCoordinators[sessionId] = svc;
+        }
+        return svc;
+    }
+
+    private object LeadState(SessionInput input)
+    {
+        var s = log.Read(Wire.RequireId(input.Session));
+        var svc = GetOrCreateLead(s.Id);
+        var summary = svc.BuildGroupedSummary();
+        return new
+        {
+            session = s.Id,
+            tools = LeadToolCatalog.AllowedNames,
+            preGrant = svc.PreGrant,
+            stopped = svc.IsStopped,
+            grouped = summary,
+            children = svc.ListChildren()
+        };
+    }
+
+    private object LeadConfigure(LeadConfigureInput input)
+    {
+        var s = log.Read(Wire.RequireId(input.Session));
+        if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
+        var svc = GetOrCreateLead(s.Id);
+        var grant = svc.ConfigurePreGrant(
+            new LeadPreGrant(
+                input.MaxChildAccessMode,
+                input.AllowedDestinations,
+                input.MaxBudgetRequests,
+                input.MaxBudgetTokens,
+                input.ConfirmedByOwner,
+                Now,
+                input.AllowParallelWorktrees,
+                input.AllowDisjointLeases),
+            fromTrustedSurface: true);
+        log.Append(s, new Note(
+            "leadBrief",
+            $"已预授子线程权限上限：{ProjectTools.AccessMeta(grant.MaxChildAccessMode).Label}",
+            LeadEvent: new LeadJournalEvent(
+                "configure",
+                CeilingMode: grant.MaxChildAccessMode,
+                AllowedDestinations: grant.AllowedDestinations,
+                MaxBudgetRequests: grant.MaxBudgetRequests,
+                MaxBudgetTokens: grant.MaxBudgetTokens,
+                AllowParallelWorktrees: grant.AllowParallelWorktrees,
+                AllowDisjointLeases: grant.AllowDisjointLeases)));
+        return new { s.Id, preGrant = grant, tools = LeadToolCatalog.AllowedNames };
+    }
+
+    private object LeadDispatch(LeadDispatchInput input)
+    {
+        var s = log.Read(Wire.RequireId(input.Session));
+        if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
+        var svc = GetOrCreateLead(s.Id);
+        var result = svc.Dispatch(input.ChildSession, input.Brief, callerIsLead: true);
+        if (!result.Accepted)
+            throw new DeskError(result.Code);
+        log.Append(s, new Note(
+            "leadBrief",
+            $"派发子线程 {result.Child!.PointerUri}：{LeadSummaryClip.Clip(input.Brief.Goal)}",
+            LeadEvent: new LeadJournalEvent(
+                "dispatch",
+                ChildSessionId: result.Child.ChildSessionId,
+                PointerUri: result.Child.PointerUri,
+                Status: result.Child.Status.ToString(),
+                EffectiveMode: result.EffectiveMode,
+                Brief: input.Brief)));
+        return new { result.Accepted, result.Code, child = result.Child, grouped = svc.BuildGroupedSummary() };
+    }
+
+    private object LeadStop(LeadStopInput input)
+    {
+        var s = log.Read(Wire.RequireId(input.Session));
+        if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
+        var svc = GetOrCreateLead(s.Id);
+        var trigger = input.Trigger switch
+        {
+            "budget_exhausted" => LeadCascadeTrigger.BudgetExhausted,
+            "watchdog_halt" => LeadCascadeTrigger.WatchdogHalt,
+            _ => LeadCascadeTrigger.LeadStop
+        };
+        var receipt = svc.CascadeCancel(trigger, input.Reason);
+        log.Append(s, new Note(
+            "leadCascade",
+            $"原子级联中止：已完工 {receipt.CompletedWithReceipt.Length}，已中止 {receipt.CascadeCancelled.Length}，撤回审批 {receipt.RetractedApprovalIds.Length}",
+            LeadEvent: new LeadJournalEvent(
+                "cascade",
+                Summary: input.Reason,
+                Trigger: trigger.ToString(),
+                CompletedWithReceipt: receipt.CompletedWithReceipt,
+                CascadeCancelled: receipt.CascadeCancelled,
+                RetractedApprovalIds: receipt.RetractedApprovalIds,
+                ReapedProcessCount: receipt.ReapedProcessIds.Length)));
+        return new { receipt, grouped = svc.BuildGroupedSummary() };
+    }
+
+    private object LegionState(SessionInput input)
+    {
+        var s = log.Read(Wire.RequireId(input.Session));
+        var events = s.OwnEvents.Where(e => e.Item.LegionEvent != null).Select(e => e.Item.LegionEvent!).ToArray();
+        var latestConfig = events.LastOrDefault(e => e.Action == "confirm");
+        var runIds = events.Select(e => e.RunId).Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).ToArray();
+        var reports = runIds.Select(runId =>
+        {
+            var first = events.First(e => e.RunId == runId);
+            var form = Enum.TryParse<LegionFormation>(first.Formation, true, out var f) ? f : LegionFormation.Relay;
+            return LegionSquadService.BuildSettlementReport(runId!, first.SquadId ?? "default", form, s.OwnEvents);
+        }).ToArray();
+        return new
+        {
+            session = s.Id,
+            roleBoundaryNote = LegionRoleRoster.RevRoleBoundaryNote,
+            config = latestConfig,
+            reports
+        };
+    }
+
+    private object LegionScan(LegionScanInput input)
+    {
+        var s = log.Read(Wire.RequireId(input.Session));
+        if (s.Workspace.Length == 0 || !TryGetPresentWorkspace(s.Workspace, false, out var root))
+            throw new DeskError("FOLDER");
+        var pool = new List<string> { "longe" };
+        pool.AddRange(adapters.Values.OfType<LocalAgent>().Where(a => a.Running).Select(a => LocalAgents.Prefix + a.Kind.Id));
+        var preview = LegionScanner.ScanProject(root, pool);
+        return new { preview, roleBoundaryNote = LegionRoleRoster.RevRoleBoundaryNote };
+    }
+
+    private object LegionConfirm(LegionConfirmInput input)
+    {
+        var s = log.Read(Wire.RequireId(input.Session));
+        if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
+        if (s.Workspace.Length == 0 || !TryGetPresentWorkspace(s.Workspace, false, out var root))
+            throw new DeskError("FOLDER");
+        var preview = new LegionScaffoldPreview(root, [], input.Orders.FrozenVerifyCommands, input.Roster, input.Orders);
+        var config = legionSquads.ConfirmSquad(input.SquadId, preview, input.ConfirmedByOwner, input.Roster, input.Orders);
+        log.Append(s, new Note(
+            "legionConfig",
+            $"已确认 Legion 小队 {config.SquadId}（rev 异构：{config.Roster.RevIsHeterogeneous}）",
+            LegionEvent: new LegionJournalEvent(
+                "confirm",
+                SquadId: config.SquadId,
+                ConfirmedByOwner: true,
+                Roster: config.Roster,
+                Orders: config.Orders)));
+        return new { config, roleBoundaryNote = LegionRoleRoster.RevRoleBoundaryNote };
+    }
+
+    private object LegionVerify(LegionVerifyInput input)
+    {
+        var s = log.Read(Wire.RequireId(input.Session));
+        if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
+        var config = legionSquads.GetSquad(input.SquadId);
+        if (config == null)
+        {
+            var saved = s.OwnEvents.Select(e => e.Item.LegionEvent)
+                .LastOrDefault(e => e is { Action: "confirm", ConfirmedByOwner: true } && e.SquadId == input.SquadId && e.Roster != null && e.Orders != null);
+            if (saved == null || s.Workspace.Length == 0 || !TryGetPresentWorkspace(s.Workspace, false, out var savedRoot))
+                throw new DeskError("NOT_FOUND");
+            var preview = new LegionScaffoldPreview(savedRoot, [], saved.Orders!.FrozenVerifyCommands, saved.Roster!, saved.Orders);
+            config = legionSquads.ConfirmSquad(input.SquadId, preview, true, saved.Roster, saved.Orders);
+        }
+        if (s.Workspace.Length == 0 || !TryGetPresentWorkspace(s.Workspace, false, out var root))
+            throw new DeskError("FOLDER");
+        var verdict = legionSquads.RunHostFrozenVerifyAsync(
+            config.Orders, root, input.BaseCommit, input.Commands).GetAwaiter().GetResult();
+        log.Append(s, new Note(
+            "legionVerify",
+            verdict.Label,
+            LegionEvent: new LegionJournalEvent(
+                "verify",
+                SquadId: input.SquadId,
+                RunId: input.RunId,
+                VerifyVerdict: verdict.Verdict.ToString(),
+                VerifyLabel: verdict.Label,
+                TouchedProtectedPaths: verdict.TouchedProtectedPaths)));
+        return verdict;
+    }
+
+    private object LegionAdopt(LegionAdoptInput input)
+    {
+        var s = log.Read(Wire.RequireId(input.Session));
+        if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
+        if (input.AdoptionState is not ("adopted" or "rejected" or "pending"))
+            throw new DeskError("BAD_INPUT");
+        log.Append(s, new Note(
+            "legionReport",
+            $"小队交付采纳状态：{input.AdoptionState}",
+            LegionEvent: new LegionJournalEvent(
+                "adopt",
+                SquadId: input.SquadId,
+                RunId: input.RunId,
+                AdoptionState: input.AdoptionState)));
+        return LegionState(new SessionInput(s.Id));
+    }
+}

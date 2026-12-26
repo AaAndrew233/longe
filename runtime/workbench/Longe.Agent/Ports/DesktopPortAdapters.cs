@@ -287,6 +287,8 @@ internal static class DesktopOperationPolicy
             (false, "memorySave") => AgentOperationKind.MemoryWrite,
             (false, "memoryDelete") => AgentOperationKind.MemoryDelete,
             (false, "memoryMaintain") => AgentOperationKind.MemoryWrite,
+            (false, "leadState") => AgentOperationKind.SessionRead,
+            (false, "legionState") => AgentOperationKind.SessionRead,
 
             // Trusted desktop Host shell operations -> DesktopHostOnly whitelist (host controls + owner approvals).
             (true, "resolveReference") => AgentOperationKind.SessionRead,
@@ -297,6 +299,13 @@ internal static class DesktopOperationPolicy
             (true, "coldReviewStart") => AgentOperationKind.ColdReviewTrigger,
             (true, "hostVerifyPreview") => AgentOperationKind.DesktopTerminalAccess,
             (true, "hostVerify") => AgentOperationKind.DesktopTerminalAccess,
+            (true, "leadConfigure") => AgentOperationKind.DecisionApproveOrReject,
+            (true, "leadDispatch") => AgentOperationKind.DecisionApproveOrReject,
+            (true, "leadStop") => AgentOperationKind.SessionStop,
+            (true, "legionScan") => AgentOperationKind.SessionRead,
+            (true, "legionConfirm") => AgentOperationKind.DecisionApproveOrReject,
+            (true, "legionVerify") => AgentOperationKind.DesktopTerminalAccess,
+            (true, "legionAdopt") => AgentOperationKind.DecisionApproveOrReject,
             (true, "normsCheckupPreview") => AgentOperationKind.ColdReviewTrigger,
             (true, "normsCheckupStart") => AgentOperationKind.ColdReviewTrigger,
             (true, "resourceProviders") => AgentOperationKind.SessionRead,

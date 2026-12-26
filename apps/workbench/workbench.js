@@ -334,6 +334,7 @@ function render(){
   actions()
   renderMode()
   syncMemoryHeader()
+  if(typeof syncCollabHeader==='function')syncCollabHeader()
   if(pinned&&view==='chat')latest()
 }
 // The choice belongs to this conversation. After a restart or a changed provider it must be confirmed again.
@@ -707,6 +708,7 @@ function closeTransientOverlays(force=false){
   if($('organizer')?.open)$('organizer').close()
   if($('termCard')?.open)$('termCard').close()
   if($('memoryDialog')?.open)$('memoryDialog').close()
+  if($('collabDialog')?.open)$('collabDialog').close()
   if($('viewer')?.open&&(force||viewerPhase!=='erasing'))$('viewer').close()
 }
 async function choose(next,{tutorial=false,exercise=false,projectSession,empty=false,incognito=false}={}){
