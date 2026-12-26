@@ -2,9 +2,12 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Longe.Agent.Core.Ports;
+using Longe.Agent.Core.Memory;
 
 namespace Longe.Agent.Core;
 
+internal sealed record CandidateSourceRefs(string SessionId, IReadOnlyList<long> SourceSeqs,
+    string SourceOriginKind, string? ExternalOriginWarning);
 internal sealed record TurnAcceptedPayload(string UserText, string ModelAlias, int SkippedHighSensitivityMemories);
 internal sealed record CardRejectedPayload(string CardId, string? Reason);
 internal sealed record CardApprovedPayload(string CardId, string ToolName, string TargetRef, string? ExpectedVersion, string IdempotencyKey);
@@ -43,6 +46,10 @@ internal sealed record CardIdPayload(string SessionId, string TaskId, string Too
     NumberHandling = JsonNumberHandling.Strict,
     RespectRequiredConstructorParameters = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(OriginAnchorMetadata))]
+[JsonSerializable(typeof(CandidateSourceRefs))]
+[JsonSerializable(typeof(IReadOnlyList<MemorySnapshotRef>), TypeInfoPropertyName = "SnapshotRefs")]
+[JsonSerializable(typeof(List<MemorySnapshotRef>), TypeInfoPropertyName = "MutableSnapshotRefs")]
 [JsonSerializable(typeof(CoreTurnResult))]
 [JsonSerializable(typeof(List<CoreInterviewQuestion>))]
 [JsonSerializable(typeof(TurnAcceptedPayload))]
@@ -74,6 +81,18 @@ internal sealed record CardIdPayload(string SessionId, string TaskId, string Too
 [JsonSerializable(typeof(Longe.Agent.HarnessTable))]
 internal sealed partial class AgentCoreJsonContext : JsonSerializerContext
 {
+    // Persisted M11 data can contain extra fields from compatible producers. Keep the
+    // data reader separate from the strict RPC decoder, including the camel-case enum contract.
+    internal static readonly AgentCoreJsonContext Stored = new(new JsonSerializerOptions(JsonSerializerDefaults.Web)
+    {
+        PropertyNameCaseInsensitive = false,
+        AllowDuplicateProperties = false,
+        MaxDepth = 24,
+        NumberHandling = JsonNumberHandling.Strict,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    });
+
     private static AgentCoreJsonContext? strictInstance;
 
     internal static AgentCoreJsonContext Strict => strictInstance ??= new(new JsonSerializerOptions(JsonSerializerDefaults.Web)

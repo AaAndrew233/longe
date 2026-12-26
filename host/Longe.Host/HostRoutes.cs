@@ -18,12 +18,26 @@ internal static class HostRoutes
         ShellSettings settings,
         RailSettings rail,
         StorageHealth health,
-        StorageCleaner cleaner)
+        StorageCleaner cleaner,
+        RearviewLedger rearview)
     {
         TerminalRoutes.Map(app, access, center, terminals, home: cleaner.Home, health);
         UsageRoutes.Map(app, center);
         WiringRoutes.Map(app, access, center);
+        AppWorkerRoutes.Map(app, center);
         DeskRoutes.Map(app, center);
+        app.MapGet("/api/rearview/summary", (HttpRequest request) =>
+        {
+            if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED",403);
+            return Results.Json(rearview.Summary(), HostJsonContext.Strict.RearviewSummary);
+        });
+        app.MapGet("/api/rearview/freeze", (HttpRequest request) =>
+        {
+            if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED",403);
+            var text = rearview.ExportFreeze();
+            return Results.Json(new FreezePayload(text, text.Count(c => c == '\n'),
+                System.Text.Encoding.UTF8.GetByteCount(text)), HostJsonContext.Strict.FreezePayload);
+        });
 
         // R-6/R-9. Startup only reconciles already accepted installations. GET cannot install.
         app.MapGet("/api/state", () => Results.Json(center.State(), HostJsonContext.Strict.CenterView));

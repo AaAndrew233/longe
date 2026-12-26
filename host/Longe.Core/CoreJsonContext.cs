@@ -3,6 +3,9 @@ using System.Text.Json.Serialization;
 
 namespace Longe.Core;
 
+// Keep nullable interface explicit on the D-99 line protocol, even for direct requests.
+internal sealed record WorkerStartMessage(int Longe, string Home);
+internal sealed record WorkerCallMessage(long Id, string? Interface, string Operation, JsonElement Input);
 internal sealed record CanonicalOperation(string Name, string Effect, string[] Input, string[] Output);
 internal sealed record ConnectionTag(string Kind, string User, string Interface, long Serial);
 internal sealed record SealPayload(string Key, string Action, string Digest, long Revision, long Generation);
@@ -13,6 +16,10 @@ internal sealed record TrialStampPayload(string Key, Command Change, Draft Copy)
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     NumberHandling = JsonNumberHandling.Strict,
     RespectRequiredConstructorParameters = true)]
+[JsonSerializable(typeof(ProductionProfileMarker))]
+[JsonSerializable(typeof(WorkerStartMessage))]
+[JsonSerializable(typeof(WorkerCallMessage))]
+[JsonSerializable(typeof(RearviewLedger.WireRow))]
 [JsonSerializable(typeof(Draft))]
 [JsonSerializable(typeof(Intent))]
 [JsonSerializable(typeof(Registry))]

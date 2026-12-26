@@ -6,12 +6,12 @@
 
 | 指标 | 数量 |
 | --- | ---: |
-| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 113 |
-| 已配 `// route:` 契约注解 | 113 |
+| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 118 |
+| 已配 `// route:` 契约注解 | 118 |
 | 未覆盖实时路由 | 0 |
 | 过期注解（代码已移除） | 0 |
-| `/api/wiring/follow` WebSocket 帧协议条目 | 11 |
-| `#238` 匿名管道控制动词清单（独立契约表，待 PR `#255` 合入联验） | 7 |
+| `/api/wiring/follow` WebSocket 帧协议条目 | 12 |
+| `#238` 匿名管道控制动词、握手与事件 | 10 |
 
 ## 实时路由清册（`EndpointDataSource`）
 
@@ -49,6 +49,7 @@
 | `POST` | `/api/developer/folder` | Developer Mode (R-22..R-24) | `covered` |
 | `POST` | `/api/developer/pack` | Developer Mode (R-22..R-24) | `covered` |
 | `GET` | `/api/export/{key}` | Host & Apps | `covered` |
+| `GET` | `/api/files/{key}` | Host & Apps | `covered` |
 | `GET` | `/api/history/{key}` | Host & Apps | `covered` |
 | `GET` | `/api/open/{key}` | Host & Apps | `covered` |
 | `POST` | `/api/picker` | Host & Apps | `covered` |
@@ -59,6 +60,8 @@
 | `GET` | `/api/previous` | Host & Apps | `covered` |
 | `GET` | `/api/rail` | Preferences & Rail | `covered` |
 | `POST` | `/api/rail` | Preferences & Rail | `covered` |
+| `GET` | `/api/rearview/freeze` | Host & Apps | `covered` |
+| `GET` | `/api/rearview/summary` | Host & Apps | `covered` |
 | `GET` | `/api/receipt/{key}/{requestId}` | Host & Apps | `covered` |
 | `POST` | `/api/service` | Host & Apps | `covered` |
 | `GET` | `/api/shelf` | Desk (D-101) | `covered` |
@@ -79,7 +82,9 @@
 | `POST` | `/api/views/{viewId}/attach` | System Views (S-10) | `covered` |
 | `POST` | `/api/views/{viewId}/close` | System Views (S-10) | `covered` |
 | `POST` | `/api/void` | Host & Apps | `covered` |
+| `POST` | `/api/worker/retry` | Host & Apps | `covered` |
 | `GET` | `/apps` | Static Asset | `covered` |
+| `GET` | `/appworker.js` | Static Asset | `covered` |
 | `GET` | `/authority.css` | Static Asset | `covered` |
 | `GET` | `/authority.js` | Static Asset | `covered` |
 | `GET` | `/brand/day-clouds.svg` | Static Asset | `covered` |
@@ -146,6 +151,7 @@
 | `server` | `refused` |
 | `server` | `call` |
 | `server` | `result` |
+| `client` | `worker` |
 
 ## `#238` 匿名管道控制动词清单
 
@@ -153,10 +159,13 @@
 
 | 方向 | 动词 | 说明 |
 | --- | --- | --- |
-| `host->shell` | `handshake` | port, instance, version, ticket |
-| `host->shell` | `picker` | NSOpenPanel directory chooser; #238 PR #255 |
-| `shell->host` | `ticket` | re-issue one-time ticket; #238 PR #255 |
-| `shell->host` | `tasks` | query active tasks/pending ops for D-77; #238 PR #255 |
-| `shell->host` | `closeView` | close detached NSWindow view; #238 PR #255 |
-| `shell->host` | `shutdown` | graceful stop; #238 PR #255 |
-| `shell->host` | `eof-liveness` | parent exit EOF triggers stop; #238 PR #255 |
+| `host->shell` | `handoff` |  |
+| `host->shell` | `picker.open` |  |
+| `host->shell` | `startup.error` |  |
+| `host->shell` | `protocol.error` |  |
+| `shell->host` | `ticket.issue` |  |
+| `shell->host` | `tasks.status` |  |
+| `shell->host` | `tasks.stop` |  |
+| `shell->host` | `view.close` |  |
+| `shell->host` | `host.shutdown` |  |
+| `shell->host` | `EOF` |  |

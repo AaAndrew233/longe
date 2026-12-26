@@ -45,7 +45,8 @@ internal sealed record StorageOverview(
     bool AutoCleanupEnabled,
     int DefaultRetentionDays,
     int AutoRetentionDays,
-    StorageLastCleanup? LastCleanup);
+    StorageLastCleanup? LastCleanup,
+    long RearviewBytes=0);
 
 internal sealed record StorageCategorySummary(int Count,long Bytes);
 
@@ -209,6 +210,7 @@ internal sealed class StorageCleaner : IAsyncDisposable
         var (attBytes,attCount)=MeasureFlatFiles(Path.Combine(store,"attachments"),".bin",nonEmptyOnly:true);
         var (pracBytes,pracCount)=MeasurePractice(store);
         var sessionsBytes=MeasureSessionsAndReceipts(store);
+        var rearviewBytes=RearviewLedger.MeasureBytes(home);
         var prefs=SafeReadPrefs();
         var last=Volatile.Read(ref memoryLastCleanup) ?? (prefs is {LastCleanupAt:{} at,LastCleanupBytes:{} b}
             ? new StorageLastCleanup(at,b,0,0,"manual") : null);
@@ -218,7 +220,7 @@ internal sealed class StorageCleaner : IAsyncDisposable
         var reclaimable=quick.Result.SafeResiduals.Bytes+quick.Result.Artifacts.Bytes+quick.Result.Practice.Bytes;
 
         return new StorageOverview(
-            artBytes+attBytes+pracBytes+sessionsBytes,
+            artBytes+attBytes+pracBytes+sessionsBytes+rearviewBytes,
             artBytes,artCount,softCapBytes,artBytes>=softCapBytes,
             attBytes,attCount,
             pracBytes,pracCount,
@@ -227,7 +229,8 @@ internal sealed class StorageCleaner : IAsyncDisposable
             prefs?.AutoCleanupArtifacts ?? false,
             DefaultRetentionDays,
             DefaultAutoRetentionDays,
-            last);
+            last,
+            rearviewBytes);
     }
 
     internal StorageScanResult Scan(StorageScanInput? input=null)

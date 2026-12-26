@@ -7,6 +7,31 @@ using System.Text.Json.Serialization.Metadata;
 namespace Longe.Agent;
 
 // Digest payloads (exact property names and declaration order preserve SHA-256 determinism).
+// M9. These type names never reach the wire. The fields retain the original order,
+// spelling, optional defaults and enum representation used by existing receipts.
+internal sealed record M9InitialCatalog(long AppGeneration, string PackageId, int Seq);
+internal sealed record M9ActiveCapability(string CapabilityId, string Version, string ContentDigest, string Scope);
+internal sealed record M9Catalog(long AppGeneration, string PackageId, int Seq, M9ActiveCapability[] Active);
+internal sealed record M9Graph(CapabilityGraphNode[] Nodes, CapabilityGraphEdge[] Edges);
+internal sealed record M9ReservationArgs(string RunId, string Role, string ProviderId, string ModelId,
+    string Conversation, int EstimatedInput, int ReservedOutput);
+internal sealed record M9Role(string SubjectId, string[] Roles);
+internal sealed record M9Charter(string CharterId, string Version, M9Role[] Assignments, string[] AllowedResources,
+    string ApproverSubjectId, int MaxRequests, long MaxTokens, string CandidateDigest, string PolicyDigest, string FixtureDigest,
+    DateTimeOffset ExpiresAt, bool AllowsRemotePublish);
+internal sealed record M9ReplayEvent(long Seq, string OperationId, string TaskId, string Kind, string OutcomeCode, string OutputDigest);
+internal sealed record M9Fixture(string FixtureId, string Version, int Seed, DateTimeOffset FixedClock,
+    string ExpectedSemantics, string PayloadHash);
+internal sealed record M9Evidence(string BundleId, string CandidateSha, string InputDigest, string PermissionRevision,
+    string Environment, string ExecutedScope, NegativeCaseResult[] NegativeCases, bool AssertionsPassed, string[] MissingEvidence,
+    string OutputDigest, int ExternalRequests);
+internal sealed record M9MeetingCase(int Item1, int Item2, int Item3, bool Item4, string Item5);
+internal sealed record M9Observations(string SessionId, ReproFinding[] Observations);
+internal sealed record M9MeetingResult(bool Reproduced, string WrongDigest, bool WrongRejected, string CandidateSha,
+    bool FixedPassed, bool Recovered);
+internal sealed class LeaseStateJson() : JsonStringEnumConverter<LeaseState>(JsonNamingPolicy.CamelCase, false);
+internal sealed class FindingCategoryJson() : JsonStringEnumConverter<FindingCategory>(JsonNamingPolicy.CamelCase, false);
+
 internal sealed record WorkspaceScopePayload(string Root, string Identity);
 internal sealed record FileKeyPayload(string Parent, string Name);
 internal sealed record FileVersionPayload(string RootIdentity, string Parent, string Identity, string Digest, long Modified);
@@ -200,6 +225,8 @@ internal sealed record PendingProjectPlanAmendView(
     string Decision, long PlanSeq, long SupersedesPlanSeq, string? Reason, string? Digest,
     DateTimeOffset Until, ProjectPlanDraft Draft, PlanDiffSummary Diff);
 internal sealed record ExecutorView(string Id, string Label, string Description);
+internal sealed record MemorySnapshotView(bool Incognito, bool AutoSaveEnabled, bool CrossProjectArchiveSearch,
+    string Watermark, int PendingCandidateCount, string ActiveScopeKind, string ActiveScopeId);
 internal sealed record SnapshotView(
     string Session, long Seq, string Title, string Draft, long DraftVersion,
     AttachmentStamp[] Attachments, string[] Erased, bool? Images, string Model, bool Tutorial,
@@ -214,7 +241,7 @@ internal sealed record SnapshotView(
     TurnCheckSummary[] TurnChecks, bool HostVerifying, DeliveryMetricsSummary DeliveryMetrics,
     InstructionHealthView? Instructions, SkillCriteriaLink[] SkillCriteria,
     ColdReviewView[] ColdReviews, NormsCheckupView[] NormsCheckups,
-    ExecutionResourceSnapshot[] Resources, TurnCheckpointRecord[] Checkpoints,
+    MemorySnapshotView Memory, ExecutionResourceSnapshot[] Resources, TurnCheckpointRecord[] Checkpoints,
     string? Project, string Workspace, bool Bound, string Revision,
     JsonObject[]? ToolSchemas, ExecutorView[]? Executors, SourceStamp[] Sources, string? Target,
     AgentDesk.EditorState Editor, bool CanWrite, Entry[] History, long Through, long[] Available);
@@ -260,7 +287,7 @@ internal sealed record ProviderModelView(
 internal sealed record ProviderItemView(
     string Route, string Label, string? DisplayName, string Kind, string Api, string BaseUrl,
     string? DefaultBaseUrl, bool BaseUrlEditable, int MaxRetries, string? Template, bool Suspended,
-    bool HasCustomModels, bool HasCatalogDefault, int DisableOverrideCount, int VisibilityOverrideCount,
+    string EgressTrustLevel, bool IsLoopback, bool HasCustomModels, bool HasCatalogDefault, int DisableOverrideCount, int VisibilityOverrideCount,
     string Key, JsonNode? Profile, ProviderDiscoveryView? Discovery, ProviderModelView[] Models);
 internal sealed record ProviderTemplateView(
     string Id, string Name, string Api, string BaseUrl, bool NeedsBaseUrl, bool BaseUrlEditable,
@@ -279,6 +306,21 @@ internal sealed record UsageOkResponse(bool Ok);
     RespectRequiredConstructorParameters = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 // Inputs
+[JsonSerializable(typeof(Core.ActiveWorkSnapshot))]
+[JsonSerializable(typeof(MemoryListInput))]
+[JsonSerializable(typeof(MemorySaveInput))]
+[JsonSerializable(typeof(MemoryDeleteInput))]
+[JsonSerializable(typeof(MemoryMaintainInput))]
+[JsonSerializable(typeof(Memory.DesktopMemoryTools.SearchPastSessionsArgs))]
+[JsonSerializable(typeof(Memory.DesktopMemoryTools.SaveMemoryArgs))]
+[JsonSerializable(typeof(Memory.DesktopMemoryTools.ProposeMemoryArgs))]
+[JsonSerializable(typeof(MemoryListView))]
+[JsonSerializable(typeof(MemoryMutationView))]
+[JsonSerializable(typeof(MemorySettingsView))]
+[JsonSerializable(typeof(MemoryExportView))]
+[JsonSerializable(typeof(MemoryMarkdownView))]
+[JsonSerializable(typeof(ConsolidateMemoriesView))]
+[JsonSerializable(typeof(RestoreMemoriesView))]
 [JsonSerializable(typeof(SessionInput))]
 [JsonSerializable(typeof(CreateInput))]
 [JsonSerializable(typeof(NodInput))]
@@ -341,6 +383,25 @@ internal sealed record UsageOkResponse(bool Ok);
 [JsonSerializable(typeof(DocumentService.Reservation))]
 [JsonSerializable(typeof(DocumentService.Proof))]
 [JsonSerializable(typeof(DocumentService.SealedProof))]
+[JsonSerializable(typeof(M9InitialCatalog))]
+[JsonSerializable(typeof(M9Catalog))]
+[JsonSerializable(typeof(M9Graph))]
+[JsonSerializable(typeof(M9ReservationArgs))]
+[JsonSerializable(typeof(M9Charter))]
+[JsonSerializable(typeof(M9ReplayEvent))]
+[JsonSerializable(typeof(M9Fixture))]
+[JsonSerializable(typeof(M9Evidence))]
+[JsonSerializable(typeof(M9MeetingCase[]))]
+[JsonSerializable(typeof(M9Observations))]
+[JsonSerializable(typeof(M9MeetingResult))]
+[JsonSerializable(typeof(RecordedReceiptEvent[]))]
+[JsonSerializable(typeof(List<string>))]
+[JsonSerializable(typeof(LeaseRecord))]
+[JsonSerializable(typeof(OperationReceipt))]
+[JsonSerializable(typeof(WorkItemOwnership.PendingReservation))]
+[JsonSerializable(typeof(WorkItemOwnership.PublishedProof))]
+[JsonSerializable(typeof(WorkItemOwnership.SealedPublishedProof))]
+[JsonSerializable(typeof(EvidenceBundle))]
 [JsonSerializable(typeof(GoLedger.Checked))]
 [JsonSerializable(typeof(Charging))]
 [JsonSerializable(typeof(ArtifactStore.Meta))]

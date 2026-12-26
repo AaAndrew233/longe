@@ -42,6 +42,9 @@ internal static class LocalServer
             options.Limits.MaxRequestBodySize = 1024 * 1024;
             options.Listen(IPAddress.Loopback, port);
         });
+        // The source-generated binder would otherwise return a bare 400 before
+        // the handler runs. Use the same redacted error as explicit JSON readers.
+        builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = true);
         builder.Services.ConfigureHttpJsonOptions(options =>
         {
             options.SerializerOptions.PropertyNameCaseInsensitive = false;
@@ -75,6 +78,25 @@ internal static class LocalServer
             {
                 await Error("INVALID_TARGET", 403).ExecuteAsync(context);
                 return;
+            }
+            if (access.IsProduction)
+            {
+                var headerVerdict = ProductionGuards.CheckRequestHeaders(
+                    request.Headers["X-Longe-Client"].ToString(),
+                    request.Headers["X-Longe-Challenge"].ToString(),
+                    request.Headers["X-Longe-Debug"].ToString(),
+                    request.Headers["X-Longe-Dev"].ToString());
+                if (!headerVerdict.Allowed)
+                {
+                    await Error(headerVerdict.Code, 403).ExecuteAsync(context);
+                    return;
+                }
+                var routeVerdict = ProductionGuards.CheckRouteAccess(request.Path.Value ?? "", isProduction: true);
+                if (!routeVerdict.Allowed)
+                {
+                    await Error(routeVerdict.Code, 403).ExecuteAsync(context);
+                    return;
+                }
             }
             if (request.Path.StartsWithSegments("/api") && !WiringRoutes.Opening(context,"http://" + endpoint))
             {
@@ -117,32 +139,35 @@ internal static class LocalServer
         {
             app.MapGet("/health/" + phase, (HttpRequest request) => Results.Json(new HealthPayload(
                 Ok: true,
-                Environment: "development",
+                Environment: access.IsProduction ? "production" : "development",
                 Instance: access.Instance,
                 Version: typeof(LocalServer).Assembly.GetName().Version?.ToString(3),
-                Revision: Environment.GetEnvironmentVariable("LONGE_REVISION") ?? "unversioned",
-                Proof: phase == "live" ? access.Proof(request.Headers["X-Longe-Challenge"].ToString()) : null),
+                Revision: access.IsProduction ? typeof(LocalServer).Assembly.GetName().Version?.ToString(3) ?? "unversioned"
+                    : Environment.GetEnvironmentVariable("LONGE_REVISION") ?? "unversioned",
+                Proof: !access.IsProduction && phase == "live" ? access.Proof(request.Headers["X-Longe-Challenge"].ToString()) : null),
                 HostJsonContext.Strict.HealthPayload));
         }
         app.MapGet("/api/whoami", (HttpRequest request) => Results.Json(new WhoAmIPayload(
             Subject: "local-owner",
-            Environment: "development",
+            Environment: access.IsProduction ? "production" : "development",
             Instance: access.Instance,
-            Client: access.Authorize(request, ownerOnly: true) ? "lg" : "ui"),
+            Client: !access.IsProduction && access.Authorize(request, ownerOnly: true) ? "lg" : "ui"),
             HostJsonContext.Strict.WhoAmIPayload));
         app.MapPost("/api/ticket", (HttpRequest request) =>
         {
+            if (access.IsProduction) return Error("LG_ROUTE_FORBIDDEN", 403);
             if (!access.Authorize(request, ownerOnly: true)) return Error("UNAUTHORIZED", 403);
             var ticket = access.Issue();
             return ticket == null ? Error("UNAVAILABLE", 429) : Results.Json(new TicketPayload(ticket), HostJsonContext.Strict.TicketPayload);
         });
         app.MapPost("/api/session", (Exchange input) =>
         {
-            var session = access.Exchange(input.Ticket);
-            return session == null ? Error("UNAUTHORIZED", 401) : Results.Json(new SessionPayload(session), HostJsonContext.Strict.SessionPayload);
+            var grant = access.ExchangeSession(input.Ticket);
+            return grant == null ? Error("UNAUTHORIZED", 401) : Results.Json(grant, HostJsonContext.Strict.SessionGrant);
         });
         app.MapPost("/api/shutdown", (HttpContext context) =>
         {
+            if (access.IsProduction) return Error("LG_ROUTE_FORBIDDEN", 403);
             if (!access.Authorize(context.Request, ownerOnly: true)) return Error("UNAUTHORIZED", 403);
             context.Response.OnCompleted(() =>
             {
@@ -188,6 +213,7 @@ internal static class LocalServer
             ("/connection.js", "connection.js", "text/javascript; charset=utf-8"),
             ("/wiring.js", "wiring.js", "text/javascript; charset=utf-8"),
             ("/wirings.js", "wirings.js", "text/javascript; charset=utf-8"),
+            ("/appworker.js", "appworker.js", "text/javascript; charset=utf-8"),
             ("/detached.js", "detached.js", "text/javascript; charset=utf-8"),
             ("/storage.js", "storage.js", "text/javascript; charset=utf-8"),
             ("/shell.js", "shell.js", "text/javascript; charset=utf-8"),
@@ -219,7 +245,7 @@ internal static class LocalServer
         return app;
     }
 
-    internal static async Task RunAsync(WebApplication app, LocalAccess access, string home)
+    internal static async Task RunAsync(WebApplication app, LocalAccess access, LocalEndpoint endpoint)
     {
         await app.StartAsync();
         try
@@ -229,14 +255,48 @@ internal static class LocalServer
             var uri = new Uri(bound);
             if (uri.Scheme != "http" || uri.Host != "127.0.0.1" || uri.Port < 1024)
                 throw new InvalidOperationException("Unexpected listener.");
-            DevelopmentProfile.Store(home, DevelopmentProfile.Endpoint,
-                new EndpointRecord(uri.Port, access.Instance), HostJsonContext.Strict.EndpointRecord);
+            endpoint.Announce(uri.Port, access.Instance);
             await app.WaitForShutdownAsync();
         }
         finally
         {
-            File.Delete(Path.Combine(home, DevelopmentProfile.Endpoint));
             await app.StopAsync();
         }
     }
+
+    internal static async Task RunWithPipeAsync(WebApplication app, LocalAccess access, ShellPipe pipe,
+        Func<PipeFrame, CancellationToken, Task<object?>> controlHandler)
+    {
+        await app.StartAsync();
+        try
+        {
+            var bound = app.Services.GetRequiredService<IServer>().Features
+                .Get<IServerAddressesFeature>()!.Addresses.Single();
+            var uri = new Uri(bound);
+            if (uri.Scheme != "http" || uri.Host != "127.0.0.1" || uri.Port < 1024)
+                throw new InvalidOperationException("Unexpected listener.");
+            var ticket = access.Issue() ?? throw new InvalidOperationException("Unable to issue startup ticket.");
+            var version = typeof(LocalServer).Assembly.GetName().Version?.ToString(3) ?? "0.1.0";
+            // R-62: handoff goes solely over the anonymous pipe; never writes endpoint.json or owner.key.
+            await pipe.SendHandoffAsync(uri.Port, access.Instance, version, ticket);
+            pipe.Start(controlHandler, () => app.Lifetime.StopApplication());
+            await app.WaitForShutdownAsync();
+        }
+        finally
+        {
+            ProjectPicker.BindShellPicker(null);
+            await app.StopAsync();
+        }
+    }
+}
+
+// The file that tells the launcher and lg where this Longe answers. It is taken back last, after the workers
+// have stopped (R-38): whoever sees it gone can start Longe again at once.
+internal sealed class LocalEndpoint(string home) : IDisposable
+{
+    internal void Announce(int port, string instance) =>
+        DevelopmentProfile.Store(home, DevelopmentProfile.Endpoint,
+            new EndpointRecord(port, instance), HostJsonContext.Strict.EndpointRecord);
+
+    public void Dispose() => File.Delete(Path.Combine(home, DevelopmentProfile.Endpoint));
 }

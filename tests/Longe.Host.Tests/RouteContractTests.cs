@@ -19,6 +19,7 @@ namespace Longe.Host.Tests;
 //
 // route: GET /
 // route: GET /apps
+// route: GET /appworker.js
 // route: GET /authority.js
 // route: GET /authority.css
 // route: GET /controls.js
@@ -143,13 +144,21 @@ namespace Longe.Host.Tests;
 // ws-op: server call
 // ws-op: server result
 //
-// pipe-verb: host->shell handshake (port, instance, version, ticket)
-// pipe-verb: host->shell picker (NSOpenPanel directory chooser; #238 PR #255)
-// pipe-verb: shell->host ticket (re-issue one-time ticket; #238 PR #255)
-// pipe-verb: shell->host tasks (query active tasks/pending ops for D-77; #238 PR #255)
-// pipe-verb: shell->host closeView (close detached NSWindow view; #238 PR #255)
-// pipe-verb: shell->host shutdown (graceful stop; #238 PR #255)
-// pipe-verb: shell->host eof-liveness (parent exit EOF triggers stop; #238 PR #255)
+// ws-op: client worker
+// pipe-verb: host->shell handoff
+// pipe-verb: host->shell picker.open
+// pipe-verb: host->shell startup.error
+// pipe-verb: host->shell protocol.error
+// pipe-verb: shell->host ticket.issue
+// pipe-verb: shell->host tasks.status
+// pipe-verb: shell->host tasks.stop
+// pipe-verb: shell->host view.close
+// pipe-verb: shell->host host.shutdown
+// pipe-verb: shell->host EOF
+// route: GET /api/rearview/summary
+// route: GET /api/rearview/freeze
+// route: GET /api/files/{key}
+// route: POST /api/worker/retry
 public sealed class RouteContractTests : IDisposable
 {
     private readonly string home;
@@ -273,7 +282,7 @@ public sealed class RouteContractTests : IDisposable
         sb.AppendLine($"| 未覆盖实时路由 | {uncovered.Length} |");
         sb.AppendLine($"| 过期注解（代码已移除） | {stale.Length} |");
         sb.AppendLine($"| `/api/wiring/follow` WebSocket 帧协议条目 | {wsOps.Length} |");
-        sb.AppendLine($"| `#238` 匿名管道控制动词清单（独立契约表，待 PR `#255` 合入联验） | {pipeVerbs.Length} |");
+        sb.AppendLine($"| `#238` 匿名管道控制动词、握手与事件 | {pipeVerbs.Length} |");
         sb.AppendLine();
         sb.AppendLine("## 实时路由清册（`EndpointDataSource`）");
         sb.AppendLine();
@@ -328,7 +337,8 @@ public sealed class RouteContractTests : IDisposable
         await using var terminals = new TerminalHub([Environment.ProcessPath!]);
         await using var app = LocalServer.Create(access, 0, health);
         var rail = new RailSettings(home);
-        HostRoutes.MapAll(app, access, center, terminals, settings, rail, health, cleaner);
+        using var rearview = new RearviewLedger(home, health);
+        HostRoutes.MapAll(app, access, center, terminals, settings, rail, health, cleaner, rearview);
 
         await app.StartAsync();
         (string Method, string Path)[] live;
@@ -347,7 +357,12 @@ public sealed class RouteContractTests : IDisposable
         var wsOps = ReadAnnotations(root, "ws-op");
         var pipeVerbs = ReadAnnotations(root, "pipe-verb");
         Assert.True(wsOps.Length >= 11, "Missing WebSocket frame protocol annotations.");
-        Assert.True(pipeVerbs.Length >= 7, "Missing #238 pipe control verb annotations.");
+        var inbound = pipeVerbs.Where(v => v.StartsWith("shell->host ", StringComparison.Ordinal) && !v.EndsWith(" EOF", StringComparison.Ordinal))
+            .Select(v => v["shell->host ".Length..]).Order(StringComparer.Ordinal);
+        Assert.Equal(ShellPipe.InboundMethods, inbound);
+        Assert.Contains("host->shell picker.open", pipeVerbs);
+        Assert.Contains("host->shell handoff", pipeVerbs);
+        Assert.Contains("shell->host EOF", pipeVerbs);
 
         var expected = RenderRoutesMarkdown(live, annotated, wsOps, pipeVerbs);
         var routesPath = Path.Combine(root, "contracts/ROUTES.md");
@@ -375,7 +390,8 @@ public sealed class RouteContractTests : IDisposable
             borrowDesk: services.BorrowWorkbenchDesk);
         await using var terminals = new TerminalHub([Environment.ProcessPath!]);
         await using var app = LocalServer.Create(access, 0, health);
-        HostRoutes.MapAll(app, access, center, terminals, settings, new RailSettings(home), health, cleaner);
+        using var rearview = new RearviewLedger(home, health);
+        HostRoutes.MapAll(app, access, center, terminals, settings, new RailSettings(home), health, cleaner, rearview);
         await app.StartAsync();
         try
         {

@@ -1,36 +1,138 @@
+using System.Text.Json;
 using Longe.Core;
 using Longe.Host;
 using Longe.Terminal;
 
-// S-48. bash and fish start this briefly on Ctrl+G. It opens no listener and reads no profile.
-if (args is ["_","suggest",var directory])
-    return await SuggestionClient.RunAsync(directory,Console.OpenStandardInput(),Console.OpenStandardOutput());
+// S-48. bash and fish start this briefly on Ctrl+G. It opens no listener, reads no profile,
+// and must run before any production guard so LONGE_DEV_HOME / DOTNET_ENVIRONMENT in a user's
+// .zshrc never breaks terminal smart completion (R-64).
+if (args is ["_", "suggest", var directory])
+    return await SuggestionClient.RunAsync(directory, Console.OpenStandardInput(), Console.OpenStandardOutput());
+
+// Never fall back to the developer profile on a malformed shell launch.
+var productionMode = args.Any(arg => arg is "--production" or "--shell-pipe" or "--pipe-out" or "--pipe-in" or "--entry");
+ShellPipe? shellPipe = null;
+FileStream? lease = null;
 
 try
 {
-    var home = DevelopmentProfile.Home();
-    using var lease = DevelopmentProfile.Acquire(home);
-    var port = DevelopmentProfile.Port(home);
-    var access = new LocalAccess(home, TimeProvider.System);
+    string home;
+    int port;
+    LocalAccess access;
+    var readOnlyMissingAppsEntry = false;
+
+    if (productionMode)
+    {
+        var (verdict, options) = ProductionGuards.ParseProductionArgs(args);
+        if (!verdict.Allowed || options is null)
+        {
+            Console.Error.WriteLine("Local Host unavailable: " + verdict.Code);
+            return 1;
+        }
+
+        // Immediately set FD_CLOEXEC on both pipe FDs before starting anything (R-62 / workbench R-23).
+        shellPipe = new ShellPipe(options.PipeOutFd, options.PipeInFd, ownsFds: true);
+        var trust = MacHostTrust.Check();
+        if (!trust.Allowed)
+        {
+            Console.Error.WriteLine("Local Host unavailable: " + trust.Code);
+            return 1;
+        }
+        home = ProductionProfile.DefaultHome();
+
+        try
+        {
+            if (ProductionProfile.ExistsAtPath(home))
+            {
+                lease = ProductionProfile.Acquire(home);
+            }
+            else if (options.Entry == "home")
+            {
+                ProductionProfile.InitializeIfAbsentForHome(home);
+                lease = ProductionProfile.Acquire(home);
+            }
+            else
+            {
+                // R-61 / A-34: --apps never creates a profile or preinstalls the workbench.
+                readOnlyMissingAppsEntry = true;
+            }
+        }
+        catch (ProductionProfileException pex)
+        {
+            await WriteStartupErrorAsync(shellPipe, pex.Code, pex.ReadOnly, pex.Message);
+            Console.Error.WriteLine("Local Host unavailable: " + pex.Code);
+            return 1;
+        }
+
+        port = 0; // System-assigned loopback port; never pinned, never written to disk (R-61).
+        access = new LocalAccess(TimeProvider.System);
+    }
+    else
+    {
+        home = DevelopmentProfile.Home();
+        lease = DevelopmentProfile.Acquire(home);
+        port = DevelopmentProfile.Port(home);
+        access = new LocalAccess(home, TimeProvider.System);
+    }
+
+    if (readOnlyMissingAppsEntry)
+    {
+        // R-61. No profile handle, storage probe, disk observer, auto-cleanup or picker. Another
+        // process may create the real profile after our check. This window never joins its lease.
+        await using var empty = LocalServer.Create(access, port);
+        empty.Use(async (context, next) =>
+        {
+            var request = context.Request;
+            if (request.Path.StartsWithSegments("/api") &&
+                !HttpMethods.IsGet(request.Method) &&
+                !string.Equals(request.Path.Value?.TrimEnd('/'), "/api/session", StringComparison.OrdinalIgnoreCase))
+            {
+                await LocalServer.Error("READ_ONLY", 403).ExecuteAsync(context);
+                return;
+            }
+            await next(context);
+        });
+        empty.MapGet("/api/state", () => Results.Json(new CenterView("management", [],
+            new RuntimeView(true, 0, 0, 0, 0, [], []), false, "READ_ONLY", new LaunchPlan(null, "management"), []), HostJsonContext.Strict.CenterView));
+        empty.MapGet("/api/preferences", () => Results.Json(new ShellPreferences(false, 0), HostJsonContext.Strict.ShellPreferences));
+        empty.MapGet("/api/rail", () => Results.Json(new RailView("project", "updated", "hide", [], [], 0), HostJsonContext.Strict.RailView));
+        empty.MapGet("/api/developer", () => Results.Json(new DeveloperModeView(false, false, [], null), HostJsonContext.Strict.DeveloperModeView));
+        empty.MapGet("/api/catalogue", () => Results.Json(Array.Empty<CatalogueEntry>(), HostJsonContext.Strict.CatalogueEntryArray));
+        empty.MapGet("/api/storage", () => Results.Json(new StorageHealthSnapshot(StorageStatus.Unknown,
+            null, null, null, "none", null, false, true, 0, 0, "READ_ONLY"), HostJsonContext.Strict.StorageHealthSnapshot));
+        await LocalServer.RunWithPipeAsync(empty, access, shellPipe!, (frame, _) =>
+            HandleControlRequestAsync(frame, access, null, null, null));
+        return 0;
+    }
+
+    using var endpoint = productionMode ? null : new LocalEndpoint(home);
     await using var health = new StorageHealth(home);
+    using var rearview = new RearviewLedger(home, health);
+    var bootTrail = rearview.Begin(RearviewWaypoint.HostBoot);
+    try
+    {
     await using var runtime = new HostRuntime();
     await runtime.StartAsync();
     var settings=new ShellSettings(home);
-    var services = BuiltinServices.ForProduction(home,health,() => settings.Read().UserInstructionsDir);
+    var services = BuiltinServices.ForProduction(home,health,() => settings.Read().UserInstructionsDir,rearview);
     services.Steward=()=>
     {
         try { return settings.Read().Steward; }
-        catch (Exception ex) when (ex is HostError or IOException or System.Text.Json.JsonException or UnauthorizedAccessException) { return null; }
+        catch (Exception ex) when (ex is HostError or IOException or JsonException or UnauthorizedAccessException) { return null; }
     };
-    await using var center = new ApplicationCenter(home,runtime,services,health);
+    await using var center = new ApplicationCenter(home,runtime,services,health,rearview);
     services.RunningApps=center.RunningPackages;
     center.OnPackageStopped=packageId=>
     {
-        var (desk,deskLease)=services.BorrowWorkbenchDesk();
+        var (desk, deskLease) = services.BorrowWorkbenchDesk();
         using (deskLease) desk?.PackageStopped(packageId);
     };
     access.BindViewLiveness(center.IsViewLive);
     await center.StartAsync();
+    rearview.Mark(bootTrail, RearviewWaypoint.HostBoot,
+        center.State().View == "diagnostics" ? RearviewSlotEvent.ObserveUnknown : RearviewSlotEvent.ObserveOk);
+    rearview.Finish(bootTrail);
+    bootTrail = null;
     await using var cleaner=new StorageCleaner(home,health,settings,
         ()=>services.WorkbenchStore,()=>services.ActiveWorkbenchDesk,()=>services.WorkbenchOwners,
         borrowDesk:services.BorrowWorkbenchDesk);
@@ -38,14 +140,129 @@ try
         ..Path.GetFileNameWithoutExtension(Environment.ProcessPath)=="dotnet" ? new[]{Path.Combine(AppContext.BaseDirectory,"Longe.Host.dll")} : []]);
     await using var app = LocalServer.Create(access,port,health);
     var rail=new RailSettings(home);
-    HostRoutes.MapAll(app,access,center,terminals,settings,rail,health,cleaner);
+    HostRoutes.MapAll(app,access,center,terminals,settings,rail,health,cleaner,rearview);
 
-    await LocalServer.RunAsync(app,access,home);
+    if (shellPipe is not null)
+    {
+        var activePipe = shellPipe;
+        ProjectPicker.BindShellPicker(async (prompt, token) =>
+        {
+            var result = await activePipe.RequestAsync("picker.open", new PickerPayload(prompt), token);
+            return result.ValueKind == JsonValueKind.Object &&
+                result.TryGetProperty("folder", out var folderEl) &&
+                folderEl.ValueKind == JsonValueKind.String
+                ? folderEl.GetString() ?? ""
+                : "";
+        });
+    }
+
+    if (shellPipe is not null)
+    {
+        await LocalServer.RunWithPipeAsync(app, access, shellPipe, (frame, _) =>
+            HandleControlRequestAsync(frame, access, center, services, terminals));
+    }
+    else
+    {
+        await LocalServer.RunAsync(app,access,endpoint!);
+    }
     return 0;
+    }
+    catch
+    {
+        if (bootTrail != null)
+        {
+            rearview.Mark(bootTrail, RearviewWaypoint.HostBoot, RearviewSlotEvent.ObserveFail);
+            rearview.Finish(bootTrail);
+        }
+        throw;
+    }
 }
 catch (Exception ex)
 {
     // Never log profile paths, arguments, credentials or user content.
     Console.Error.WriteLine("Local Host unavailable: " + ex.GetType().Name);
     return 1;
+}
+finally
+{
+    if (shellPipe is not null) await shellPipe.DisposeAsync();
+    lease?.Dispose();
+}
+
+static Task WriteStartupErrorAsync(ShellPipe pipe, string code, bool readOnly, string message) =>
+    pipe.SendEventAsync("startup.error", new StartupErrorPayload(code, readOnly, message));
+
+static Task<object?> HandleControlRequestAsync(
+    PipeFrame frame,
+    LocalAccess access,
+    ApplicationCenter? center,
+    BuiltinServices? services,
+    TerminalHub? terminals)
+{
+    switch (frame.Method)
+    {
+        case "ticket.issue":
+        {
+            var ticket = access.Issue() ?? throw new HostError("UNAVAILABLE", 429);
+            return Task.FromResult<object?>(new TicketPayload(ticket));
+        }
+        case "tasks.status":
+        {
+            if (services is null || center is null || terminals is null)
+                return Task.FromResult<object?>(new TaskStatusPayload([], [], [], true));
+            var (desk, deskLease) = services.BorrowWorkbenchDesk();
+            Longe.Agent.ActiveTaskSummary[] activeTasks;
+            using (deskLease) activeTasks = desk?.ActiveTasks().ToArray() ?? [];
+            var pendingOps = center.State().Applications
+                .Where(a => a.Installation.Pending is not null)
+                .Select(a => new PendingOpPayload(a.Key, a.Name, a.Installation.Pending?.Action))
+                .ToArray();
+            var activeTerms = terminals.ActiveTerminals()
+                .Select(t => new ActiveTerminalPayload(t.Id, t.Shell, t.Folder, t.Workspace))
+                .ToArray();
+            return Task.FromResult<object?>(new TaskStatusPayload(activeTasks, pendingOps, activeTerms,
+                activeTasks.Length == 0 && pendingOps.Length == 0 && activeTerms.Length == 0));
+        }
+        case "tasks.stop":
+        {
+            if (services is null) return Task.FromResult<object?>(new StopPayload(0,0));
+            var reason = frame.Params is { ValueKind: JsonValueKind.Object } p &&
+                p.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String
+                ? r.GetString() ?? "SHUTDOWN"
+                : "SHUTDOWN";
+            var requested = 0;
+            var remaining = 0;
+            var (desk, deskLease) = services.BorrowWorkbenchDesk();
+            using (deskLease)
+            {
+                if (desk is not null)
+                {
+                    requested = desk.RequestStopAllTasks(reason);
+                    remaining = desk.ActiveTasks().Count;
+                }
+            }
+            // D-77 / workbench R-17: report cooperative request separately from confirmed termination.
+            return Task.FromResult<object?>(new StopPayload(requested, remaining));
+        }
+        case "view.close":
+        {
+            if (frame.Params is not { ValueKind: JsonValueKind.Object } p ||
+                !p.TryGetProperty("viewId", out var idEl) || idEl.ValueKind != JsonValueKind.String)
+                throw new HostError("BAD_INPUT", 400);
+            if (center is null) throw new HostError("NO_APP", 404);
+            var viewId = idEl.GetString()!;
+            var reason = p.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String
+                ? r.GetString()
+                : "window_closed";
+            access.RevokeViewTickets(viewId);
+            return Task.FromResult<object?>(center.CloseView(viewId, reason));
+        }
+        case "host.shutdown":
+        {
+            // ShellPipe stops the application after writing this response.
+            return Task.FromResult<object?>(new OkPayload(true));
+        }
+        default:
+            throw new HostError("DENIED", 403);
+    }
 }

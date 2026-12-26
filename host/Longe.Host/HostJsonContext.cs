@@ -12,7 +12,15 @@ internal sealed record ErrorDetailPayload(string Code, JsonElement Detail);
 internal sealed record HealthPayload(bool Ok, string Environment, string Instance, string? Version, string Revision, string? Proof);
 internal sealed record WhoAmIPayload(string Subject, string Environment, string Instance, string Client);
 internal sealed record TicketPayload(string Ticket);
-internal sealed record SessionPayload(string Session);
+internal sealed record FreezePayload(string Text, int Lines, int Bytes);
+internal sealed record PickerPayload(string Prompt);
+internal sealed record PipeHandoff(int Port, string Instance, string Version, string Ticket);
+internal sealed record StartupErrorPayload(string Error, bool ReadOnly, string Message);
+internal sealed record StopPayload(int Requested, int Remaining);
+internal sealed record PendingOpPayload(string Key, string Name, string? Action);
+internal sealed record ActiveTerminalPayload(string Id, string Shell, string Folder, string? Workspace);
+internal sealed record TaskStatusPayload(Longe.Agent.ActiveTaskSummary[] ActiveTasks, PendingOpPayload[] PendingOps,
+    ActiveTerminalPayload[] ActiveTerminals, bool CanQuitImmediately);
 internal sealed record OkPayload(bool Ok);
 internal sealed record FolderPayload(string Folder);
 internal sealed record RootPayload(string Root);
@@ -51,7 +59,17 @@ internal sealed record WiringFrame(
 [JsonSerializable(typeof(HealthPayload))]
 [JsonSerializable(typeof(WhoAmIPayload))]
 [JsonSerializable(typeof(TicketPayload))]
-[JsonSerializable(typeof(SessionPayload))]
+[JsonSerializable(typeof(SessionGrant))]
+[JsonSerializable(typeof(FreezePayload))]
+[JsonSerializable(typeof(RearviewSummary))]
+[JsonSerializable(typeof(AppWorkerRoutes.WorkerRetry))]
+[JsonSerializable(typeof(WorkerView))]
+[JsonSerializable(typeof(PickerPayload))]
+[JsonSerializable(typeof(PipeHandoff))]
+[JsonSerializable(typeof(StartupErrorPayload))]
+[JsonSerializable(typeof(StopPayload))]
+[JsonSerializable(typeof(TaskStatusPayload))]
+[JsonSerializable(typeof(PipeFrame))]
 [JsonSerializable(typeof(OkPayload))]
 [JsonSerializable(typeof(FolderPayload))]
 [JsonSerializable(typeof(RootPayload))]

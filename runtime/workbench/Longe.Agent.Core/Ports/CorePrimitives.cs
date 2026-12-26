@@ -66,16 +66,25 @@ public static class CoreDigest
     /// Strict web JSON options retained for non-AOT callers (such as Longe.Worker).
     /// NativeAOT callers inside Longe.Agent.Core, Longe.Agent, and Longe.Host use AgentCoreJsonContext.Strict.
     /// </summary>
-    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    public static readonly JsonSerializerOptions Json = CreateOptions();
+
+    private static JsonSerializerOptions CreateOptions()
     {
-        PropertyNameCaseInsensitive = false,
-        AllowDuplicateProperties = false,
-        MaxDepth = 24,
-        NumberHandling = JsonNumberHandling.Strict,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) }
-    };
+        // The managed Worker still accepts enum types owned by the Worker assembly.
+        // Native Host payloads use generated metadata and enum-specific converters only.
+        if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
+            return AgentCoreJsonContext.Strict.Options;
+        return new(JsonSerializerDefaults.Web)
+        {
+            PropertyNameCaseInsensitive = false,
+            AllowDuplicateProperties = false,
+            MaxDepth = 24,
+            NumberHandling = JsonNumberHandling.Strict,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+            Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) }
+        };
+    }
 
     public static int Utf8ByteCount(string text) => Utf8.GetByteCount(text);
 
