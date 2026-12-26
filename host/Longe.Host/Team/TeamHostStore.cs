@@ -335,7 +335,7 @@ internal sealed class TeamHostStore : IDisposable
                 ? TeamInviteState.Unknown
                 : match.Redeemed
                     ? TeamInviteState.Redeemed
-                    : now > match.ExpiresAtUtc
+                    : now >= match.ExpiresAtUtc
                         ? TeamInviteState.Expired
                         : TeamInviteState.Unused;
 
@@ -509,6 +509,7 @@ internal sealed class TeamHostStore : IDisposable
         {
             EnsureAuthorized(actor, TeamHostOp.SubmitMessage);
             var now = clock.GetUtcNow();
+            VerifyHostReferences(validation);
             var slotId = "slot-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
             var version = new TeamSlotVersionView(
                 Version: 1,
@@ -560,6 +561,7 @@ internal sealed class TeamHostStore : IDisposable
         lock (gate)
         {
             EnsureAuthorized(actor, TeamHostOp.ReviseSlot);
+            VerifyHostReferences(validation);
             var idx = state.Slots.FindIndex(s => string.Equals(s.SlotId, slotId, StringComparison.Ordinal));
             if (idx < 0)
                 throw new TeamProtocolException("NOT_FOUND", 404, "未找到指定槽位。");
@@ -579,11 +581,23 @@ internal sealed class TeamHostStore : IDisposable
                     $"版本冲突：当前槽位已更新至 v{slot.CurrentVersion}，请比对合并后再提交。",
                     currentSlot: ToSlotView(slot));
 
+            // Body-only edits preserve the exact excerpts from the CAS-checked version.
+            // An explicit array replaces them, including [] to remove all excerpts.
+            var retained = rawSnippets is null ? slot.Versions[^1].Snippets : validation.AcceptedSnippets;
+            if (rawSnippets is null && retained.Count != 0)
+            {
+                var combined = TeamSnippetMaterializer.ValidateSubmission(text,
+                    retained.Select(x => JsonSerializer.SerializeToElement(x, JsonSerializerOptions.Web)).ToArray(),
+                    actor.DisplayName, scanner);
+                if (!combined.Ok)
+                    throw new TeamProtocolException(combined.ErrorCode ?? "INVALID_REFERENCE", 400, "原摘录已无法通过校验。");
+                VerifyHostReferences(combined);
+            }
             var now = clock.GetUtcNow();
             var nextEntry = new TeamSlotVersionView(
                 Version: nextVersion,
                 Body: text,
-                Snippets: validation.AcceptedSnippets,
+                Snippets: retained,
                 EditorMemberId: actor.MemberId,
                 EditorDisplayName: actor.DisplayName,
                 RecordedAtUtc: now,
@@ -623,14 +637,22 @@ internal sealed class TeamHostStore : IDisposable
 
     internal TeamSharedObjectView PutHostObject(TeamAuthenticatedMember actor, string kind, string id, string title, string body)
     {
-        if (!TeamSnippetMaterializer.HostObjectKinds.Contains(kind))
+        if (kind == "team-message" ||
+            TeamSnippetMaterializer.ParseHostReference($"longe://{kind}/{id}") is not { } item ||
+            item.Kind != kind || item.Id != id)
             throw new TeamProtocolException("BAD_INPUT", 400, "只能创建主机共享对象类型。");
         lock (gate)
         {
             EnsureAuthorized(actor, TeamHostOp.SubmitMessage);
             var now = clock.GetUtcNow();
+            var validation = TeamSnippetMaterializer.ValidateSubmission(title + "\n" + body, null, actor.DisplayName);
+            if (!validation.Ok)
+                throw new TeamProtocolException(validation.ErrorCode!, 400, "共享对象内容未经物化。");
+            VerifyHostReferences(validation);
+            if (state.Objects.Any(o => o.Kind == kind && o.Id == id))
+                throw new TeamProtocolException("OBJECT_EXISTS", 409, "共享对象已存在。");
             var record = new TeamSharedObjectRecord(kind, id, title, body, actor.MemberId, actor.DisplayName, now);
-            var objects=state.Objects.Where(o=>o.Kind!=kind || o.Id!=id).ToList();
+            var objects = state.Objects.ToList();
             objects.Add(record);
             SaveLocked(state with { Objects=objects });
             return ToObjectView(record);
@@ -642,13 +664,29 @@ internal sealed class TeamHostStore : IDisposable
         lock (gate)
         {
             EnsureAuthorized(actor, TeamHostOp.ReadObject);
-            var obj = state.Objects.FirstOrDefault(o =>
-                string.Equals(o.Kind, kind, StringComparison.Ordinal) &&
-                string.Equals(o.Id, id, StringComparison.Ordinal));
-            if (obj is null)
+            return FindHostObject(kind, id) ??
                 throw new TeamProtocolException("NOT_FOUND", 404, "未找到指定团队对象。");
-            return ToObjectView(obj);
         }
+    }
+
+    private TeamSharedObjectView? FindHostObject(string kind, string id)
+    {
+        if (kind == "team-message")
+        {
+            var slot = state.Slots.FirstOrDefault(s => s.SlotId == id);
+            return slot == null ? null : new(kind, id, $"longe://team-message/{id}",
+                Attribution(slot),
+                slot.Versions[^1].Body, slot.AuthorMemberId, slot.AuthorDisplayName, slot.CreatedAtUtc);
+        }
+        var obj = state.Objects.FirstOrDefault(o => o.Kind == kind && o.Id == id);
+        return obj == null ? null : ToObjectView(obj);
+    }
+
+    private void VerifyHostReferences(TeamRefValidationResult validation)
+    {
+        foreach (var item in validation.HostReferences)
+            if (FindHostObject(item.Kind, item.Id) == null)
+                throw new TeamProtocolException("UNKNOWN_HOST_REFERENCE", 400, "该团队引用不存在或已不可用。");
     }
 
     internal TeamParticipationPolicyDto GetPolicy(TeamAuthenticatedMember actor)
@@ -727,7 +765,7 @@ internal sealed class TeamHostStore : IDisposable
     private bool IsRateLimitedLocked(string key, DateTimeOffset now)
     {
         if (!attemptHistory.TryGetValue(key, out var q)) return false;
-        while (q.Count > 0 && now - q.Peek() > RateLimitWindow)
+        while (q.Count > 0 && now - q.Peek() >= RateLimitWindow)
             q.Dequeue();
         return q.Count >= RateLimitMaxAttempts;
     }
@@ -739,7 +777,7 @@ internal sealed class TeamHostStore : IDisposable
             q = new Queue<DateTimeOffset>();
             attemptHistory[key] = q;
         }
-        while (q.Count > 0 && now - q.Peek() > RateLimitWindow)
+        while (q.Count > 0 && now - q.Peek() >= RateLimitWindow)
             q.Dequeue();
         q.Enqueue(now);
     }
@@ -756,11 +794,26 @@ internal sealed class TeamHostStore : IDisposable
     {
         var value = raw?.Trim();
         if (string.IsNullOrEmpty(value)) return fallback;
-        return value.Length > 48 ? value[..48] : value;
+        if (value.Length > 48 || value.Any(c => char.IsControl(c) ||
+            char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format ||
+            c is '<' or '>' or '[' or ']' or '|') ||
+            TeamSnippetMaterializer.ContainsAbsoluteLocalPath(value) ||
+            value.Contains("longe://", StringComparison.OrdinalIgnoreCase))
+            throw new TeamProtocolException("BAD_INPUT", 400, "成员名称需为 1 至 48 字的单行文字，不能包含路径或引用。");
+        return value;
     }
 
     private static TeamMemberView ToMemberView(TeamMemberRecord m) =>
         new(m.MemberId, m.DisplayName, m.Role, m.Status, m.AuthGen, m.JoinedAtUtc, m.RevokedAtUtc);
+
+    private static string Attribution(TeamSlotRecord slot)
+    {
+        // The signed-in member id determines whether the editor differs. A display name is not unique.
+        if (slot.AuthorMemberId != slot.LastEditorMemberId && slot.AuthorDisplayName == slot.LastEditorDisplayName)
+            return $"{slot.AuthorDisplayName}（{slot.AuthorMemberId}）提交 · " +
+                $"{slot.LastEditorDisplayName}（{slot.LastEditorMemberId}）修订 (v{slot.CurrentVersion})";
+        return TeamHostPolicy.FormatDualAttribution(slot.AuthorDisplayName, slot.LastEditorDisplayName, slot.CurrentVersion);
+    }
 
     private static TeamSlotView ToSlotView(TeamSlotRecord s)
     {
@@ -772,7 +825,7 @@ internal sealed class TeamHostStore : IDisposable
             s.LastEditorMemberId,
             s.LastEditorDisplayName,
             s.CurrentVersion,
-            TeamHostPolicy.FormatDualAttribution(s.AuthorDisplayName, s.LastEditorDisplayName, s.CurrentVersion),
+            Attribution(s),
             s.IsPublicMention,
             s.IsPublicMention ? TeamHostPolicy.PublicMentionDisclosure : "",
             s.CreatedAtUtc,

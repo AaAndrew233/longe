@@ -48,5 +48,9 @@ import Formal.CharterGate
 import Formal.CharterGateVectors
 import Formal.Rearview
 import Formal.RearviewVectors
+import Formal.ResourceGrant
+import Formal.ResourceGrantVectors
+import Formal.References
+import Formal.ReferencesVectors
 import Formal.TeamHost
 import Formal.TeamHostVectors

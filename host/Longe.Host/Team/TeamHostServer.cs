@@ -72,6 +72,9 @@ internal sealed class TeamHostServer : IAsyncDisposable
 
             try
             {
+                if (context.Request.Headers["X-Longe-Actor"] is { Count: > 1 } ||
+                    context.Request.Headers["X-Longe-Actor"].ToString().Contains(','))
+                    throw new TeamProtocolException("BAD_INPUT", 400, "团队角色声明重复。");
                 await next(context);
             }
             catch (TeamProtocolException ex) when (!context.Response.HasStarted)
@@ -125,7 +128,7 @@ internal sealed class TeamHostServer : IAsyncDisposable
             using var doc = await ReadStrictJsonAsync(ctx.Request);
             RejectForbiddenKeys(doc.RootElement);
             var root = doc.RootElement;
-            var actorClaim = ReadOptionalString(root, "actorKind") ?? ctx.Request.Headers["X-Longe-Actor"].ToString();
+            var actorClaim = ActorClaim(ctx.Request, root);
             OnlyFields(root,"body","snippets","humanConfirmed","isPublicMention","actorKind");
             var member = store.Authenticate(ExtractBearer(ctx.Request), TeamHostOp.SubmitMessage, actorClaim);
             var body = ReadOptionalString(root, "body") ?? "";
@@ -142,10 +145,11 @@ internal sealed class TeamHostServer : IAsyncDisposable
             using var doc = await ReadStrictJsonAsync(ctx.Request);
             RejectForbiddenKeys(doc.RootElement);
             var root = doc.RootElement;
-            var actorClaim = ReadOptionalString(root, "actorKind") ?? ctx.Request.Headers["X-Longe-Actor"].ToString();
+            var actorClaim = ActorClaim(ctx.Request, root);
             OnlyFields(root,"body","snippets","humanConfirmed","expectedSlotVersion","actorKind");
             var member = store.Authenticate(ExtractBearer(ctx.Request), TeamHostOp.ReviseSlot, actorClaim);
-            if (!root.TryGetProperty("expectedSlotVersion", out var verEl) || !verEl.TryGetInt64(out var expectedVersion))
+            if (!root.TryGetProperty("expectedSlotVersion", out var verEl) || verEl.ValueKind != JsonValueKind.Number ||
+                !verEl.TryGetInt64(out var expectedVersion) || expectedVersion < 1)
                 throw new TeamProtocolException("BAD_INPUT", 400, "修订请求必须携带 expectedSlotVersion。");
             var body = ReadOptionalString(root, "body") ?? "";
             var humanConfirmed = ReadOptionalBool(root, "humanConfirmed");
@@ -166,7 +170,7 @@ internal sealed class TeamHostServer : IAsyncDisposable
             using var doc = await ReadStrictJsonAsync(ctx.Request);
             RejectForbiddenKeys(doc.RootElement);
             var root = doc.RootElement;
-            var actorClaim = ReadOptionalString(root, "actorKind") ?? ctx.Request.Headers["X-Longe-Actor"].ToString();
+            var actorClaim = ActorClaim(ctx.Request, root);
             var member = store.Authenticate(ExtractBearer(ctx.Request), TeamHostOp.ManagePolicy, actorClaim);
             var req = root.Deserialize<TeamPolicyUpdateRequest>(StrictJson)
                 ?? throw new TeamProtocolException("BAD_INPUT", 400, "缺少策略请求体。");
@@ -255,15 +259,34 @@ internal sealed class TeamHostServer : IAsyncDisposable
         foreach (var prop in root.EnumerateObject())
         {
             if (ForbiddenBodyFields.Contains(prop.Name))
-                throw new TeamProtocolException("FORBIDDEN_FIELD", 400, $"团队主机拒收禁止字段：{prop.Name}");
+                throw new TeamProtocolException("FORBIDDEN_FIELD", 400, "团队主机拒收禁止字段。");
         }
     }
 
-    private static string? ReadOptionalString(JsonElement root, string name) =>
-        root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+    private static string? ActorClaim(HttpRequest request, JsonElement root)
+    {
+        var claim = ReadOptionalString(root, "actorKind");
+        var header = request.Headers["X-Longe-Actor"].ToString();
+        if (TeamPromptBuilder.ParseActorKind(header, TeamActorKind.Member) == TeamActorKind.TeamAgent)
+            return "team_agent";
+        return claim ?? header;
+    }
 
-    private static bool ReadOptionalBool(JsonElement root, string name) =>
-        root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.True;
+    private static string? ReadOptionalString(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out var el) || el.ValueKind == JsonValueKind.Null) return null;
+        if (el.ValueKind != JsonValueKind.String)
+            throw new TeamProtocolException("BAD_INPUT", 400, $"{name} 必须是字符串。");
+        return el.GetString();
+    }
+
+    private static bool ReadOptionalBool(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out var el)) return false;
+        if (el.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw new TeamProtocolException("BAD_INPUT", 400, $"{name} 必须是布尔值。");
+        return el.GetBoolean();
+    }
 
     private static IReadOnlyList<JsonElement>? ReadRawArray(JsonElement root, string name)
     {

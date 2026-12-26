@@ -210,10 +210,25 @@ function toggleContextPanel(){
   placeContextPanel()
   panel.querySelector('#compactAction:not(:disabled),button')?.focus({preventScroll:true})
 }
+function renderResourceChip(){
+  const chip=$('resourceChip'),name=$('resourceName')
+  if(!chip||!name)return
+  const r=state?.resource
+  if(!r?.hasGrant){chip.hidden=true;syncActiveTags();return}
+  const short=typeof r.resourceId==='string'&&r.resourceId.length>10?r.resourceId.slice(-6):r.resourceId
+  const label={approved:'只读一次',consumed:'已消费',revoked:'已撤回',stale:'需重新授权',void:'接线已断开',stopped:'提供方未打开',expired:'已过期'}[r.status]||r.status
+  name.textContent=`${r.resourceLabel||r.resourceId} (#${short} · ${label})`
+  chip.dataset.status=r.status||''
+  chip.hidden=false
+  const clear=$('clearResource')
+  if(clear)clear.hidden=r.status==='revoked'||r.status==='void'||r.status==='stale'||r.status==='expired'
+  syncActiveTags()
+}
 function addOptions(){
   pop($('add'),[
     {label:'添加图片或文件…',icon:'paperclip',action:()=>$('pickFiles').click()},
     {label:'引用文件或对话 (@)',icon:'file',action:()=>beginTrigger('@')},
+    {label:'授权外部资料…',icon:'shield',action:()=>present('resourceGrant')},
     {label:'使用技能或指令 (/)',icon:'sparkle',action:()=>beginTrigger('/')},
     null,
     {label:'会话详情',icon:'panel',action:()=>openPanel()},
@@ -264,6 +279,7 @@ function commands(){
     ['compact','整理上下文，保留原始记录',compact],
     ['memory','查看与管理个人及项目记忆',()=>openMemoryDialog()],
     ['file','查看项目文件',()=>openPanel('files')],
+    ['resource','授权或撤回单个外部只读资源',()=>present('resourceGrant')],
     ['trace','查看轨迹',()=>state.hasTurns?showView('trace'):toast('尚无执行记录')],
     ['export','下载本次会话的记录',()=>present('export')],
     ['feedback','记录本机会话反馈',feedback]
@@ -283,6 +299,54 @@ function highlightChoice(){
   input.setAttribute('aria-activedescendant',optionNodes[pickIndex]?.id||'')
   optionNodes[pickIndex]?.scrollIntoView({block:'nearest'})
 }
+let noteRefState=null,noteRefBusy=false,noteRefSeq=0
+function loadNoteRefs(){
+  if(!session||noteRefBusy)return
+  noteRefBusy=true
+  const seq=++noteRefSeq,sid=session
+  call('noteReferences',{session:sid}).then(res=>{
+    if(aborted||session!==sid||seq!==noteRefSeq)return
+    noteRefState={session:sid,seq,data:res}
+    noteRefBusy=false
+    if(document.activeElement===input&&suggestDismissedValue!==input.value)suggestions(true)
+  }).catch(()=>{
+    if(seq!==noteRefSeq)return
+    noteRefState={session:sid,seq,data:{status:'missing',items:[]}}
+    noteRefBusy=false
+  })
+}
+function noteChoices(rawTerm){
+  const q=rawTerm.slice(5).toLocaleLowerCase()
+  const rows=[]
+  if(!noteRefState||noteRefState.session!==session){
+    loadNoteRefs()
+    return [['正在读取授权笔记…','仅限当前会话已授权的单本笔记',()=>{}]]
+  }
+  const d=noteRefState.data||{status:'missing',items:[]}
+  if(d.status==='PROVIDER_STOPPED'){
+    const label=d.appName||'拾页'
+    rows.push([`${label.replace(/笔记$/,'')}未打开`,'点击「打开」后再引用（不会后台静默启动）',()=>{
+      noteRefState=null
+      if(d.providerKey&&Longe.openProvider)Longe.openProvider(d.providerKey)
+      toast(`已请求打开「${label}」，就绪后请重新输入 @note:`)
+    }])
+    return rows
+  }
+  if(d.status!=='ok'||!(d.items||[]).length){
+    rows.push(['当前会话未授权可引用笔记','点击授权单个只读笔记本',()=>present('resourceGrant')])
+    return rows
+  }
+  const matched=d.items.filter(it=>(it.title+' '+it.id).toLocaleLowerCase().includes(q))
+  for(const it of matched){
+    const safeLabel=String(it.title||'无标题').replace(/[\[\]\\]/g,m=>'\\'+m).replace(/[\r\n]/g,' ')
+    const short=it.id.length>8?it.id.slice(-6):it.id
+    rows.push([it.title||it.id,`${d.bookName||'已授权笔记本'} · #${short}`,()=>{
+      insertText(`@[${safeLabel}](${it.uri}) `)
+    }])
+  }
+  if(!rows.length)rows.push(['没有匹配的笔记',`${d.bookName||'已授权笔记本'} 内无匹配条目`,()=>{}])
+  return rows
+}
 function suggestions(update){
   const menu=$('suggestions'),held=update===true&&pickIndex?optionNodes[pickIndex]?.textContent:null
   closeSuggestions()
@@ -290,7 +354,8 @@ function suggestions(update){
   const end=input.selectionStart,prior=input.value.slice(0,end)
   const command=prior.match(/^\s*\/([^\s@]{0,120})$/u)
   const trigger=command?{sign:'/',term:command[1],lead:1}:atTrigger(prior)
-  if(!trigger)return
+  if(!trigger){noteRefState=null;return}
+  if(!update&&trigger.sign==='@'&&trigger.term.toLocaleLowerCase().startsWith('note:'))noteRefState=null
   menu.classList.toggle('slash',trigger.sign==='/')
   const term=trigger.term.toLocaleLowerCase(),start=end-trigger.term.length-trigger.lead
   const revision=input.value
@@ -349,8 +414,14 @@ function suggestions(update){
       if(total>=30)break
     }
     if(!choices.length)return
+  }else if(term.startsWith('note:')){
+    const match=noteChoices(trigger.term).slice(0,30)
+    if(!match.length)return
+    for(const [title,subtitle,action] of match)addOption({display:title,subtitle,action})
   }else{
+    noteRefState=null
     const list=[
+      ['@note:','引用当前会话已授权的单本笔记',()=>{insertText('@note:');suggestions()}],
       ...directory.filter(r=>!r.broken&&!r.archived&&!r.readOnly&&r.session!==session&&
         r.workspace===(state.workspace||'')&&r.tutorial===!!state.tutorial&&r.boundary)
         .map(r=>[r.title,'对话摘录',()=>chooseExcerpt(r)]),
@@ -380,6 +451,7 @@ function initControls(){
   initTrace();initPanel();initFiles();initMemory()
   click('chooseProject',projectMenu);click('agent',agentMenu)
   click('permissions',permissions);click('more',sessionOptions);click('add',addOptions)
+  if($('clearResource'))click('clearResource',()=>present('resourceRevoke'))
   click('contextRing',toggleContextPanel)
   backdropClose($('organizer'),()=>$('organizer').close())
   backdropClose($('termCard'),()=>$('termCard').close())

@@ -159,7 +159,8 @@ internal sealed class TeamMemberClient : IDisposable
             : [];
 
         ValidatePublic(bodyText,materialized);
-        var req = new TeamReviseRequest(expectedSlotVersion, bodyText, materialized, HumanConfirmed: true);
+        var req = new TeamReviseRequest(expectedSlotVersion, bodyText,
+            localSnippets is null ? null : materialized, HumanConfirmed: true);
         return SendAuthedAsync<TeamSlotView>(
             HttpMethod.Post,
             $"/team/api/submissions/{Uri.EscapeDataString(slotId)}/revise",
