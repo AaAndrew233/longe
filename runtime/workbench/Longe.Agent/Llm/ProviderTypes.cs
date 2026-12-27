@@ -226,7 +226,7 @@ internal static class ModelCatalog
         }
     ];
 
-    // D-114 (#304): OpenAI standard vision single-side limit 2048 px
+    // D-114 (#304): above 2048 px a side OpenAI does not refuse, it shrinks. Longe refuses instead of losing detail silently
     // (https://developers.openai.com/api/docs/guides/images-vision).
     private static readonly ModelDescriptor[] OpenAiModels=
     [
