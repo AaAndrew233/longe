@@ -145,6 +145,32 @@ public sealed class MemoryLifetimeTests
         Assert.Null(await store.GetMemoryByIdAsync(second));
     }
 
+    // R-7 §1. Metadata edits keep the content digest, so the commit must also compare the source version.
+    [Fact]
+    public async Task WorkerMergeRejectsASourceWhoseSensitivityChangedAfterPlanning()
+    {
+        await using var host = await WorkerTestHost.StartAsync();
+        await host.SeedAccountAsync(Owner.TenantId, Owner.AccountId);
+        var token = host.IssueDataToken(Owner.TenantId, Owner.ClientAppId, Owner.AccountId);
+        var (_, first) = await SaveAsync(host, token);
+        var (_, second) = await SaveAsync(host, token);
+        var store = host.Store.UnifiedMemories;
+        var a = Assert.IsType<MemoryRecord>(await store.GetMemoryByIdAsync(first));
+        var b = Assert.IsType<MemoryRecord>(await store.GetMemoryByIdAsync(second));
+        var plan = new ConsolidationBatchCommit("batch-stale", a with { MemoryId = "merged-stale" }, [first, second], DateTimeOffset.UtcNow,
+            [new(first, a.ContentSha256) { Original = a }, new(second, b.ContentSha256) { Original = b }]);
+        var raised = Assert.IsType<MemoryRecord>(await store.UpdateMemoryAsync(
+            b with { SensitivityLevel = SensitivityLevel.Secret, UpdatedAtUtc = b.UpdatedAtUtc.AddTicks(1) }));
+        Assert.Equal(b.ContentSha256, raised.ContentSha256);
+        Assert.False(await store.CommitConsolidationBatchesAsync([plan]));
+        Assert.Null(await store.GetMemoryByIdAsync("merged-stale"));
+        Assert.Equal(a, await store.GetMemoryByIdAsync(first));
+        Assert.Equal(raised, await store.GetMemoryByIdAsync(second));
+        // The same plan commits once it is rebuilt from the live version.
+        Assert.True(await store.CommitConsolidationBatchesAsync([plan with { ExpectedSources =
+            [plan.ExpectedSources![0], new(second, raised.ContentSha256) { Original = raised }] }]));
+    }
+
     [Fact]
     public async Task ArchivedRows_AreImmutableAtHttpAndStorageBoundaries_AndRestoreOriginalValues()
     {

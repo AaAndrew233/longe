@@ -660,14 +660,17 @@ public sealed partial class SqliteWorkerStore
                         {
                             await using var check = conn.CreateCommand();
                             check.Transaction = tx;
-                            check.CommandText = "SELECT status, pinned, undone, content_sha256 FROM memories WHERE memory_id = $id;";
+                            check.CommandText = "SELECT status, pinned, undone, content_sha256, updated_at_utc FROM memories WHERE memory_id = $id;";
                             check.Parameters.AddWithValue("$id", exp.MemoryId);
                             await using var r = await check.ExecuteReaderAsync(ct).ConfigureAwait(false);
                             if (!await r.ReadAsync(ct).ConfigureAwait(false) ||
                                 !string.Equals(r.GetString(0), "active", StringComparison.OrdinalIgnoreCase) ||
                                 r.GetInt64(1) != 0 ||
                                 r.GetInt64(2) != 0 ||
-                                !string.Equals(r.GetString(3), exp.ExpectedContentSha256, StringComparison.Ordinal))
+                                !string.Equals(r.GetString(3), exp.ExpectedContentSha256, StringComparison.Ordinal) ||
+                                // R-7. A sensitivity or category edit keeps the digest but always advances the version.
+                                exp.Original is { } original &&
+                                !string.Equals(r.GetString(4), FormatUtc(original.UpdatedAtUtc), StringComparison.Ordinal))
                             {
                                 await r.CloseAsync().ConfigureAwait(false);
                                 await tx.RollbackAsync(ct).ConfigureAwait(false);
