@@ -43,7 +43,7 @@ internal sealed record ProposalStampPayload(
 internal sealed record CapabilityContractDigestPayload(
     string RuntimeId, string RuntimeVersion, string ProviderId, string Id, string Destination,
     bool External, string ProtocolId, string ProtocolVersion, string AdapterBuild,
-    string ToolCatalogDigest, int Capacity, int Reserve, int MaxInput,
+    string ToolCatalogDigest, int Capacity, int Reserve, int MaxInput, bool DynamicOutputCeiling,
     CapabilityEntry Streaming, CapabilityEntry Cancellation, CapabilityEntry Resume,
     CapabilityEntry ToolCalling, CapabilityEntry ApprovalBridge, CapabilityEntry Compaction,
     CapabilityEntry ContextWindow, CapabilityEntry UsageAccounting, CapabilityEntry FilePreview,
@@ -93,7 +93,8 @@ internal sealed record GraphRefInfo(string MaterialId, string Name);
 internal sealed record ExportEvent(
     long Seq, DateTimeOffset Time, string Kind, string? Task, string? Request, JobState? Phase, string? Model,
     string Text, string? Code, SourceStamp[]? Sources, Usage? Usage, DocumentFact? Document, long[]? References,
-    string? Step, RequestInfo? Options, RequestTime? Timing, SkillStamp? Skill, MethodStamp? Method,
+    string? Step, RequestInfo? Options, RequestTime? Timing,
+    string? ProviderRequestId, string? ProviderTraceId, SkillStamp? Skill, MethodStamp? Method,
     MethodFact? Finding, TodoItem[]? Todos, AskItem[]? Questions, AttachmentStamp[]? Attachments,
     long? Generation, CapabilityStamp? Capability, AuthorizationProvenance? Provenance,
     ArtifactRef[]? Artifacts, TurnCheckpointRecord? Checkpoint, string? Executor,
@@ -115,7 +116,9 @@ internal sealed record SeqRevisionView(long Seq, string Revision);
 internal sealed record SeqPhaseView(long Seq, JobState? Phase);
 internal sealed record PhaseView(JobState? Phase);
 internal sealed record DraftVersionView(long DraftVersion, long Seq);
-internal sealed record DraftAttachmentsView(long DraftVersion, long Seq, AttachmentStamp[] Attachments);
+internal sealed record DraftAttachmentsView(long DraftVersion, long Seq, AttachmentStamp[] Attachments,
+    Dictionary<string, ImageDimensionView>? AttachmentDimensions);
+internal sealed record ImageDimensionView(int Width, int Height);
 internal sealed record UploadProgressView(int Received);
 internal sealed record ErasedView(long Seq, string[] Erased);
 internal sealed record AttachmentChunkView(string Type, long Size, string Data, long? Next);
@@ -175,7 +178,7 @@ internal sealed record GoClientStatusView(
 internal sealed record RouteGroupSourceView(string Name, string ProviderLabel, string Destination);
 internal sealed record RouteModelView(
     string Id, string Label, string Destination, bool External, int Capacity, int Reserve, bool SupportsTools,
-    int MaxInput, string Source, string Provider, string ProviderLabel, string ModelName, string ModelId,
+    int MaxInput, bool Images, int MaxImageDimension, string Source, string Provider, string ProviderLabel, string ModelName, string ModelId,
     string? Description, string[] ReasoningEfforts, string? DefaultReasoningEffort, bool? Disabled = null,
     string? Key = null, bool? Suspended = null, bool? Hidden = null, RouteGroupSourceView[]? Sources = null);
 internal sealed record SeatPreviewView(string Id, string Label, string Destination, bool Ready);
@@ -234,7 +237,8 @@ internal sealed record MemorySnapshotView(bool Incognito, bool AutoSaveEnabled, 
     string Watermark, int PendingCandidateCount, string ActiveScopeKind, string ActiveScopeId);
 internal sealed record SnapshotView(
     string Session, long Seq, string Title, string Draft, long DraftVersion,
-    AttachmentStamp[] Attachments, string[] Erased, bool? Images, string Model, bool Tutorial,
+    AttachmentStamp[] Attachments, Dictionary<string, ImageDimensionView>? AttachmentDimensions,
+    string[] Erased, bool? Images, int? MaxImageDimension, string Model, bool Tutorial,
     string Executor, ModelNamingView Naming, string Label, string? Destination, bool? External,
     bool Authorized, bool ReadOnly, bool Archived, bool Pinned, Branch? Origin, bool HasTurns,
     int? Capacity, int? Reserve, bool Torn, string? Task, JobState? Phase, bool Orphan,
@@ -288,17 +292,17 @@ internal sealed record ProviderGroupView(
 internal sealed record ProviderDefaultView(string Provider, string Model, string? ReasoningEffort, string Id);
 internal sealed record ProviderDiscoveryView(string State, string[] Models, string? Issue);
 internal sealed record ProviderModelView(
-    string Id, string Model, string Name, string? Description, int ContextWindow, int MaxTokens,
+    string Id, string Model, string Name, string? Description, int ContextWindow, int MaxTokens, int MaxImageDimension,
     string[] Input, string[] ReasoningEfforts, string? DefaultReasoningEffort, bool DefaultEnabled,
     bool Visible, bool Disabled, bool Enabled);
 internal sealed record ProviderItemView(
     string Route, string Label, string? DisplayName, string Kind, string Api, string BaseUrl,
-    string? DefaultBaseUrl, bool BaseUrlEditable, int MaxRetries, string? Template, bool Suspended,
+    string? DefaultBaseUrl, bool BaseUrlEditable, int MaxRetries, int? DefaultMaxImageDimension, string? Template, bool Suspended,
     string EgressTrustLevel, bool IsLoopback, bool HasCustomModels, bool HasCatalogDefault, int DisableOverrideCount, int VisibilityOverrideCount,
     string Key, JsonNode? Profile, ProviderDiscoveryView? Discovery, ProviderModelView[] Models);
 internal sealed record ProviderTemplateView(
     string Id, string Name, string Api, string BaseUrl, bool NeedsBaseUrl, bool BaseUrlEditable,
-    bool RequiresApiKey, string? DocsUrl, string? RegionHint, int Models, bool Added);
+    bool RequiresApiKey, string? DocsUrl, string? RegionHint, int? DefaultMaxImageDimension, int Models, bool Added);
 internal sealed record ProviderKindView(string Id, string Name, string Api, string? BaseUrl, bool Added);
 internal sealed record ProviderDirectoryView(
     bool Available, string? Issue, string? Rejected, ProviderDefaultView? Default,
@@ -469,6 +473,7 @@ internal sealed record WorktreeChoiceView(bool Ok, string Choice, string? Branch
 [JsonSerializable(typeof(Journal.Envelope))]
 [JsonSerializable(typeof(Journal.Frame))]
 [JsonSerializable(typeof(Journal.Cursor))]
+[JsonSerializable(typeof(Journal.DeletionMarker))]
 [JsonSerializable(typeof(AnthropicMessagesWire.Thought[]))]
 [JsonSerializable(typeof(SuggestionRecord))]
 [JsonSerializable(typeof(TodoItem[]))]

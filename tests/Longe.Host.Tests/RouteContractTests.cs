@@ -91,6 +91,7 @@ namespace Longe.Host.Tests;
 // route: GET /api/storage/overview
 // route: POST /api/storage/scan
 // route: POST /api/storage/clean
+// route: POST /api/storage/sessions/delete
 // route: POST /api/storage/audit
 // route: GET /api/preferences
 // route: POST /api/preferences

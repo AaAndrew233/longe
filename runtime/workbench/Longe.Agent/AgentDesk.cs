@@ -167,6 +167,23 @@ public sealed partial class AgentDesk : IAsyncDisposable
         checkpointSummarizer=summarizer;
         RestoreProjectRoots();
         RestoreSuggestions();
+        RecoverPendingDeletionsOnBoot();
+    }
+
+    // D-113, R-12 (#303). Automatically finishes any *.deleting crash residuals on startup when
+    // no other live writer holds writer.lock. Does nothing when the store has no *.deleting files.
+    private void RecoverPendingDeletionsOnBoot()
+    {
+        try
+        {
+            if (!Directory.Exists(log.DirectoryPath)) return;
+            if (!Directory.EnumerateFiles(log.DirectoryPath, "*.deleting").Any()) return;
+            log.CompletePendingDeletions();
+        }
+        catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException)
+        {
+            // Another live writer owns the partition or storage is read-only/paused; leave untouched.
+        }
     }
 
     public static string? Export(string store,string identity,IReadOnlyList<string>? owners=null)
@@ -364,6 +381,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
         if (request.Agent!=null && request.Agent is not ("longe" or "liupei") &&
             (request.Tutorial || Local(request.Agent)==null)) throw new DeskError("BAD_INPUT");
         var sessionId=Wire.RequireId(request.Session);
+        if (log.IsDeletionReserved(sessionId) || (source!=null && log.IsDeletionReserved(source.Id)))
+            throw new DeskError("DELETING");
         var existed=log.Exists(sessionId);
         string? seat=null;
         // A repeated create finds its conversation already seated.
@@ -568,7 +587,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
             turnLedger.Generation,turnLedger.SnapshotId) : null;
         var turnChecks=TurnChecksFor(s,orphan);
         return new SnapshotView(
-            s.Id,s.Seq,s.Title,s.Draft,s.DraftVersion,s.DraftFiles,ErasedIn(s),model?.Images,s.Model,s.Tutorial,Seated(s),
+            s.Id,s.Seq,s.Title,s.Draft,s.DraftVersion,s.DraftFiles,DraftImageDimensions(s),ErasedIn(s),model?.Images,
+            model is {Images:true} ? model.MaxImageDimension : null,s.Model,s.Tutorial,Seated(s),
             Naming(chosen,s.Model,s.Effort),
             model?.Label ?? (s.Model=="" ? "选择模型" : "模型不可用"),
             model?.Destination,model?.External,live && grant.External,
@@ -832,12 +852,12 @@ public sealed partial class AgentDesk : IAsyncDisposable
             var dialogue=executor!="liupei" && group.Profile.Dialogue && snapshot.Capabilities.ToolCalling.Availability != CapabilityAvailability.Unavailable;
             var activeProject=dialogue ? project : null;
             var extraStamps=hasExtraGraph ? graphInputs!.Values.Select(v=>v.Stamp).ToArray() : [];
-            var instructionBytes=Wire.Utf8.GetByteCount(Contracts.Instruction(stage,grant,skill,method,dialogue,activeProject,extraStamps,executor,carriedPlan,extResources));
-            var toolsBytes=Contracts.Tools(stage,grant,method,dialogue,activeProject,hasExtraGraph,executor,carriedPlan!=null,memoryToolsEnabled,extResources)
-                .Sum(name=>Wire.Utf8.GetByteCount(Wire.Text(GoModel.Tool(name))));
+            var estimated=EstimateAdmissionTokens(
+                Contracts.Instruction(stage,grant,skill,method,dialogue,activeProject,extraStamps,executor,carriedPlan,extResources),
+                Contracts.Tools(stage,grant,method,dialogue,activeProject,hasExtraGraph,executor,carriedPlan!=null,memoryToolsEnabled,extResources),
+                History(s,view),input.Text);
             model=providers!.Start(group,s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="modelIntent")?.Item.Model,
-                instructionBytes+toolsBytes+Wire.Utf8.GetByteCount(Wire.Text(ContextView.Lines(History(s,view))))+
-                Wire.Utf8.GetByteCount(input.Text),s.Effort);
+                estimated,s.Effort,MaxDraftImageDimension(files));
             snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,project,hasExtraGraph,executor,loading,carriedPlan!=null,memoryToolsEnabled,extResources);
             ValidateModel(model,snapshot,grant,input.Write,s.Id);
             RequireMemoryEgress(s,model);
@@ -845,9 +865,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         }
         var userInstructionsDir=executor!="liupei" && !s.Tutorial && model.Profile.Dialogue
             ? ReadUserInstructionsDir() : null;
-        var effectiveMaxInput=snapshot.Capacity>0
-            ? Math.Min(snapshot.MaxInput,Math.Max(0,snapshot.Capacity-snapshot.Reserve))
-            : snapshot.MaxInput;
+        var effectiveMaxInput=EffectiveMaxInputOf(snapshot);
         var pinnedInstructions=executor!="liupei" && !s.Tutorial && model.Profile.Dialogue &&
             (project!=null || !string.IsNullOrEmpty(userInstructionsDir))
             ? PinnedInstructions.Discover(project?.Root,userInstructionsDir,effectiveMaxInput)

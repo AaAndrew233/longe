@@ -73,6 +73,7 @@ internal static class HostRoutes
             if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED", 403);
             return Results.Json(cleaner.Audit(), HostJsonContext.Strict.StorageAuditResult);
         });
+        StorageCleaner.MapDeletionRoute(app, cleaner);
         app.MapGet("/api/preferences", () => Results.Json(settings.Read(), HostJsonContext.Strict.ShellPreferences));
         app.MapPost("/api/preferences", (ShellPreferencesPatch input, HttpRequest request) =>
         {

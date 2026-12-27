@@ -6,8 +6,8 @@
 
 | 指标 | 数量 |
 | --- | ---: |
-| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 151 |
-| 已配 `// route:` 契约注解 | 151 |
+| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 152 |
+| 已配 `// route:` 契约注解 | 152 |
 | 未覆盖实时路由 | 0 |
 | 过期注解（代码已移除） | 0 |
 | `/api/wiring/follow` WebSocket 帧协议条目 | 12 |
@@ -86,6 +86,7 @@
 | `GET` | `/api/storage/overview` | Storage (R-26..R-28) | `covered` |
 | `POST` | `/api/storage/recheck` | Storage (R-26..R-28) | `covered` |
 | `POST` | `/api/storage/scan` | Storage (R-26..R-28) | `covered` |
+| `POST` | `/api/storage/sessions/delete` | Storage (R-26..R-28) | `covered` |
 | `GET` | `/api/storage/worktrees/preview` | Storage (R-26..R-28) | `covered` |
 | `POST` | `/api/team/connect` | Team (D-104) | `covered` |
 | `POST` | `/api/team/decision` | Team (D-104) | `covered` |

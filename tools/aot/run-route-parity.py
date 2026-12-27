@@ -60,7 +60,8 @@ POST_SAMPLES = {
     404: ("wiring/revoke", "usage", "call", "picker", "service", "shelf", "views",
           "views/{viewId}/attach", "views/{viewId}/close", "worker/retry"),
     409: ("terminal/claim", "terminal/close", "terminal/input", "terminal/open", "terminal/resize",
-          "terminal/shell", "wiring/confirm", "actions", "storage/clean", "trial"),
+          "terminal/shell", "wiring/confirm", "actions", "storage/clean",
+          "storage/sessions/delete", "trial"),
 }
 MISSING_GET = ("export/{key}", "files/{key}", "history/{key}", "open/{key}",
                "receipt/{key}/{requestId}", "source/{key}", "views/{viewId}")
@@ -450,6 +451,8 @@ def sample_body(path: str) -> bytes:
         "/api/team/policy": {"mode": "invalid", "allowOtherMemberRevision": False,
                              "topicRateLimitPerHour": 1, "designatedMemberIds": []},
         "/api/storage/clean": {"scanId": "0" * 32, "generation": 0},
+        # No such session: reaches the deletion handler and binds the body without removing anything.
+        "/api/storage/sessions/delete": {"session": "0" * 32, "expected": 0, "confirmed": True},
         "/api/worker/retry": {"key": "0" * 64},
         "/api/preferences": {"revision": 0},
         "/api/rail": {"grouping": "project", "sorting": "updated", "archive": "hide", "sessions": [], "projects": [], "revision": 0},
@@ -675,6 +678,8 @@ def validate_route(method: str, path: str, category: str, entry: dict) -> None:
                 check + " readable wiring")
     elif path == "/api/storage/clean":
         require(status == 409 and entry.get("json", {}).get("code") == "STALE", check + " stale scan")
+    elif path == "/api/storage/sessions/delete":
+        require(status == 409 and entry.get("json", {}).get("code") == "NO_SESSION", check + " missing session")
     elif path == "/api/previous":
         require(status == 200 and entry.get("json") == {"text": "previous-local-export"}, check + " local export")
     elif (method == "GET" and "{" not in path) or path == "/api/ticket":
