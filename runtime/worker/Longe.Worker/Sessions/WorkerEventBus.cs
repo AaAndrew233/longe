@@ -162,6 +162,18 @@ public sealed class WorkerEventBus(WorkerEventBusOptions? options = null, TimePr
         return removed;
     }
 
+    // Keep cursor numbering intact. Only the unsafe attempt's transient fragments expire.
+    internal void ForgetTurnDeltas(string sessionId, string taskId)
+    {
+        if (!streams.TryGetValue(sessionId, out var stream)) return;
+        stream.PurgeBuffered(evt =>
+        {
+            if (evt.EventType != "turn.delta") return false;
+            using var data = System.Text.Json.JsonDocument.Parse(evt.DataJson);
+            return data.RootElement.TryGetProperty("taskId", out var id) && id.ValueEquals(taskId);
+        });
+    }
+
     /// <summary>Drops the buffered events of idle, unwatched sessions, so message text does not stay in memory.</summary>
     public void DropIdleStreams()
     {

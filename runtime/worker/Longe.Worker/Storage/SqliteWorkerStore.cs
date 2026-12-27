@@ -190,6 +190,7 @@ public sealed class SqliteWorkerStore : RelationalWorkerStore
                 idempotency_key TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending',
                 late_result_json TEXT NULL,
+                screen_tool_reply INTEGER NOT NULL DEFAULT 1,
                 created_at_utc TEXT NOT NULL,
                 updated_at_utc TEXT NOT NULL
             );
@@ -271,6 +272,8 @@ public sealed class SqliteWorkerStore : RelationalWorkerStore
                 allowed_model_aliases_json TEXT NOT NULL DEFAULT '[]',
                 enabled_tool_names_json TEXT NOT NULL DEFAULT '[]',
                 content_digest TEXT NOT NULL DEFAULT '',
+                phishing_defense_mode INTEGER NOT NULL DEFAULT 0,
+                external_zero_permission INTEGER NOT NULL DEFAULT 0,
                 updated_at_utc TEXT NOT NULL,
                 PRIMARY KEY (tenant_id, profile_id)
             );
@@ -285,6 +288,8 @@ public sealed class SqliteWorkerStore : RelationalWorkerStore
                 allowed_model_aliases_json TEXT NOT NULL DEFAULT '[]',
                 enabled_tool_names_json TEXT NOT NULL DEFAULT '[]',
                 content_digest TEXT NOT NULL DEFAULT '',
+                phishing_defense_mode INTEGER NOT NULL DEFAULT 0,
+                external_zero_permission INTEGER NOT NULL DEFAULT 0,
                 created_at_utc TEXT NOT NULL,
                 PRIMARY KEY (tenant_id, profile_id, revision)
             );
@@ -460,6 +465,7 @@ public sealed class SqliteWorkerStore : RelationalWorkerStore
         await UpgradeRoutineTablesAsync(conn, ct).ConfigureAwait(false);
         await UpgradeEnterpriseMcpToolsAsync(conn, ct).ConfigureAwait(false);
         await UpgradeMemoryV2TablesAsync(conn, ct).ConfigureAwait(false);
+        await UpgradeAgentProfilesAsync(conn, ct).ConfigureAwait(false);
     }
 
     private protected override async Task<DbConnection> OpenConnectionAsync(CancellationToken ct)

@@ -222,6 +222,7 @@ public static class PostgresWorkerStoreSchema
             idempotency_key TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'pending',
             late_result_json TEXT NULL,
+            screen_tool_reply INT NOT NULL DEFAULT 1,
             created_at_utc TIMESTAMPTZ NOT NULL,
             updated_at_utc TIMESTAMPTZ NOT NULL
         );
@@ -297,6 +298,8 @@ public static class PostgresWorkerStoreSchema
             allowed_model_aliases_json TEXT NOT NULL DEFAULT '[]',
             enabled_tool_names_json TEXT NOT NULL DEFAULT '[]',
             content_digest TEXT NOT NULL DEFAULT '',
+            phishing_defense_mode INT NOT NULL DEFAULT 0,
+            external_zero_permission BOOLEAN NOT NULL DEFAULT FALSE,
             updated_at_utc TIMESTAMPTZ NOT NULL,
             PRIMARY KEY (tenant_id, profile_id)
         );
@@ -311,9 +314,17 @@ public static class PostgresWorkerStoreSchema
             allowed_model_aliases_json TEXT NOT NULL DEFAULT '[]',
             enabled_tool_names_json TEXT NOT NULL DEFAULT '[]',
             content_digest TEXT NOT NULL DEFAULT '',
+            phishing_defense_mode INT NOT NULL DEFAULT 0,
+            external_zero_permission BOOLEAN NOT NULL DEFAULT FALSE,
             created_at_utc TIMESTAMPTZ NOT NULL,
             PRIMARY KEY (tenant_id, profile_id, revision)
         );
+
+        ALTER TABLE decisions ADD COLUMN IF NOT EXISTS screen_tool_reply INT NOT NULL DEFAULT 1;
+        ALTER TABLE agent_profiles ADD COLUMN IF NOT EXISTS phishing_defense_mode INT NOT NULL DEFAULT 0;
+        ALTER TABLE agent_profiles ADD COLUMN IF NOT EXISTS external_zero_permission BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE profile_revisions ADD COLUMN IF NOT EXISTS phishing_defense_mode INT NOT NULL DEFAULT 0;
+        ALTER TABLE profile_revisions ADD COLUMN IF NOT EXISTS external_zero_permission BOOLEAN NOT NULL DEFAULT FALSE;
 
         CREATE TABLE IF NOT EXISTS model_providers (
             tenant_id TEXT NOT NULL,

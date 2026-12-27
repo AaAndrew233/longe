@@ -1,6 +1,8 @@
 using System.Data.Common;
 using System.Text.Json;
 using Longe.Agent.Core.Ports;
+using Longe.Agent.Core.Security;
+using Longe.Worker.ControlPlane;
 using Longe.Worker.Routines;
 
 namespace Longe.Worker.Storage;
@@ -97,6 +99,21 @@ public abstract partial class RelationalWorkerStore
         }
     }
 
+    // R-14. Default executes the schedule. An explicit target may only tighten
+    // the screen, never grant an unattended bypass of a confirmation.
+    private static async Task<bool> RequiresRoutineGuardAsync(
+        DbConnection conn, DbTransaction tx, string tenantId, string? targetSessionId, CancellationToken ct)
+    {
+        var profile = await ReadProfileAsync(conn, tx, tenantId, WorkerProfileService.DefaultProfileId, ct).ConfigureAwait(false);
+        if (profile is not null && profile.EffectivePhishingDefenseMode != PhishingDefenseMode.Off) return true;
+        if (targetSessionId is null) return false;
+        var target = await ReadSessionByConnAsync(conn, targetSessionId, ct, tx).ConfigureAwait(false);
+        if (target is null || target.TenantId != tenantId) return true;
+        if (target.ProfileId == WorkerProfileService.DefaultProfileId) return false;
+        var destination = await ReadProfileAsync(conn, tx, tenantId, target.ProfileId, ct).ConfigureAwait(false);
+        return destination?.EffectivePhishingDefenseMode != PhishingDefenseMode.Off;
+    }
+
     public async Task<WorkerRoutineRecord> CreateRoutineAsync(WorkerRoutineRecord routine, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(routine);
@@ -107,6 +124,9 @@ public abstract partial class RelationalWorkerStore
             await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
             await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
             await EnsureAccountAcceptsWritesAsync(conn, tx, routine.TenantId, routine.AccountId, ct).ConfigureAwait(false);
+            if (RoutineScreening.Outbound(routine).IsBlocked &&
+                await RequiresRoutineGuardAsync(conn, tx, routine.TenantId, routine.TargetSessionId, ct).ConfigureAwait(false))
+                throw new AgentCoreException("SECRET_SHAPE_BLOCKED", "疑似机密没有保存。请删除或脱敏后再设置例行。");
             await using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
@@ -536,7 +556,30 @@ public abstract partial class RelationalWorkerStore
         try
         {
             await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
+            await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            var finding = RoutineScreening.Inbound(run.Detail);
+            if (finding.IsBlocked)
+            {
+                await using var source = conn.CreateCommand();
+                source.Transaction = tx;
+                source.CommandText = "SELECT tenant_id, target_session_id FROM routines WHERE routine_id = @rid";
+                source.Bind("@rid", run.RoutineId);
+                string tenantId;
+                string? targetId;
+                await using (var reader = await source.ExecuteReaderAsync(ct).ConfigureAwait(false))
+                {
+                    if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+                        return run with { Status = "skipped_inactive", Detail = "例行已删除。", UserNotice = null };
+                    tenantId = reader.GetString(0);
+                    targetId = reader.IsDBNull(1) ? null : reader.GetString(1);
+                }
+                if (await RequiresRoutineGuardAsync(conn, tx, tenantId, targetId, ct).ConfigureAwait(false))
+                    run = run with { Status = "failed", Detail = CredentialPhishingScreener.InboundAssistantBlockReplacement,
+                        UserNotice = CredentialPhishingScreener.InboundAssistantBlockReplacement };
+            }
+
             await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
             // Every outcome belongs to a claimed slot; when the routine was deleted meanwhile there is nothing to update.
             cmd.CommandText = """
                 UPDATE routine_runs SET
@@ -555,6 +598,7 @@ public abstract partial class RelationalWorkerStore
             cmd.Bind("@detail", run.Detail ?? string.Empty);
             cmd.Bind("@notice", (object?)run.UserNotice ?? DBNull.Value);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            await tx.CommitAsync(ct).ConfigureAwait(false);
             return run;
         }
         finally
