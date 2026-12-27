@@ -111,7 +111,7 @@ public sealed partial class DesktopMemoryTests
             Call("route", new { session = sessionId, expected = seq, model = modelId, references = Array.Empty<long>(), external }, owner: true);
         }
 
-        internal async Task<JsonElement> SendAndWaitAsync(string sessionId, string text)
+        internal async Task<JsonElement> SendAndWaitAsync(string sessionId, string text, string? executor = null)
         {
             var snap = Call("snapshot", new { session = sessionId });
             var ver = snap.GetProperty("draftVersion").GetInt64();
@@ -125,7 +125,7 @@ public sealed partial class DesktopMemoryTests
                 snap.GetProperty("revision").GetString()!,
                 snap.GetProperty("model").GetString()!,
                 text,
-                false);
+                false, Executor: executor);
             Assert.Equal("accepted", Call("submit", req).GetProperty("state").GetString());
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
