@@ -29,7 +29,7 @@ internal sealed record LibraryOffer(string Id,string Label,string Version,string
 
 public sealed partial class AgentDesk
 {
-    private sealed record LibraryQuery(bool Library,string View);
+    internal sealed record LibraryQuery(bool Library,string View);
     private sealed record PreparedLibrary(LibraryLink Link,string? View=null,string? Refresh=null,LibraryOffer[]? Rows=null,
         SkillChoice? Choice=null,SkillProfile? Skill=null);
 
@@ -102,8 +102,8 @@ public sealed partial class AgentDesk
         }
     }
 
-    private string LibraryRevision(LibraryLink link,long revision)=>Wire.Digest(new
-        {binding.Identity,binding.Generation,binding.PackageHash,link.Provider,providerGeneration=link.Generation,link.Serial,revision});
+    private string LibraryRevision(LibraryLink link,long revision)=>Wire.Digest(new LibraryCatalogDigest(
+        binding.Identity,binding.Generation,binding.PackageHash,link.Provider,link.Generation,link.Serial,revision));
 
     private static string Field(JsonElement item,string key)=>item.GetProperty(key).GetString() ?? throw new InvalidDataException();
     private static string Edition(JsonElement item)=>item.TryGetProperty("version",out var v) ? v.GetString() ?? "" : "";
@@ -122,7 +122,7 @@ public sealed partial class AgentDesk
         var from=0;
         for (var page=0;page<TicketLimit;page++)
         {
-            var reply=await source.ReadAsync(link,"list",JsonSerializer.SerializeToElement(new {from})).ConfigureAwait(false);
+            var reply=await source.ReadAsync(link,"list",JsonSerializer.SerializeToElement(new LibraryListRequest(from), AgentJsonContext.Strict.LibraryListRequest)).ConfigureAwait(false);
             var received=reply.GetProperty("revision").GetInt64();
             revision??=received;
             if (revision!=received || received<0) throw new InvalidDataException();
@@ -154,7 +154,7 @@ public sealed partial class AgentDesk
         for (var page=0;page<16;page++)
         {
             var reply=await source.ReadAsync(link,"read",JsonSerializer.SerializeToElement(
-                new {id=offer.Id,digest=offer.Digest,revision,from})).ConfigureAwait(false);
+                new LibraryReadRequest(offer.Id,offer.Digest,revision,from), AgentJsonContext.Strict.LibraryReadRequest)).ConfigureAwait(false);
             if (!reply.GetProperty("current").GetBoolean() || Field(reply,"name")!=offer.Label ||
                 Edition(reply)!=offer.Version) throw new InvalidDataException();
             body.Append(Field(reply,"text"));

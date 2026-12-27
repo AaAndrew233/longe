@@ -6,6 +6,12 @@ using Longe.Agent.Core.Team;
 
 namespace Longe.Agent;
 
+// Persisted device bindings predate the HTTP naming policy. Preserve their exact PascalCase bytes.
+internal sealed record TeamSourceBinding(string Id, string RouteFingerprint, long KeyRevision);
+[System.Text.Json.Serialization.JsonSerializable(typeof(TeamSourceBinding))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(string[]))]
+internal sealed partial class TeamIdentityJson : System.Text.Json.Serialization.JsonSerializerContext;
+
 public sealed record TeamLocalModel(string Choice, string Name, string Origin);
 
 public sealed partial class AgentDesk
@@ -21,7 +27,8 @@ public sealed partial class AgentDesk
             if (!IPAddress.TryParse(uri.IdnHost, out var address) || !IPAddress.IsLoopback(address) ||
                 uri.Scheme is not ("http" or "https") || uri.UserInfo.Length != 0 ||
                 source.Disabled || source.Suspended || !source.Visible || source.KeyState == "missing") continue;
-            var binding = JsonSerializer.SerializeToUtf8Bytes(new { source.Id, source.RouteFingerprint, source.KeyRevision });
+            var binding = JsonSerializer.SerializeToUtf8Bytes(new TeamSourceBinding(source.Id, source.RouteFingerprint, source.KeyRevision),
+                TeamIdentityJson.Default.TeamSourceBinding);
             yield return (new(Convert.ToHexStringLower(SHA256.HashData(binding)), source.Profile.Label,
                 uri.GetLeftPart(UriPartial.Authority)), source);
         }

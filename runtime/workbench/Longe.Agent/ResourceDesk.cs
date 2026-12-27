@@ -58,7 +58,7 @@ public sealed partial class AgentDesk
     }
 
     private string ChoiceStamp(Conversation s, ExternalResourceProvider p) =>
-        Wire.Digest(new { s.Id, s.Seq, s.Executor, s.Model, Profile = Resolve(s)?.Profile, Provider = p });
+        Wire.Digest(new ResourceChoiceDigest(s.Id, s.Seq, s.Executor, s.Model, Resolve(s)?.Profile, p));
 
 
     private IReadOnlyList<ExternalResourceProvider> WiredResourceProviders() =>
@@ -185,22 +185,14 @@ public sealed partial class AgentDesk
         var s = log.Read(input.Session);
         var providers = WiredResourceProviders();
         var model = Resolve(s);
-        return new
-        {
-            session = s.Id,
-            executor = s.Executor,
-            externalModel = model?.Profile.External ?? false,
-            modelLabel = model?.Profile.Label ?? s.Model,
-            providers = providers.Select(p => new
-            {
+        return new ResourceChoicesView(s.Id, s.Executor, model?.Profile.External ?? false,
+            model?.Profile.Label ?? s.Model, providers.Select(p => new ProviderChoiceView(
                 p.AppKey, p.AppIdentity, p.AppName, p.Publisher, p.AppGeneration,
-                p.InterfaceId, p.StatusCode, p.Usable, p.ProviderUp, stamp = ChoiceStamp(s, p)
-            }).ToArray()
-        };
+                p.InterfaceId, p.StatusCode, p.Usable, p.ProviderUp, ChoiceStamp(s, p))).ToArray());
     }
 
     // Trusted Host UI: fetch container list from one wired provider (NEVER exposed to sandbox or Agent).
-    private async Task<object> ResourceContainersAsync(ResourceContainersInput input, CancellationToken token)
+    private async Task<ResourceContainersView> ResourceContainersAsync(ResourceContainersInput input, CancellationToken token)
     {
         ExternalResourceProvider provider;
         IExternalResourceBridge bridge;
@@ -236,16 +228,10 @@ public sealed partial class AgentDesk
                 resourceChoices.Remove(key);
             if (resourceChoices.Count >= 64) resourceChoices.Remove(resourceChoices.MinBy(x => x.Value.Until).Key);
             resourceChoices[choice] = new(s.Id, stamp, Now.AddMinutes(30), names);
-            return new
-            {
-                provider = new
-                {
-                    provider.AppKey, provider.AppIdentity, provider.AppName, provider.Publisher,
-                    provider.AppGeneration, provider.InterfaceId, provider.StatusCode, provider.Usable
-                },
-                containers = containers.Select(c => c with { Name = names[c.Id] }).ToArray(),
-                choice
-            };
+            return new ResourceContainersView(new ProviderChoiceView(
+                provider.AppKey, provider.AppIdentity, provider.AppName, provider.Publisher,
+                provider.AppGeneration, provider.InterfaceId, provider.StatusCode, provider.Usable),
+                containers.Select(c => c with { Name = names[c.Id] }).ToArray(), choice);
         }
     }
 
@@ -337,12 +323,12 @@ public sealed partial class AgentDesk
                     Step: g.Meta.Revision, Generation: binding.Generation, Provenance: g.Provenance, ResourceGrant: g.Meta));
             }
         }
-        return new { revoked = revokedNow.Count, state = DescribeResourceState(s) };
+        return new RevokeResourceReply(revokedNow.Count, DescribeResourceState(s));
     }
 
     // Read-only state projection safe for both trusted UI and sandboxed workbench page.
     // NEVER exposes unauthorized containers, note bodies, or other sessions' grants.
-    private object DescribeResourceState(Conversation s)
+    private ResourceGrantStateView DescribeResourceState(Conversation s)
     {
         var latest = LatestResourceGrant(s);
         var hasProviders = WiredResourceProviders().Count > 0;
@@ -350,26 +336,16 @@ public sealed partial class AgentDesk
         {
             // Check historical journal record after restart/reinstall without ever resurrecting it as active!
             var historical = s.OwnEvents.LastOrDefault(e => e.Item.ResourceGrant != null)?.Item.ResourceGrant;
-            if (historical == null) return new { hasGrant = false, hasProviders };
+            if (historical == null) return new ResourceGrantStateView(false, hasProviders);
             var liveProv = LiveProviderFor(historical.AppIdentity, historical.AppKey);
             var status = liveProv == null ? "void" :
                 liveProv.AppGeneration != historical.AppGeneration ? "stale" :
                 s.OwnEvents.Any(e => e.Item.Kind == "resourceRevoked" && e.Item.ResourceGrant?.GrantId == historical.GrantId) ? "revoked" :
                 "expired";
-            return new
-            {
-                hasGrant = true, hasProviders, usable = false, status,
-                grantId = historical.GrantId,
-                appName = historical.AppName,
-                appIdentity = historical.AppIdentity,
-                appGeneration = historical.AppGeneration,
-                resourceId = historical.ResourceId,
-                resourceLabel = historical.ResourceLabel,
-                action = historical.Action,
-                executor = historical.Executor,
-                interfaceId = historical.InterfaceId,
-                providerStatus = liveProv?.StatusCode ?? "WIRING_MISSING"
-            };
+            return new ResourceGrantStateView(true, hasProviders, false, status,
+                historical.GrantId, historical.AppName, historical.AppIdentity, historical.AppGeneration,
+                historical.ResourceId, historical.ResourceLabel, historical.Action, historical.Executor,
+                historical.InterfaceId, liveProv?.StatusCode ?? "WIRING_MISSING");
         }
         var prov = LiveProviderFor(latest.Meta.AppIdentity, latest.Meta.AppKey);
         var sameGen = latest.Matches(prov);
@@ -380,20 +356,10 @@ public sealed partial class AgentDesk
             !sameGen ? "stale" :
             !prov.Usable ? "stopped" : "approved";
         var usable = !s.Archived && !s.ReadOnly && state == "approved" && sameGen && prov!.Usable && latest.Meta.Executor == s.Executor;
-        return new
-        {
-            hasGrant = true, hasProviders, usable, status = state,
-            grantId = latest.Meta.GrantId,
-            appName = latest.Meta.AppName,
-            appIdentity = latest.Meta.AppIdentity,
-            appGeneration = latest.Meta.AppGeneration,
-            resourceId = latest.Meta.ResourceId,
-            resourceLabel = latest.Meta.ResourceLabel,
-            action = latest.Meta.Action,
-            executor = latest.Meta.Executor,
-            interfaceId = latest.Meta.InterfaceId,
-            providerStatus = prov?.StatusCode ?? "WIRING_MISSING"
-        };
+        return new ResourceGrantStateView(true, hasProviders, usable, state,
+            latest.Meta.GrantId, latest.Meta.AppName, latest.Meta.AppIdentity, latest.Meta.AppGeneration,
+            latest.Meta.ResourceId, latest.Meta.ResourceLabel, latest.Meta.Action, latest.Meta.Executor,
+            latest.Meta.InterfaceId, prov?.StatusCode ?? "WIRING_MISSING");
     }
 
     private object ResourceStateFor(ResourceStatusInput input) =>
@@ -403,7 +369,9 @@ public sealed partial class AgentDesk
     public async Task<object> ResourceContainersHostAsync(JsonElement input, CancellationToken token)
     {
         var req = input.Input<ResourceContainersInput>();
-        return await ResourceContainersAsync(req, token).ConfigureAwait(false);
+        var response = await ResourceContainersAsync(req, token).ConfigureAwait(false);
+        // This asynchronous path bypasses InvokePrepared. Keep the Agent contract out of Host's resolver.
+        return JsonSerializer.SerializeToElement(response, AgentJsonContext.Strict.ResourceContainersView);
     }
 
     // M6 #136, R-3 / R-7. Executes one read_resource tool call against the bound single-resource grant.
@@ -413,7 +381,7 @@ public sealed partial class AgentDesk
     {
         ReadResourceArgs args;
         if (!ResourceGrantTools.TryParse(call, out var parsed, out var parseErr))
-            return (Wire.Text(new { ok = false, code = "BAD_INPUT", error = parseErr }), [], true);
+            return (Wire.Text(new ResourceReadFailure(false, "BAD_INPUT", parseErr)), [], true);
         args = parsed!;
 
         LiveResourceGrant? candidate;
@@ -428,7 +396,7 @@ public sealed partial class AgentDesk
             {
                 var verdict = ResourceGrantPolicy.AuthorizeRead(
                     GrantState.Revoked, false, args.EffectiveAction == ResourceGrantPolicy.ReadAction, false, true);
-                return (Wire.Text(new { ok = false, code = ResourceGrantTools.DescribeDenied(verdict), error = ResourceGrantTools.DescribeChinese(verdict) }), [], true);
+                return (Wire.Text(new ResourceReadFailure(false, ResourceGrantTools.DescribeDenied(verdict), ResourceGrantTools.DescribeChinese(verdict))), [], true);
             }
             provider = LiveProviderFor(candidate.Meta.AppIdentity, candidate.Meta.AppKey);
             var isRead = args.EffectiveAction == ResourceGrantPolicy.ReadAction;
@@ -458,7 +426,7 @@ public sealed partial class AgentDesk
                 var message = code == "PROVIDER_STOPPED"
                     ? "提供该资料的应用页面尚未打开，已拒绝读取。"
                     : ResourceGrantTools.DescribeChinese(verdictCheck);
-                return (Wire.Text(new { ok = false, code, error = message }), [], true);
+                return (Wire.Text(new ResourceReadFailure(false, code, message)), [], true);
             }
             // #62. Transition Approved -> Consumed at most once before calling provider.
             linked = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -467,7 +435,7 @@ public sealed partial class AgentDesk
                 if (candidate.Revoked || candidate.Ledger.State != GrantState.Approved)
                 {
                     linked.Dispose();
-                    return (Wire.Text(new { ok = false, code = "REVOKED:GRANT_UNAVAILABLE", error = ResourceGrantTools.DescribeChinese(ResourceReadVerdict.DenyState) }), [], true);
+                    return (Wire.Text(new ResourceReadFailure(false, "REVOKED:GRANT_UNAVAILABLE", ResourceGrantTools.DescribeChinese(ResourceReadVerdict.DenyState))), [], true);
                 }
                 candidate.InFlight = linked;
                 candidate.MarkConsumed(job.Session.Seq);
@@ -496,40 +464,28 @@ public sealed partial class AgentDesk
                     throw new DeskError("WIRING_ENDED");
                 Check(job, files: false);
                 if (data.Container == null || data.Container.Id != candidate.Meta.ResourceId)
-                    return (Wire.Text(new { ok = false, code = "DENIED:CROSS_RESOURCE", error = "未找到已授权的容器，已拒绝读取。" }), [], true);
+                    return (Wire.Text(new ResourceReadFailure(false, "DENIED:CROSS_RESOURCE", "未找到已授权的容器，已拒绝读取。")), [], true);
                 var digest = string.IsNullOrEmpty(data.Digest) ? Wire.Digest(data) : data.Digest;
                 var stamp = new SourceStamp(
-                    Wire.Digest(new { candidate.Meta.AppIdentity, candidate.Meta.ResourceId })[..32],
+                    Wire.Digest(new ResourceIdentityDigest(candidate.Meta.AppIdentity, candidate.Meta.ResourceId))[..32],
                     $"{candidate.Meta.AppName} · {data.Container.Name} ({data.Container.Id})",
                     digest, false, false);
-                var payload = Wire.Text(new
-                {
-                    ok = true,
-                    source = new
-                    {
-                        provider = candidate.Meta.AppName,
-                        appIdentity = candidate.Meta.AppIdentity,
-                        appGeneration = candidate.Meta.AppGeneration,
-                        interfaceId = candidate.Meta.InterfaceId,
-                        grantId = candidate.Meta.GrantId,
-                        bookId = data.Container.Id,
-                        bookName = data.Container.Name,
-                        digest
-                    },
-                    items = data.Items.Select(i => new { id = i.Id, title = i.Title, body = i.Body ?? "", digest = i.Digest }).ToArray()
-                });
+                var payload = Wire.Text(new ResourceReadSuccess(true,
+                    new ResourceReadSource(candidate.Meta.AppName, candidate.Meta.AppIdentity, candidate.Meta.AppGeneration,
+                        candidate.Meta.InterfaceId, candidate.Meta.GrantId, data.Container.Id, data.Container.Name, digest),
+                    data.Items.Select(i => new ResourceReadRow(i.Id, i.Title, i.Body ?? "", i.Digest)).ToArray()));
                 return (payload, [stamp], false);
             }
         }
         catch (DeskError err)
         {
-            return (Wire.Text(new { ok = false, code = err.Code, error = err.Code is "WIRING_ENDED" or "REVOKED"
+            return (Wire.Text(new ResourceReadFailure(false, err.Code, err.Code is "WIRING_ENDED" or "REVOKED"
                 ? "授权或应用版本在读取期间已变化，结果未交付。" : err.Code == "PROVIDER_STOPPED"
-                ? "提供方页面未打开，已拒绝读取。" : "读取失败。" }), [], true);
+                ? "提供方页面未打开，已拒绝读取。" : "读取失败。")), [], true);
         }
         catch (OperationCanceledException)
         {
-            return (Wire.Text(new { ok = false, code = "REVOKED", error = "授权已撤回，迟到结果未交付。" }), [], true);
+            return (Wire.Text(new ResourceReadFailure(false, "REVOKED", "授权已撤回，迟到结果未交付。")), [], true);
         }
         finally
         {
