@@ -103,7 +103,7 @@ public sealed class ResourceGrantTests : IDisposable
             Storage = gate
         };
 
-    private static JsonElement Elem(object o) => JsonSerializer.SerializeToElement(o, Wire.Json);
+    private static JsonElement Elem(object o) => JsonSerializer.SerializeToElement(o, TestWire.Json);
 
     private static JsonElement Call(AgentDesk desk, string operation, object input, bool trusted = false) =>
         Elem(desk.Invoke(operation, Elem(input), trusted));
@@ -112,7 +112,7 @@ public sealed class ResourceGrantTests : IDisposable
     {
         var info = Call(desk, "resourceProviders", new { session = sid }, true).GetProperty("providers")[0];
         var input = Elem(new { session=sid, providerKey=info.GetProperty("appKey"), stamp=info.GetProperty("stamp") });
-        var listed = Elem(await desk.ResourceContainersHostAsync(input, default));
+        var listed = Assert.IsType<JsonElement>(await desk.ResourceContainersHostAsync(input, default));
         return listed.GetProperty("choice").GetString()!;
     }
 
@@ -393,7 +393,7 @@ public sealed class ResourceGrantTests : IDisposable
         {
             seen.Add(turn);
             return seen.Count == 1
-                ? new("",[new ToolCall("r","read_resource",Wire.Text(new{resourceId="bk_alpha"}))],new(0,0))
+                ? new("",[new ToolCall("r","read_resource",TestWire.Text(new{resourceId="bk_alpha"}))],new(0,0))
                 : new("只读摘要",[],new(0,0));
         });
         await using var desk = new AgentDesk(Binding(bridge), [model], clock, workspaceTools:false);

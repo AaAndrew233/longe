@@ -15,6 +15,7 @@ internal static class ReferenceRoutes
     internal sealed record PointerRequest(string? Key=null, long Generation=0, string? Token=null,
         string? Session=null, string? Uri=null, bool Full=false);
 
+    internal sealed record PointerPayload(string Session, string Uri, bool Full);
     internal sealed record ResolveBody(
         string? Uri,
         bool Full = false,
@@ -36,14 +37,14 @@ internal static class ReferenceRoutes
             if (input.Key is {Length:>0} key && input.Generation>0 && input.Token is {Length:64} token &&
                 input.Session is {Length:>0} session && input.Uri is {Length:>0} uri)
             {
-                var body=JsonSerializer.SerializeToElement(new {session,uri,full=input.Full});
+                var body=JsonSerializer.SerializeToElement(new PointerPayload(session,uri,input.Full),HostJsonContext.Strict.PointerPayload);
                 try
                 {
-                    return Results.Json(await center.ResolveReferenceAsync(new(key,input.Generation,token,"resolveReference",body),cancellation));
+                    return LocalServer.JsonValue(await center.ResolveReferenceAsync(new(key,input.Generation,token,"resolveReference",body),cancellation));
                 }
                 catch (HostError) { /* A stale lease carries no evidence that the target still exists. */ }
             }
-            return Results.Json(new ReferenceResolveResponse("missing",ReferencePolicy.MissingPlaceholder));
+            return LocalServer.JsonValue(new ReferenceResolveResponse("missing",ReferencePolicy.MissingPlaceholder));
         });
     }
 

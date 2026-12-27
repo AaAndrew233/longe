@@ -47,7 +47,7 @@ public sealed class WebSocketRelayTransport : IAsyncDisposable
     public async Task SendFrameAsync(byte[] wireBytes, CancellationToken token)
     {
         var envelope = new RelayEnvelope(routingTokenHex, Convert.ToBase64String(wireBytes));
-        var payload = JsonSerializer.SerializeToUtf8Bytes(envelope, RelayTunnelCodec.Json);
+        var payload = JsonSerializer.SerializeToUtf8Bytes(envelope, RelayTunnelCodec.Wire.RelayEnvelope);
         await socket.SendAsync(payload, WebSocketMessageType.Text, endOfMessage: true, token);
     }
 
@@ -66,7 +66,7 @@ public sealed class WebSocketRelayTransport : IAsyncDisposable
                 throw new RelayE2EException(RelayErrorCodes.CiphertextLimitExceeded, "Relay envelope exceeded maximum size.");
             if (result.EndOfMessage) break;
         }
-        var envelope = JsonSerializer.Deserialize<RelayEnvelope>(ms.GetBuffer().AsSpan(0, (int)ms.Length), RelayTunnelCodec.Json)
+        var envelope = JsonSerializer.Deserialize(ms.GetBuffer().AsSpan(0, (int)ms.Length), RelayTunnelCodec.Wire.RelayEnvelope)
             ?? throw new RelayE2EException(RelayErrorCodes.FrameInvalid, "Malformed relay envelope.");
         if (!string.Equals(envelope.RoutingToken, routingTokenHex, StringComparison.Ordinal))
             throw new RelayE2EException(RelayErrorCodes.FrameInvalid, "Envelope routing token mismatch.");

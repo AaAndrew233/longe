@@ -47,8 +47,11 @@ public sealed class TeamDualFrontendTests
         }
     }
 
+    private static JsonElement StatusJson(object status) =>
+        JsonSerializer.SerializeToElement(Assert.IsType<TeamLocalStatus>(status), HostJsonContext.Strict.TeamLocalStatus);
+
     private static string Generation(object status) =>
-        JsonSerializer.SerializeToElement(status).GetProperty("context").GetString()!;
+        StatusJson(status).GetProperty("context").GetString()!;
 
     [Fact]
     public async Task A15_实际团队主机确认回执绑定来源和时限_撤权与公私域隔离()
@@ -148,13 +151,13 @@ public sealed class TeamDualFrontendTests
             var ct = CancellationToken.None;
             await Assert.ThrowsAsync<DeskError>(() => workspace.OpenAsync(Generation(workspace.Status()),
                 new("create", TeamName:"未创建", DisplayName:"测试"), ct));
-            Assert.False(JsonSerializer.SerializeToElement(workspace.Status()).GetProperty("canHost").GetBoolean());
+            Assert.False(StatusJson(workspace.Status()).GetProperty("canHost").GetBoolean());
             blocked = false;
             var context = Generation(await workspace.OpenAsync(Generation(workspace.Status()),
                 new("create", TeamName:"重新创建", DisplayName:"测试"), ct));
             Assert.Equal("重新创建", workspace.Bound(context).Meta.TeamName);
             await workspace.DisconnectAsync(context);
-            Assert.True(JsonSerializer.SerializeToElement(workspace.Status()).GetProperty("canHost").GetBoolean());
+            Assert.True(StatusJson(workspace.Status()).GetProperty("canHost").GetBoolean());
         }
         finally { TryDelete(root); }
     }

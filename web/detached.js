@@ -627,7 +627,7 @@ export async function startDetachedWindow({
           reply({ value })
         } catch (error) {
           if (error.code === 'DENIED' || error.code === 'STALE') verifyLiveGeneration()
-          reply({ error: error.code || 'DENIED' })
+          reply({ error: error.code || 'DENIED', ...(typeof error.info === 'string' && error.info ? { detail: error.info } : {}) })
         }
         return
       }

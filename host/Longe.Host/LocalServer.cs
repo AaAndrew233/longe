@@ -11,7 +11,20 @@ internal static class LocalServer
     internal sealed record Exchange(string? Ticket);
 
     internal static IResult Error(string code, int status, object? detail = null) =>
-        detail == null ? Results.Json(new { code }, statusCode: status) : Results.Json(new { code, detail }, statusCode: status);
+        detail == null
+            ? Results.Json(new ErrorPayload(code), HostJsonContext.Strict.ErrorPayload, statusCode: status)
+            : detail is string s
+                ? Results.Json(new ErrorDetailPayload(code, JsonSerializer.SerializeToElement(s, HostJsonContext.Strict.String)),
+                    HostJsonContext.Strict.ErrorDetailPayload, statusCode: status)
+                : Results.Json(new ErrorDetailPayload(code, JsonSerializer.SerializeToElement(detail, HostJsonContext.ResolveStrict(detail.GetType()))),
+                    HostJsonContext.Strict.ErrorDetailPayload, statusCode: status);
+
+    internal static IResult JsonValue(object? value) => value switch
+    {
+        null => Results.Text("null", "application/json; charset=utf-8"),
+        JsonElement el => Results.Json(el, HostJsonContext.Strict.JsonElement),
+        _ => Results.Json(value, HostJsonContext.ResolveStrict(value.GetType()))
+    };
 
     internal static WebApplication Create(LocalAccess access,int port,StorageHealth? storage=null)
     {
@@ -29,6 +42,9 @@ internal static class LocalServer
             options.Limits.MaxRequestBodySize = 1024 * 1024;
             options.Listen(IPAddress.Loopback, port);
         });
+        // The source-generated binder would otherwise return a bare 400 before
+        // the handler runs. Use the same redacted error as explicit JSON readers.
+        builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = true);
         builder.Services.ConfigureHttpJsonOptions(options =>
         {
             options.SerializerOptions.PropertyNameCaseInsensitive = false;
@@ -36,6 +52,7 @@ internal static class LocalServer
             options.SerializerOptions.AllowDuplicateProperties = false;
             options.SerializerOptions.NumberHandling = DevelopmentProfile.Json.NumberHandling;
             options.SerializerOptions.UnmappedMemberHandling = DevelopmentProfile.Json.UnmappedMemberHandling;
+            options.SerializerOptions.TypeInfoResolverChain.Insert(0, HostJsonContext.Strict);
         });
         var app = builder.Build();
 
@@ -101,7 +118,7 @@ internal static class LocalServer
             }
             catch (Longe.Agent.DeskError failure) when (!response.HasStarted)
             {
-                await Error(failure.Code, failure.Code=="DENIED" ? 403 : 409).ExecuteAsync(context);
+                await Error(failure.Code, failure.Code=="DENIED" ? 403 : 409, failure.Detail).ExecuteAsync(context);
             }
             catch (HostError failure) when (!response.HasStarted)
             {
@@ -120,38 +137,33 @@ internal static class LocalServer
 
         foreach (var phase in new[] { "live", "startup", "ready" })
         {
-            app.MapGet("/health/" + phase, (HttpRequest request) => Results.Json(new
-            {
-                ok = true,
-                environment = access.IsProduction ? "production" : "development",
-                instance = access.Instance,
-                version = typeof(LocalServer).Assembly.GetName().Version?.ToString(3),
-                revision = access.IsProduction
-                    ? typeof(LocalServer).Assembly.GetName().Version?.ToString(3)
+            app.MapGet("/health/" + phase, (HttpRequest request) => Results.Json(new HealthPayload(
+                Ok: true,
+                Environment: access.IsProduction ? "production" : "development",
+                Instance: access.Instance,
+                Version: typeof(LocalServer).Assembly.GetName().Version?.ToString(3),
+                Revision: access.IsProduction ? typeof(LocalServer).Assembly.GetName().Version?.ToString(3) ?? "unversioned"
                     : Environment.GetEnvironmentVariable("LONGE_REVISION") ?? "unversioned",
-                proof = !access.IsProduction && phase == "live" ? access.Proof(request.Headers["X-Longe-Challenge"].ToString()) : null
-            }));
+                Proof: !access.IsProduction && phase == "live" ? access.Proof(request.Headers["X-Longe-Challenge"].ToString()) : null),
+                HostJsonContext.Strict.HealthPayload));
         }
-        app.MapGet("/api/whoami", (HttpRequest request) => Results.Json(new
-        {
-            subject = "local-owner",
-            environment = access.IsProduction ? "production" : "development",
-            instance = access.Instance,
-            client = !access.IsProduction && access.Authorize(request, ownerOnly: true) ? "lg" : "ui"
-        }));
+        app.MapGet("/api/whoami", (HttpRequest request) => Results.Json(new WhoAmIPayload(
+            Subject: "local-owner",
+            Environment: access.IsProduction ? "production" : "development",
+            Instance: access.Instance,
+            Client: !access.IsProduction && access.Authorize(request, ownerOnly: true) ? "lg" : "ui"),
+            HostJsonContext.Strict.WhoAmIPayload));
         app.MapPost("/api/ticket", (HttpRequest request) =>
         {
             if (access.IsProduction) return Error("LG_ROUTE_FORBIDDEN", 403);
             if (!access.Authorize(request, ownerOnly: true)) return Error("UNAUTHORIZED", 403);
             var ticket = access.Issue();
-            return ticket == null ? Error("UNAVAILABLE", 429) : Results.Json(new { ticket });
+            return ticket == null ? Error("UNAVAILABLE", 429) : Results.Json(new TicketPayload(ticket), HostJsonContext.Strict.TicketPayload);
         });
         app.MapPost("/api/session", (Exchange input) =>
         {
             var grant = access.ExchangeSession(input.Ticket);
-            return grant == null
-                ? Error("UNAUTHORIZED", 401)
-                : Results.Json(new { session = grant.Session, expiresAt = grant.ExpiresAt, expiresInSeconds = grant.ExpiresInSeconds });
+            return grant == null ? Error("UNAUTHORIZED", 401) : Results.Json(grant, HostJsonContext.Strict.SessionGrant);
         });
         app.MapPost("/api/shutdown", (HttpContext context) =>
         {
@@ -162,7 +174,7 @@ internal static class LocalServer
                 app.Lifetime.StopApplication();
                 return Task.CompletedTask;
             });
-            return Results.Json(new { ok = true });
+            return Results.Json(new OkPayload(true), HostJsonContext.Strict.OkPayload);
         });
 
         // Explicit allowlist. Never serve the profile, file paths, package directory or raw app scripts.
@@ -291,7 +303,8 @@ internal static class LocalServer
 internal sealed class LocalEndpoint(string home) : IDisposable
 {
     internal void Announce(int port, string instance) =>
-        DevelopmentProfile.Store(home, DevelopmentProfile.Endpoint, new { port, instance });
+        DevelopmentProfile.Store(home, DevelopmentProfile.Endpoint,
+            new EndpointRecord(port, instance), HostJsonContext.Strict.EndpointRecord);
 
     public void Dispose() => File.Delete(Path.Combine(home, DevelopmentProfile.Endpoint));
 }

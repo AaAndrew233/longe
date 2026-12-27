@@ -11,6 +11,9 @@ import Formal
 #print axioms Formal.exhaustiveCard_prod
 #print axioms Formal.exhaustiveCard_bool
 #print axioms Formal.exhaustiveCard_option
+#print axioms Formal.MemorySelection.no_cross_category_dedup
+#print axioms Formal.MemorySelection.replayed_recall_not_repeated
+#print axioms Formal.MemorySelection.automatic_summary_drops_prior
 #print axioms Formal.Host.removal_survives_boots
 #print axioms Formal.Host.disable_survives_boots
 #print axioms Formal.Host.agent_cannot_manage
@@ -508,6 +511,9 @@ import Formal
 #print axioms Formal.LocalAgent.a_nod_is_used_once
 
 -- M11 Unified Memory System (R-1, R-2, R-4, R-6, R-7, D-102, D-106, #209)
+#print axioms Formal.MemoryDelivery.monotone
+#print axioms Formal.MemoryDelivery.refused_then_received
+#print axioms Formal.MemoryDelivery.observed_or_uncertain_blocks_lower_trust
 #print axioms Formal.MemoryPolicy.incognito_denies_all_memory_ops
 #print axioms Formal.MemoryPolicy.cross_tenant_memory_denied
 #print axioms Formal.MemoryPolicy.cross_account_memory_denied
@@ -547,7 +553,11 @@ import Formal
 #print axioms Formal.MemoryPolicy.consolidation_denies_low_trust_model
 #print axioms Formal.MemoryPolicy.restore_denies_superseded_merged_product
 #print axioms Formal.MemoryPolicy.restore_requires_confirmation_if_modified
+#print axioms Formal.MemoryPolicy.expansion_closed
+#print axioms Formal.MemoryPolicy.expansion_sound
+#print axioms Formal.MemoryPolicy.archived_sources_exact
 #print axioms Formal.MemoryPolicy.physical_purge_cascade_unreachable
+#print axioms Formal.MemoryPolicy.physical_purge_preserves_unrelated
 #print axioms Formal.MemoryPolicy.offboarding_purge_account_unreachable
 #print axioms Formal.MemoryPolicy.offboarding_purge_preserves_other_accounts
 
@@ -724,7 +734,32 @@ import Formal
 #print axioms Formal.RemoteAccess.emergency_disconnect_kills_all_sessions
 #print axioms Formal.RemoteAccess.emergency_disconnect_denies_all_remote
 #print axioms Formal.RemoteAccess.revoke_one_monotone_and_isolated
-
 #print axioms Formal.RemoteAccess.expired_ticket_closed
 #print axioms Formal.RemoteAccess.old_ticket_closed_after_reenable
 #print axioms Formal.RemoteAccess.wrong_action_or_spent
+#print axioms Formal.ContextBudget.unknown_capacity_never_fits
+#print axioms Formal.ContextBudget.fits_implies_output_at_least_floor
+#print axioms Formal.ContextBudget.fits_implies_within_capacity
+#print axioms Formal.ContextBudget.effective_never_exceeds_declared
+#print axioms Formal.ContextBudget.effective_never_exceeds_positive_declared
+#print axioms Formal.ContextBudget.clamped_iff_below_declared
+#print axioms Formal.ContextBudget.unclamped_truncation_always_stops
+#print axioms Formal.ContextBudget.second_overflow_in_step_always_stops
+#print axioms Formal.ContextBudget.no_saving_never_resends
+#print axioms Formal.ContextBudget.post_compaction_unfit_never_resends
+#print axioms Formal.ContextBudget.guarded_state_never_recovers
+#print axioms Formal.ContextBudget.recover_iff
+#print axioms Formal.ContextBudget.retain_budget_bounded
+#print axioms Formal.ContextBudget.isSafeSplitIndex_bounds
+#print axioms Formal.ContextBudget.searchSafeSplit_sound
+#print axioms Formal.ContextBudget.retain_never_splits_unbalanced_boundary
+#print axioms Formal.SessionDeletion.untrusted_or_unarchived_never_reserves
+#print axioms Formal.SessionDeletion.busy_unresolved_pending_or_paused_never_reserves
+#print axioms Formal.SessionDeletion.reserved_blocks_writes_allows_read
+#print axioms Formal.SessionDeletion.step_preserves_wellFormed
+#print axioms Formal.SessionDeletion.run_preserves_wellFormed
+#print axioms Formal.SessionDeletion.wellFormed_never_observed_broken
+#print axioms Formal.SessionDeletion.crash_recovery_converges_cleanly
+#print axioms Formal.SessionDeletion.shutdown_leaves_no_dangling_reservation
+#print axioms Formal.SessionDeletion.shared_attachment_never_deleted
+#print axioms Formal.SessionDeletion.attachment_deleted_iff_exclusive

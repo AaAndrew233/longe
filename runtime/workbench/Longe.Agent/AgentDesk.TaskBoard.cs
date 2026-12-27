@@ -5,6 +5,54 @@ namespace Longe.Agent;
 // Collaboration CR-24..CR-29 · D-105 · #234.
 // AgentDesk composition for TaskBoard: pre-authorized dispatch, session live CAS readout,
 // managed Worktree registration (#230), and human follow-up / terminal turn hooks.
+// Explicit wire records keep the same camel-case fields and omission of absent values under NativeAOT.
+internal sealed record TaskBoardAuthView(
+    string ModelId,
+    string? Effort,
+    bool ExternalConfirmed,
+    AccessMode AccessMode,
+    bool AllowFullAccess,
+    string? ProjectRoot,
+    string? ProjectWorkspaceId,
+    int RequestedParallel,
+    bool ConfiguredByOwner,
+    DateTimeOffset? ConfiguredAt);
+internal sealed record TaskBoardModelChoiceView(string Id, string Label, bool External);
+internal sealed record TaskBoardCardView(
+    string Id,
+    string Title,
+    string Body,
+    string Column,
+    long Revision,
+    int Order,
+    bool Dispatching,
+    bool HasActiveSession,
+    string? SessionId,
+    string? WorktreeWorkspaceId,
+    string? WorktreePath,
+    string? WorktreeBranch,
+    long? PendingReviewSeq,
+    DateTimeOffset? PendingReviewDueAt,
+    bool NeedsYou,
+    bool Anomaly,
+    string? AnomalyCode,
+    string? LastReply,
+    bool ErrorReceipt,
+    string? LastErrorCode,
+    string? LastErrorMessage,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+internal sealed record TaskBoardView(
+    long BoardRevision,
+    bool Broken,
+    TaskBoardAuthView Auth,
+    TaskBoardModelChoiceView[] AvailableModels,
+    int EffectiveParallel,
+    string? SerialDegradeReason,
+    int DoingCount,
+    int DebounceMs,
+    TaskBoardCardView[] Cards);
+
 public sealed partial class AgentDesk : ITaskBoardHostAdapter
 {
     private TaskBoardEngine? taskBoard;
@@ -86,62 +134,54 @@ public sealed partial class AgentDesk : ITaskBoardHostAdapter
         _ => throw new DeskError("BAD_INPUT")
     };
 
-    private object ToBoardDto(TaskBoardSnapshot snap) => new
-    {
-        boardRevision = snap.BoardRevision,
-        broken = snap.Broken,
-        auth = new
-        {
-            modelId = snap.Auth.ModelId,
-            effort = snap.Auth.Effort,
-            externalConfirmed = snap.Auth.ExternalConfirmed,
-            accessMode = snap.Auth.AccessMode,
-            allowFullAccess = snap.Auth.AllowFullAccess,
-            projectRoot = snap.Auth.ProjectRoot,
-            projectWorkspaceId = snap.Auth.ProjectWorkspaceId,
-            requestedParallel = snap.Auth.RequestedParallel,
-            configuredByOwner = snap.Auth.ConfiguredByOwner,
-            configuredAt = snap.Auth.ConfiguredAt
-        },
-        availableModels = AllModels()
+    private TaskBoardView ToBoardDto(TaskBoardSnapshot snap) => new(
+        snap.BoardRevision,
+        snap.Broken,
+        new TaskBoardAuthView(
+            snap.Auth.ModelId,
+            snap.Auth.Effort,
+            snap.Auth.ExternalConfirmed,
+            snap.Auth.AccessMode,
+            snap.Auth.AllowFullAccess,
+            snap.Auth.ProjectRoot,
+            snap.Auth.ProjectWorkspaceId,
+            snap.Auth.RequestedParallel,
+            snap.Auth.ConfiguredByOwner,
+            snap.Auth.ConfiguredAt),
+        AllModels()
             .Where(m => m is not LocalAgent)
-            .Select(m => new
-            {
-                id = m.Profile.Id,
-                label = m switch { RouteModel r => r.Descriptor.Name, GroupModel g => g.Profile.Label, _ => m.Profile.Label },
-                external = m.Profile.External
-            }).ToArray(),
-        effectiveParallel = snap.EffectiveParallel,
-        serialDegradeReason = snap.SerialDegradeReason,
-        doingCount = snap.DoingCount,
-        debounceMs = snap.DebounceMs,
-        cards = snap.Cards.Select(c => new
-        {
-            id = c.Id,
-            title = c.Title,
-            body = c.Body,
-            column = c.Column.ToString().ToLowerInvariant(),
-            revision = c.Revision,
-            order = c.Order,
-            dispatching = c.Dispatching,
-            hasActiveSession = c.HasActiveSession,
-            sessionId = c.SessionId,
-            worktreeWorkspaceId = c.WorktreeWorkspaceId,
-            worktreePath = c.WorktreePath,
-            worktreeBranch = c.WorktreeBranch,
-            pendingReviewSeq = c.PendingReviewSeq,
-            pendingReviewDueAt = c.PendingReviewDueAt,
-            needsYou = c.NeedsYou,
-            anomaly = c.Anomaly,
-            anomalyCode = c.AnomalyCode,
-            lastReply = c.LastReply,
-            errorReceipt = c.ErrorReceipt,
-            lastErrorCode = c.LastErrorCode,
-            lastErrorMessage = c.LastErrorMessage,
-            createdAt = c.CreatedAt,
-            updatedAt = c.UpdatedAt
-        }).ToArray()
-    };
+            .Select(m => new TaskBoardModelChoiceView(
+                m.Profile.Id,
+                m switch { RouteModel r => r.Descriptor.Name, GroupModel g => g.Profile.Label, _ => m.Profile.Label },
+                m.Profile.External)).ToArray(),
+        snap.EffectiveParallel,
+        snap.SerialDegradeReason,
+        snap.DoingCount,
+        snap.DebounceMs,
+        snap.Cards.Select(c => new TaskBoardCardView(
+            c.Id,
+            c.Title,
+            c.Body,
+            c.Column.ToString().ToLowerInvariant(),
+            c.Revision,
+            c.Order,
+            c.Dispatching,
+            c.HasActiveSession,
+            c.SessionId,
+            c.WorktreeWorkspaceId,
+            c.WorktreePath,
+            c.WorktreeBranch,
+            c.PendingReviewSeq,
+            c.PendingReviewDueAt,
+            c.NeedsYou,
+            c.Anomaly,
+            c.AnomalyCode,
+            c.LastReply,
+            c.ErrorReceipt,
+            c.LastErrorCode,
+            c.LastErrorMessage,
+            c.CreatedAt,
+            c.UpdatedAt)).ToArray());
 
     TaskBoardAuthCheck ITaskBoardHostAdapter.ValidatePreauth(TaskBoardAuthConfig config)
     {

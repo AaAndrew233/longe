@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Longe.LocalStorage;
 
@@ -12,6 +13,9 @@ namespace Longe.Agent;
 // TaskBoard four-column backend-driven task board (strictly distinct from repo `board/board.py` & `docs/board.md`).
 // Pure decision core mirrors `formal/Formal/TaskBoard.lean` 1-to-1 and is replayed by `TaskBoardFormalVectorTests`.
 
+internal sealed class TaskBoardColumnJson() : JsonStringEnumConverter<TaskBoardColumn>(JsonNamingPolicy.CamelCase, false);
+
+[JsonConverter(typeof(TaskBoardColumnJson))]
 internal enum TaskBoardColumn { Todo, Doing, Review, Done }
 
 internal enum TaskBoardTurnEnd { Completed, Failed, Stopped, Interrupted, Declined, StepLimit, BudgetLimit }
@@ -702,7 +706,7 @@ internal sealed class TaskBoardEngine : IDisposable
     internal const int MaxParallel = 8;
     internal static readonly TimeSpan DefaultDebounceDelay = TimeSpan.FromSeconds(4);
 
-    private sealed record PersistedBoard(
+    internal sealed record PersistedBoard(
         int Version,
         long BoardRevision,
         TaskBoardAuthConfig Auth,
@@ -1344,7 +1348,7 @@ internal sealed class TaskBoardEngine : IDisposable
                 return state;
             }
             var raw = Wire.Read(filePath, MaxFileBytes);
-            var loaded = JsonSerializer.Deserialize<PersistedBoard>(raw, Wire.Json);
+            var loaded = JsonSerializer.Deserialize(raw, AgentJsonContext.Strict.PersistedBoard);
             if (loaded is not { Version: CurrentVersion, Cards: not null, Auth: not null })
             {
                 broken = true;
@@ -1369,7 +1373,7 @@ internal sealed class TaskBoardEngine : IDisposable
         storage.RequireChange();
         var next = board with { BoardRevision = board.BoardRevision + 1 };
         OwnerOnlyPath.EnsureDirectory(directory);
-        Wire.Write(filePath, JsonSerializer.SerializeToUtf8Bytes(next, Wire.Json));
+        Wire.Write(filePath, JsonSerializer.SerializeToUtf8Bytes(next, AgentJsonContext.Strict.PersistedBoard));
         state = next;
         return next;
     }

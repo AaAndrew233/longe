@@ -48,7 +48,7 @@ public sealed class ReferenceIntegrationTests
     }
 
     private static JsonElement Call(AgentDesk desk, string op, object payload, bool owner = false) =>
-        (JsonElement)desk.Invoke(op, JsonSerializer.SerializeToElement(payload, Wire.Json), owner);
+        (JsonElement)desk.Invoke(op, JsonSerializer.SerializeToElement(payload, TestWire.Json), owner);
 
     private static async Task WaitIdleAsync(AgentDesk desk, string session)
     {

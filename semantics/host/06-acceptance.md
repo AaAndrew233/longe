@@ -290,6 +290,14 @@
 | A-107 | S-60，R-62 | 停机命令的应答先于 EOF，超限回复保留请求编号。双匿名管道集成验证：正常交接输出含 `port`、`instance`、`version`、`ticket` 的单行 JSON；版本不匹配拒收；`picker.open` 与 `ticket.issue`、`view.close` 并发交错不死锁；超长帧（> 64 KiB）与越权方法（如 `app.install`）被拒；父管道 EOF 触发 Host 优雅退出并释放锁；子终端进程不可继承管道 FD（`FD_CLOEXEC`）。使用传入宿主的两端做身份比对，另用两根独立合成管道验证检查能发现继承。探针结果不完整须失败。 |
 | A-108 | S-61，R-63 | 调整栏位、栏宽、栏高与右侧栏宽度后写入宿主档案，`localStorage` 保持为空；清空浏览器存储并重载后完整恢复；旧窗口连续调宽遇版本冲突后显示新窗口的确认值，不再提交排队中的旧操作，回读失败恢复原确认值并提示。缩窄再展开窗口不能改写桌面宽度。损坏或非法偏好值不阻断启动；注入深色首帧主题标记时，偏好尚未返回前页面即呈深色，无 `longe:theme`/`longe:dark` 读写。 |
 | A-109 | S-62，R-64 | 每条生产守卫（开发档案标记、调试参数、调试请求头、`lg` 挑战/票据/HTTP 停机路由、开发证书）均有自动化负例通过；存在 `LONGE_DEV_HOME` 与 `DOTNET_ENVIRONMENT=Development` 时 `longe-host _ suggest <目录>` 仍正常应答；以上在 R2R 发布产物上再验一遍。 |
+| A-110 | S-63，R-65 | `swift build` 与 `swift test` 在无 Xcode 的 macOS arm64 通过，外壳二进制不带 JIT entitlements；`Info.plist` Bundle ID 为 `ai.longe.desktop`、最低 `macOS 14.0`（低版本标注「未验证」）；`--apps` 与按住 `Option` 冷启均零预装直进应用管理（A-34）；冷启深色首帧零闪白；同 Bundle ID 二次拉起激活既有实例并退出。 |
+| A-111 | S-64，R-65、R-66 | 共用同一 `WKWebsiteDataStore.nonPersistent()` 实例；沙箱 `srcdoc` 不可见且不可调用隔离桥；导航闸拦截 `file:` 与异端口并放行 `about:srcdoc`/`about:blank`；五项能力之外的消息被丢弃并计数。 |
+| A-112 | S-65，R-67 | `<input type="file">`、`blob:` 保存面板、`/api/picker` `NSOpenPanel` 与访达拖放文件进 `srcdoc` 附件区可用；离线恢复页遵循 `DESIGN.md` 日夜令牌并导出公开四列 `freeze` 文本；杀死 Host 后原页面输入仍可复制且旧端口立即作废。 |
+| A-113 | S-66，R-68 | 压缩 TTL 夹具验证到期前与休眠唤醒触发主动无感换票续期，不触发 `401`/`stopped()`，`/api/wiring/follow` WebSocket 与活跃终端流持续不断联；输出与 PR-0 对照的原生壳 + WebKit 三进程 `T0–T3` 与 `phys_footprint` 报告。 |
+| A-114 | S-67，R-69 | 原生窗口校验仅放行当前回环端口 `/apps?view=<id>#ticket=...`；`webViewDidClose` 与红灯/`Cmd+W` 关闭均经控制管道发 `view.close` 将视图转为 `closed`；布局持久化只含位置、尺寸与应用身份，不含正文、代次或票据。 |
+| A-115 | S-68，R-70 | 关最后一窗留 Dock 保 Host；`Cmd+Q`/更新重启逐项列出任务并等待合作式停止或取消；超时后才开放显式「强制退出」逃生阀（下次启动按 `Journal.Recover` 落 `interrupt`）；系统注销/关机跳过模态框直接有序停机落盘。 |
+| A-116 | S-69，R-71 | `deploy/` 装配与由里到外 Mach-O 签名脚本不启用 `--deep`、代码目录仅含 Mach-O、`Resources/runtime/` 含托管程序集与按魔数识别的 `libe_sqlite3.dylib`；`longe-host` 保留最小 `allow-jit` 且兼容 D-99 工作进程启动；`delivery/` 记录免 XP 许可偏离（D-103 §9 #8）。 |
+| A-117 | S-69，R-72 | `Info.plist` 配齐 Sparkle ≥ 2.9.6 验签开关且关闭系统信息上报；设置页「自动检查更新」「自动后台下载」默认开启；appcast 生成脚本机械检测契约/试验接口破坏变化并自动写入 `sparkle:minimumAutoupdateVersion`（单测覆盖）；在 `127.0.0.1` 临时源完成升级与坏版撤回演练（无公网上传）。 |
 
 ## 个人桌面远端接入
 
