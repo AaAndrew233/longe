@@ -63,6 +63,8 @@ internal sealed class ProviderHub : IAsyncDisposable
     private HubLifecycle lifecycle=HubLifecycle.Open;
     private Task? disposeTask;
     private bool IsClosed=>lifecycle!=HubLifecycle.Open;
+    // Optional override for deterministic stream-timeout tests; production uses 15 minutes.
+    internal TimeSpan? StreamTimeout { get; set; }
 
     private string SettingsFile=>Path.Combine(folder,"providers.json");
     private string KeysFile=>Path.Combine(folder,"provider-keys.json");
@@ -346,7 +348,8 @@ internal sealed class ProviderHub : IAsyncDisposable
         var imageFit=requiredImageDimension<=0 ||
             (live.Profile.Images && (live.Profile.MaxImageDimension<=0 || requiredImageDimension<=live.Profile.MaxImageDimension));
         return new SourceFacts(BlockOf(live),known?.Until,known?.Running ?? 0,known?.Failures ?? 0,
-            imageFit && (long)bytes+live.Profile.Reserve<=live.Profile.Capacity && bytes<=live.Profile.MaxInput,
+            imageFit && ContextBudgetCore.EvaluateProfile(live.Profile.Capacity,live.Profile.Reserve,
+                live.Profile.MaxInput,live.Profile.DynamicOutputCeiling,bytes).Fits,
             wanted==null || live.SupportsEffort(wanted));
     }).ToArray();
 
@@ -893,7 +896,8 @@ internal sealed class ProviderHub : IAsyncDisposable
         return message;
     }
 
-    private async Task<bool> CheckResponseAsync(HttpResponseMessage response,CancellationToken token,bool allowCacheFallback=false)
+    private async Task<bool> CheckResponseAsync(HttpResponseMessage response,CancellationToken token,bool allowCacheFallback=false,
+        ProviderIds ids=default)
     {
         if (response.StatusCode==HttpStatusCode.OK) return false;
         var status=(int)response.StatusCode;
@@ -928,7 +932,8 @@ internal sealed class ProviderHub : IAsyncDisposable
         var delay=response.Headers.RetryAfter;
         var after=delay?.Delta ?? delay?.Date-clock.GetUtcNow();
         // The provider rejected the request before generating anything (DSH normal retry classes).
-        throw new ModelError(code,code is "RATE_LIMIT" or "SERVER" or "TIMEOUT",after);
+        throw new ModelError(code,code is "RATE_LIMIT" or "SERVER" or "TIMEOUT",after,
+            providerRequestId:ids.RequestId,providerTraceId:ids.TraceId);
     }
 
     private static string DiscoveryUrl(ProviderProfile profile)
@@ -1140,15 +1145,20 @@ internal sealed class ProviderHub : IAsyncDisposable
             catch (HttpRequestException) { throw new ModelError("TRANSPORT",true); }
             using (response)
             {
-                var cacheRejected=await CheckResponseAsync(response,timeout.Token,allowFallback).ConfigureAwait(false);
+                // D-112, R-8 (#302). Extract sanitized provider ids immediately on response headers before
+                // status validation or body streaming so errors, disconnects, and cancellations preserve them.
+                var ids=ProviderResponseIds.Extract(call.Route,response);
+                turn.OnResponseIds?.Invoke(ids.RequestId,ids.TraceId);
+                var cacheRejected=await CheckResponseAsync(response,timeout.Token,allowFallback,ids).ConfigureAwait(false);
                 if (cacheRejected)
                 {
                     RememberRejection();
+                    turn.OnResponseIds?.Invoke(null,null);
                     continue;
                 }
                 if (!string.Equals(response.Content.Headers.ContentType?.MediaType,"text/event-stream",StringComparison.OrdinalIgnoreCase))
-                    throw new ModelError("BAD_STREAM");
-                timeout.CancelAfter(TimeSpan.FromMinutes(15));
+                    throw new ModelError("BAD_STREAM",providerRequestId:ids.RequestId,providerTraceId:ids.TraceId);
+                timeout.CancelAfter(StreamTimeout ?? TimeSpan.FromMinutes(15));
                 // R-9. Reasoning and tool fragments are never shown, yet the provider has spent tokens on them.
                 // Once any of it arrived the outcome is unknown, so nothing is sent again by itself.
                 var emitted=false;
@@ -1163,15 +1173,27 @@ internal sealed class ProviderHub : IAsyncDisposable
                         if (sseCacheRejected && !emitted)
                         {
                             RememberRejection();
+                            turn.OnResponseIds?.Invoke(null,null);
                             continue;
                         }
                         streamToRead=replay;
                     }
-                    return messages ? await AnthropicMessagesWire.ReadAsync(streamToRead,display,timeout.Token,Generated).ConfigureAwait(false) :
+                    var reply=messages ? await AnthropicMessagesWire.ReadAsync(streamToRead,display,timeout.Token,Generated).ConfigureAwait(false) :
                         await ChatCompletionsWire.ReadAsync(streamToRead,display,timeout.Token,Generated).ConfigureAwait(false);
+                    return reply with { ProviderRequestId=ids.RequestId,ProviderTraceId=ids.TraceId };
                 }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested && !stop.IsCancellationRequested) { throw new ModelError("TIMEOUT",!emitted); }
-                catch (Exception ex) when (ex is IOException or HttpRequestException) { throw new ModelError("TRANSPORT",!emitted); }
+                catch (ModelError err) when (ids.Any && (err.ProviderRequestId==null || err.ProviderTraceId==null))
+                {
+                    throw err.WithProviderIds(ids.RequestId,ids.TraceId);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested && !stop.IsCancellationRequested)
+                {
+                    throw new ModelError("TIMEOUT",!emitted,providerRequestId:ids.RequestId,providerTraceId:ids.TraceId);
+                }
+                catch (Exception ex) when (ex is IOException or HttpRequestException)
+                {
+                    throw new ModelError("TRANSPORT",!emitted,providerRequestId:ids.RequestId,providerTraceId:ids.TraceId);
+                }
             }
         }
         throw new ModelError("MODEL_ERROR");
@@ -1295,9 +1317,10 @@ internal sealed class ProviderHub : IAsyncDisposable
 internal sealed class RouteModel(ProviderHub hub,ProviderProfile route,ModelDescriptor model,long keyRevision,
     string? effort=null) : IModel
 {
-    // Reserve the model's declared output, capped so a mis-declared catalogue cannot demand more than
-    // the provider accepts; the task driver also needs this to fit beside the input (Fits).
-    private int Reserve=>Math.Max(1,Math.Min(model.MaxOutputTokens,Math.Min(65_536,model.ContextTokens/2)));
+    // D-111 (#299), R-10. Declared output ceiling O = min(MaxOutputTokens, 65536, W) (no W/2 cut);
+    // per-request max_tokens is dynamically clamped in ContextBudgetCore.EvaluateBudget.
+    private int DeclaredCeiling=>ContextBudgetCore.DeclaredCeiling(model.ContextTokens,model.MaxOutputTokens);
+    private int EffectiveMaxInput=>ContextBudgetCore.EffectiveMaxInput(model.ContextTokens,model.MaxOutputTokens);
     internal string Id=>route.Route+"/"+model.Id;
     internal string Route=>route.Route;
     internal ProviderProfile RouteProfile=>route;
@@ -1320,12 +1343,13 @@ internal sealed class RouteModel(ProviderHub hub,ProviderProfile route,ModelDesc
     };
 
     public ModelProfile Profile=>new(Id,model.Name+" · "+route.Label,route.Label+" · "+route.EffectiveBaseUrl().AbsoluteUri,
-        true,model.ContextTokens,Reserve,true,Math.Max(0,model.ContextTokens-Reserve),true,
+        true,model.ContextTokens,DeclaredCeiling,true,EffectiveMaxInput,true,
         model.InputModalities.Contains("image"),
         ProtocolId:route.Api==Protocols.Messages ? "anthropic-messages-sse" : "openai-chat-completions-sse",
         ProviderId:route.Route,
         AdapterBuild:route.Kind.ToString().ToLowerInvariant()+"-1.0",
-        MaxImageDimension:ModelCatalog.EffectiveMaxImageDimension(route,model));
+        MaxImageDimension:ModelCatalog.EffectiveMaxImageDimension(route,model),
+        DynamicOutputCeiling:true);
     public bool AllowRetry=>route.MaxRetries>0;
     public int MaxRetries=>route.MaxRetries;
     public void Check(string session,string? task)=>hub.Require(route,keyRevision);
@@ -1344,8 +1368,8 @@ internal sealed class RouteModel(ProviderHub hub,ProviderProfile route,ModelDesc
         }
     }
 
-    internal WireCall Call()=>new(route,model,ModelCatalog.WireId(route,model.Id),route.ResolveCompat(model.Id),
-        Effort,Reserve);
+    internal WireCall Call(int? maxTokensOverride=null)=>new(route,model,ModelCatalog.WireId(route,model.Id),route.ResolveCompat(model.Id),
+        Effort,maxTokensOverride ?? DeclaredCeiling);
 
     public int Measure(Turn turn)
     {
@@ -1358,9 +1382,22 @@ internal sealed class RouteModel(ProviderHub hub,ProviderProfile route,ModelDesc
     // R-23. One shell line, no tools, no conversation, no reasoning and no retry. R-8: the consent
     // stands in for a conversation where the provider needs a stable id. Enabling again or restarting changes it.
     internal Task<Completion> SuggestAsync(string grant,string line,int tokens,CancellationToken token)=>
-        hub.SendAsync(Call() with {Effort="off",MaxTokens=Math.Min(tokens,Reserve)},keyRevision,
+        hub.SendAsync(Call(Math.Min(tokens,DeclaredCeiling)) with {Effort="off"},keyRevision,
             new(grant,"","",Stage.Answer,line,[new("user",ShellContinuation.Prompt(line))],[],null,[]),_=>{},token);
 
-    public Task<Completion> BeginAsync(Turn turn,Action<string> onText,CancellationToken token)=>
-        hub.SendAsync(Call(),keyRevision,turn,onText,token);
+    public Task<Completion> BeginAsync(Turn turn,Action<string> onText,CancellationToken token)
+    {
+        // D-111 (#299): send per-request clamped max_tokens computed by ContextBudgetCore.
+        int maxTokens;
+        if (turn.EffectiveMaxTokens is >0 and var overridden)
+        {
+            maxTokens=Math.Min(overridden,DeclaredCeiling);
+        }
+        else
+        {
+            var budget=ContextBudgetCore.EvaluateBudget(model.ContextTokens,model.MaxOutputTokens,Measure(turn));
+            maxTokens=budget.Fits ? budget.EffectiveMaxTokens : DeclaredCeiling;
+        }
+        return hub.SendAsync(Call(maxTokens),keyRevision,turn,onText,token);
+    }
 }

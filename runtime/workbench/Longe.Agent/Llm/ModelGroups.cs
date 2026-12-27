@@ -243,7 +243,8 @@ internal sealed class GroupModel(ProviderHub hub,ModelGroup group,IReadOnlyList<
         // A route offers the two dialogue tools and images when every source it can reach does.
         sources.Count>0 && sources.All(s=>s.Profile.Dialogue),
         sources.Count>0 && sources.All(s=>s.Profile.Images),
-        MaxImageDimension:MaxImageDimensionOf(Active,sources,hub,forNew));
+        MaxImageDimension:MaxImageDimensionOf(Active,sources,hub,forNew),
+        DynamicOutputCeiling:sources.Count>0 && sources.All(s=>s.Profile.DynamicOutputCeiling));
     public void Check(string session,string? task)
     {
         if (ForNew && !hub.IsOffered(this) || !Active.Any(s=>hub.BlockOf(s)==null)) throw new DeskError("NO_SOURCE");
@@ -355,8 +356,9 @@ internal sealed class GroupTask : IModel
         // R-10. Measure against scrubbed history so another provider's private reasoning format never leaks across protocols.
         var clean=turn.Messages.Any(m=>m.PrivateReasoning!=null) ?
             turn with {Messages=turn.Messages.Select(m=>m with {PrivateReasoning=null}).ToArray()} : turn;
-        var bytes=model.Measure(clean);
-        return bytes>=0 && bytes<=model.Profile.MaxInput && (long)bytes+model.Profile.Reserve<=model.Profile.Capacity;
+        var estimated=model.Measure(clean);
+        return Longe.Agent.Core.ContextBudgetCore.EvaluateProfile(model.Profile.Capacity,model.Profile.Reserve,
+            model.Profile.MaxInput,model.Profile.DynamicOutputCeiling,estimated).Fits;
     }
 
     /// <summary>The unrecorded hand-over, once. The caller drops the former model's private state (R-10).</summary>
