@@ -63,6 +63,10 @@ public sealed class MemoryLanguageBoundaryTests
 
     [Theory]
     [InlineData("说明天线增益")]
+    [InlineData("每年年底盘点")]
+    [InlineData("2027年年底盘点")]
+    [InlineData("每个月月底对账")]
+    [InlineData("每月月末对账")]
     [InlineData("说明天气变化")]
     [InlineData("双周五发版")]
     [InlineData("隔周五开会")]
