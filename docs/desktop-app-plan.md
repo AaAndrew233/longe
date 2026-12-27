@@ -345,7 +345,7 @@ Longe.app/
     │   └── Sparkle.framework/
     ├── Helpers/
     │   ├── longe-host              # 一期：启动 .NET 的小可执行文件。二期：NativeAOT 的 Host 本身（无 allow-jit）
-    │   └── longe-app-worker        # D-99：供带工作进程随附应用（如 M8 会议、技能库）共用的专用启动器（保留 allow-jit）
+    │   └── longe-worker            # D-99：供带工作进程随附应用（如 M8 会议、技能库）共用的专用启动器（保留 allow-jit）
     └── Resources/
         ├── Longe.icns
         ├── runtime/                # 一期：Host 与工作进程共用的自包含 .NET 运行时。
