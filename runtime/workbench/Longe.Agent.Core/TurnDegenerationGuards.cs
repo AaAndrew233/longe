@@ -378,10 +378,15 @@ public sealed class RunawayArgsGuard
                 cut--;
             unit = unit.Substring(0, cut) + "…";
         }
-        return JsonSerializer.Serialize(unit, new JsonSerializerOptions
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>(unit.Length + 8);
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
         {
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-        });
+        }))
+        {
+            writer.WriteStringValue(unit);
+        }
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
     }
 
     private static bool TryRotate(string unit, Func<char, bool> isBreak, out string rotated)
