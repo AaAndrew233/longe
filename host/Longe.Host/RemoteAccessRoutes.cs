@@ -2,6 +2,11 @@ using Longe.Core;
 
 namespace Longe.Host;
 
+internal sealed record RemoteStatus(bool Enabled, string? RelayUrl, string Banner, string AccessMode,
+    long EmergencyGeneration, RemoteDeviceRecord[] Devices, IReadOnlyList<ActiveTunnelView> ActiveSessions,
+    string? PendingPairingId, RemoteConfirmationCard[] PendingCards);
+internal sealed record RemoteTicketReply(PairingTicket Ticket, string Banner);
+internal sealed record RemoteCardReply(RemoteConfirmationCard Card, string Banner);
 internal sealed record RemoteEnabledInput(bool Enabled, bool Confirmed, string? RelayUrl = null);
 internal sealed record RemotePairInput(string? RelayUrl = null);
 internal sealed record RemoteConfirmCardInput(string TargetVersion, string PayloadHash);
@@ -21,27 +26,18 @@ internal static class RemoteAccessRoutes
                 throw new HostError("DENIED", 403);
         }
 
-        object BuildStatus()
+        IResult Status()
         {
             var state = store.Read();
-            return new
-            {
-                enabled = state.Enabled,
-                relayUrl = state.RelayUrl,
-                banner = RemoteAccessPolicy.RestrictedBanner,
-                accessMode = "ask",
-                emergencyGeneration = state.EmergencyGeneration,
-                devices = state.Devices,
-                activeSessions = tunnel.ActiveSessions(),
-                pendingPairingId = tunnel.PendingId(),
-                pendingCards = store.PendingCards()
-            };
+            return Results.Json(new RemoteStatus(state.Enabled, state.RelayUrl,
+                RemoteAccessPolicy.RestrictedBanner, "ask", state.EmergencyGeneration, state.Devices,
+                tunnel.ActiveSessions(), tunnel.PendingId(), store.PendingCards()), HostJsonContext.Strict.RemoteStatus);
         }
 
         app.MapGet("/api/remote", (HttpRequest request) =>
         {
             TrustedUi(request);
-            return Results.Json(BuildStatus());
+            return Status();
         });
 
         app.MapPost("/api/remote/enabled", async (RemoteEnabledInput input, HttpRequest request) =>
@@ -51,49 +47,46 @@ internal static class RemoteAccessRoutes
             if (!input.Enabled)
             {
                 await tunnel.EmergencyDisconnectAsync();
-                return Results.Json(BuildStatus());
+                return Status();
             }
             tunnel.Enable(input.RelayUrl);
-            return Results.Json(BuildStatus());
+            return Status();
         });
 
         app.MapPost("/api/remote/pair", async (RemotePairInput? input, HttpRequest request) =>
         {
             TrustedUi(request);
             var ticket = await tunnel.CreatePairingAsync(input?.RelayUrl, request.HttpContext.RequestAborted);
-            return Results.Json(new
-            {
-                ticket,
-                banner = RemoteAccessPolicy.RestrictedBanner
-            });
+            return Results.Json(new RemoteTicketReply(ticket, RemoteAccessPolicy.RestrictedBanner),
+                HostJsonContext.Strict.RemoteTicketReply);
         });
 
         app.MapPost("/api/remote/devices/{deviceId}/revoke", async (string deviceId, HttpRequest request) =>
         {
             TrustedUi(request);
             await tunnel.RevokeDeviceAsync(deviceId);
-            return Results.Json(BuildStatus());
+            return Status();
         });
 
         app.MapPost("/api/remote/emergency-disconnect", async (HttpRequest request) =>
         {
             TrustedUi(request);
             await tunnel.EmergencyDisconnectAsync();
-            return Results.Json(BuildStatus());
+            return Status();
         });
 
         app.MapPost("/api/remote/pair/{id}/cancel", (string id, HttpRequest request) =>
         {
             TrustedUi(request);
             tunnel.CancelPairing(id);
-            return Results.Json(BuildStatus());
+            return Status();
         });
 
         app.MapPost("/api/remote/cards/{cardId}/reject", (string cardId, HttpRequest request) =>
         {
             TrustedUi(request);
             store.DismissCard(cardId);
-            return Results.Json(BuildStatus());
+            return Status();
         });
 
         app.MapPost("/api/remote/cards/{cardId}/confirm", (string cardId, RemoteConfirmCardInput input, HttpRequest request) =>
@@ -101,7 +94,8 @@ internal static class RemoteAccessRoutes
             TrustedUi(request);
             var card = store.ConfirmCard(cardId, input.TargetVersion, input.PayloadHash)
                 ?? throw new HostError("INVALID_CARD", 409);
-            return Results.Json(new { card, banner = RemoteAccessPolicy.RestrictedBanner });
+            return Results.Json(new RemoteCardReply(card, RemoteAccessPolicy.RestrictedBanner),
+                HostJsonContext.Strict.RemoteCardReply);
         });
     }
 }

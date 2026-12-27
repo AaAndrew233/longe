@@ -50,7 +50,7 @@ internal sealed class HostResourceBridge(ApplicationCenter center, string userKe
         if (current.AppGeneration != expectedGeneration) throw new DeskError("STALE");
         try
         {
-            var payload = JsonSerializer.SerializeToElement(input, DevelopmentProfile.Json);
+            var payload = JsonSerializer.SerializeToElement(input, HostJsonContext.ResolveStrict(input.GetType()));
             return await center.CallResourceWiringAsync(userKey, userGeneration, providerKey, operation,
                 payload, stillAllowed, token).ConfigureAwait(false);
         }
@@ -60,7 +60,7 @@ internal sealed class HostResourceBridge(ApplicationCenter center, string userKe
     public async Task<ExternalResourceContainer[]> ListContainersAsync(
         string providerKey, long expectedGeneration, Func<bool>? stillAllowed, CancellationToken token)
     {
-        var raw = await CallAsync(providerKey, expectedGeneration, "listContainers", new { }, stillAllowed, token).ConfigureAwait(false);
+        var raw = await CallAsync(providerKey, expectedGeneration, "listContainers", new ResourceListInput(), stillAllowed, token).ConfigureAwait(false);
         if (raw.ValueKind != JsonValueKind.Object || !raw.TryGetProperty("containers", out var arr) || arr.ValueKind != JsonValueKind.Array)
             return [];
         return arr.EnumerateArray().Select(ParseContainer).OfType<ExternalResourceContainer>().ToArray();
@@ -69,7 +69,7 @@ internal sealed class HostResourceBridge(ApplicationCenter center, string userKe
     public async Task<ExternalResourceListResult> ListItemsAsync(
         string providerKey, long expectedGeneration, string containerId, Func<bool>? stillAllowed, CancellationToken token)
     {
-        var raw = await CallAsync(providerKey, expectedGeneration, "listItems", new { containerId }, stillAllowed, token).ConfigureAwait(false);
+        var raw = await CallAsync(providerKey, expectedGeneration, "listItems", new ResourceContainerInput(containerId), stillAllowed, token).ConfigureAwait(false);
         var container = raw.TryGetProperty("container", out var c) ? ParseContainer(c) : null;
         var items = raw.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array
             ? arr.EnumerateArray().Select(el => ParseItem(el, false)).OfType<ExternalResourceItem>().ToArray()
@@ -80,7 +80,7 @@ internal sealed class HostResourceBridge(ApplicationCenter center, string userKe
     public async Task<ExternalResourceReadResult> ReadContainerAsync(
         string providerKey, long expectedGeneration, string containerId, Func<bool>? stillAllowed, CancellationToken token)
     {
-        var raw = await CallAsync(providerKey, expectedGeneration, "readContainer", new { containerId }, stillAllowed, token).ConfigureAwait(false);
+        var raw = await CallAsync(providerKey, expectedGeneration, "readContainer", new ResourceContainerInput(containerId), stillAllowed, token).ConfigureAwait(false);
         var container = raw.TryGetProperty("container", out var c) ? ParseContainer(c) : null;
         var items = raw.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array
             ? arr.EnumerateArray().Select(el => ParseItem(el, true)).OfType<ExternalResourceItem>().ToArray()
@@ -91,9 +91,13 @@ internal sealed class HostResourceBridge(ApplicationCenter center, string userKe
     public async Task<ExternalResourceItemResult> ReadItemAsync(
         string providerKey, long expectedGeneration, string containerId, string itemId, Func<bool>? stillAllowed, CancellationToken token)
     {
-        var raw = await CallAsync(providerKey, expectedGeneration, "readItem", new { containerId, itemId }, stillAllowed, token).ConfigureAwait(false);
+        var raw = await CallAsync(providerKey, expectedGeneration, "readItem", new ResourceItemInput(containerId, itemId), stillAllowed, token).ConfigureAwait(false);
         var container = raw.TryGetProperty("container", out var c) ? ParseContainer(c) : null;
         var item = raw.TryGetProperty("item", out var i) ? ParseItem(i, true) : null;
         return new ExternalResourceItemResult(container, item, Text(raw, "digest"));
     }
 }
+
+internal sealed record ResourceListInput;
+internal sealed record ResourceContainerInput(string ContainerId);
+internal sealed record ResourceItemInput(string ContainerId, string ItemId);

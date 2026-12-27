@@ -35,6 +35,12 @@ internal sealed class TeamPrivateDesk(BuiltinServices services) : ITeamPrivateDe
     }
 }
 
+internal sealed record TeamSavedOrigin(string TeamHostUrl, string TeamName, string DisplayName);
+internal sealed record TeamLocalStatus(string Context, bool Connected, TeamConnectionMetadata? Member,
+    bool Hosting, bool CanHost, TeamSavedOrigin? Saved, TeamLocalModel[] Models);
+internal sealed record TeamDecisionCancelled(bool Cancelled);
+internal sealed record TeamLocalText(string Text);
+internal sealed record TeamFailure(string Code, TeamSlotView? CurrentSlot);
 internal sealed record TeamConnect(string Mode, string? Origin = null, string? Invite = null,
     string? DisplayName = null, string? TeamName = null);
 internal sealed record TeamPreview(string? Model, string? Body, LocalSnippetSource[]? Snippets = null,
@@ -80,13 +86,13 @@ internal sealed class TeamWorkspace(string home, ITeamPrivateDesk desk,
         using var input = OwnerOnlyPath.OpenFile(memberFile, FileMode.Open, FileAccess.Read, FileShare.Read);
         OwnerOnlyPath.ValidateFile(input, expected);
         if (input.Length > 8192) throw Error("STORAGE", 503);
-        return JsonSerializer.Deserialize<TeamConnectionMetadata>(input) ?? throw Error("STORAGE", 503);
+        return JsonSerializer.Deserialize(input, TeamFilesJson.Default.TeamConnectionMetadata) ?? throw Error("STORAGE", 503);
     }
 
     private async Task StoreMemberAsync(TeamConnectionMetadata meta)
     {
         // Public connection metadata only, never the invite or member token.
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(meta);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(meta, TeamFilesJson.Default.TeamConnectionMetadata);
         await AtomicFile.WriteAsync(memberFile, (stream, ct) => stream.WriteAsync(bytes, ct),
             AtomicFilePermissions.OwnerOnly, AtomicFileTargetExpectation.Missing, CancellationToken.None);
         OwnerOnlyPath.SyncDirectory(Path.GetDirectoryName(memberFile)!);
@@ -116,10 +122,10 @@ internal sealed class TeamWorkspace(string home, ITeamPrivateDesk desk,
     internal object Status()
     {
         var known = identity == null ? ReadMember() : null;
-        return new { context, connected = identity != null, member = identity, hosting = server != null,
-            canHost = server != null || TeamHostStore.HasOwner(hostFolder),
-            saved = known == null ? null : new { known.TeamHostUrl, known.TeamName, known.DisplayName },
-            models = identity == null ? [] : desk.Choices() };
+        return new TeamLocalStatus(context, identity != null, identity, server != null,
+            server != null || TeamHostStore.HasOwner(hostFolder),
+            known == null ? null : new TeamSavedOrigin(known.TeamHostUrl, known.TeamName, known.DisplayName),
+            identity == null ? [] : desk.Choices());
     }
 
     internal async Task<object> OpenAsync(string generation, TeamConnect input, CancellationToken token)
@@ -226,7 +232,7 @@ internal sealed class TeamWorkspace(string home, ITeamPrivateDesk desk,
         var excerpts = sanitized.Select(x => x.Snippet).ToArray();
         TeamOutboundGuard.EnsureSafeForTeam(text, excerpts);
         var valid = TeamSnippetMaterializer.ValidateSubmission(text,
-            excerpts.Select(x => JsonSerializer.SerializeToElement(x, JsonSerializerOptions.Web)).ToArray(), member.DisplayName);
+            excerpts.Select(x => JsonSerializer.SerializeToElement(x, TeamJsonContext.Wire.MaterializedSnippet)).ToArray(), member.DisplayName);
         if (!valid.Ok) throw Error(valid.ErrorCode ?? "INVALID_REFERENCE");
         var sent = excerpts.Select(s => new LocalSnippetSource(s.DisplayTitle, s.ExcerptText)).ToArray();
         if (!sent.Select(s => TeamSnippetMaterializer.Materialize(s, member.DisplayName).Snippet).SequenceEqual(excerpts))
@@ -248,7 +254,7 @@ internal sealed class TeamWorkspace(string home, ITeamPrivateDesk desk,
         if (id is not { Length: 48 } || !pending.TryGetValue(id, out var item) ||
             item.Page != page || item.Context != generation) throw Error("PREVIEW_EXPIRED", 409);
         pending.Remove(id);
-        if (!confirm) return new { cancelled = true };
+        if (!confirm) return new TeamDecisionCancelled(true);
         if (Expired(item) || item.Model != null && !Allowed(item.Model)) throw Error("PREVIEW_EXPIRED", 409);
         selected = item.Model;
         var review = item.Review;
@@ -286,7 +292,7 @@ internal sealed class TeamWorkspace(string home, ITeamPrivateDesk desk,
         {
             Bound(generation);
             if (!Allowed(turn.Choice)) throw Error("MODEL_CHANGED", 403);
-            return Task.FromResult(new { text = response });
+            return Task.FromResult(new TeamLocalText(response));
         }, token);
     }
 

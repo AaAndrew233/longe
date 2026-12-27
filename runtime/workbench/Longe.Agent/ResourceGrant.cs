@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Text.Json;
 
 namespace Longe.Agent;
@@ -158,22 +159,25 @@ public static class ResourceGrantTools
         id is { Length: > 0 and <= 80 } &&
         id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
 
-    internal static object Schema() => new
+    internal static JsonObject Schema() => new()
     {
-        type = "function",
-        function = new
+        ["type"] = "function",
+        ["function"] = new JsonObject
         {
-            name = ResourceGrantPolicy.ToolName,
-            description = "只读读取当前会话已授权的那一个外部资源容器（例如单本笔记本）。不能跨容器读取，不能写入，也不能转交给其他执行者。",
-            parameters = new
+            ["name"] = ResourceGrantPolicy.ToolName,
+            ["description"] = "只读读取当前会话已授权的那一个外部资源容器（例如单本笔记本）。不能跨容器读取，不能写入，也不能转交给其他执行者。",
+            ["parameters"] = new JsonObject
             {
-                type = "object",
-                additionalProperties = false,
-                required = new[] { "resourceId" },
-                properties = new
+                ["type"] = "object",
+                ["additionalProperties"] = false,
+                ["required"] = new JsonArray("resourceId"),
+                ["properties"] = new JsonObject
                 {
-                    resourceId = new { type = "string", description = "已授权容器的不透明稳定编号" },
-                    action = new { type = "string", @enum = new[] { "read" }, description = "仅允许 read（只读）" }
+                    ["resourceId"] = new JsonObject { ["type"] = "string", ["description"] = "已授权容器的不透明稳定编号" },
+                    ["action"] = new JsonObject
+                    {
+                        ["type"] = "string", ["enum"] = new JsonArray("read"), ["description"] = "仅允许 read（只读）"
+                    }
                 }
             }
         }

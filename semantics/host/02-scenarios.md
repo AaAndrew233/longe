@@ -332,6 +332,34 @@ M2/M10 单写者会话内部维持单链不可变 `Entry.Seq = 1..N`。用户引
 
 正式版在运行时显式拒绝开发档案标记、调试参数、调试请求头、`lg` 挑战/票据/HTTP 停机路由和开发证书，并配有自动化负例回归。与此同时，右侧栏用户终端在用户的 `.zshrc` 带有 `LONGE_DEV_HOME` 或 `DOTNET_ENVIRONMENT=Development` 时调用 `longe-host _ suggest <目录>`（S-48），因该子命令无监听、无档案读取，仍正常工作。
 
+### S-63 快首帧、单实例与双路径冷启应用管理
+
+打开 `Longe.app` 时立即显示与上次主题一致的纯色底窗口并注入首帧主题标记，首帧后再初始化 `WKWebView` 并等待 Host 管道交接；重复点击图标或同 Bundle ID 二次拉起直接唤醒既有实例并退出。用户传入 `--apps` 启动参数或冷启动时按住 `Option` 键，均直接进入「应用管理」且零预装副作用（A-34）；主菜单与 `⌘,` 可在不刷新页面、不丢草稿的情况下切换至应用管理或设置。
+
+### S-64 不落盘 WebKit 存储、导航闸与独立内容世界桥
+
+所有窗口共用同一 `WKWebsiteDataStore.nonPersistent()` 实例，保障 `BroadcastChannel` 互通且 WebKit 零落盘。导航闸覆盖主框架与子框架，拒绝 `file:` 与异端口，`https://` 交系统浏览器，带下载的 `blob:` 转原生保存面板。受限桥注册于独立 `WKContentWorld` 且原生侧双重核验主框架与当前回环来源，沙箱 `srcdoc` 框架不可见、不可调。
+
+### S-65 原生面板、沙箱拖拽与离线恢复页四列导出
+
+外壳接管 `<input type="file">`、`blob:` 保存面板与 Host `/api/picker` 的 `NSOpenPanel`，并支持从访达直接拖拽本地文件进 `srcdoc` 工作台附件区而不触发 `file://` 导航拦截。启动前 Host 失败展示无网离线恢复页（错误码、脱敏诊断、重试、在访达显示数据目录、与 `#225` 同口径的公开四列 `freeze` 导出）；运行中 Host 退出保留页面可复制、叠加重启提示并作废旧端口。
+
+### S-66 会话提前无感续期
+
+界面会话到期前或系统休眠唤醒后，外壳经控制管道主动申请新票据并通过隔离桥交由页面换取新会话令牌，同时平滑重握手 `/api/wiring/follow` WebSocket 与活跃终端流，不撞 `401`、不触发 `stopped()`、不中断跨应用接线或终端输出；WebKit 网页进程崩溃时换新票据重开。
+
+### S-67 S-10 原生独立窗口与可靠视图关闭
+
+应用或主窗口调用 `window.open('/apps?view=<id>#ticket=...')` 时，外壳校验目标属于当前回环端口 `/apps` 且带 `view` 参数后打开原生 `NSWindow`（复用 `ViewRegistry` 与 `Views.lean` 状态机）。页面自行调 `window.close()` 时响应 `webViewDidClose`；用户点红灯或按 `Cmd+W` 关闭原生窗口时，外壳直接经控制管道发 `view.close`，避免 WKWebView 跳过 `pagehide` 令视图滞留 `active`。窗口布局只保存位置、尺寸与应用身份，不存正文、代次或票据。
+
+### S-68 关窗留 Dock、退出确认与 D-103 两条退出边界
+
+关闭最后一个窗口时，外壳列出运行中与待处理任务，允许直接关闭；应用留在 Dock，Host 与任务继续运行。用户按 `Cmd+Q` 或请求更新重启时，逐项列出运行中任务与待核对操作，确认后请求 Host 合作式停止并等待已终止（可取消）；超过有界等待仍未终止时提供显式「强制退出」逃生阀，下次启动由 `Journal.Recover` 如实记录 `interrupt` 待核对。收到 macOS 系统注销/关机信号时跳过模态框，直接有序请求停止并快速落盘。
+
+### S-69 由里到外签名、Sparkle 2 更新门禁与本地更新/撤回演练
+
+`deploy/` 脚本按内容识别全部 Mach-O（含 `libe_sqlite3.dylib` 与随附运行时 dylib），仅将 Mach-O 放入 `MacOS/`、`Helpers/`、`Frameworks/`，托管程序集与静态资源放 `Resources/`，由里到外逐个签名（不用 `--deep`），保持 `Helpers/longe-host` 固定签名标识与最小 `allow-jit` entitlements 并兼容 D-99 工作进程启动。Sparkle ≥ 2.9.6 开启 `SUVerifyUpdateBeforeExtraction` 与 `SURequireSignedFeed`、关闭 `SUEnableSystemProfiling`；设置页提供默认开启的「自动检查更新」与「自动后台下载」开关。appcast 生成脚本机械校验契约与试验接口变化并自动写入 `sparkle:minimumAutoupdateVersion`。公开下载版免校验 XP 许可（D-103 §9 #8）并在 `delivery/` 显式记为偏离。严格遵循 D-21，更新与撤回演练仅在 `127.0.0.1` 本机更新源完成。
+
 ## F-17 个人桌面远端接入
 里程碑：M13
 依赖：F-4

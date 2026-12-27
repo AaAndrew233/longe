@@ -338,6 +338,14 @@ test('S-52 / A-97 five desk styles stay readable by day and night at every width
   await status.filter({ hasText:/^已保存$/ }).waitFor()
   assert.equal(await body.inputValue(),'13800138000')
   await tile(page,'随记').getByText('13800138000',{ exact:true }).waitFor()
+  // Read from a new document so an unsaved draft cannot satisfy the check.
+  await page.reload()
+  await app(page).locator('#input').waitFor()
+  await tile(page,'随记').getByText('13800138000',{ exact:true }).waitFor()
+  await tile(page,'随记').locator('.deskOpen').click()
+  await status.filter({ hasText:'已打开' }).waitFor()
+  assert.equal(await notes.locator(':root').evaluate(el => el.dataset.theme),'dark')
+  assert.equal(await body.inputValue(),'13800138000')
   // Switch back to workbench before the full theme loop.
   await band(page).locator('.crewRow.lead .crewOpen').click()
   const found = []

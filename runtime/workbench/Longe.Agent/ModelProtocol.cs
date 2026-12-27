@@ -1,11 +1,14 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Longe.Agent.Core;
 
 namespace Longe.Agent;
 
 // S-8, S-10, R-8 .. R-10. Providers have a single request entry. No files, authorization
 // handles, mutable routes, credentials, or callbacks to the host cross this interface.
+[JsonConverter(typeof(StageJson))]
 internal enum Stage { Answer, Plan, Propose }
+internal sealed class StageJson() : JsonStringEnumConverter<Stage>(JsonNamingPolicy.CamelCase, false);
 internal sealed record ModelProfile(string Id,string Label,string Destination,bool External,int Capacity,
     int Reserve,bool SupportsTools=true,int MaxInput=96*1024,bool Dialogue=false,bool Images=false,
     ModelCapabilities? Capabilities=null,string? ProtocolId=null,string? ProviderId=null,string? AdapterBuild=null,
@@ -35,11 +38,12 @@ internal sealed record Completion(string Text,ToolCall[] Calls,Usage Usage,bool 
     string? FinishReason=null,
     string? ProviderRequestId=null,string? ProviderTraceId=null);
 internal sealed class ModelError(string code,bool settled=false,TimeSpan? after=null,Usage? usage=null,
-    LeakedToolCallMatch? leakedToolCall=null,string? leakSummary=null,
+    bool refused=false,LeakedToolCallMatch? leakedToolCall=null,string? leakSummary=null,
     string? providerRequestId=null,string? providerTraceId=null) : Exception(code)
 {
     internal string Code { get; }=code;
     internal bool Settled=>settled;
+    internal bool Refused=>refused;
     internal TimeSpan? RetryAfter=>after;
     internal Usage? Usage=>usage;
     internal LeakedToolCallMatch? LeakedToolCall=>leakedToolCall;
@@ -47,7 +51,7 @@ internal sealed class ModelError(string code,bool settled=false,TimeSpan? after=
     internal string? ProviderRequestId { get; }=providerRequestId;
     internal string? ProviderTraceId { get; }=providerTraceId;
     internal ModelError WithProviderIds(string? requestId,string? traceId)=>
-        new(Code,Settled,RetryAfter,Usage,LeakedToolCall,LeakSummary,ProviderRequestId ?? requestId,ProviderTraceId ?? traceId);
+        new(Code,Settled,RetryAfter,Usage,Refused,LeakedToolCall,LeakSummary,ProviderRequestId ?? requestId,ProviderTraceId ?? traceId);
 }
 
 internal interface IModel
@@ -120,9 +124,9 @@ internal static class Contracts
             Stage.Plan=>"先读取相关材料并给出依据和拟修改的具体步骤，等用户审阅计划。",
             _=>"用户仅同意这份计划。请用 propose_document 提交一份完整的 UTF-8 文档候选，目标编号为 "+grant.TargetId+"。"
         };
-        var refs=grant.Materials.Select(m=>new{materialId=m.Source.Id,name=m.Source.Name,
-            purpose=m.Source.Instruction ? "说明" : "材料"});
-        var graphRefs=extraGraphSources?.Select(s=>new{materialId=s.Id,name=s.Name}).ToArray() ?? [];
+        var refs=grant.Materials.Select(m=>new MaterialRefInfo(m.Source.Id,m.Source.Name,
+            m.Source.Instruction ? "说明" : "材料")).ToArray();
+        var graphRefs=extraGraphSources?.Select(s=>new GraphRefInfo(s.Id,s.Name)).ToArray() ?? [];
         var hasGraph=graphRefs.Length>0 || grant.Materials.Any(m=>!m.Source.Instruction);
         // R-22. Only a tool result can show that something was written or run.
         var activeProject=executor=="liupei" ? null : project;
@@ -141,11 +145,8 @@ internal static class Contracts
             (activeDialogue && activeProject!=null && !activeProject.ProbesOnly && activeProject.Mode==AccessMode.Plan ? "\n"+ProjectPlan.Guide : "")+
             (activeProject!=null && activePlan!=null ? "\n"+ProjectPlan.ActiveContractPrompt(activePlan)+"\n"+ProjectPlan.AmendGuide : "")+
             (executor=="longe" && externalResources is { Length:>0 }
-                ? "\n当前会话仅授权只读一个外部资源容器："+Wire.Text(externalResources.Select(r=>new
-                {
-                    tool=r.ToolId,provider=r.AppName,appIdentity=r.AppIdentity,appGeneration=r.AppGeneration,
-                    resourceId=r.ResourceId,label=r.ResourceLabel,action=r.Action
-                }))+"。请使用 "+ResourceGrantPolicy.ToolName+" 只读读取该编号，回答时注明来源（展示名、稳定编号与摘要），禁止猜测或请求其他编号，禁止声称已修改原内容。"
+                ? "\n当前会话仅授权只读一个外部资源容器："+Wire.Text(externalResources.Select(r=>new ResourceToolContext(
+                    r.ToolId,r.AppName,r.AppIdentity,r.AppGeneration,r.ResourceId,r.ResourceLabel,r.Action)).ToArray())+"。请使用 "+ResourceGrantPolicy.ToolName+" 只读读取该编号，回答时注明来源（展示名、稳定编号与摘要），禁止猜测或请求其他编号，禁止声称已修改原内容。"
                 : "");
     }
 
@@ -180,7 +181,7 @@ internal static class Contracts
 
     internal static string LiupeiLoading(AccessGrant grant,SkillProfile? skill,ProjectTools? project,string summary)
     {
-        var refs=grant.Materials.Select(m=>new{materialId=m.Source.Id,name=m.Source.Name,purpose=m.Source.Instruction ? "说明" : "材料"});
+        var refs=grant.Materials.Select(m=>new MaterialRefInfo(m.Source.Id,m.Source.Name,m.Source.Instruction ? "说明" : "材料")).ToArray();
         return LiupeiLoad+"\n"+summary+
             (grant.Materials.Length==0 ? "" : "\n可用 read_material 读取资料，读到的原文可以摘录。资料索引 "+Wire.Text(refs))+
             (project==null ? "\n这个会话没有绑定项目目录，没有文件探针。" :
@@ -219,7 +220,7 @@ internal static class Contracts
         try
         {
             using var doc=JsonDocument.Parse(call.Arguments,new JsonDocumentOptions { MaxDepth=8,AllowDuplicateProperties=false });
-            value=doc.RootElement.Deserialize<T>(Wire.Json);
+            value=doc.RootElement.Deserialize(AgentJsonContext.GetStrictTypeInfo<T>());
             if (value==null)
             {
                 error="参数须为 JSON 对象，不能是 null。";

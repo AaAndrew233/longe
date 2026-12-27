@@ -1070,7 +1070,7 @@ internal sealed class SessionOrganization
             OwnerOnlyPath.ValidateDirectory(directory, false);
             LocalPathProbe.RequireOwnerControlledDirectoryChain(directory);
             var bytes = Wire.Read(filePath, MaxFileBytes);
-            var parsed = JsonSerializer.Deserialize<OrganizationCatalogFile>(bytes, Wire.Json);
+            var parsed = JsonSerializer.Deserialize(bytes, AgentJsonContext.Strict.OrganizationCatalogFile);
             if (parsed == null || !ValidateStructural(parsed, out var state))
             {
                 broken = true;
@@ -1328,7 +1328,7 @@ internal sealed class SessionOrganization
             new Dictionary<string, string[]>(state.SessionTags, StringComparer.Ordinal),
             new Dictionary<string, PendingIntentRecord>(state.PendingIntents, StringComparer.Ordinal));
 
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(file, Wire.Json);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(file, AgentJsonContext.Strict.OrganizationCatalogFile);
         if (bytes.Length > MaxFileBytes) throw new DeskError("LIMIT");
 
         OwnerOnlyPath.EnsureDirectory(directory);
