@@ -158,7 +158,7 @@ internal sealed class BuiltinServices : IApplicationServices
         try
         {
             using var input=openCatalog();
-            if (input!=null && JsonSerializer.Deserialize<Distribution>(input,DevelopmentProfile.Json) is
+            if (input!=null && JsonSerializer.Deserialize(input,HostJsonContext.Strict.Distribution) is
                 {PublicKey.Length:>0,Bundle:not null} signed)
             {
                 var package=VerifiedPackage.Inspect(signed.Bundle,signed.PublicKey);
@@ -190,7 +190,7 @@ internal sealed class BuiltinServices : IApplicationServices
             try
             {
                 using var input=supply.Catalog();
-                if (input==null || JsonSerializer.Deserialize<Parcel>(input,DevelopmentProfile.Json) is not
+                if (input==null || JsonSerializer.Deserialize(input,HostJsonContext.Strict.Parcel) is not
                     {PublicKey.Length:>0,Bundle:not null} signed) continue;
                 var owner=VerifiedPackage.Inspect(signed.Bundle,signed.PublicKey).Owner;
                 if (!current.Add(owner)) continue;
@@ -222,7 +222,7 @@ internal sealed class BuiltinServices : IApplicationServices
         {
             using var input=open();
             if (input==null) return new(StringComparer.Ordinal);
-            var values=JsonSerializer.Deserialize<string[]>(input,DevelopmentProfile.Json) ?? [];
+            var values=JsonSerializer.Deserialize(input,HostJsonContext.Strict.StringArray) ?? [];
             return new(values.Where(v=>v is {Length:>0}),StringComparer.Ordinal);
         }
         catch (Exception error) when (error is JsonException or IOException)
@@ -489,6 +489,8 @@ internal sealed class BuiltinServices : IApplicationServices
         public Task<Func<object>> PrepareLibraryAsync(string operation,JsonElement input)=>bound.Desk.PrepareLibraryAsync(operation,input);
         public Task<string?> SuggestAsync(string grant,string line,CancellationToken token)=>bound.Desk.SuggestAsync(grant,line,token);
         public Task<object> UsageAsync(JsonElement input,CancellationToken token)=>bound.Desk.UsageAsync(input,token);
+        public Task<object> ConsolidateMemoryAsync(JsonElement input,CancellationToken token)=>
+            bound.Desk.ConsolidateMemoryAsync(input,token);
         public Task<object> ResourceContainersAsync(JsonElement input,CancellationToken token)=>bound.Desk.ResourceContainersHostAsync(input,token);
         public Task<object> NoteReferencesAsync(JsonElement input,CancellationToken token)=>bound.Desk.NoteReferencesAsync(input,token);
         public async Task<object> ResolveReferenceAsync(JsonElement input,CancellationToken token)=>await bound.Desk.ResolveReferenceAsync(input,token).ConfigureAwait(false);

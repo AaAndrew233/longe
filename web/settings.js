@@ -64,6 +64,8 @@ const SEARCH_CATALOG = [
   { id: 'help-start', tab: 'help', helpTopic: 'start', title: '第一次使用 Longe', section: '帮助与教程', keywords: '入门 新手 安装 签名包 添加应用 start' },
   { id: 'help-agent', tab: 'help', helpTopic: 'agent', title: '使用 Longe Agent 工作台', section: '帮助与教程', keywords: '工作台 agent 权限 上下文 附件 技能' },
   { id: 'help-lesson', tab: 'help', helpTopic: 'lesson', title: '会议室练习与工作台实操', section: '帮助与教程', keywords: '教程 练习 会议室 语义设计 实操 间隔 lesson practice tutorial' },
+  { id: 'update-auto-check', tab: 'about', title: '自动检查更新', section: '软件更新', keywords: '更新 自动检查 sparkle 版本 update' },
+  { id: 'update-auto-download', tab: 'about', title: '自动后台下载', section: '软件更新', keywords: '更新 自动下载 后台下载 sparkle update' },
   { id: 'about-host', tab: 'about', title: '关于 Longe Host', section: '关于', keywords: '版本 修订 关于 宿主 version about' },
   { id: 'storage', tab: 'about', title: '存储健康', section: '存储健康', keywords: '磁盘 硬盘 空间 存储 已满 写满 暂停 重新检查 disk storage' },
   { id: 'storage-cleanup', tab: 'about', title: '存储清理与体检', section: '存储清理与体检', keywords: '清理 磁盘 空间 产物 缓存 释放 体检 自动回收 cleanup audit artifacts' },
@@ -2653,9 +2655,50 @@ export function createSettingsPage(ctx) {
     }
 
     const mounted = contentEl.querySelector(':scope > [data-setting-id="rearview"]')
+    const prefs = ctx.getPreferences()
+    const autoCheckOn = prefs.autoCheckUpdates !== false
+    const autoDownloadOn = prefs.autoDownloadUpdates !== false
+    const syncUpdatePrefs = next => {
+      window.dispatchEvent(new CustomEvent('longe:shell-request', {
+        detail: {
+          capability: 'update',
+          action: 'setPreferences',
+          payload: {
+            autoCheckUpdates: next.autoCheckUpdates ?? autoCheckOn,
+            autoDownloadUpdates: next.autoDownloadUpdates ?? autoDownloadOn
+          }
+        }
+      }))
+    }
+    const autoCheckSwitch = switcher('自动检查更新', autoCheckOn, next => {
+      savePref({ autoCheckUpdates: next })
+      syncUpdatePrefs({ autoCheckUpdates: next })
+    })
+    autoCheckSwitch.id = 'autoCheckUpdates'
+    const autoDownloadSwitch = switcher('自动后台下载', autoDownloadOn, next => {
+      savePref({ autoDownloadUpdates: next })
+      syncUpdatePrefs({ autoDownloadUpdates: next })
+    })
+    autoDownloadSwitch.id = 'autoDownloadUpdates'
+    const updateCard = card(
+      row({
+        id: 'update-auto-check',
+        title: '自动检查更新',
+        hint: '这个版本还没有接上更新源，不会自动检查。这里先存下你的选择，接上后生效。',
+        control: autoCheckSwitch
+      }),
+      row({
+        id: 'update-auto-download',
+        title: '自动后台下载',
+        hint: '同上，接上更新源后生效。下载后等退出时安装，会影响已装应用的更新先请你确认。',
+        control: autoDownloadSwitch
+      })
+    )
+
     const blocks = [
-      pageHeader('运行状态与关于', '查看 Longe Host 版本信息、实时运行作用域与宿主服务。', [refreshBtn]),
+      pageHeader('运行状态与关于', '查看 Longe Host 版本信息、软件更新、实时运行作用域与宿主服务。', [refreshBtn]),
       section('关于 Longe', aboutCard),
+      section('软件更新', updateCard),
       section('运行概览', card(...runtimeRows)),
       storageSection(),
       storageCleanupSection(),

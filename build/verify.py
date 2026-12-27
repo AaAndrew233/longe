@@ -15,6 +15,7 @@ from xml.etree import ElementTree as ET
 from cordis_storage import directory_exclusions
 from local_run import check_context, local_context
 import workbench_evidence
+import worker_evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "artifacts/verification"
@@ -149,6 +150,10 @@ def unit():
               if row.attrib["testName"].startswith("Longe.Host.Tests.CenterScenarios.")}
     if required - actual:
         raise ValueError("Missing Host runtime cases: " + ", ".join(sorted(required - actual)))
+    if sum(name.startswith("Longe.Host.Tests.RouteContractTests.") for name in names) < 2:
+        raise ValueError("Missing ROUTES.md EndpointDataSource contract gate")
+    if sum(name.startswith("Longe.Host.Tests.JsonContractTests.") for name in names) < 9:
+        raise ValueError("Missing generated JSON compatibility cases")
     return {"passed": passed, "injectionCases": len(binding), "crossEndCases": len(cross_end),
             "nestedCases": len(nested), "viewCases": len(views), "handoff": sorted(required),
             "takenFromReuse": ported, "wired": wired, "backgroundPrograms": len(programs), "bundled": len(bundled)}
@@ -283,9 +288,11 @@ def formal():
     m4 = {}
     # Host F-12 (D-99) is checked with them: it widens the same admission and answers the same wirings.
     for file, cls, expected in (("admission-vectors.json", "AdmissionFormalVectorTests", 660),
+                                ("memory-selection-vectors.json", "MemorySelectionFormalVectorTests", 40),
                                 ("dependencies-vectors.json", "DependenciesFormalVectorTests", 459),
                                 ("developer-mode-vectors.json", "DeveloperModeFormalVectorTests", 158),
                                 ("local-agent-vectors.json", "LocalAgentFormalVectorTests", 376),
+                                ("memory-delivery-vectors.json", "MemoryDeliveryFormalVectorTests", 64),
                                 ("wiring-vectors.json", "WiringFormalVectorTests", 274),
                                 ("references-vectors.json", "ReferencesFormalVectorTests", 308),
                                 ("library-skill-vectors.json", "LibrarySkillFormalVectorTests", 40),
@@ -381,7 +388,7 @@ def formal():
     memory_policy = (ROOT / "formal/vectors/memory-policy-vectors.json").read_bytes()
     memory_policy_cases = json.loads(memory_policy)["vectors"]
     memory_policy_runs = [r.attrib["testName"] for r in cases if "MemoryPolicyFormalVectorTests.MatchesLean" in r.attrib["testName"]]
-    if len(memory_policy_cases) != 1107 or len(memory_policy_runs) != len(memory_policy_cases) or len(set(memory_policy_runs)) != len(memory_policy_cases):
+    if len(memory_policy_cases) != 1111 or len(memory_policy_runs) != len(memory_policy_cases) or len(set(memory_policy_runs)) != len(memory_policy_cases):
         raise ValueError("Incomplete or duplicate memory-policy replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)
@@ -421,6 +428,8 @@ def worker():
          "trx;LogFileName=agent-core.trx", "--results-directory", str(OUT)])
     core = check_trx("agent-core.trx", 73)
     core_names = {r.attrib["testName"] for r in ET.parse(output("agent-core.trx")).findall(".//{*}UnitTestResult")}
+    if sum(".CredentialPhishingScreenerTests." in name for name in core_names) < 35:
+        raise ValueError("Missing R-14 screening cases")
     for case in ("ActiveWorkCompactorTests.R10_DerivedInputsCannotCreateSelectedSourceFacts",
                  "ProviderDefenseTests.CacheErrorsCannotBeSynthesizedByEchoedInputOrPartialGeneration",
                  "ProviderDefenseTests.TurnToolGateReturnsNewCopyAndStripsDisallowedAndDiscoveryTools"):
@@ -433,6 +442,19 @@ def worker():
     for marker in ("A17_PersonalMcpGovernance", "PersonalMcpProxyAndSizeCapTests", "LiupeiExecutorTests", "UnifiedMemoryUpgradeTests", "SqliteQueryPlanTests"):
         if not any(marker in name for name in names):
             raise ValueError(f"Missing worker case: {marker}")
+    worker_evidence.check_robustness(names)
+    for marker, expected in (("ProfilePolicyGrading_", 1), ("OutboundSecretShape_", 1),
+                             ("SseSlidingWindow_", 1), ("TightenDuringModelCall_", 2),
+                             ("ToolOutputPhishing_", 2), ("PersonalMcpRawChinesePhishing_", 1),
+                             ("LegacySqliteProfileSchema_", 1), ("ProfileTightensAtWrite_", 9), ("CompactionDoesNotRevive", 3)):
+        if sum(".PhishingDefenseIntegrationTests.A22_" + marker in name for name in names) != expected:
+            raise ValueError("Missing Worker A-22 coverage for " + marker)
+    if sum(".RoutineHardeningTests.A22_RoutineDoesNotBypassDefense(" in name for name in names) != 11:
+        raise ValueError("Missing Worker A-22 scheduled routine checks")
+    if sum(".ConfirmationCardRaceTests.A22_ConfirmedWriteScreensReplyWithoutChangingOutcome(" in name for name in names) != 10:
+        raise ValueError("Missing Worker A-22 confirmation outcome checks")
+    if sum(".ToolResponseScreeningTests.InvalidUtf16DoesNotHideAdjacentFields(" in name for name in names) != 4:
+        raise ValueError("Missing Worker A-22 structured response checks")
     # #236. Keep the optional large-store probe buildable against production APIs on every host.
     run(["dotnet", "build", "tools/perf/Longe.PerfHarness", "--nologo", "-m:1"])
     # S-14 / A-18, A-19, A-20 & M11 Worker memory UI. Runs on the node_modules the browser lane installed.
@@ -440,7 +462,12 @@ def worker():
          "--test-reporter-destination=" + str(OUT / "worker-embed.xml"), "tests/browser/worker-embed.test.mjs"])
     run(["python3", "-B", "build/check-results.py", "worker-embed.xml"])
     embed = len(list(ET.parse(output("worker-embed.xml")).iter("testcase")))
-    if embed < 13:
+    embed_names = {r.get("name", "") for r in ET.parse(output("worker-embed.xml")).iter("testcase")}
+    worker_evidence.check_embed(embed_names)
+    denied = {"A-22 / " + reason + "后撤回凭据确认，隔离未发草稿" for reason in ("重连被拒", "快照被拒")}
+    denied.add("A-22 / 确认发送不替代服务端回执，错配后重试并在撤权时隔离草稿")
+    if embed < 26 or not denied.issubset(embed_names) or not any(
+            name.startswith("A-22 / phishing defense banners") for name in embed_names):
         raise ValueError("Missing worker embed browser check")
     run(["node", "--test", "--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "worker-memory-m11.xml"), "tests/browser/worker-memory-m11.test.mjs"])
@@ -449,7 +476,7 @@ def worker():
     if worker_mem_ui < 1:
         raise ValueError("Missing worker M11 memory UI browser check")
     return {"agentCore": core, "worker": server, "embedBrowser": embed, "workerMemoryBrowser": worker_mem_ui,
-            "postgres": "adapter contract only, no live database (D-20)",
+            "postgres": "not run by this gate, see build/test-worker-postgres.py for isolated HTTP and store verification",
             "optionalVectors": "loopback embedding server only, no live external embedding cloud"}
 
 
@@ -910,6 +937,65 @@ def relay_e2e():
             "vectorsSha256": sha256(vectors).hexdigest(),
             "loopbackOnly": True}
 
+def nativeaot_parity():
+    import platform
+    machine = platform.machine().lower()
+    arch = "arm64" if machine in ("arm64", "aarch64") else "x64"
+    os_prefix = "osx" if sys.platform == "darwin" else "linux"
+    rid = f"{os_prefix}-{arch}"
+    import tempfile
+    run(["python3", "-B", "tools/aot/test_route_parity.py", "-v"])
+    # A rerun must not consume a stale native library or an old parity report.
+    # Both publish folders and the probe target are new, even in a reused checkout.
+    with tempfile.TemporaryDirectory(prefix="host-parity-", dir=OUT) as raw:
+        folder = Path(raw)
+        aot_dir = folder / "aot"
+        jit_dir = folder / "jit"
+        report_path = folder / "route-parity.json"
+        options = ["host/Longe.Host/Longe.Host.csproj", "-c", "Release", "--nologo", "-m:1",
+                   "-p:TreatWarningsAsErrors=true", "-p:PublishReadyToRun=false"]
+        run(["dotnet", "publish", *options, "-r", rid, "--self-contained", "true", "-p:LongePublishAot=true", "-warnaserror", "-o", str(aot_dir)], timeout=900)
+        run(["dotnet", "build", *options, "-o", str(jit_dir)], timeout=300)
+        if sys.platform == "darwin":
+            import apple_link_map
+            symbols = apple_link_map.verify(ROOT, aot_dir, rid)
+        library = "libe_sqlite3.dylib" if sys.platform == "darwin" else "libe_sqlite3.so"
+        if not (aot_dir / library).is_file() or (aot_dir / library).is_symlink():
+            raise ValueError(f"Missing M11 SQLite asset {library}")
+        run(["python3", "-B", "tools/aot/run-route-parity.py",
+             "--jit-dll", str(jit_dir / "Longe.Host.dll"), "--aot-bin", str(aot_dir / "Longe.Host"),
+             "--runs", "3", "--report", str(report_path)], timeout=300)
+        report_path.replace(OUT / "route-parity.json")
+        # Exercise both sides of the resource bridge on the same builds as the transport probes.
+        # A successful denial sample for /api/authority cannot detect a broken positive reply.
+        browser_cases = {}
+        for mode in ("jit", "aot"):
+            name = f"shiye-{mode}.xml"
+            run(["node", "--test", "--test-concurrency=1", "--test-reporter=junit",
+                 "--test-reporter-destination=" + str(OUT / name),
+                 "tests/browser/shiye.test.mjs", "tests/browser/shiye-pointers.test.mjs"],
+                env=dict(os.environ, LONGE_TEST_PARITY_TREE=folder.name, LONGE_TEST_PARITY_MODE=mode),
+                timeout=410)
+            run(["python3", "-B", "build/check-results.py", name])
+            cases = [case.get("name", "") for case in ET.parse(output(name)).iter("testcase")]
+            if len(cases) != 2 or any(not case.endswith(f" [{mode}]") for case in cases) or \
+                    any(not any(case.startswith(issue) for case in cases) for issue in ("M6 #136 ", "M6 #229 ")):
+                raise ValueError(f"Incomplete resource grant coverage on {mode}")
+            browser_cases[mode] = len(cases)
+    evidence = json.loads(output("route-parity.json").read_bytes())
+    inventory = (ROOT / "contracts/ROUTES.md").read_text(encoding="utf-8")
+    live = re.findall(r"^\| `[A-Z]+` \| `/[^`]*` \| [^|]+ \| `covered` \|$", inventory, re.M)
+    if (evidence.get("pass") is not True or evidence.get("diffCount") != 0 or
+            not live or evidence.get("routesChecked") != len(live) or
+            evidence.get("checksExecuted", 0) != evidence["routesChecked"] + 5 or
+            any(len(evidence.get("metrics", {}).get(key, {}).get("productionHandoffMs", [])) != 3
+                for key in ("jit", "aot"))):
+        raise ValueError("Incomplete or failing JIT vs NativeAOT route parity")
+    if sys.platform == "darwin":
+        evidence["localLinkMap"] = symbols
+    evidence["resourceBrowserCases"] = browser_cases
+    return evidence
+
 
 def frozen_evidence():
     built = steps["host-build"].get("evidence", {}).get("candidate")
@@ -938,6 +1024,7 @@ step("dsh-output-retention",dsh_harness)
 step("cordis-lean",cordis_models)
 step("legacy-reuse",legacy_reuse)
 step("reuse-lean",reuse_models)
+step("nativeaot-parity",nativeaot_parity,requires="host-build")
 step("m2-evidence", frozen_evidence, requires="browser")
 
 unchanged = local_context() == CONTEXT
@@ -952,10 +1039,14 @@ result = {
                      "physical offline test", "live model acceptance", "Windows-specific behavior", "full DSH equivalence",
                      "Longe Worker on a live PostgreSQL database",
                      "optional semantic vector enhancement against live external embedding clouds",
-                     "a real Codex, Claude Code or pi program with an account"],
+                     "a real Codex, Claude Code or pi program with an account",
+                     "#241 signed .app Sparkle upgrade keychain regression (awaiting #241 merge)",
+                     "osx-x64 NativeAOT runtime execution (requires an Intel Mac, D-20)"],
     "steps": steps,
 }
 result["outsideScope"].extend(directory_exclusions().values())
+if sys.platform != "darwin":
+    result["outsideScope"].append("macOS app bundle signing order and entitlements (requires macOS)")
 if steps["cordis-runtime"]["ok"]:
     storage = steps["cordis-runtime"]["evidence"]["dotnet"]["storage"]
     if storage["procfd"] == "unmapped-proc-refused":

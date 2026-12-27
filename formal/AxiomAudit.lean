@@ -18,6 +18,9 @@ import Formal
 #print axioms Formal.ContextMeter.anchored_budget
 #print axioms Formal.ContextMeter.compact_drops_old_clock
 #print axioms Formal.ContextMeter.no_command_no_platform
+#print axioms Formal.MemorySelection.no_cross_category_dedup
+#print axioms Formal.MemorySelection.replayed_recall_not_repeated
+#print axioms Formal.MemorySelection.automatic_summary_drops_prior
 #print axioms Formal.Host.removal_survives_boots
 #print axioms Formal.Host.disable_survives_boots
 #print axioms Formal.Host.agent_cannot_manage
@@ -515,6 +518,9 @@ import Formal
 #print axioms Formal.LocalAgent.a_nod_is_used_once
 
 -- M11 Unified Memory System (R-1, R-2, R-4, R-6, R-7, D-102, D-106, #209)
+#print axioms Formal.MemoryDelivery.monotone
+#print axioms Formal.MemoryDelivery.refused_then_received
+#print axioms Formal.MemoryDelivery.observed_or_uncertain_blocks_lower_trust
 #print axioms Formal.MemoryPolicy.incognito_denies_all_memory_ops
 #print axioms Formal.MemoryPolicy.cross_tenant_memory_denied
 #print axioms Formal.MemoryPolicy.cross_account_memory_denied
@@ -554,7 +560,11 @@ import Formal
 #print axioms Formal.MemoryPolicy.consolidation_denies_low_trust_model
 #print axioms Formal.MemoryPolicy.restore_denies_superseded_merged_product
 #print axioms Formal.MemoryPolicy.restore_requires_confirmation_if_modified
+#print axioms Formal.MemoryPolicy.expansion_closed
+#print axioms Formal.MemoryPolicy.expansion_sound
+#print axioms Formal.MemoryPolicy.archived_sources_exact
 #print axioms Formal.MemoryPolicy.physical_purge_cascade_unreachable
+#print axioms Formal.MemoryPolicy.physical_purge_preserves_unrelated
 #print axioms Formal.MemoryPolicy.offboarding_purge_account_unreachable
 #print axioms Formal.MemoryPolicy.offboarding_purge_preserves_other_accounts
 

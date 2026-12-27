@@ -65,7 +65,12 @@ public sealed partial class AgentDesk
     /// Lists ONLY items inside the single authorized book A; never enumerates containers or leaks book B.</summary>
     public async Task<object> NoteReferencesAsync(JsonElement input, CancellationToken token)
     {
-        var req = input.Input<NoteReferencesInput>();
+        var response = await ListNoteReferencesAsync(input.Input<NoteReferencesInput>(), token).ConfigureAwait(false);
+        return JsonSerializer.SerializeToElement(response, AgentJsonContext.Strict.NoteList);
+    }
+
+    private async Task<NoteList> ListNoteReferencesAsync(NoteReferencesInput req, CancellationToken token)
+    {
         LiveResourceGrant? grant;
         ExternalResourceProvider? provider;
         IExternalResourceBridge? bridge;
@@ -77,20 +82,14 @@ public sealed partial class AgentDesk
             (grant, provider) = ActiveNoteGrant(s);
         }
         if (bridge == null || grant == null || provider == null)
-            return new { status = "missing", items = Array.Empty<object>() };
+            return new NoteList("missing",null,null,null,null,[]);
+        var bookId = grant.Meta.ResourceId;
         if (!provider.Usable)
-            return new
-            {
-                status = provider.StatusCode is "PROVIDER_STOPPED" ? "PROVIDER_STOPPED" : "missing",
-                providerKey = provider.StatusCode is "PROVIDER_STOPPED" ? provider.AppKey : null,
-                appName = provider.StatusCode is "PROVIDER_STOPPED" ? provider.AppName : null,
-                bookId = provider.StatusCode is "PROVIDER_STOPPED" ? grant.Meta.ResourceId : null,
-                bookName = provider.StatusCode is "PROVIDER_STOPPED" ? grant.Meta.ResourceLabel : null,
-                items = Array.Empty<object>()
-            };
+            return provider.StatusCode == "PROVIDER_STOPPED"
+                ? new NoteList("PROVIDER_STOPPED",provider.AppKey,provider.AppName,bookId,grant.Meta.ResourceLabel,[])
+                : new NoteList("missing",null,null,null,null,[]);
 
         var grantId = grant.Meta.GrantId;
-        var bookId = grant.Meta.ResourceId;
         var appIdentity = grant.Meta.AppIdentity;
         var appGen = grant.Meta.AppGeneration;
         Func<bool> stillAllowed = () => IsNoteGrantStillAllowed(req.Session, grantId, bookId, appIdentity, appGen);
@@ -106,42 +105,22 @@ public sealed partial class AgentDesk
             {
                 var (current, live) = ActiveNoteGrant(log.Read(req.Session));
                 if (current?.Meta.GrantId != grantId || live?.StatusCode != "PROVIDER_STOPPED")
-                    return new { status = "missing", items = Array.Empty<object>() };
+                    return new NoteList("missing",null,null,null,null,[]);
             }
-            return new
-            {
-                status = "PROVIDER_STOPPED",
-                providerKey = provider.AppKey,
-                appName = provider.AppName,
-                bookId,
-                bookName = grant.Meta.ResourceLabel,
-                items = Array.Empty<object>()
-            };
+            return new NoteList("PROVIDER_STOPPED",provider.AppKey,provider.AppName,bookId,grant.Meta.ResourceLabel,[]);
         }
         catch (DeskError)
         {
-            return new { status = "missing", items = Array.Empty<object>() };
+            return new NoteList("missing",null,null,null,null,[]);
         }
         token.ThrowIfCancellationRequested();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         if (!stillAllowed() || listed.Container?.Id != bookId || listed.Items == null ||
             listed.Items.Any(item => item == null || !ResourceGrantTools.ValidResourceId(item.Id) || !seen.Add(item.Id)))
-            return new { status = "missing", items = Array.Empty<object>() };
+            return new NoteList("missing",null,null,null,null,[]);
 
-        return new
-        {
-            status = "ok",
-            providerKey = provider.AppKey,
-            appName = provider.AppName,
-            bookId = listed.Container.Id,
-            bookName = listed.Container.Name,
-            items = listed.Items.Select(item => new
-            {
-                id = item.Id,
-                title = item.Title,
-                uri = $"longe://note/{listed.Container.Id}/{item.Id}"
-            }).ToArray()
-        };
+        return new NoteList("ok",provider.AppKey,provider.AppName,listed.Container.Id,listed.Container.Name,
+            listed.Items.Select(item=>new NoteSummary(item.Id,item.Title,$"longe://note/{listed.Container.Id}/{item.Id}")).ToArray());
     }
 
     private async Task<(ReferenceAccessContext Context, ReferenceTargetObject Target)?> ResolveOneNoteAsync(

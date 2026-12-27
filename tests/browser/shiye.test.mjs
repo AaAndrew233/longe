@@ -6,10 +6,10 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { chromium } from 'playwright-core'
 import { root } from '../../tools/lg/client.mjs'
+import { launchShiyeHost, report, variant } from './shiye-host.mjs'
 
 // M6 #136, D-64 third point, D-68, D-69, D-71 §7, D-99, D-105.
 // Real browser E2E over the real Host, shell, sandboxed iframes, trusted authority modal and ./lg data seed shiye.
-const report = join(root, 'artifacts', 'verification')
 const chrome = [process.env.CHROME_BIN, process.env.CHROME_PATH, process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/opt/google/chrome/google-chrome',
@@ -32,6 +32,17 @@ const trusted = (page, path, body) => page.evaluate(async ([p, b]) => {
   return data
 }, [path, body])
 
+async function waitForBooks(sheet) {
+  try {
+    await sheet.locator('input[value="bk_valley_alpha001"]').waitFor()
+  } catch (cause) {
+    // Keep the failing authority state visible in the test log, never a token or book body.
+    const providers = await sheet.locator('input[name="resourceProvider"]').count()
+    const warning = await sheet.locator('.ownerWarning').allTextContents()
+    throw new Error(`拾页目录未加载，候选应用 ${providers} 个，提示 ${warning.join('、').slice(0, 96) || '无'}`, { cause })
+  }
+}
+
 async function press(page, target) {
   for (let i = 0; i < 100; i++) {
     await target.hover({ position: { x: 4 + i % 2, y: 4 } })
@@ -41,12 +52,13 @@ async function press(page, target) {
   assert.fail('The application frame never received the pointer')
 }
 
-test('M6 #136 / Shiye Notes single-book grant, same-name isolation, cross-window revoke and lifecycle', { timeout: 180000 }, async t => {
+test('M6 #136 / Shiye Notes single-book grant, same-name isolation, cross-window revoke and lifecycle' + variant, { timeout: 180000 }, async t => {
   assert.ok(chrome, 'The local machine needs a system Chrome or Chromium binary')
   mkdirSync(report, { recursive: true })
   const dir = mkdtempSync(join(tmpdir(), 'longe-shiye-e2e-'))
   const env = {
     ...process.env,
+    TMPDIR: dir,
     LONGE_DEV_HOME: join(dir, 'profile'),
     LONGE_TEST_FILE: join(dir, 'entry'),
     LONGE_DEV_PREBUILT: '1',
@@ -55,21 +67,20 @@ test('M6 #136 / Shiye Notes single-book grant, same-name isolation, cross-window
   writeFileSync(join(dir, process.platform === 'darwin' ? 'open' : 'xdg-open'),
     '#!/bin/sh\numask 077\nprintf "%s" "$1" > "$LONGE_TEST_FILE"\n', { mode: 0o700 })
   const run = (...args) => JSON.parse(execFileSync(args[0], args.slice(1), { cwd: root, env, encoding: 'utf8' })).result
-  let browser, up = false, seeded
+  let browser, host
   const outside = [], errors = []
 
   t.after(async () => {
     try { await browser?.close() }
     finally {
-      if (up) run('bash', 'build/local.sh', 'down')
-      if (seeded?.folder) rmSync(seeded.folder, { recursive: true, force: true })
-      rmSync(dir, { recursive: true, force: true })
+      try { await host?.stop() }
+      finally { rmSync(dir, { recursive: true, force: true }) }
     }
   })
 
-  const origin = run('./desktop/应用管理.command').origin
-  up = true
-  seeded = run('./lg', 'data', 'seed', 'shiye', '--write')
+  host = await launchShiyeHost(env, run)
+  const { origin } = host
+  const seeded = run('./lg', 'data', 'seed', 'shiye', '--write')
   assert.equal(seeded.workerProcess, false)
   assert.equal(seeded.interface, 'longe.resource.read@1')
   const shiyePkg = JSON.parse(readFileSync(seeded.package, 'utf8'))
@@ -213,7 +224,7 @@ test('M6 #136 / Shiye Notes single-book grant, same-name isolation, cross-window
   await press(page, wbFrame.getByText('授权外部资料…'))
   const sheet = page.locator('dialog.ownerSheet')
   await sheet.getByRole('heading', { name: '授权外部只读资料' }).waitFor()
-  await sheet.locator('input[value="bk_valley_alpha001"]').waitFor()
+  await waitForBooks(sheet)
   const modalText = await sheet.innerText()
   assert.ok(modalText.includes('已交给外部模型的内容无法追回。'))
   assert.ok(modalText.includes('bk_valley_alpha001'))
@@ -267,7 +278,7 @@ test('M6 #136 / Shiye Notes single-book grant, same-name isolation, cross-window
   await setTheme(page, true)
   await press(page, wbAfter.locator('#add'))
   await press(page, wbAfter.getByText('授权外部资料…'))
-  await sheet.locator('input[value="bk_valley_alpha001"]').waitFor()
+  await waitForBooks(sheet)
   assert.equal(await confirmOnce.isDisabled(),true)
   await page.setViewportSize({width:390,height:844})
   assert.ok(await sheet.evaluate(el=>el.scrollWidth<=el.clientWidth+1))

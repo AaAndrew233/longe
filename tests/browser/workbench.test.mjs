@@ -6479,6 +6479,34 @@ test('#226 / ThreadStateLedger dual-window concurrent streaming, reconnect, Send
   await desk2.locator('#record > article[data-kind=accepted]').waitFor({timeout:15000})
   await desk2.locator('#phase').filter({hasText:'运行中'}).waitFor({timeout:15000})
 
+  // Reopen the same conversation while one of its own polls is still unanswered. The late answer belongs to the
+  // view that was cleared, so it must not move the cursor of the new one past the history it has yet to draw.
+  await desk2.locator('body').evaluate(async()=>{while(opening)await new Promise(r=>setTimeout(r,20))})
+  const previewSeen=Promise.withResolvers(),previewGate=Promise.withResolvers()
+  const pollSeen=Promise.withResolvers(),pollGate=Promise.withResolvers()
+  let previewing=false
+  await w2.route('**/api/service',async route=>{
+    const body=route.request().postDataJSON()
+    if(body?.operation==='snapshot'&&body.input?.session===sessionId){
+      if(body.input.after===0){previewing=true;previewSeen.resolve();await previewGate.promise}
+      else if(previewing){pollSeen.resolve();await pollGate.promise}
+    }
+    await route.fallback()
+  })
+  await desk2.locator('body').evaluate((_,sid)=>{window.reopened=window.choose(sid)},sessionId)
+  await previewSeen.promise
+  await pollSeen.promise
+  const previewAnswered=w2.waitForResponse(r=>r.url().endsWith('/api/service')&&
+    r.request().postDataJSON()?.operation==='snapshot'&&r.request().postDataJSON().input.after===0)
+  previewGate.resolve()
+  await (await previewAnswered).finished()
+  await w2.waitForTimeout(200)
+  pollGate.resolve()
+  await desk2.locator('body').evaluate(()=>window.reopened)
+  assert.equal(await desk2.locator('[data-kind=accepted]').getAttribute('data-send-key'),sendKey)
+  assert.equal(await desk2.locator('[data-kind=accepted]').count(),1)
+  await w2.unroute('**/api/service')
+
   // Simulate one dropped snapshot (disconnect) on Window 1 while streaming, then recover.
   await w1.unroute('**/api/service')
   let droppedOnce=false
