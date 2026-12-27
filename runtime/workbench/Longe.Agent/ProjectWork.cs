@@ -762,6 +762,11 @@ public sealed partial class AgentDesk
                 if (ProjectTools.Evaluate(liveMode,call.Name)==ToolPolicy.Deny)
                     return (new("失败：当前为计划模式，不能修改文件或运行命令。请保持只读规划或请用户调整访问权限。",
                         "计划模式，未执行",Failed:true),asked);
+                // R-22. A fifth background task cannot run even if approved. Do not spend a
+                // one-use exception request or prompt the user for an impossible action.
+                if (call.Name==ProjectTools.Run && Contracts.Parse<ProjectTools.RunArgs>(call).RunInBackground &&
+                    job.Commands.Count>=BackgroundLimit)
+                    return (CommandFailure("本轮最多启动四条后台命令。当前不能再启动。"),asked);
                 action=project.Prepare(call,liveMode);
             }
             catch (Exception e) when (e is ToolRefusal or IOException or UnauthorizedAccessException)

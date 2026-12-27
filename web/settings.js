@@ -259,6 +259,7 @@ export function createSettingsPage(ctx) {
   let healthPhase = 'idle'
   let runtimeReloading = false
   let commandInfo = null, commandPending = false
+  const expandedPaths = new Set()
   let usageSummary = null
 
   // Build static Cindy-style shell inside #settingsPage
@@ -2673,9 +2674,18 @@ export function createSettingsPage(ctx) {
           control: node('span', commandInfo?.shell || (commandInfo ? '不可用' : unavailable ? '未连接' : '正在读取…'), 'spInfoValue') }),
         ...[['inherited','宿主搜索路径'],['added','Longe 补充的路径']].map(([key,title]) => {
           const names = commandInfo?.[key]
-          const paths = node('div', null, 'spCommandPaths')
-          for (const path of names?.length ? names : [names ? '无' : '—']) paths.append(node('code', path))
-          return row({ title, control: paths, wrap: true })
+          const paths = node('details', null, 'spCommandPaths')
+          const summary = node('summary', title)
+          summary.append(node('span', names ? names.length + ' 个目录' : '—', 'spInfoValue'))
+          paths.append(summary)
+          for (const path of names || []) paths.append(node('code', path))
+          paths.open = expandedPaths.has(key)
+          paths.ontoggle = () => {
+            if (!paths.isConnected) return
+            if (paths.open) expandedPaths.add(key)
+            else expandedPaths.delete(key)
+          }
+          return paths
         })
       )),
       storageSection(),

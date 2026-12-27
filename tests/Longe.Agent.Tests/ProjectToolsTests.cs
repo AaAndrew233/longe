@@ -350,8 +350,8 @@ public sealed class ProjectToolsTests
         var model=new Scripted(Start(1),Start(2),Start(3),Start(4),Start(5),Use(Run("echo keep")),Say("结束"));
         await using var p=new Project(model);
         p.T.Send("测试限额");
-        for (var i=0;i<5;i++) p.T.Decide(await p.T.Wait("action"),true);
-        await p.T.Wait("action");
+        for (var i=0;i<4;i++) p.T.Decide(await p.T.Wait("action"),true);
+        Assert.Equal("echo keep",(await p.T.Wait("action")).GetProperty("command").GetString());
         Assert.Contains("最多启动四条",model.Last(5));
         Assert.False(File.Exists(p.At("pid5")));
         var pids=await Task.WhenAll(Enumerable.Range(1,4).Select(n=>Pid(p.At($"pid{n}"))));
@@ -440,6 +440,40 @@ public sealed class ProjectToolsTests
         p.T.Decide(review,false);
         await p.T.Wait();
         Assert.Contains("23 字节未保留",model.Last(3));
+    }
+
+    [Fact]
+    public void S9_RecoverUnknownBackgroundReceiptOnceAndNeverStartItAgain()
+    {
+        var folder=Directory.CreateTempSubdirectory("longe-recover-command-");
+        try
+        {
+            var sid=Wire.Id();
+            var task=Wire.Id();
+            var id=Wire.Id();
+            using (var journal=new Journal(folder.FullName,"signed@owner",TimeProvider.System))
+            {
+                var s=journal.Create(sid,tutorial:true);
+                journal.Append(s,new Note("accepted","试运行",task,JobState.Accepted,Wire.Id(),"fp",Model:"practice",Generation:1));
+                journal.Append(s,new Note("running",Task:task,Phase:JobState.Running,Generation:1));
+                journal.Append(s,new Note("commandBackground","sleep 10",task,Step:id,Code:"Workspace",Generation:1));
+                Assert.Equal(ResourceState.Running,s.Resources[id].State);
+            }
+            using (var next=new Journal(folder.FullName,"signed@owner",TimeProvider.System))
+            {
+                var s=next.Read(sid);
+                next.Recover(s);
+                Assert.Equal(JobState.Interrupted,s.Phase);
+                Assert.Equal(ResourceState.Unknown,s.Resources[id].State);
+                Assert.Equal("UNKNOWN",s.Resources[id].CompletionEvidence);
+                var last=s.Seq;
+                next.Recover(s);
+                Assert.Equal(last,s.Seq);
+                Assert.Single(s.Events,e=>e.Item.Kind=="commandBackground");
+                Assert.Contains("未重新启动",s.Events.Single(e=>e.Item.Kind=="commandEnd").Item.Text);
+            }
+        }
+        finally { folder.Delete(true); }
     }
 
     [Fact]
