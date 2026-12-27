@@ -753,6 +753,8 @@ public sealed partial class DesktopMemoryTests
     private sealed class LoopbackLlmEndpoint : IAsyncDisposable
     {
         private readonly HttpListener server;
+        // Close() can fail the pending accept before IsListening turns false. Decide by our own intent.
+        private volatile bool closing;
         private readonly Task loop;
         internal int Status = 200;
         internal readonly ConcurrentQueue<string> Seen = new();
@@ -780,12 +782,13 @@ public sealed partial class DesktopMemoryTests
                             "\n\ndata: [DONE]\n\n"));
                     }
                 }
-                catch (Exception ex) when (!server.IsListening && ex is HttpListenerException or ObjectDisposedException) { }
+                catch (Exception ex) when ((closing || !server.IsListening) && ex is HttpListenerException or ObjectDisposedException) { }
             });
         }
 
         public async ValueTask DisposeAsync()
         {
+            closing = true;
             try { server.Close(); } catch (HttpListenerException) { }
             await loop;
         }
