@@ -1,10 +1,14 @@
 using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Longe.Agent.Core;
 
 // R-22, D-115. Pure decisions. Availability is proved by the platform adapter, a matching
 // restricted failure by this turn's registry and approval by the trusted decision boundary.
+[JsonConverter(typeof(CommandScopeJson))]
 internal enum CommandScope { Denied, Review, Workspace, Once, Full }
+internal sealed class CommandScopeJson() : JsonStringEnumConverter<CommandScope>(JsonNamingPolicy.CamelCase, allowIntegerValues: false);
 
 internal static class CommandPolicy
 {

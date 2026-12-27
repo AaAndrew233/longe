@@ -49,13 +49,27 @@ static int matches_directory(const char *expected, const char *root, const char 
 
 static void child_exited(int signo) { (void)signo; }
 
+// Inherited SIG_IGN survives execve; restore default dispositions so a daemon or
+// background host does not silently suppress SIGHUP/SIGINT/SIGPIPE inside commands.
+static int reset_signals(void)
+{
+    static const int handled[] = {
+        SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGALRM, SIGTERM,
+        SIGUSR1, SIGUSR2, SIGCHLD, SIGTSTP, SIGTTIN, SIGTTOU
+    };
+    for (size_t i = 0; i < sizeof(handled) / sizeof(handled[0]); i++) {
+        if (signal(handled[i], SIG_DFL) == SIG_ERR) return 0;
+    }
+    return 1;
+}
+
 static void launch(int status_fd, char **argv, const sigset_t *unblocked)
 {
     int input = open("/dev/null", O_RDONLY);
     int error = 0;
     if (input >= 0 && setpgid(0, 0) == 0 && dup2(input, STDIN_FILENO) == STDIN_FILENO &&
         dup2(STDOUT_FILENO, STDERR_FILENO) == STDERR_FILENO &&
-        signal(SIGPIPE, SIG_DFL) != SIG_ERR && sigprocmask(SIG_SETMASK, unblocked, NULL) == 0) {
+        reset_signals() && sigprocmask(SIG_SETMASK, unblocked, NULL) == 0) {
         close(input);
         char tmp[PATH_MAX];
         if (*argv[2] && (!temporary_directory(tmp) || !restrict_writes(argv[2], argv[3], tmp))) error = -1;
