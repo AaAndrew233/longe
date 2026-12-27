@@ -107,7 +107,8 @@ internal sealed record Usage(int Input, int Output, int Reasoning=0, decimal? Al
 // In particular no tool payload, document body, credential or model-private field.
 internal sealed record RequestInfo(Stage Stage, string Label, string Destination, bool External,
     string Instruction, string[] Tools, int Capacity, int Reserve, int MaxInput,
-    int EstimatedInput, int MessageCount, string? TargetId=null, string[]? Instructions=null);
+    int EstimatedInput, int MessageCount, string? TargetId=null, string[]? Instructions=null,
+    int? EffectiveMaxTokens=null, bool? MaxTokensClamped=null);
 internal sealed record RequestTime(long ElapsedMs, long? FirstTextMs=null);
 internal sealed record Branch(string Parent,long Through,long RedactedThrough,string Title);
 internal sealed record ProjectRelation(string Parent,string Child,int Distance);
@@ -146,7 +147,11 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     SensitivityLevel? ReferenceWatermark=null,
     long? MemoryAnchorSeq=null,
     SensitivityLevel? PendingMemoryLevel=null,
-    MemoryDelivery? Delivery=null);
+    MemoryDelivery? Delivery=null,
+    // D-112, R-8, R-12 (#302). Sanitized provider request & trace ids recorded on attempt end records
+    // (always null for incognito sessions, local agents, and practice models; never sent to models).
+    string? ProviderRequestId=null,
+    string? ProviderTraceId=null);
 internal sealed record MemoryNoticeRecord(
     string Kind,
     string? MemoryId=null,
