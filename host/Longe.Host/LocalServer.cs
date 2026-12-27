@@ -118,7 +118,7 @@ internal static class LocalServer
             }
             catch (Longe.Agent.DeskError failure) when (!response.HasStarted)
             {
-                await Error(failure.Code, failure.Code=="DENIED" ? 403 : 409).ExecuteAsync(context);
+                await Error(failure.Code, failure.Code=="DENIED" ? 403 : 409, failure.Detail).ExecuteAsync(context);
             }
             catch (HostError failure) when (!response.HasStarted)
             {

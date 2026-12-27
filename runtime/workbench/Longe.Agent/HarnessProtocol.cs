@@ -352,7 +352,9 @@ internal sealed record RuntimeCapabilitySnapshot(
     ModelCapabilities Capabilities,
     int SchemaVersion = 1,
     // M6 #136, D-71 §7, D-105. Frozen read-only external resource tool capabilities for this turn.
-    ExternalToolCapability[]? ExternalTools = null)
+    ExternalToolCapability[]? ExternalTools = null,
+    // D-111 (#299). Frozen dynamic per-request output ceiling flag from ModelProfile.
+    bool DynamicOutputCeiling = false)
 {
     internal bool ContextKnown =>
         Capacity > 0 && Reserve > 0 && MaxInput > 0 &&
@@ -380,6 +382,7 @@ internal sealed record RuntimeCapabilitySnapshot(
             profile.Capacity,
             profile.Reserve,
             profile.MaxInput,
+            profile.DynamicOutputCeiling,
             caps.Streaming,
             caps.Cancellation,
             caps.Resume,
@@ -395,7 +398,8 @@ internal sealed record RuntimeCapabilitySnapshot(
         return new(snapshotId, "longe-agent", caps.RuntimeVersion, app.Generation, caps.ProviderId,
             profile.Id, profile.Label, profile.Destination, profile.External, caps.ProtocolId,
             caps.ProtocolVersion, caps.AdapterBuild, contractDigest, toolCatalogDigest,
-            profile.Capacity, profile.Reserve, profile.MaxInput, now, caps);
+            profile.Capacity, profile.Reserve, profile.MaxInput, now, caps,
+            DynamicOutputCeiling: profile.DynamicOutputCeiling);
     }
 
     internal static RuntimeCapabilitySnapshot FreezeWithExternal(RuntimeCapabilitySnapshot baseSnap,
@@ -599,6 +603,74 @@ internal sealed class ArtifactStore(string root, string identity, IReadOnlyList<
                 if (LocalPathProbe.InspectKind(blob) == LocalPathEntryKind.RegularFile) File.Delete(blob);
             }
         }
+    }
+
+    // D-113 (#303). Enumerates artifact IDs whose .meta belongs to the given session.
+    internal string[] ListSessionArtifactIds(string sessionId)
+    {
+        Wire.RequireId(sessionId);
+        if (!Directory.Exists(directory)) return [];
+        var list = new List<string>();
+        foreach (var path in Directory.EnumerateFiles(directory, "*.meta"))
+        {
+            try
+            {
+                if (LocalPathProbe.InspectKind(path) != LocalPathEntryKind.RegularFile) continue;
+                var m = JsonSerializer.Deserialize(Wire.Read(path, 8192), AgentJsonContext.Strict.Meta);
+                if (m != null && string.Equals(m.SessionId, sessionId, StringComparison.Ordinal) &&
+                    Wire.ValidId(m.ArtifactId))
+                    list.Add(m.ArtifactId);
+            }
+            catch { }
+        }
+        return list.Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    // D-113 (#303). Permanently deletes an artifact exclusive to a deleted session (.meta, .cleaned,
+    // and content-addressed .blob only when no remaining uncleaned .meta references that digest).
+    internal bool DeleteExclusiveArtifact(string artifactId)
+    {
+        Wire.RequireId(artifactId);
+        var metaPath = MetaPath(artifactId);
+        var cleanedPath = CleanedPath(artifactId);
+        string? digestToDrop = null;
+        var removed = false;
+        if (LocalPathProbe.InspectKind(metaPath) == LocalPathEntryKind.RegularFile)
+        {
+            try
+            {
+                var meta = JsonSerializer.Deserialize(Wire.Read(metaPath, 8192), AgentJsonContext.Strict.Meta);
+                digestToDrop = meta?.Digest;
+            }
+            catch { }
+            OwnerOnlyPath.DeleteFile(metaPath, OwnerOnlyPath.CaptureFile(metaPath, false));
+            removed = true;
+        }
+        if (LocalPathProbe.InspectKind(cleanedPath) == LocalPathEntryKind.RegularFile)
+        {
+            OwnerOnlyPath.DeleteFile(cleanedPath, OwnerOnlyPath.CaptureFile(cleanedPath, false));
+            removed = true;
+        }
+        if (!string.IsNullOrEmpty(digestToDrop))
+        {
+            var stillReferenced = Directory.Exists(directory) && Directory.EnumerateFiles(directory, "*.meta")
+                .Any(path =>
+                {
+                    try
+                    {
+                        var m = JsonSerializer.Deserialize(Wire.Read(path, 8192), AgentJsonContext.Strict.Meta);
+                        return m != null && !m.Cleaned && m.Digest == digestToDrop;
+                    }
+                    catch { return true; }
+                });
+            if (!stillReferenced)
+            {
+                var blob = BlobPath(digestToDrop);
+                if (LocalPathProbe.InspectKind(blob) == LocalPathEntryKind.RegularFile)
+                    OwnerOnlyPath.DeleteFile(blob, OwnerOnlyPath.CaptureFile(blob, false));
+            }
+        }
+        return removed;
     }
 
     internal (ArtifactRef Reference, string Text) ResolveCommandOutput(
