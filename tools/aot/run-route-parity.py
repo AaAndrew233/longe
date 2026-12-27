@@ -482,6 +482,27 @@ def sample_body(path: str) -> bytes:
     return json.dumps(bodies.get(path, {})).encode("utf-8")
 
 
+def persisted_groups(port, headers, call):
+    # An empty POST is a no-op. It never exercises the generated persistence metadata.
+    path = "/api/rail/groups"
+    group = "c" * 32
+    expected = {"revision": 1, "collapsedGroups": [group]}
+    sequence = (
+        ("POST", {"revision": 0, "collapsedGroups": [group]}, 200, expected),
+        ("POST", {"revision": 0, "collapsedGroups": []}, 409, {"code": "STALE"}),
+        ("GET", None, 200, expected),
+    )
+    responses = []
+    for method, payload, status, body in sequence:
+        actual, _, raw = call(port, method, path, headers,
+                              json.dumps(payload).encode("utf-8") if payload is not None else None)
+        received = json.loads(raw)
+        require(actual == status and received == body and
+                (status != 200 or type(received.get("revision")) is int), "non-empty group write, CAS and reload")
+        responses.append({"status": actual, "json": received})
+    return responses
+
+
 def exercise_host(port: int, owner: str, routes: list[tuple[str, str, str]], home: Path, started: float) -> dict:
     # Acquire valid UI session via lg owner key -> /api/ticket -> /api/session.
     st_t, _, raw_t = http_call(port, "POST", "/api/ticket", {
@@ -586,6 +607,8 @@ def exercise_host(port: int, owner: str, routes: list[tuple[str, str, str]], hom
             entry["bytes"] = len(body)
         validate_route(method, path, category, entry)
         results[f"{method} {path}"] = entry
+
+    results["POST /api/rail/groups"]["persistence"] = persisted_groups(port, ui_headers, http_call)
 
     # A malformed, non-destructive request must fail before reaching StorageCleaner.
     bad, hdrs, body = http_call(port, "POST", "/api/storage/clean", ui_headers, b'{"unrecognizedField":"private-marker"}')

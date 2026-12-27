@@ -28,6 +28,27 @@ class RouteParityTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             CODE["norm_json"]({"context": "not-a-team-generation"}, "/api/team/status")
 
+    def test_empty_and_stale_group_writes_are_not_persistence(self):
+        import json
+
+        saved = {"revision": 1, "collapsedGroups": ["c" * 32]}
+        empty = {"revision": 0, "collapsedGroups": []}
+        reply = [(200, saved), (409, {"code": "STALE"}), (200, saved)]
+
+        def run(rows):
+            queue = iter(rows)
+            def call(port, method, path, headers, data):
+                status, body = next(queue)
+                return status, {}, json.dumps(body).encode()
+            return CODE["persisted_groups"](1, HEADERS, call)
+
+        self.assertEqual([200, 409, 200], [v["status"] for v in run(reply)])
+        for index, change in enumerate(((200, empty), (200, saved), (200, empty), (200, {**saved, "revision": True}))):
+            case = reply.copy()
+            case[min(index, 2)] = change
+            with self.subTest(step=index), self.assertRaises(RuntimeError):
+                run(case)
+
     def test_equal_errors_are_not_success(self):
         for path, code, group in (("/api/state", 500, "Host & Apps"), ("/apps", 404, "Static Asset"),
                                   ("/api/views/{viewId}", 404, "System Views"),

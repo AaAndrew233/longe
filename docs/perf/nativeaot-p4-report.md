@@ -18,6 +18,10 @@
 - Host 已和 M11 使用的 `Microsoft.Data.Sqlite 10.0.9`、`SQLitePCLRaw.lib.e_sqlite3 2.1.14` 联编。两种架构的严格发布日志均未见警告。包内库加载与同团队签名另行验证。
 - 早期 arm64 发布在生成 dSYM 时遇到 SDK 的 Swift 模块缓存缺失，且 `dwarfdump --verify` 报告重叠的异常处理区间。现在 [macOS Release 构建](../../host/Longe.Host/Longe.Host.csproj) 生成链接地址映射，映射留在构建目录。门禁用 [apple_link_map.py](../../build/apple_link_map.py) 核对架构、入口和运行时调试头，记录 Mach-O UUID、映射与镜像摘要。链接映射不含 dSYM 的源行级信息。Debug 沿用 SDK 配置。
 
+## 非空会话组与权限回归
+
+首次主干合流的路由对拍中，向 `/api/rail/groups` 提交空数组命中了无需写盘的分支。随后整树验收失败，暴露出保存非空折叠列表时选错了序列化上下文。现在使用 Host 的显式类型元数据。路由检查仍保留空数组样本，另在同一检查中保存非空列表、拒绝旧修订写入并重新读取，逐个验证状态码与内容。旧版文件通过独立的严格结构验证。首轮完整检查还发现团队回执、测试夹具序列化和拾页目录检查失败，整树结论以修复后重跑为准。
+
 ## 入口和回执
 
 [清册](../../contracts/ROUTES.md) 由 `RouteContractTests` 根据 `EndpointDataSource` 与测试注解生成。修改路由时应先补测试，再用 `LONGE_UPDATE_ROUTES=1 dotnet test tests/Longe.Host.Tests --filter RouteContractTests` 更新清册。[本机门禁](../../build/verify.py) 在新的输出目录构建 JIT 与 NativeAOT，检查原生 SQLite 和映射文件，运行相同的 [HTTP、WebSocket](../../tools/aot/run-route-parity.py) 与 [生产管道](../../tools/aot/pipe_parity.py) 用例。
