@@ -1,3 +1,4 @@
+using Longe.Agent.Team;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -63,6 +64,8 @@ internal sealed record TeamStoredPolicy(
 internal sealed record TeamHostStateFile
 {
     public string TeamHostId { get; set; } = "";
+    public string? LocalOwner { get; set; }
+    public int LocalPort { get; set; }
     public string TeamName { get; set; } = "Longe 团队空间";
     public DateTimeOffset CreatedAtUtc { get; set; }
     public TeamStoredPolicy Policy { get; set; } = new(
@@ -159,6 +162,21 @@ internal sealed class TeamHostStore : IDisposable
     internal string TeamHostId { get { lock (gate) return state.TeamHostId; } }
     internal string TeamName { get { lock (gate) return state.TeamName; } }
 
+    // A vault error can leave an empty directory or an old, ownerless ledger. Reading status
+    // does not bind a port, create a lock, or prompt for a device credential.
+    internal static bool HasOwner(string directory)
+    {
+        var file = Path.Combine(directory, "team-host-state.json");
+        if (!File.Exists(file)) return false;
+        var expected = OwnerOnlyPath.CaptureFile(file, false);
+        using var input = OwnerOnlyPath.OpenFile(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        OwnerOnlyPath.ValidateFile(input, expected);
+        var saved = JsonSerializer.Deserialize<TeamHostStateFile>(input, StoreJsonOptions)
+            ?? throw new TeamProtocolException("STORAGE", 503, "团队档案不可用。");
+        return saved.LocalOwner != null && saved.LocalPort is > 0 and <= 65535 &&
+            saved.Members.Any(m => m.MemberId == saved.LocalOwner && m.Role == "organizer" && m.Status == "active");
+    }
+
     private TeamHostStateFile LoadOrCreate(string teamName)
     {
         if (OwnerOnlyPath.ValidateFileIfExists(stateFilePath,false))
@@ -176,7 +194,8 @@ internal sealed class TeamHostStore : IDisposable
             TeamName = string.IsNullOrWhiteSpace(teamName) ? "Longe 团队空间" : teamName.Trim(),
             CreatedAtUtc = clock.GetUtcNow()
         };
-        SaveLocked(fresh);
+        // The first durable record must contain the organizer. A rejected vault operation
+        // must not pin an empty team name, inaccessible listener or stale invitation.
         return fresh;
     }
 
@@ -232,7 +251,8 @@ internal sealed class TeamHostStore : IDisposable
     }
 
     /// <summary>Bootstraps the initial organizer member and returns the one-time token strictly to the host creator.</summary>
-    internal (TeamMemberView Member, string Token) EnsureBootstrapOrganizer(string displayName)
+    internal (TeamMemberView Member, string Token) EnsureBootstrapOrganizer(string displayName,
+        Action<TeamMemberView, string>? register = null, int localPort = 0)
     {
         lock (gate)
         {
@@ -251,12 +271,29 @@ internal sealed class TeamHostStore : IDisposable
                 AuthGen: 1,
                 TokenSha256Hex: hash,
                 JoinedAtUtc: now);
-            SaveLocked(state with { Members=[..state.Members,member] });
+            // R-8. Never publish an owner whose token could not be put in the OS vault.
+            register?.Invoke(ToMemberView(member), token);
+            SaveLocked(state with { Members = [..state.Members, member],
+                LocalOwner = register == null ? null : member.MemberId, LocalPort = localPort });
             return (ToMemberView(member), token);
         }
     }
 
     /// <summary>R-7. Issues a high-entropy (&gt;= 192 bit), short-TTL one-time invite code; stores ONLY its SHA-256 hash.</summary>
+    internal TeamConnectionMetadata? LocalOwner()
+    {
+        lock (gate)
+        {
+            RequireStore();
+            if (state.LocalOwner == null) return null;
+            var owner = state.Members.SingleOrDefault(m => m.MemberId == state.LocalOwner);
+            if (owner is not { Status: "active", Role: "organizer" } || state.LocalPort is < 1 or > 65535)
+                throw new TeamProtocolException("REVOKED", 403, "本机组织者身份已失效。");
+            return new($"http://127.0.0.1:{state.LocalPort}", state.TeamHostId, state.TeamName, owner.MemberId,
+                owner.DisplayName, owner.Role, owner.AuthGen);
+        }
+    }
+
     internal TeamInviteIssueResponse IssueInvite(TeamAuthenticatedMember actor, TeamInviteIssueRequest request)
     {
         var role = string.Equals(request.Role, "organizer", StringComparison.OrdinalIgnoreCase) ? "organizer" : "member";
@@ -505,6 +542,9 @@ internal sealed class TeamHostStore : IDisposable
         if (!validation.Ok)
             throw new TeamProtocolException(validation.ErrorCode ?? "INVALID_REFERENCE", 400, validation.Detail ?? "引用校验未通过。");
 
+        // R-9 (M11 zero local memory leak) & R-12 (#237 outbound secret-shape screening).
+        TeamOutboundGuard.EnsureSafeForTeam(text, validation.AcceptedSnippets);
+
         lock (gate)
         {
             EnsureAuthorized(actor, TeamHostOp.SubmitMessage);
@@ -558,6 +598,9 @@ internal sealed class TeamHostStore : IDisposable
         if (!validation.Ok)
             throw new TeamProtocolException(validation.ErrorCode ?? "INVALID_REFERENCE", 400, validation.Detail ?? "引用校验未通过。");
 
+        // R-9 (M11 zero local memory leak) & R-12 (#237 outbound secret-shape screening).
+        TeamOutboundGuard.EnsureSafeForTeam(text, validation.AcceptedSnippets);
+
         lock (gate)
         {
             EnsureAuthorized(actor, TeamHostOp.ReviseSlot);
@@ -586,6 +629,7 @@ internal sealed class TeamHostStore : IDisposable
             var retained = rawSnippets is null ? slot.Versions[^1].Snippets : validation.AcceptedSnippets;
             if (rawSnippets is null && retained.Count != 0)
             {
+                TeamOutboundGuard.EnsureSafeForTeam(text, retained);
                 var combined = TeamSnippetMaterializer.ValidateSubmission(text,
                     retained.Select(x => JsonSerializer.SerializeToElement(x, JsonSerializerOptions.Web)).ToArray(),
                     actor.DisplayName, scanner);

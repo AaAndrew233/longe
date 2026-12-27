@@ -503,6 +503,8 @@ summary{cursor:pointer;overflow-wrap:anywhere}
 #suggestions small{color:var(--muted);text-align:right}
 /* Command names are short and stay whole. File paths in the @ list may still wrap. */
 #suggestions.slash button>span{flex:none}
+#suggestions.slash button.fromLibrary>span{flex:0 1 auto;min-width:0;max-width:56%}
+#suggestions .fromLibrary small{min-width:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 #detailBody{overflow:auto;overscroll-behavior:contain;flex:1;padding:0 16px;overflow-wrap:anywhere}
 .panelSection{padding:17px 0;border-bottom:1px solid var(--line);font-size:var(--text-sm)}
 .panelSection h3{font-size:var(--text-base);margin-bottom:11px}
