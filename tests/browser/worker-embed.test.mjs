@@ -1415,7 +1415,8 @@ test('A-18 / Embedded workbench page behaviour', async t => {
   for (const [reason, name] of [
     ['stream', 'a denied reconnect removes the old transcript and leaves typed text untouched'],
     ['cursor', '重连游标过期后拒读快照，撤下旧历史并隔离输入'],
-    ['sequence', '提交序号冲突后拒读快照，撤下旧历史并隔离输入']
+    ['sequence', '提交序号冲突后拒读快照，撤下旧历史并隔离输入'],
+    ['submit', '提交时会话已不可见，隔离草稿且区分个人模型或配置缺失']
   ]) {
     await t.test('A-21 / ' + name, async t => {
       const session = await createSession('撤权后隐藏历史')
@@ -1448,10 +1449,24 @@ test('A-18 / Embedded workbench page behaviour', async t => {
       }
       await page.route('**/v1/sessions/*/turns', route => {
         attempts++
+        if (reason === 'submit') {
+          const errorCode = ['BYOK_NOT_FOUND', 'PROFILE_NOT_FOUND'][attempts - 1] || 'NOT_FOUND'
+          return route.fulfill({ status: 404, json: { errorCode } })
+        }
         return route.fulfill({ status: 409, json: { errorCode: 'STALE_SEQ' } })
       })
       try {
-        if (reason === 'sequence') {
+        if (reason === 'submit' || reason === 'sequence') {
+          if (reason === 'submit') {
+            for (let n = 1; n <= 2; n++) {
+              await ui.getByTestId('send-btn').click()
+              await poll(() => attempts === n, 'Expected a user-initiated retry')
+              await ui.getByTestId('composer-note').filter({ hasText: '草稿已保留' }).waitFor()
+              await ui.locator('[data-testid="send-btn"]:not([disabled])').waitFor()
+              assert.match(await timelineText(ui), /过期权限内容/)
+              assert.equal(await ui.getByTestId('composer-input').inputValue(), '只留在当前输入框')
+            }
+          }
           await ui.getByTestId('send-btn').click()
         } else {
           await page.route('**/v1/sessions/*/events?*',
@@ -1467,7 +1482,7 @@ test('A-18 / Embedded workbench page behaviour', async t => {
         await frame.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
       }
       assert.equal(await ui.getByTestId('session-item-' + session.sessionId).count(), 0)
-      assert.equal(snapshotDenied, reason === 'stream' ? 0 : 1)
+      assert.equal(snapshotDenied, ['stream', 'submit'].includes(reason) ? 0 : 1)
       assert.doesNotMatch(await timelineText(ui), /过期权限内容/)
       const box = ui.getByTestId('composer-input')
       assert.equal(await box.inputValue(),'只留在当前输入框')
@@ -1491,7 +1506,7 @@ test('A-18 / Embedded workbench page behaviour', async t => {
       await ui.locator('[data-testid="send-btn"]:not([disabled])').waitFor()
       assert.equal(await box.inputValue(),'')
       await poll(async () => posts === 1,'Expected exactly one explicit new session')
-      assert.equal(attempts,reason === 'sequence' ? 1 : 0)
+      assert.equal(attempts,reason === 'submit' ? 3 : reason === 'sequence' ? 1 : 0)
       assert.deepEqual(errors, [])
     })
   }
