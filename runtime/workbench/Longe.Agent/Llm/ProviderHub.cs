@@ -1324,12 +1324,15 @@ internal sealed class RouteModel(ProviderHub hub,ProviderProfile route,ModelDesc
     internal WireCall Call()=>new(route,model,ModelCatalog.WireId(route,model.Id),route.ResolveCompat(model.Id),
         Effort,Reserve);
 
-    public int Measure(Turn turn)
+    public int Measure(Turn turn)=>Estimate(turn).Input;
+
+    // R-10. Fingerprint exactly what the adapter counted, including the tool schemas and system head.
+    internal (int Input,byte[] Payload) Estimate(Turn turn)
     {
         (turn,var images)=Attachments.Outline(turn);
         var payload=route.Api==Protocols.Messages ? AnthropicMessagesWire.Serialize(Call(),turn) :
             ChatCompletionsWire.Serialize(Call(),turn);
-        return checked(GoModel.EstimateTokens(payload,turn)+images);
+        return (checked(GoModel.EstimateTokens(payload,turn)+images),payload);
     }
 
     // R-23. One shell line, no tools, no conversation, no reasoning and no retry. R-8: the consent

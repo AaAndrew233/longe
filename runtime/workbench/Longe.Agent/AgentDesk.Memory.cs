@@ -230,7 +230,10 @@ public sealed partial class AgentDesk
             lines.Add(new Line(
                 role,
                 content,
-                Files: row.Files?.Select(f => new LineFile(f)).ToArray()));
+                Files: row.Files?.Select(f => new LineFile(f)).ToArray(),
+                // S-12. Only originally accepted lines in this authorized projection carry a clock.
+                HistoricalClock: row.Kind=="accepted" && session!=null && row.Seq>session.ClockCutoff && row.Seq<=session.Seq
+                    ? session.Events[(int)row.Seq-1].Item.RuntimeContext : null));
         }
 
         while (snapIdx < replayed.Length)

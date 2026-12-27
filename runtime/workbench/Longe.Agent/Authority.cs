@@ -340,7 +340,7 @@ public sealed partial class AgentDesk
         {
             // Carrying everything may need the same local summary that sending would make (S-11).
             if (!input.All) throw new DeskError("CAPACITY");
-            try { SetHistory(trial,[new(s.Seq+1,"summary",ContextView.Compact(s,rows).Text),..rows[^2..]]); }
+            try { SetHistory(trial,[new(s.Seq+1,"summary",ContextView.Compact(s,rows).Text),..rows[^2..]],compacted:true); }
             catch (DeskError) { throw new DeskError("CAPACITY"); }
             if (!Fits(trial,trial.NextTurn())) throw new DeskError("CAPACITY");
         }
@@ -695,7 +695,7 @@ public sealed partial class AgentDesk
                     log.Append(s,new Note("accepted",execText!,execJob!.Id,JobState.Accepted,execReqId,execFingerprint,
                         Model:s.Model,Sources:job.Grant.Materials.Select(m=>m.Source).ToArray(),
                         Generation:binding.Generation,Capability:execJob.Snapshot.ToStamp(),
-                        ProjectPlan:acceptedPlanRecord));
+                        ProjectPlan:acceptedPlanRecord,RuntimeContext:execJob.Clock));
                     if (execJob.PinnedInstructions!=null) lockedInstructions[s.Id]=execJob.PinnedInstructions;
                     else lockedInstructions.Remove(s.Id);
                     freshGroups.Remove(s.Id);

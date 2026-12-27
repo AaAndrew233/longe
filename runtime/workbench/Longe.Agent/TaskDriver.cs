@@ -78,7 +78,7 @@ public sealed partial class AgentDesk
 
     private sealed record ToolMessageMeta(string ToolName,string? TargetPath,bool Failed,int Order);
 
-    private sealed class Job(Conversation s,string id,AccessGrant grant,IModel model,
+    private sealed partial class Job(Conversation s,string id,AccessGrant grant,IModel model,
         RuntimeCapabilitySnapshot snapshot,string question,bool write,string editor,
         SkillProfile? skill=null,MethodStamp? method=null,ProjectTools? project=null,AttachmentStamp[]? files=null,
         string executor="longe",LiupeiOptions? methodOptions=null,
@@ -181,7 +181,7 @@ public sealed partial class AgentDesk
             var receipt=SkillCatalog.Instruction(Skill,record:true);
             return sent.Contains(section,StringComparison.Ordinal) ? sent.Replace(section,receipt,StringComparison.Ordinal) : receipt;
         }
-        internal Turn NextTurn(Line[]? overrideMessages=null)=>Case is { } c ? LoadingTurn(c,overrideMessages) :
+        private Turn BuildTurn(Line[]? overrideMessages=null)=>Case is { } c ? LoadingTurn(c,overrideMessages) :
             new(Session.Id,Id,Step,Stage,Question,
             [new("system",SystemInstruction()),..(overrideMessages ?? Messages.ToArray()),
                 ..AutoCompacted && overrideMessages==null ? new[]{new Line("system",Longe.Agent.Core.ActiveWorkCompactor.AutoContinuationHint)} : Array.Empty<Line>()],
@@ -210,8 +210,17 @@ public sealed partial class AgentDesk
             job.Messages.Insert(job.Messages.Count-1,new("user",block.BlockText));
     }
 
-    private void SetHistory(Job job,HistoryItem[] rows)
+    private void SetHistory(Job job,HistoryItem[] rows,bool compacted=false)
     {
+        // S-12. Route previews and admission count the same host context. Reuse the first reading
+        // for a smaller candidate and keep the projection fixed until dispatch, even after append.
+        job.ClockCompacted|=compacted;
+        if (job.Clock==null && job.Model is RouteModel or GroupTask)
+        {
+            var previous=rows.LastOrDefault(r=>r.Kind is "accepted" or "answer" or "answered" or "plan");
+            job.Clock=RuntimeStamp.Capture(time,job.NextTurn().Tools.Contains(ProjectTools.Run),
+                previous==null ? null : job.Session.Events[(int)previous.Seq-1].Time);
+        }
         job.PreTurnHistoryRows=rows;
         job.MemoryProjection=ProjectMemoryForJob(job);
         job.Messages.Clear();
@@ -223,12 +232,10 @@ public sealed partial class AgentDesk
         job.HistoryPrefixCount=job.Messages.Count;
     }
 
-    private static bool Fits(Job job,Turn turn)
-    {
-        var s=job.Snapshot;
-        var bytes=job.Model.Measure(turn);
-        return bytes>=0 && bytes<=s.MaxInput && (long)bytes+s.Reserve<=s.Capacity;
-    }
+    private static bool Fits(Job job,Turn turn)=>Fits(job,Meter(job,turn));
+
+    private static bool Fits(Job job,MeasuredContext context)=>Core.ContextMeter.Fits(context.Reading.Input,
+        job.Snapshot.MaxInput,job.Snapshot.Reserve,job.Snapshot.Capacity);
 
     private HistoryItem[] History(Conversation s,Access view)=>
         ContextView.Authorized(s,view.From,view.Handoff,ErasedIn(s).ToHashSet(StringComparer.Ordinal));
@@ -275,10 +282,10 @@ public sealed partial class AgentDesk
         Condensed result;
         try { result=ContextView.Compact(s,rows,ignoreBusy,previousSidecar:sidecar,erasedIds:erased,authorizedAfter:view.From); }
         catch (DeskError) { throw new DeskError("CAPACITY"); }
-        SetHistory(job,[new(s.Seq+1,"summary",result.Text),..rows[^2..]]);
+        SetHistory(job,[new(s.Seq+1,"summary",result.Text),..rows[^2..]],compacted:true);
         // R-10. Admission is a new user intent, even when the history
         // needed to shrink first. Only a committed intra-turn checkpoint resumes.
-        if (!Fits(job,job.NextTurn())) throw new DeskError("CAPACITY");
+        if (!Fits(job,Meter(job,job.NextTurn(),compacted:true))) throw new DeskError("CAPACITY");
         return result;
     }
 
@@ -657,7 +664,7 @@ public sealed partial class AgentDesk
             baseRevision=job.Session.Seq;
             basePrefixDigest=job.Session.Head;
             permRev=job.Grant.Revision;
-            beforeBytes=job.Model.Measure(job.NextTurn());
+            beforeBytes=Meter(job,job.NextTurn()).Reading.Input;
             var openOps=job.Session.UnresolvedFor(job.Id).Select(d=>d.Id).ToArray();
             var effectiveMaxInput=job.Snapshot.Capacity>job.Snapshot.Reserve
                 ? Math.Min(job.Snapshot.MaxInput,job.Snapshot.Capacity-job.Snapshot.Reserve)
@@ -701,11 +708,11 @@ public sealed partial class AgentDesk
             proposedMessages.AddRange(suffixUnit);
 
             var trialTurn=job.NextTurn(proposedMessages.ToArray());
-            var afterBytes=job.Model.Measure(trialTurn);
+            var trial=Meter(job,trialTurn,compacted:true);
+            var afterBytes=trial.Reading.Input;
             var sufficientGain=afterBytes>=0 && afterBytes<beforeBytes &&
                 (beforeBytes-afterBytes)>=TurnCheckpointer.MinSavingBytes;
-            var fitsWindow=afterBytes>=0 && afterBytes<=job.Snapshot.MaxInput &&
-                (long)afterBytes+job.Snapshot.Reserve<=job.Snapshot.Capacity;
+            var fitsWindow=Fits(job,trial);
             var underLoopLimit=job.IneffectiveCheckpoints<TurnCheckpointer.MaxConsecutiveIneffective;
 
             var verdict=HarnessDecisions.EvaluateCheckpoint(toolsBalanced,noPendingApproval,noActiveIssuing,
@@ -735,6 +742,8 @@ public sealed partial class AgentDesk
             job.Messages.AddRange(proposedMessages);
             job.IneffectiveCheckpoints=0;
             // #224: Append ephemeral continuation hint only when the post-checkpoint turn still fits the window.
+            // R-10. Dropping the optional continuation hint must not restore pre-checkpoint clocks.
+            job.ClockCompacted=true;
             job.AutoCompacted=true;
             if (!Fits(job,job.NextTurn()))
                 job.AutoCompacted=false;
@@ -780,6 +789,7 @@ public sealed partial class AgentDesk
             lock (sync)
             {
                 Check(job);
+                if (isolatedTurn==null) RefreshClock(job);
                 var probe=isolatedTurn?.Invoke() ?? job.NextTurn();
                 if (!Fits(job,probe) && job.Project!=null && isolatedTurn==null) probe=Shorten(job,probe);
                 needsCheckpoint=!Fits(job,probe) && isolatedTurn==null && binding.Space.AllowsChange;
@@ -796,8 +806,11 @@ public sealed partial class AgentDesk
             // R-3, R-12. Explicit monotonic attempt lifecycle: Preparing -> IntentLogged -> Dispatched -> Settled|Failed|Abandoned.
             var phase=AttemptPhase.Preparing;
             long? started=null,firstText=null;
+            MeasuredContext measurement=default;
             long Elapsed()=>Math.Max(0,(long)time.GetElapsedTime(started!.Value).TotalMilliseconds);
-            RequestTime? Measured()=>started==null ? null : new RequestTime(Elapsed(),firstText);
+            RequestTime? Measured()=>started==null ? null : new RequestTime(Elapsed(),firstText,
+                measurement.Boundary!=null && reply?.Usage.Input>measurement.Reading.Input
+                    ? reply.Usage.Input-measurement.Reading.Input : null);
             void OnText(string text)
             {
                 lock (sync)
@@ -845,8 +858,13 @@ public sealed partial class AgentDesk
                         job.Visible.Clear();
                         job.Frame=0;
                         turn=isolatedTurn?.Invoke() ?? job.NextTurn();
-                        if (!Fits(job,turn) && job.Project!=null && isolatedTurn==null) turn=Shorten(job,turn);
-                        if (!Fits(job,turn)) throw new DeskError("CAPACITY");
+                        measurement=Meter(job,turn);
+                        if (!Fits(job,measurement) && job.Project!=null && isolatedTurn==null)
+                        {
+                            turn=Shorten(job,turn);
+                            measurement=Meter(job,turn);
+                        }
+                        if (!Fits(job,measurement)) throw new DeskError("CAPACITY");
                         // R-9. Bind the optional retry to this exact payload, including isolated 六辔 steps.
                         var prior=job.Executor=="longe" && job.Messages.Count<=job.HistoryPrefixCount
                             ? job.PreTurnWatermark : job.Session.WatermarkLevel;
@@ -858,10 +876,10 @@ public sealed partial class AgentDesk
                         var s=job.Snapshot;
                         var options=new RequestInfo(turn.Stage,s.Label,s.Destination,s.External,
                             job.RecordedInstruction(turn.Messages[0].Content),turn.Tools,s.Capacity,s.Reserve,s.MaxInput,
-                            job.Model.Measure(turn),turn.Messages.Length,turn.Target,
-                            PinnedInstructions.TraceDigests(job.PinnedInstructions));
+                            measurement.Reading.Input,turn.Messages.Length,turn.Target,
+                            PinnedInstructions.TraceDigests(job.PinnedInstructions),measurement.Reading);
                         log.Append(job.Session,new Note("modelIntent",Task:job.Id,Step:step,
-                            Model:s.ModelId,Fingerprint:Wire.Digest(turn),Options:options,
+                            Model:s.ModelId,Fingerprint:Wire.Digest(turn),Options:options,MeterBoundary:measurement.Boundary,
                             Generation:binding.Generation,Capability:s.ToStamp()));
                         phase=AttemptPhase.IntentLogged;
                         Check(job);
