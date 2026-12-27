@@ -92,6 +92,9 @@
 | S-64 | 完成 | #240　A-111。共用 `WKWebsiteDataStore.nonPersistent()`、全框架 `NavigationGate` 与独立 `WKContentWorld` 五能力隔离桥已在真机 WKWebView 自测全部为 `true`。 |
 | S-65 | 完成 | #240　A-112。原生文件/保存/`NSOpenPanel`、访达 `srcdoc` `DataTransfer.files` 兼容、离线恢复页（`DESIGN.md` 亮暗令牌与 `#225` 公开四列 `freeze` 导出）及退出保留页面已验。 |
 | S-66 | 完成 | #240　A-113。压缩 TTL 调度器单测与 `wiring.js` `renewSession()` / `terminal.js` `renewStream()` 零 `401` 换证续租测试通过，性能对照见 `docs/perf/p1-macos-shell-perf.md`。 |
+| S-67 | 完成 | #241　A-114。`DetachedWindowManager`、`webViewDidClose` 与 `windowWillClose` 管道直发 `view.close` 及仅存位置布局存储通过 Swift Testing 与自测。 |
+| S-68 | 进行中 | #241　A-115。状态机与请求超时有单测。读不到任务状态按「未知」列出，不当作空闲。真实注销、关机未验证。 |
+| S-69 | 进行中 | #241　A-116、A-117。装配与临时签名、更新清单门禁有单测。Sparkle 框架还没接入，两个开关只存选择。正式签名、公证、真实更新与撤回未验证。 |
 | S-70 | 完成 | #247　A-118。默认关闭、显式开启、`LocalServer` 保持 `127.0.0.1` 回环隔离，`lg` 与 `RemoteTunnel` 无法管理远端开关。 |
 | S-71 | 完成 | #247　A-119、A-120。默认能力天花板（高危能力确定性 `403`）、禁完全访问、绑定版本与载荷哈希的逐次确认卡与「远端连接 · 受限能力」标识（亮/暗双主题已截图核验）。 |
 | S-72 | 完成 | #247　A-121。设备账本、单设备一键吊销与全局紧急断开经 `n_r` 绑定通知即时切断活跃隧道并拒连。 |

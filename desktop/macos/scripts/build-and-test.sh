@@ -44,7 +44,7 @@ struct TestRunner {
         }
     }
 
-    static func main() {
+    static func main() async throws {
         // 1. A-34 dual paths
         expect(EntryMode.resolve(arguments: ["Longe"], optionKeyHeld: false) == .home, "default home")
         expect(EntryMode.resolve(arguments: ["Longe", "--apps"], optionKeyHeld: false) == .apps, "--apps flag")
@@ -108,11 +108,52 @@ struct TestRunner {
         expect(sched.beginRenewal() && !sched.beginRenewal(), "single renewing transition")
         _ = sched.markSucceeded(nextTTLSeconds: 6, now: now.addingTimeInterval(3))
 
-        print("LongeShellCoreTests: 6/6 suites PASSED")
+        // 7. R-69 DetachedLayoutStore geometry-only persistence
+        let suite = UserDefaults(suiteName: "ai.longe.desktop.tests.\(UUID().uuidString)")!
+        let store = DetachedLayoutStore(storage: suite)
+        store.save(frame: DetachedWindowFrame(x: 100, y: 120, width: 800, height: 600), forAppKey: "app-abc_1")
+        expect(store.load(forAppKey: "app-abc_1") == DetachedWindowFrame(x: 100, y: 120, width: 800, height: 600), "save/load frame")
+        expect(DetachedLayoutStore.sanitizeKey("view?ticket=secret") == nil, "reject ticket key")
+        expect(DetachedLayoutStore.extractViewId(from: URL(string: "http://127.0.0.1:54321/apps?view=v123#ticket=abc")) == "v123", "extract viewId")
+
+        // 8. R-70 QuitCoordinator explicit state machine & D-103 boundaries
+        let task = QuitTaskSummary(sessionId: "s1", taskId: "t1", title: "生成报告")
+        let op = QuitPendingOp(key: "k1", name: "文档编辑", action: "upgrade")
+        let q1 = QuitCoordinator(boundedWaitSeconds: 10)
+        expect(q1.beginLastWindowClose(tasks: [task], pendingOps: []) == .confirmingLastWindowClose(tasks: [task], pendingOps: []), "last window close lists tasks")
+        expect(q1.finishLastWindowCloseKeepRunning() == .running, "last window keeps Host running")
+        let q2 = QuitCoordinator(boundedWaitSeconds: 10)
+        expect(q2.beginQuit(reason: .userCmdQ, tasks: [], pendingOps: []) == .readyToTerminate(mode: .cooperative), "idle quit immediate")
+        let q3 = QuitCoordinator(boundedWaitSeconds: 10)
+        expect(q3.beginQuit(reason: .userCmdQ, tasks: [task], pendingOps: [op]) == .confirmingQuit(reason: .userCmdQ, tasks: [task], pendingOps: [op]), "busy quit confirms")
+        expect(q3.cancel() == .running, "cancel quit")
+        let q4 = QuitCoordinator(boundedWaitSeconds: 10)
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        _ = q4.beginQuit(reason: .updateRestart, tasks: [task], pendingOps: [])
+        _ = q4.confirmStop(now: t0)
+        expect(q4.forceQuit() != .readyToTerminate(mode: .forcedInterrupt), "refuse force quit before wait")
+        expect(q4.pollProgress(remainingTasks: 0, remainingOps: 0, now: t0.addingTimeInterval(2)) == .readyToTerminate(mode: .cooperative), "cooperative stop completes")
+        let q5 = QuitCoordinator(boundedWaitSeconds: 10)
+        _ = q5.beginQuit(reason: .userCmdQ, tasks: [task], pendingOps: [])
+        _ = q5.confirmStop(now: t0)
+        _ = q5.pollProgress(remainingTasks: 1, remainingOps: 0, now: t0.addingTimeInterval(9))
+        expect(q5.forceQuit() != .readyToTerminate(mode: .forcedInterrupt), "refuse force quit at 9s")
+        _ = q5.pollProgress(remainingTasks: 1, remainingOps: 0, now: t0.addingTimeInterval(10))
+        expect(q5.forceQuit() == .readyToTerminate(mode: .forcedInterrupt), "allow force quit at 10s")
+        let q6 = QuitCoordinator(boundedWaitSeconds: 10)
+        expect(q6.beginQuit(reason: .systemPowerOff, tasks: [task], pendingOps: [op]) == .gracefulPowerOff, "poweroff skips modal")
+        expect(q6.completePowerOff() == .readyToTerminate(mode: .powerOffGraceful), "poweroff completes gracefully")
+
+        // 9. Real child process: descriptors 3 and 4, restart, and a Host that never answers.
+        try await PipeProbe.run { cond, msg in expect(cond, msg) }
+        expect(QuitCoordinator.parseTasksStatus(nil).tasks == [QuitCoordinator.unknownStatus], "unknown is not idle")
+        expect(QuitCoordinator.isSystemPowerOff(quitReason: 0x7368_7574) && !QuitCoordinator.isSystemPowerOff(quitReason: nil), "quit reason")
+
+        print("LongeShellCoreTests: 9/9 suites PASSED")
     }
 }
 EOF
-  swiftc -target arm64-apple-macosx14.0 -O -swift-version 6 -parse-as-library "$OUT/TestRunner.swift" \
+  swiftc -target arm64-apple-macosx14.0 -O -swift-version 6 -parse-as-library "$OUT/TestRunner.swift" Tests/LongeShellTests/PipeProbe.swift \
     -I "$OUT" -L "$OUT" -lLongeShellCore -Xlinker -rpath -Xlinker "$OUT" \
     -o "$OUT/LongeShellCoreTests" -framework AppKit -framework WebKit
   "$OUT/LongeShellCoreTests"
