@@ -535,6 +535,15 @@ public sealed partial class AgentDesk
         return singles;
     }
 
+    // R-3, R-22. A reader of the terminal receipt may immediately request another review.
+    // Publish the receipt and free the matching slot under the same desk lock. The worker's
+    // finally block remains responsible for cancellation disposal and exceptional exits.
+    private void PublishReview(Conversation session,ColdReviewRun run,Note receipt)
+    {
+        log.Append(session,receipt);
+        if (activeColdReviews.GetValueOrDefault(session.Id)==run) activeColdReviews.Remove(session.Id);
+    }
+
     private object PreviewColdReview(ColdReviewPreviewInput input)
     {
         var s=log.Read(Wire.RequireId(input.Session));
@@ -791,7 +800,7 @@ public sealed partial class AgentDesk
             {
                 if (!closed && activeColdReviews.TryGetValue(s.Id,out var live) && live==run)
                 {
-                    log.Append(s,new Note("normsCheckupResult",reply.Text,
+                    PublishReview(s,run,new Note("normsCheckupResult",reply.Text,
                         Code:run.ReviewId,Step:$"norms/{run.ReviewId}/done",Model:run.ModelId,
                         Usage:totalUsage,Generation:binding.Generation));
                 }
@@ -815,7 +824,7 @@ public sealed partial class AgentDesk
                         var p=model.Profile;
                         var failInfo=new RequestInfo(Stage.Answer,run.ModelLabel,run.Destination,p.External,
                             "",[],p.Capacity,p.Reserve,p.MaxInput,0,0);
-                        log.Append(s,new Note("normsCheckupFailed",code,
+                        PublishReview(s,run,new Note("normsCheckupFailed",code,
                             Code:run.ReviewId,Step:$"norms/{run.ReviewId}/failed",Model:run.ModelId,
                             Options:failInfo,Usage:totalUsage,Generation:binding.Generation));
                     }
@@ -929,7 +938,7 @@ public sealed partial class AgentDesk
                     {
                         if (!closed && activeColdReviews.TryGetValue(s.Id,out var live) && live==run)
                         {
-                            log.Append(s,new Note("coldReviewResult",reply.Text,run.Task,
+                            PublishReview(s,run,new Note("coldReviewResult",reply.Text,run.Task,
                                 Code:run.ReviewId,Step:$"cold/{run.ReviewId}/done",Model:run.ModelId,
                                 Usage:totalUsage,Generation:binding.Generation,ColdReviewMeta:finalMeta));
                         }
@@ -1017,7 +1026,7 @@ public sealed partial class AgentDesk
                             [],p.Capacity,p.Reserve,p.MaxInput,0,0);
                         var failMeta=new ColdReviewMeta(originCode,originLabel,isSameOrigin,
                             run.TruncatedFiles.Length>0 ? run.TruncatedFiles : null);
-                        log.Append(s,new Note("coldReviewFailed",code,run.Task,
+                        PublishReview(s,run,new Note("coldReviewFailed",code,run.Task,
                             Code:run.ReviewId,Step:$"cold/{run.ReviewId}/failed",Model:run.ModelId,
                             Options:failInfo,Usage:totalUsage,Generation:binding.Generation,ColdReviewMeta:failMeta));
                     }
