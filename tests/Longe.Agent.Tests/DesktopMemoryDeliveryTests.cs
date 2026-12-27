@@ -73,7 +73,7 @@ public sealed partial class DesktopMemoryTests
                 Assert.Equal(log.Events.Single(e => e.Item.Kind == "accepted").Seq, pinned.SequenceNumber);
             }
             else Assert.Empty(log.MemorySnapshots);
-            Assert.DoesNotContain(Canary, Wire.Text(log.Events));
+            Assert.DoesNotContain(Canary, TestWire.Text(log.Events));
         }
 
         CarryAll(h, session, trustedBackup ? "first/m" : "second/m");
@@ -113,7 +113,7 @@ public sealed partial class DesktopMemoryTests
             AtBoundary = (run, ct) =>
             {
                 ct.ThrowIfCancellationRequested();
-                hub.Update(JsonSerializer.SerializeToElement(new { action = "suspend", route = "first", enabled = false }, Wire.Json));
+                hub.Update(JsonSerializer.SerializeToElement(new { action = "suspend", route = "first", enabled = false }, TestWire.Json));
                 run();
                 return Task.CompletedTask;
             }

@@ -204,7 +204,7 @@ public sealed partial class DesktopMemoryTests
         SeedCluster(h, session);
         using var cancel = new CancellationTokenSource();
         var pending = h.Desk.ConsolidateMemoryAsync(
-            JsonSerializer.SerializeToElement(new { action = "consolidate", session }, Wire.Json), cancel.Token);
+            JsonSerializer.SerializeToElement(new { action = "consolidate", session }, TestWire.Json), cancel.Token);
         try
         {
             await model.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
