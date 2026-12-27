@@ -92,6 +92,8 @@ internal sealed class Access(string workspace,string model,long from)
 
 // W04, W05, W08. All transitions occur under this scope's lock. The lifecycle gate is only
 // reacquired in generation -> scope order. Long I/O and waiting for a decision never hold it.
+public sealed record ActiveTaskSummary(string SessionId,string TaskId,string Title,string? PendingKind);
+
 public sealed partial class AgentDesk : IAsyncDisposable
 {
     private readonly DeskBinding binding;
@@ -175,17 +177,23 @@ public sealed partial class AgentDesk : IAsyncDisposable
         return original.Export();
     }
 
-    public object Invoke(string operation,JsonElement input,bool trusted)=>
-        InvokeWithNotes(operation,input,trusted,null);
-
-    private object InvokeWithNotes(string operation,JsonElement input,bool trusted,NoteProjection? notes)
+    private void AuthorizeOperation(string operation,bool trusted)
     {
         // D-88, R-1. Authorize every invocation against the Port 6 default-deny operation whitelist
         // instead of relying on an opaque boolean gate alone.
         if (!DesktopOperationPolicy.TryMap(operation,trusted,out var actor,out var opKind) ||
             !operationAuthorizer.IsAllowed(actor,opKind))
             throw new DeskError("DENIED");
+    }
+
+    public object Invoke(string operation,JsonElement input,bool trusted)=>InvokePrepared(operation,input,trusted,null);
+
+    private object InvokePrepared(string operation,JsonElement input,bool trusted,PreparedLibrary? library,NoteProjection? notes=null)
+    {
+        AuthorizeOperation(operation,trusted);
         if (Browses(operation,trusted)) return Browse(operation,input);
+        if (!trusted && operation=="memoryMaintain" && input.Input<MemoryMaintainInput>() is { Action:"consolidate" } request)
+            return RunConsolidationAsync(request,CancellationToken.None).GetAwaiter().GetResult();
         lock (sync)
         {
             if (closed) throw new DeskError("DENIED");
@@ -203,14 +211,14 @@ public sealed partial class AgentDesk : IAsyncDisposable
                     (false,"fork")=>Fork(input.Input<ForkInput>()),
                     (false,"create")=>Create(input.Input<CreateInput>()),
                     (false,"snapshot")=>Snapshot(input.Input<PageInput>()),
-                    (false,"skills")=>Skills(),
+                    (false,"skills")=>Skills(library),
                     (false,"draft")=>Save(input.Input<DraftInput>()),
                     (false,"attach")=>Attach(input.Input<AttachInput>()),
                     (false,"detach")=>Detach(input.Input<DetachInput>()),
                     (false,"attachment")=>ReadAttachment(input.Input<AttachmentRef>()),
                     (false,"erase")=>Erase(input.Input<EraseInput>()),
                     (false,"lookup")=>Lookup(input.Input<RequestRef>()),
-                    (false,"submit" or "void")=>Submit(input.Input<Submission>(),operation=="void",notes),
+                    (false,"submit" or "void")=>LibrarySubmit(input.Input<Submission>(),operation=="void",library,notes),
                     (false,"stop")=>Stop(input.Input<StopInput>()),
                     (false,"answer")=>Answer(input.Input<AnswerInput>()),
                     (false,"output")=>Output(input.Input<OutputInput>()),
@@ -328,6 +336,26 @@ public sealed partial class AgentDesk : IAsyncDisposable
                     Cancel(job,"DISABLED");
         }
         StopResourcesForPackage(packageId);
+    }
+
+    /// <summary>D-77, R-62. Snapshot of in-flight tasks for the native shell close/quit dialog.</summary>
+    public IReadOnlyList<ActiveTaskSummary> ActiveTasks()
+    {
+        lock (sync)
+            return active.Values
+                .Select(job => new ActiveTaskSummary(job.Session.Id, job.Id, job.Session.Title, job.Pending?.Kind))
+                .ToArray();
+    }
+
+    /// <summary>D-77, R-62. Cooperatively requests cancellation of every in-flight task without claiming completion.</summary>
+    public int RequestStopAllTasks(string reason = "SHUTDOWN")
+    {
+        lock (sync)
+        {
+            var jobs = active.Values.ToArray();
+            foreach (var job in jobs) Cancel(job, reason);
+            return jobs.Length;
+        }
     }
 
     private object Create(CreateInput request)
@@ -718,7 +746,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
     // R-13, R-14. Read only and app wide, so a blank composer (D-27) can list skills without
     // creating a journal. Whether an old task's digest is still present is decided by the page
     // from this list; the original stamp in the history is never rewritten.
-    private object Skills()=>skills.Describe();
+    private object Skills(PreparedLibrary? reply)=>reply==null ? skills.Describe() : Present(reply);
 
     private object Save(DraftInput input)
     {
@@ -763,7 +791,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         };
     }
 
-    private object Submit(Submission input,bool retire,NoteProjection? notes)
+    private object Submit(Submission input,bool retire,PreparedLibrary? library,NoteProjection? notes)
     {
         var s=log.Read(input.Session);
         Wire.RequireId(input.Request);
@@ -775,11 +803,11 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var state=prior==null ? RequestState.Missing :
             prior.Kind=="accepted" ? RequestState.Accepted : RequestState.Voided;
         // R-13. A stale catalogue revision or an unknown digest is an invalid request, not a new skill.
-        var skill=skills.Resolve(input.Skill);
+        var skill=library?.Skill ?? skills.Resolve(input.Skill);
         // R-18, R-28, D-40. Explicit executor ("longe" default or "liupei") or persisted session executor.
         // Unknown executor or illegal combinations reject the submission without touching the journal.
         var executor=input.Executor ?? s.Executor;
-        var executorOk=executor is "longe" or "liupei";
+        var executorOk=executor=="longe" || executor=="liupei" && input.Skill?.Library==null;
         // R-50. A local agent only reads and answers. What asks for more is refused as it stands, before anything is compared.
         var seat=LocalAgents.Seat(s.Model);
         var verdict=LocalAgentRules.Judge(seat,grant.External ? seat : null,input.Executor,input.Write,input.Skill!=null,
@@ -906,6 +934,9 @@ public sealed partial class AgentDesk : IAsyncDisposable
         // after the adapter's preflight, immediately before the acceptance itself.
         var summary=Prepare(job,view);
         model.Preflight(job.NextTurn());
+        // From here a storage failure can leave an already accepted journal record. A repeated
+        // request is resolved by the fingerprint above, never by spending the selection again.
+        if (library?.Choice?.Library is { } use) issuedLibrary.Remove(use.Ticket);
         (model as GroupTask)?.Commit();
         var wasBlank=s.Blank;
         if (summary!=null) Summarize(s,summary);
@@ -915,7 +946,9 @@ public sealed partial class AgentDesk : IAsyncDisposable
             : null;
         var acceptedEntry=log.Append(s,new Note("accepted",input.Text,job.Id,JobState.Accepted,input.Request,fingerprint,
             Model:s.Model,Sources:grant.Materials.Select(m=>m.Source).ToArray(),DraftVersion:input.DraftVersion,
-            Skill:skill==null ? null : skills.Stamp(skill),Method:method,
+            Skill:skill==null ? null : library?.Choice is { Library: { } origin } selection ?
+                new(skill.Id,skill.Label,skill.Version,skill.Digest,selection.Catalog,origin.Provider,origin.Revision) :
+                skills.Stamp(skill),Method:method,
             Attachments:files.Length==0 ? null : files,Generation:binding.Generation,
             Capability:snapshot.ToStamp(),Executor:executor=="longe" ? null : executor,MethodOptions:methodOptions,
             ProjectPlan:carriedPlan,
@@ -1069,6 +1102,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
             deskState=DeskState.Draining;
             foreach (var job in active.Values) Cancel(job,"DISABLED");
             CancelAllColdReviews();
+            foreach (var run in consolidations.Values.ToArray()) run.Revoke();
             CancelAllHostVerifies();
             uploads.Clear();
             tasks=workers.ToArray();

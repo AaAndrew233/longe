@@ -11,6 +11,9 @@ import Formal
 #print axioms Formal.exhaustiveCard_prod
 #print axioms Formal.exhaustiveCard_bool
 #print axioms Formal.exhaustiveCard_option
+#print axioms Formal.MemorySelection.no_cross_category_dedup
+#print axioms Formal.MemorySelection.replayed_recall_not_repeated
+#print axioms Formal.MemorySelection.automatic_summary_drops_prior
 #print axioms Formal.Host.removal_survives_boots
 #print axioms Formal.Host.disable_survives_boots
 #print axioms Formal.Host.agent_cannot_manage
@@ -27,6 +30,9 @@ import Formal
 #print axioms Formal.Host.home_is_management
 #print axioms Formal.Host.preparation_requires_fresh
 #print axioms Formal.Host.home_preserves_owner_choice
+#print axioms Formal.Host.beside_iff
+#print axioms Formal.Host.never_fresh_again
+#print axioms Formal.Host.prepared_at_most_once
 #print axioms Formal.Host.void_requires_unaccepted_idle_current
 #print axioms Formal.Host.void_exactly_when_executable
 #print axioms Formal.Host.pending_blocks_void
@@ -547,7 +553,11 @@ import Formal
 #print axioms Formal.MemoryPolicy.consolidation_denies_low_trust_model
 #print axioms Formal.MemoryPolicy.restore_denies_superseded_merged_product
 #print axioms Formal.MemoryPolicy.restore_requires_confirmation_if_modified
+#print axioms Formal.MemoryPolicy.expansion_closed
+#print axioms Formal.MemoryPolicy.expansion_sound
+#print axioms Formal.MemoryPolicy.archived_sources_exact
 #print axioms Formal.MemoryPolicy.physical_purge_cascade_unreachable
+#print axioms Formal.MemoryPolicy.physical_purge_preserves_unrelated
 #print axioms Formal.MemoryPolicy.offboarding_purge_account_unreachable
 #print axioms Formal.MemoryPolicy.offboarding_purge_preserves_other_accounts
 
@@ -688,3 +698,24 @@ import Formal
 #print axioms Formal.TeamHost.cas_mismatch_never_overwrites
 #print axioms Formal.TeamHost.other_author_denied_when_policy_off
 #print axioms Formal.TeamHost.cas_accept_increments_version
+#print axioms Formal.LibrarySkill.step_keeps_block
+#print axioms Formal.LibrarySkill.never_restored
+#print axioms Formal.LibrarySkill.stale_never_admitted
+#print axioms Formal.LibrarySkill.selection_used_once
+#print axioms Formal.LibrarySkill.late_refresh_never_visible
+#print axioms Formal.LibrarySkill.disconnected_never_visible
+#print axioms Formal.RemoteAccess.disabled_remote_always_denied
+#print axioms Formal.RemoteAccess.remote_forbidden_caps_never_allowed
+#print axioms Formal.RemoteAccess.remote_never_exceeds_ceiling
+#print axioms Formal.RemoteAccess.remote_never_full_access
+#print axioms Formal.RemoteAccess.remote_full_access_request_never_allowed
+#print axioms Formal.RemoteAccess.remote_side_effect_requires_bound_confirmation
+#print axioms Formal.RemoteAccess.revoked_device_not_live
+#print axioms Formal.RemoteAccess.revoked_device_always_denied
+#print axioms Formal.RemoteAccess.emergency_disconnect_kills_all_sessions
+#print axioms Formal.RemoteAccess.emergency_disconnect_denies_all_remote
+#print axioms Formal.RemoteAccess.revoke_one_monotone_and_isolated
+
+#print axioms Formal.RemoteAccess.expired_ticket_closed
+#print axioms Formal.RemoteAccess.old_ticket_closed_after_reenable
+#print axioms Formal.RemoteAccess.wrong_action_or_spent

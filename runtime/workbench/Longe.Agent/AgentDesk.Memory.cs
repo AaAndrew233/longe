@@ -137,6 +137,10 @@ public sealed partial class AgentDesk
             ActorPartition: partition,
             Mode: MemoryInjectionMode.NormalTurn,
             SessionIncognito: s.Incognito,
+            // Prepare may already be planning against the next summary while
+            // the durable sequence still points at an older compaction.
+            PlannedCompactionSummarySeq: job.PreTurnHistoryRows.FirstOrDefault() is { Kind: "summary" } summary
+                ? summary.Seq : null,
             CurrentTurnQuery: job.Question,
             EffectiveMaxInputBytes: effectiveMaxInput,
             TargetModelMaxLevel: targetMaxLevel,
@@ -750,6 +754,8 @@ public sealed partial class AgentDesk
                 if (string.IsNullOrWhiteSpace(input.MemoryId)) throw new DeskError("BAD_INPUT");
                 var existing = Memory.Store.GetMemoryByIdAsync(input.MemoryId).GetAwaiter().GetResult()
                     ?? throw new DeskError("NO_SESSION");
+                if (existing.Status != MemoryLifecycleStatus.Active)
+                    return new { ok = false, errorCode = "MEMORY_ARCHIVED", error = "归档记忆只读，请先还原整理批次。" };
                 var nextContent = input.Content != null ? Wire.Plain(input.Content, 8000).Trim() : existing.Content;
                 var nextCategory = input.Category != null
                     ? DesktopMemoryTools.ParseCategory(input.Category, existing.Category)
@@ -799,7 +805,8 @@ public sealed partial class AgentDesk
                 };
                 if (updated.Pinned && WouldExceedPinnedBudget(activePartition, updated))
                     return new { ok = false, errorCode = "PINNED_BUDGET_EXCEEDED", error = "置顶核心记忆超出 2 KiB 上限，请取消其他置顶或精简内容后再置顶。" };
-                Memory.Store.UpdateMemoryAsync(updated).GetAwaiter().GetResult();
+                if (Memory.Store.UpdateMemoryAsync(updated, expectedUpdatedAt: existing.UpdatedAtUtc).GetAwaiter().GetResult() is null)
+                    return new { ok = false, errorCode = "MEMORY_CHANGED", error = "记忆已更改，请刷新后重试。" };
                 return new { ok = true, memory = FormatMemoryDto(updated) };
             }
 
@@ -931,52 +938,6 @@ public sealed partial class AgentDesk
                     exportedAtUtc = Now,
                     memories = all.Select(FormatMemoryDto).ToArray(),
                     candidates = candidates.Select(FormatCandidateDto).ToArray()
-                };
-            }
-
-            case "consolidate":
-            {
-                binding.Space.RequireChange();
-                // Purge expired 30-day soft archives opportunistically on user-initiated consolidation (R-7 §3).
-                Memory.Store.PurgeExpiredArchivesAsync(Now.AddDays(-MemoryPolicyDecisions.SoftArchiveRetentionDays)).GetAwaiter().GetResult();
-
-                var target = string.Equals(input.ScopeKind, "project", StringComparison.OrdinalIgnoreCase) &&
-                             !string.IsNullOrWhiteSpace(input.ScopeId)
-                    ? MemoryPartition.ForDesktopProject(DesktopMemoryEngine.LocalProfileId, input.ScopeId.Trim())
-                    : string.Equals(input.ScopeKind, "global", StringComparison.OrdinalIgnoreCase)
-                        ? MemoryPartition.ForDesktopGlobal(DesktopMemoryEngine.LocalProfileId)
-                        : activePartition;
-
-                // D-107 #5 / A-11: Phase 2 conflict consolidation runs ONLY on explicit user "整理记忆",
-                // gated strictly by the active dialogue model's EgressTrustLevel.
-                IModel? consolidationModel = s != null && !s.Tutorial && !s.Incognito ? Resolve(s) : null;
-                if (consolidationModel != null && (!consolidationModel.Profile.Dialogue || LocalAgents.Seat(consolidationModel.Selection) != null))
-                    consolidationModel = null;
-
-                var consolidator = consolidationModel != null
-                    ? Memory.CreateConsolidator(new DesktopMemoryClusterMerger(consolidationModel, s?.Id ?? "consolidate"))
-                    : Memory.Consolidator;
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-                var result = consolidator.ConsolidateAsync(new ConsolidationRequest(
-                    ActorPartition: target,
-                    TargetPartition: target,
-                    SessionIncognito: s?.Incognito ?? false,
-                    AllowModelAssistedMerge: consolidationModel != null,
-                    ConsolidatorModelMaxSensitivity: consolidationModel != null
-                        ? DesktopEgressTrustMapper.MaxAllowedSensitivity(consolidationModel)
-                        : SensitivityLevel.Public,
-                    AsOfUtc: Now), cts.Token).GetAwaiter().GetResult();
-                return new
-                {
-                    ok = result.Succeeded,
-                    batchId = result.BatchId,
-                    deduplicatedCount = result.DeduplicatedCount,
-                    mergedClusterCount = result.MergedClusterCount,
-                    expiredStatusReminderCount = result.ExpiredStatusReminderCount,
-                    expiredStatusMemoryIds = result.ExpiredStatusMemoryIds,
-                    skippedHighSensitivityClusterCount = result.SkippedHighSensitivityClusterCount,
-                    errorCode = result.ErrorCode,
-                    error = result.ErrorMessage
                 };
             }
 

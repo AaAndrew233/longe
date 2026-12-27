@@ -5,6 +5,7 @@ import Formal.ViewsVectors
 import Formal.HarnessProtocolVectors
 import Formal.LiupeiVectors
 import Formal.StorageVectors
+import Formal.MemorySelectionVectors
 import Formal.LiupeiReinsVectors
 import Formal.AdmissionVectors
 import Formal.DependenciesVectors
@@ -27,6 +28,8 @@ import Formal.ResourceGrantVectors
 import Formal.ReferencesVectors
 import Formal.SessionOrganizationVectors
 import Formal.TeamHostVectors
+import Formal.LibrarySkillVectors
+import Formal.RemoteAccessVectors
 
 /-!
 向量生成入口：`lake exe vectors [输出目录]`，不给目录时写到 `vectors/`。
@@ -35,13 +38,15 @@ import Formal.TeamHostVectors
 
 def manifest : List Formal.VectorFile :=
   [ Formal.Host.vectorFile, Formal.Workbench.vectorFile, Formal.Workbench.ledgerVectorFile, Formal.Harness.vectorFile, Formal.Views.vectorFile, Formal.HarnessProtocol.vectorFile, Formal.Liupei.vectorFile,
+    Formal.MemorySelection.vectorFile,
     Formal.Storage.vectorFile, Formal.LiupeiReins.vectorFile, Formal.Admission.vectorFile, Formal.Dependencies.vectorFile, Formal.DeveloperMode.vectorFile,
     Formal.TurnCheck.vectorFile, Formal.ColdReview.vectorFile, Formal.MemoryDelivery.vectorFile,
     Formal.WorkerIsolation.vectorFile, Formal.WorkerConfig.vectorFile, Formal.WorkerTaint.vectorFile, Formal.WorkerLifecycle.vectorFile,
     Formal.Wiring.vectorFile, Formal.AppWorker.vectorFile, Formal.LocalAgent.vectorFile,
     Formal.MemoryPolicy.vectorFile, Formal.WorkOwnership.vectorFile, Formal.CharterGate.vectorFile,
     Formal.Rearview.vectorFile, Formal.ResourceGrant.vectorFile, Formal.References.vectorFile,
-    Formal.SessionOrganization.vectorFile, Formal.TeamHost.vectorFile ]
+    Formal.SessionOrganization.vectorFile, Formal.TeamHost.vectorFile, Formal.LibrarySkill.vectorFile,
+    Formal.RemoteAccess.vectorFile ]
 
 def main (args : List String) : IO Unit :=
   Formal.writeVectorFiles (System.FilePath.mk (args.head?.getD "vectors")) manifest

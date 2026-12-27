@@ -14,6 +14,8 @@ import Formal.Liupei
 import Formal.LiupeiVectors
 import Formal.Storage
 import Formal.StorageVectors
+import Formal.MemorySelection
+import Formal.MemorySelectionVectors
 import Formal.LiupeiReins
 import Formal.LiupeiReinsVectors
 import Formal.Admission
@@ -58,3 +60,7 @@ import Formal.SessionOrganization
 import Formal.SessionOrganizationVectors
 import Formal.TeamHost
 import Formal.TeamHostVectors
+import Formal.LibrarySkill
+import Formal.LibrarySkillVectors
+import Formal.RemoteAccess
+import Formal.RemoteAccessVectors
