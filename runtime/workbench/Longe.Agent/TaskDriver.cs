@@ -991,8 +991,18 @@ public sealed partial class AgentDesk
             // R-3, R-12. Explicit monotonic attempt lifecycle: Preparing -> IntentLogged -> Dispatched -> Settled|Failed|Abandoned.
             var phase=AttemptPhase.Preparing;
             long? started=null,firstText=null;
+            string? providerRequestId=null,providerTraceId=null;
             long Elapsed()=>Math.Max(0,(long)time.GetElapsedTime(started!.Value).TotalMilliseconds);
             RequestTime? Measured()=>started==null ? null : new RequestTime(Elapsed(),firstText);
+            void OnResponseIds(string? reqId,string? traceId)
+            {
+                lock (sync)
+                {
+                    if (!observing || job.Step!=step) return;
+                    providerRequestId=reqId;
+                    providerTraceId=traceId;
+                }
+            }
             void OnText(string text)
             {
                 lock (sync)
@@ -1054,6 +1064,7 @@ public sealed partial class AgentDesk
                         {
                             CacheRetryWatermark=Longe.Agent.Core.Ports.SensitivityPolicy.Raise(
                                 prior,job.MemoryProjection?.HighestInjectedSensitivity ?? prior),
+                            OnResponseIds=OnResponseIds,
                             EffectiveMaxTokens=job.Snapshot.DynamicOutputCeiling ? budget.EffectiveMaxTokens : null
                         };
                         job.Model.Preflight(turn);
@@ -1107,9 +1118,12 @@ public sealed partial class AgentDesk
                         Contracts.Verify(reply,turn!);
                         job.ConsecutiveToolErrors=0;
                     }
+                    var (reqId,traceId)=RecordedProviderIds(job,reply.ProviderRequestId ?? providerRequestId,
+                        reply.ProviderTraceId ?? providerTraceId);
                     log.Append(job.Session,new Note("settled",Task:job.Id,Step:step,
                         Usage:reply.Usage,Code:job.Snapshot.External ? "PROVIDER" : "LOCAL_BYTES",
-                        Timing:Measured(),Generation:binding.Generation));
+                        Timing:Measured(),Generation:binding.Generation,
+                        ProviderRequestId:reqId,ProviderTraceId:traceId));
                     binding.Trace.Mark(job.RearviewId,job.Model is LocalAgent ? "local_agent" : "provider",RearviewMark.Ok);
                     phase=AttemptPhase.Settled;
                     job.Visible.Clear();
@@ -1131,9 +1145,13 @@ public sealed partial class AgentDesk
                         job.Model is GroupTask g && turn!=null && g.Advance(err,turn);
                     delay=moved ? TimeSpan.Zero : Contracts.Backoff(err,attempt,
                         automatic && job.Model.AllowRetry && attempt<=job.Model.MaxRetries,Random.Shared.NextDouble());
+                    var (reqId,traceId)=RecordedProviderIds(job,
+                        err.ProviderRequestId ?? reply?.ProviderRequestId ?? providerRequestId,
+                        err.ProviderTraceId ?? reply?.ProviderTraceId ?? providerTraceId);
                     log.Append(job.Session,new Note("attemptFailed",visible,job.Id,
                         Code:err.Code,Step:step,Usage:reply?.Usage ?? err.Usage,Timing:Measured(),
-                        Generation:binding.Generation));
+                        Generation:binding.Generation,
+                        ProviderRequestId:reqId,ProviderTraceId:traceId));
                     binding.Trace.Mark(job.RearviewId,job.Model is LocalAgent ? "local_agent" : "provider",RearviewMark.Failed);
                     phase=AttemptPhase.Failed;
                     job.Visible.Clear();
@@ -1170,7 +1188,7 @@ public sealed partial class AgentDesk
                     {
                         var sent=phase==AttemptPhase.Dispatched;
                         phase=AttemptPhase.Abandoned;
-                        Abandon(job,step,sent,reply,failure,Measured());
+                        Abandon(job,step,sent,reply,failure,Measured(),providerRequestId,providerTraceId);
                     }
                 }
             }
@@ -1190,10 +1208,19 @@ public sealed partial class AgentDesk
         }
     }
 
+    // D-112, R-8, R-12 (#302). Incognito sessions, local agents (R-50..R-53), and offline practice
+    // never persist provider request or trace identifiers.
+    private static (string? RequestId,string? TraceId) RecordedProviderIds(Job job,string? requestId,string? traceId)
+    {
+        if (job.Session.Incognito || job.Model is LocalAgent or PracticeModel) return (null,null);
+        return (ProviderResponseIds.Sanitize(requestId),ProviderResponseIds.Sanitize(traceId));
+    }
+
     // R-3, R-12. The single end record of an attempt that did not settle normally. A
     // refusal before sending is "not started"; a stop or revocation is "stopped"; a
     // definite failure keeps its code; a lost reply after sending stays "unknown".
-    private void Abandon(Job job,string step,bool sent,Completion? reply,Exception? failure,RequestTime? timing)
+    private void Abandon(Job job,string step,bool sent,Completion? reply,Exception? failure,RequestTime? timing,
+        string? providerRequestId=null,string? providerTraceId=null)
     {
         var s=job.Session;
         try
@@ -1204,21 +1231,31 @@ public sealed partial class AgentDesk
             binding.Trace.Mark(job.RearviewId,wp,close==AttemptClose.Failed ? RearviewMark.Failed : RearviewMark.Unknown);
             var guarded=closed || View(s).Grant.Revision!=job.Grant.Revision;
             var text=Decisions.KeepsText(close,guarded) ? job.Visible.ToString() : "";
-            var usage=reply?.Usage ?? (failure as ModelError)?.Usage;
+            var err=failure as ModelError;
+            var usage=reply?.Usage ?? err?.Usage;
+            var (reqId,traceId)=close==AttemptClose.NotStarted
+                ? (null,null)
+                : RecordedProviderIds(job,
+                    err?.ProviderRequestId ?? reply?.ProviderRequestId ?? providerRequestId,
+                    err?.ProviderTraceId ?? reply?.ProviderTraceId ?? providerTraceId);
             log.Append(s,close switch
             {
                 AttemptClose.NotStarted=>new Note("modelInterrupted",Task:job.Id,Step:step,Code:"MODEL_NOT_STARTED",
                     Generation:binding.Generation),
                 AttemptClose.Unknown=>new Note("modelInterrupted",text,job.Id,Step:step,
-                    Code:"MODEL_OUTCOME_UNKNOWN",Timing:timing,Generation:binding.Generation),
+                    Code:"MODEL_OUTCOME_UNKNOWN",Timing:timing,Generation:binding.Generation,
+                    ProviderRequestId:reqId,ProviderTraceId:traceId),
                 AttemptClose.Stopped when !job.Snapshot.HasProvenCancellation=>
                     new Note("modelInterrupted",text,job.Id,Step:step,Code:"CANCELLATION_UNPROVEN",
-                        Usage:usage,Timing:timing,Generation:binding.Generation),
+                        Usage:usage,Timing:timing,Generation:binding.Generation,
+                        ProviderRequestId:reqId,ProviderTraceId:traceId),
                 AttemptClose.Stopped=>new Note("attemptFailed",text,job.Id,Step:step,Code:"CANCELLED",
-                    Usage:usage,Timing:timing,Generation:binding.Generation),
+                    Usage:usage,Timing:timing,Generation:binding.Generation,
+                    ProviderRequestId:reqId,ProviderTraceId:traceId),
                 _=>new Note("attemptFailed",text,job.Id,Step:step,Usage:usage,Timing:timing,
                     Generation:binding.Generation,
-                    Code:failure switch { DeskError e=>e.Code, ModelError e=>e.Code, _=>"INTERRUPTED" }),
+                    Code:failure switch { DeskError e=>e.Code, ModelError e=>e.Code, _=>"INTERRUPTED" },
+                    ProviderRequestId:reqId,ProviderTraceId:traceId),
             });
         }
         catch (Exception e) when (e is not OutOfMemoryException) { s.MarkBroken(); }

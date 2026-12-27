@@ -302,6 +302,8 @@ function inspectRow(row){
     summary.push(node('pre',row.instruction))
   }else{
     if(row.kind==='assistant')summary.push(pair('模型',options?.label||row.model))
+    if(row.providerRequestId)summary.push(copyablePair('提供方请求号',row.providerRequestId))
+    if(row.providerTraceId)summary.push(copyablePair('提供方追踪号',row.providerTraceId))
     if(row.kind==='assistant'&&options?.effectiveMaxTokens!=null)
       summary.push(pair('实发输出上限',options.maxTokensClamped
         ? options.effectiveMaxTokens.toLocaleString()+'（按余量调低，配置上限 '+options.reserve.toLocaleString()+'）'
