@@ -27,6 +27,14 @@
         "readItem"
       ],
       "providers": "many"
+    },
+    {
+      "interface": "longe.resource.write@1",
+      "scope": [
+        "propose",
+        "apply"
+      ],
+      "providers": "many"
     }
   ]
 }

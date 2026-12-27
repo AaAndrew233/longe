@@ -16,6 +16,9 @@ namespace Longe.Shiye.Worker;
 internal sealed class ShiyeStore
 {
     internal const string ResourceReadInterface = "longe.resource.read@1";
+    internal const string ResourceWriteInterface = "longe.resource.write@1";
+    internal const int MaxResourceWriteBytes = 64 * 1024;
+    private const int MaxAppliedReceipts = 256;
     private const int RowRoom = 40 * 1024;
     private const int TextRoom = 44 * 1024;
     private const int ResourceRoom = 48 * 1024;
@@ -59,6 +62,7 @@ internal sealed class ShiyeStore
         public long Revision { get; set; }
         public bool MigrationDismissed { get; set; }
         public List<BookMeta> Books { get; set; } = [];
+        public List<string>? AppliedReceipts { get; set; }
     }
 
     private sealed class BookMeta
@@ -121,9 +125,11 @@ internal sealed class ShiyeStore
         var input = request.Input;
         if (request.Interface != null)
         {
-            if (request.Interface != ResourceReadInterface)
-                throw new InvalidOperationException(request.Interface);
-            return await HandleResourceInterfaceAsync(request.Operation, input, stop).ConfigureAwait(false);
+            if (request.Interface == ResourceReadInterface)
+                return await HandleResourceInterfaceAsync(request.Operation, input, stop).ConfigureAwait(false);
+            if (request.Interface == ResourceWriteInterface)
+                return await HandleResourceWriteInterfaceAsync(request.Operation, input, stop).ConfigureAwait(false);
+            throw new InvalidOperationException(request.Interface);
         }
 
         try
@@ -274,6 +280,7 @@ internal sealed class ShiyeStore
             return Wire(new { container = (object?)null, item = (object?)null, digest = "" });
         var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
         var digest = NoteDigest(book.Id, note);
+        var contentDigest = ContentDigest(note.Title, note.Body);
         var excerpt = ClipExcerpt(note.Body);
         var fullItem = new
         {
@@ -283,6 +290,7 @@ internal sealed class ShiyeStore
             excerpt,
             updatedAt = note.UpdatedAt,
             digest,
+            contentDigest,
             truncated = (bool?)null
         };
         var budget = ResourceRoom - Utf8WireBytes(container) - 256;
@@ -297,6 +305,7 @@ internal sealed class ShiyeStore
             excerpt,
             updatedAt = note.UpdatedAt,
             digest,
+            contentDigest,
             truncated = true
         }) + 256;
         var truncatedBody = TruncateBodyForWire(note.Body, Math.Max(512, budget - overhead));
@@ -308,10 +317,186 @@ internal sealed class ShiyeStore
             excerpt,
             updatedAt = note.UpdatedAt,
             digest,
+            contentDigest,
             truncated = (bool?)true
         };
         return Wire(new { container, item = clipped, digest });
     }
+
+    // ---- longe.resource.write@1 (M15 #338, Shiye R-11 / R-12: propose never writes; apply checks digest & writes atomically) ----
+
+    private async Task<JsonElement> HandleResourceWriteInterfaceAsync(string operation, JsonElement input, CancellationToken stop)
+    {
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            return operation switch
+            {
+                "propose" => ProposeResourceWrite(input),
+                "apply" => ApplyResourceWrite(input),
+                _ => throw new InvalidOperationException(operation)
+            };
+        }
+        finally { gate.Release(); }
+    }
+
+    private JsonElement ProposeResourceWrite(JsonElement input)
+    {
+        var containerId = OptionalText(input, "containerId");
+        var itemId = OptionalText(input, "itemId");
+        var mode = OptionalText(input, "mode") ?? "";
+        var expectedDigest = OptionalText(input, "expectedDigest") ?? "";
+        var title = OptionalText(input, "title");
+        var proposedDigest = OptionalText(input, "proposedDigest") ?? "";
+        var proposedBytes = OptionalInt(input, "proposedBytes", -1);
+
+        if (mode == "delete")
+            return Wire(new { ok = false, code = "DELETE_FORBIDDEN", detail = "外部资源写入接口禁止删除条目。" });
+        if (mode is not ("update" or "create"))
+            return Wire(new { ok = false, code = "BAD_MODE", detail = "仅支持修改（update）与新增（create）。" });
+        if (proposedBytes < 0 || proposedBytes > MaxResourceWriteBytes)
+            return Wire(new { ok = false, code = "PAYLOAD_TOO_LARGE", detail = "单条改动不能超过 64 KiB。" });
+        if (!ValidId(containerId) || !ValidId(itemId) || !ValidHexDigest(proposedDigest))
+            return Wire(new { ok = false, code = "BAD_INPUT", detail = "容器编号、条目编号或改后摘要无效。" });
+        if (!ValidStrictTitle(title))
+            return Wire(new { ok = false, code = "BAD_INPUT", detail = "标题须为 1 至 120 字符且首尾不含空白或空字符。" });
+
+        IndexDoc index;
+        try { index = LoadIndex(); }
+        catch (Refusal) { return Wire(new { ok = false, code = "CORRUPTED", detail = "笔记索引损坏。" }); }
+
+        var book = LoadBookOrNull(index, containerId!);
+        if (book == null)
+            return Wire(new { ok = false, code = "NOT_FOUND", detail = "未找到目标笔记本。" });
+
+        var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
+        if (mode == "create")
+        {
+            if (book.Notes.Any(n => n.Id == itemId))
+                return Wire(new { ok = false, code = "CONFLICT", container, detail = "目标条目编号已存在。" });
+            return Wire(new
+            {
+                ok = true,
+                code = "OK",
+                container,
+                item = new { id = itemId!, title = title!, updatedAt = "", digest = "" },
+                currentDigest = ""
+            });
+        }
+
+        var note = book.Notes.FirstOrDefault(n => n.Id == itemId);
+        if (note == null)
+            return Wire(new { ok = false, code = "NOT_FOUND", container, detail = "未找到目标笔记。" });
+
+        var currentDigest = NoteDigest(book.Id, note);
+        var itemView = new { id = note.Id, title = note.Title, updatedAt = note.UpdatedAt, digest = currentDigest };
+        if (!string.Equals(currentDigest, expectedDigest, StringComparison.Ordinal))
+            return Wire(new { ok = false, code = "DIGEST_MISMATCH", container, item = itemView, currentDigest, detail = "条目内容已变化，请重新读取后再提议。" });
+        if (string.Equals(ContentDigest(note.Title, note.Body), proposedDigest, StringComparison.Ordinal))
+            return Wire(new { ok = false, code = "NO_CHANGE", container, item = itemView, currentDigest, detail = "改后内容与原文完全一致，无需写入。" });
+
+        return Wire(new { ok = true, code = "OK", container, item = itemView, currentDigest });
+    }
+
+    private JsonElement ApplyResourceWrite(JsonElement input)
+    {
+        var containerId = OptionalText(input, "containerId");
+        var itemId = OptionalText(input, "itemId");
+        var mode = OptionalText(input, "mode") ?? "";
+        var expectedDigest = OptionalText(input, "expectedDigest") ?? "";
+        var proposedDigest = OptionalText(input, "proposedDigest") ?? "";
+        var receiptId = OptionalText(input, "receiptId");
+        var title = OptionalText(input, "title");
+        var body = OptionalText(input, "body");
+
+        if (mode == "delete")
+            return Wire(new { ok = false, code = "DELETE_FORBIDDEN", detail = "外部资源写入接口禁止删除条目。" });
+        if (mode is not ("update" or "create"))
+            return Wire(new { ok = false, code = "BAD_MODE", detail = "仅支持修改（update）与新增（create）。" });
+        if (!ValidId(containerId) || !ValidId(itemId) || !ValidId(receiptId) || !ValidHexDigest(proposedDigest))
+            return Wire(new { ok = false, code = "BAD_INPUT", detail = "写入参数、回执编号或改后摘要无效。" });
+        if (!ValidStrictTitle(title) || body == null || body.Contains('\0'))
+            return Wire(new { ok = false, code = "BAD_INPUT", detail = "标题或正文无效。" });
+        if (Encoding.UTF8.GetByteCount(body) > MaxResourceWriteBytes)
+            return Wire(new { ok = false, code = "PAYLOAD_TOO_LARGE", detail = "单条改动不能超过 64 KiB。" });
+        if (!string.Equals(ContentDigest(title!, body), proposedDigest, StringComparison.Ordinal))
+            return Wire(new { ok = false, code = "CONTENT_MISMATCH", detail = "待写入内容与用户接受的摘要不一致。" });
+
+        IndexDoc index;
+        try { index = LoadIndex(); }
+        catch (Refusal) { return Wire(new { ok = false, code = "CORRUPTED", detail = "笔记索引损坏。" }); }
+
+        if (index.AppliedReceipts?.Contains(receiptId!, StringComparer.Ordinal) == true)
+            return Wire(new { ok = false, code = "RECEIPT_SPENT", detail = "该一次性落盘回执已使用。" });
+
+        var book = LoadBookOrNull(index, containerId!);
+        if (book == null)
+            return Wire(new { ok = false, code = "NOT_FOUND", detail = "未找到目标笔记本。" });
+
+        var ts = NowIso();
+        string previousDigest;
+        NoteDoc note;
+        if (mode == "update")
+        {
+            var existing = book.Notes.FirstOrDefault(n => n.Id == itemId);
+            if (existing == null)
+                return Wire(new { ok = false, code = "NOT_FOUND", detail = "未找到目标笔记。" });
+            previousDigest = NoteDigest(book.Id, existing);
+            if (!string.Equals(previousDigest, expectedDigest, StringComparison.Ordinal))
+            {
+                var curContainer = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
+                var curItem = new { id = existing.Id, title = existing.Title, updatedAt = existing.UpdatedAt, digest = previousDigest };
+                return Wire(new { ok = false, code = "DIGEST_MISMATCH", container = curContainer, item = curItem, previousDigest, detail = "写入前条目摘要已变化，已拒绝覆盖。" });
+            }
+            existing.Title = title!;
+            existing.Body = body;
+            existing.UpdatedAt = ts;
+            note = existing;
+        }
+        else
+        {
+            if (book.Notes.Any(n => n.Id == itemId))
+                return Wire(new { ok = false, code = "CONFLICT", detail = "目标条目编号已存在。" });
+            previousDigest = "";
+            note = new NoteDoc { Id = itemId!, Title = title!, Body = body, CreatedAt = ts, UpdatedAt = ts };
+            book.Notes.Add(note);
+        }
+
+        book.UpdatedAt = ts;
+        WriteBookAtomic(book);
+        ReplaceMeta(index, book);
+        index.AppliedReceipts ??= [];
+        index.AppliedReceipts.Add(receiptId!);
+        if (index.AppliedReceipts.Count > MaxAppliedReceipts)
+            index.AppliedReceipts.RemoveRange(0, index.AppliedReceipts.Count - MaxAppliedReceipts);
+        index.Revision++;
+        WriteIndexAtomic(index);
+        WriteReadableAtomic(index);
+
+        var newDigest = NoteDigest(book.Id, note);
+        var contentDigest = ContentDigest(note.Title, note.Body);
+        if (!string.Equals(contentDigest, proposedDigest, StringComparison.Ordinal))
+            return Wire(new { ok = false, code = "CONTENT_MISMATCH", previousDigest, newDigest, contentDigest, detail = "落盘内容与用户接受的摘要不一致。" });
+
+        return Wire(new
+        {
+            ok = true,
+            code = "OK",
+            container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt },
+            item = new { id = note.Id, title = note.Title, updatedAt = note.UpdatedAt, digest = newDigest },
+            previousDigest,
+            newDigest,
+            contentDigest
+        });
+    }
+
+    private static bool ValidHexDigest(string? value) =>
+        value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
+
+    private static bool ValidStrictTitle(string? title) =>
+        title is { Length: > 0 and <= MaxNoteTitle } &&
+        title == title.Trim() &&
+        !title.Contains('\0');
 
     // ---- Page <-> Worker operations (<= 64 KiB per round-trip, chunked long notes) ----
 

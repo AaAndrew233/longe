@@ -27,6 +27,14 @@
 | A-21 | 随附拾页写入 300,000 字长笔记（页面与工作进程每次往返 ≤ 64 KiB 分段存取），保存、重开与 R-43 导出压缩包（含 `files/` 原始文件与人可读文本）内容逐字一致；Agent 读超过 64 KiB 笔记截断并注明。 | `ShiyeWorkerMigrationTests` + `tests/browser/shiye.test.mjs` |
 | A-22 | 随附拾页停用、卸载、重装后私有目录内容完好留存，旧授权与旧接线不恢复；新拾页首次打开发现旧内容时提示一次「把旧笔记搬过来」，点「以后再说」不再弹、入口留在新拾页内。 | `ShiyeWorkerMigrationTests` + `tests/browser/shiye.test.mjs` |
 | A-23 | `./lg data seed shiye` 同步更新（输出旧身份纯页面样例包、双同名合成数据与损坏样例）；`ResourceGrant` / `AppWorker` Lean 向量回放一致，`bash build/verify.sh` 通过。 | `tests/lg.test.mjs` + `formal/gate/formal-gate.sh` + `bash build/verify.sh` |
+| A-24 | 写入侧语义包（词表、场景、规则 R-11/R-12、界面、工作台 R-60、应用架构 v2 第 2.1 节例外与 `docs/apps.md`）、`Formal.ResourceWrite` Lean 模型（保留 `ResourceGrant.lean` 的 `write_always_denied` 不动）、公理审计与向量回放齐备通过。 | `formal/gate/formal-gate.sh` + `ResourceWriteFormalVectorTests` |
+| A-25 | 拒绝差异卡后笔记原文逐字不变且拒绝正文不留在提供方；接受后才原子落盘并更新摘要（修改与新增均通过，删除被拒）。 | `ResourceWriteTests` + `ResourceWriteHostTests` + `tests/browser/resource-write.test.mjs` |
+| A-26 | Agent 提出差异卡后用户先在拾页改了同一条并保存，再点接受，写入立即作废并提示让 Agent 重读，原用户新内容完好不变。 | `ResourceWriteTests` + `ResourceWriteHostTests` + `tests/browser/resource-write.test.mjs` |
+| A-27 | 只有只读授权的会话提出写入被拒；最宽访问模式（「完全访问」）下提出写入仍须用户在受信差异卡点接受；沙箱页面不能直接经 `window.Longe.call` 调用 `longe.resource.write@1`。 | `ResourceWriteTests` + `ResourceWriteHostTests` + `tests/browser/resource-write.test.mjs` |
+| A-28 | 撤回写入授权后迟到提议不出差异卡、既有待决卡全部作废（`STORAGE_PAUSED` 下仍可立即撤权）；停用再启用拾页后代次变化，旧写入授权失效须重新申请。 | `ResourceWriteTests` + `ResourceWriteHostTests` + `tests/browser/resource-write.test.mjs` |
+| A-29 | 落盘中途杀掉拾页工作进程或超时后，绝不自动重试、不假显示成已接受；重开核对最新摘要后如实说明磁盘上是旧文或新文；落盘内容与接受不一致算失败。 | `ResourceWriteTests` + `ResourceWriteHostTests` |
+| A-30 | 模型在回复中声称「我已经改好了」而无已接受差异卡时，界面绝不显示已修改；单条超过 64 KiB 与单轮超过 10 张待决差异卡均被拒；改动超过一半时卡片默认先展示字数变化与改后全文、差异可展开。 | `ResourceWriteTests` + `ResourceWriteHostTests` + `tests/browser/resource-write.test.mjs` |
+| A-31 | 每张差异卡均记入会话轨迹（提议者、目标条目、摘要、用户决定）；一张一次性落盘回执至多生效一次。 | `ResourceWriteFormalVectorTests` + `ResourceWriteTests` + `tests/browser/resource-write.test.mjs` |
 
 ## 明确未覆盖（留给后续 M6 任务）
 

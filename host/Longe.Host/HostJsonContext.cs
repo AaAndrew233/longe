@@ -95,6 +95,8 @@ internal sealed record WiringFrame(
 [JsonSerializable(typeof(ResourceListInput))]
 [JsonSerializable(typeof(ResourceContainerInput))]
 [JsonSerializable(typeof(ResourceItemInput))]
+[JsonSerializable(typeof(ResourceWriteProposeInput))]
+[JsonSerializable(typeof(ResourceWriteApplyInput))]
 [JsonSerializable(typeof(BuiltinServices.Parcel))]
 [JsonSerializable(typeof(LocalServer.Exchange))]
 [JsonSerializable(typeof(EndpointRecord))]

@@ -35,8 +35,9 @@ internal sealed class BuiltinServices : IApplicationServices
     [
         // D-78. The skill library.
         new(()=>Resource("Longe.SkillLibraryCatalog"),()=>Resource("Longe.SkillLibraryProgram"),()=>Resource("Longe.RetiredSkillLibraryIdentities"),ApplicationCenter.LibraryInterface),
-        // M15-5 (#332), D-116. Shiye Notes with worker & private directory, default wired to workbench for longe.resource.read@1.
-        new(()=>Resource("Longe.ShiyeCatalog"),()=>Resource("Longe.ShiyeProgram"),()=>Resource("Longe.RetiredShiyeIdentities"),Admission.ResourceReadInterface)
+        // M15-5 (#332), M15-10 (#338), D-116. Shiye Notes with worker & private directory,
+        // default wired to workbench for longe.resource.read@1 and longe.resource.write@1.
+        new(()=>Resource("Longe.ShiyeCatalog"),()=>Resource("Longe.ShiyeProgram"),()=>Resource("Longe.RetiredShiyeIdentities"),Admission.ResourceReadInterface,Admission.ResourceWriteInterface)
     ];
 
     private readonly string homeDir;
@@ -494,6 +495,9 @@ internal sealed class BuiltinServices : IApplicationServices
         public Task<object> ConsolidateMemoryAsync(JsonElement input,CancellationToken token)=>
             bound.Desk.ConsolidateMemoryAsync(input,token);
         public Task<object> ResourceContainersAsync(JsonElement input,CancellationToken token)=>bound.Desk.ResourceContainersHostAsync(input,token);
+        public Task<object> ResourceWriteContainersAsync(JsonElement input,CancellationToken token)=>bound.Desk.ResourceWriteContainersHostAsync(input,token);
+        public Task<object> ResourceWriteDecideAsync(JsonElement input,CancellationToken token)=>bound.Desk.ResourceWriteDecideHostAsync(input,token);
+        public Task<object> ResourceWriteReconcileAsync(JsonElement input,CancellationToken token)=>bound.Desk.ResourceWriteReconcileHostAsync(input,token);
         public Task<object> NoteReferencesAsync(JsonElement input,CancellationToken token)=>bound.Desk.NoteReferencesAsync(input,token);
         public async Task<object> ResolveReferenceAsync(JsonElement input,CancellationToken token)=>await bound.Desk.ResolveReferenceAsync(input,token).ConfigureAwait(false);
         public Task<object> SubmitWithReferencesAsync(JsonElement input,CancellationToken token)=>bound.Desk.SubmitWithReferencesAsync(input,token);

@@ -84,7 +84,8 @@ internal static class Contracts
     {
         string[] raw=[
             ..grant.Materials.Length>0 ? new[]{Read} : Array.Empty<string>(),
-            ..executor=="longe" && externalResources is { Length:>0 } ? new[]{ResourceGrantPolicy.ToolName} : Array.Empty<string>(),
+            ..executor=="longe" && externalResources is { Length:>0 } && externalResources.Any(r=>r.ToolId==ResourceGrantPolicy.ToolName) ? new[]{ResourceGrantPolicy.ToolName} : Array.Empty<string>(),
+            ..executor=="longe" && externalResources is { Length:>0 } && externalResources.Any(r=>r.ToolId==ResourceWritePolicy.ToolName) ? new[]{ResourceWritePolicy.ToolName} : Array.Empty<string>(),
             ..executor=="liupei" && (extraGraph || grant.Materials.Any(m=>!m.Source.Instruction)) ? new[]{Harness} : Array.Empty<string>(),
             ..executor=="longe" && method!=null && (extraGraph || grant.Materials.Any(m=>!m.Source.Instruction)) ? new[]{Graph} : Array.Empty<string>(),
             ..stage==Stage.Propose && grant.Target!=null ? new[]{Propose} : Array.Empty<string>(),
@@ -140,9 +141,32 @@ internal static class Contracts
             (activeDialogue && activeProject!=null && !activeProject.ProbesOnly && activeProject.Mode==AccessMode.Plan ? "\n"+ProjectPlan.Guide : "")+
             (activeProject!=null && activePlan!=null ? "\n"+ProjectPlan.ActiveContractPrompt(activePlan)+"\n"+ProjectPlan.AmendGuide : "")+
             (executor=="longe" && externalResources is { Length:>0 }
-                ? "\n当前会话仅授权只读一个外部资源容器："+Wire.Text(externalResources.Select(r=>new ResourceToolContext(
-                    r.ToolId,r.AppName,r.AppIdentity,r.AppGeneration,r.ResourceId,r.ResourceLabel,r.Action)).ToArray())+"。请使用 "+ResourceGrantPolicy.ToolName+" 只读读取该编号，回答时注明来源（展示名、稳定编号与摘要），禁止猜测或请求其他编号，禁止声称已修改原内容。"
+                ? BuildExternalResourcesInstruction(externalResources)
                 : "");
+    }
+
+    private static string BuildExternalResourcesInstruction(ExternalToolCapability[] externalResources)
+    {
+        var sb=new System.Text.StringBuilder();
+        var reads=externalResources.Where(r=>r.ToolId==ResourceGrantPolicy.ToolName).ToArray();
+        var writes=externalResources.Where(r=>r.ToolId==ResourceWritePolicy.ToolName).ToArray();
+        if (reads.Length>0)
+        {
+            sb.Append("\n当前会话仅授权只读一个外部资源容器：")
+                .Append(Wire.Text(reads.Select(r=>new ResourceToolContext(
+                    r.ToolId,r.AppName,r.AppIdentity,r.AppGeneration,r.ResourceId,r.ResourceLabel,r.Action)).ToArray()))
+                .Append("。请使用 ").Append(ResourceGrantPolicy.ToolName)
+                .Append(" 只读读取该编号，回答时注明来源（展示名、稳定编号与摘要），禁止猜测或请求其他编号，禁止声称已修改原内容。");
+        }
+        if (writes.Length>0)
+        {
+            sb.Append("\n当前会话已单独授权向以下外部资源容器提议修改或新增条目：")
+                .Append(Wire.Text(writes.Select(r=>new ResourceToolContext(
+                    r.ToolId,r.AppName,r.AppIdentity,r.AppGeneration,r.ResourceId,r.ResourceLabel,r.Action)).ToArray()))
+                .Append("。请使用 ").Append(ResourceWritePolicy.ToolName)
+                .Append(" 提交修改（须带读到时的 expectedDigest）或新增提议（单条不超过 64 KiB、单轮最多 10 张待决差异卡、禁止删除）。该工具只生成宿主受信差异卡、绝不直接落盘，用户点击接受前严禁声称「已经改好了」或「已写入」。");
+        }
+        return sb.ToString();
     }
 
     // R-18, R-19, D-40. The model may only relay the kernel's result in plain words. It cannot add or
@@ -293,7 +317,9 @@ internal static class Contracts
         {
             if (!Longe.Agent.Core.TurnToolGate.IsAllowed(turn.Tools,call.Name))
             {
-                errors[call.Id]=$"错误：工具 {PlainName(call.Name)} 当前不可用。当前可用工具：{string.Join("、",turn.Tools)}。";
+                errors[call.Id]=call.Name==ResourceWritePolicy.ToolName
+                    ? "已拒绝（DENIED:NO_WRITE_GRANT）：当前会话没有该容器的外部资源写入授权（只读授权不能换取写入授权），不能调用 propose_resource_write。"
+                    : $"错误：工具 {PlainName(call.Name)} 当前不可用。当前可用工具：{string.Join("、",turn.Tools)}。";
                 continue;
             }
             if (call.Arguments is not {Length:>0 and <=256*1024})
@@ -339,6 +365,11 @@ internal static class Contracts
             {
                 if (turn.Executor!="longe") errors[call.Id]="错误：当前执行者无权调用外部只读资源工具。";
                 else if (!ResourceGrantTools.TryParse(call,out _,out var err)) errors[call.Id]="错误："+err;
+            }
+            else if (call.Name==ResourceWritePolicy.ToolName)
+            {
+                if (turn.Executor!="longe") errors[call.Id]="错误：当前执行者无权调用外部资源写入提议工具。";
+                else if (!ResourceWriteTools.TryParse(call,out _,out var err)) errors[call.Id]="错误："+err;
             }
             else if (Longe.Agent.Memory.DesktopMemoryTools.Known(call.Name))
             {
@@ -420,6 +451,11 @@ internal static class Contracts
             else if (call.Name==ResourceGrantPolicy.ToolName)
             {
                 if (turn.Executor!="longe" || !ResourceGrantTools.TryParse(call,out _,out _))
+                    throw new ModelError(turn.Executor!="longe" ? "DENIED" : "INVALID_TOOL_ARGUMENTS",true);
+            }
+            else if (call.Name==ResourceWritePolicy.ToolName)
+            {
+                if (turn.Executor!="longe" || !ResourceWriteTools.TryParse(call,out _,out _))
                     throw new ModelError(turn.Executor!="longe" ? "DENIED" : "INVALID_TOOL_ARGUMENTS",true);
             }
             else if (Longe.Agent.Memory.DesktopMemoryTools.Known(call.Name))

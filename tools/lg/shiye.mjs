@@ -99,6 +99,7 @@ export function shiyeSeed() {
       seedFile,
       corruptedSeedFile,
       interface: 'longe.resource.read@1',
+      writeInterface: 'longe.resource.write@1',
       books: data.books.map(b => ({ id: b.id, name: b.name, noteCount: b.notes.length })),
       sentinels: {
         authorizedBookId: 'bk_valley_alpha001',

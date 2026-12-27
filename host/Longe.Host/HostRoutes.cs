@@ -115,6 +115,9 @@ internal static class HostRoutes
             if (request.Headers["X-Longe-Client"] != "ui" || call.Operation is "picker" or "usage")
                 throw new HostError("DENIED", 403);
             if (call.Operation == "resourceContainers") return LocalServer.JsonValue(await center.ResourceContainersAsync(call, token));
+            if (call.Operation == "resourceWriteContainers") return LocalServer.JsonValue(await center.ResourceWriteContainersAsync(call, token));
+            if (call.Operation == "resourceWriteDecide") return LocalServer.JsonValue(await center.ResourceWriteDecideAsync(call, token));
+            if (call.Operation == "resourceWriteReconcile") return LocalServer.JsonValue(await center.ResourceWriteReconcileAsync(call, token));
             return LocalServer.JsonValue(await center.DecideAsync(call));
         });
         app.MapPost("/api/picker", (ServiceRequest call, HttpRequest request, CancellationToken token) =>

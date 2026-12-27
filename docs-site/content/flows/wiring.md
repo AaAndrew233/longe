@@ -60,3 +60,7 @@ order: 65
 ## 统一双链指针引用（R-56 至 R-60）
 
 用户通过 `@[标题](longe://<kind>/<id>)` 提及会话、消息、文件、项目、记忆、足迹或接线扩展对象时，系统用无 IO 纯解析器（C# 与 `web/references.js` 共用 `contracts/reference-parser-vectors.json` 对拍向量）解析指针，绝不通过 Bash 执行 CLI。`<referenced_objects>` 精简卡片（单卡 ≤ 600 字符、当轮 ≤ 24 张、早轮 ≤ 16 张）置于当轮用户消息之前，不改系统提示词；卡片渲染与结构化只读 `resolve` 共用同一实时授权与出域敏感水位门（`EffectiveMaxSensitivity`），会话日志只存有序 URI 引用而不固化摘要正文，撤权或切换低信任模型后下一轮立即坍缩为 `(MISSING)`。仅已持有效接线与资源授权且纯页面提供方未打开时返回 `PROVIDER_STOPPED` 并给出「打开」入口；未授权或不存在对象一律返回不可区分的 `(MISSING)`。单写者会话 `longe://session/<sessionId>/slot/<slotId>` 仅定位同一 `sessionId` 内的逻辑轮次槽位，不跨分叉跳转；`rearview` 强制只暴露公开四列。对应形式化模型见 `formal/Formal/References.lean`。
+
+## 写入侧资源接口与差异确认（#338）
+
+与只读接口 `longe.resource.read@1` 分开，宿主正式登记写入侧接口 `longe.resource.write@1`（操作 `propose` 与 `apply`，仅允许修改和新增、禁止删除），同样禁止沙箱页面经 `window.Longe.call` 直接调用。写入授权单独申请、单独撤回，绑定会话、应用身份、应用代次、容器与执行者；持有只读授权绝不等于拥有写入授权。Agent 提议修改时 `propose` 只由提供方核对条目与摘要而不落盘，Longe 直接向提供方读取真实的改前原文并在受信界面绘制差异卡（四档访问模式含最宽档均须逐次点接受）；接受时再次核对授权、代次与摘要，携一次性回执与改后摘要调用 `apply` 原子落盘并核验新摘要；落盘中途进程中断或超时不自动重试，先查最新摘要再如实定性。对应形式化模型见 `formal/Formal/ResourceWrite.lean`。

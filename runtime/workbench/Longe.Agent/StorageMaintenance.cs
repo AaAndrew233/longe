@@ -625,6 +625,14 @@ public sealed partial class AgentDesk
                 foreach (var g in grants)
                     if (!g.Revoked) g.MarkRevoked(0,Now);
         }
+        ForgetWriteChoices(sessionId);
+        lock (resourceWriteSync)
+        {
+            if (resourceWriteGrants.Remove(sessionId,out var wGrants))
+                foreach (var g in wGrants)
+                    if (!g.Revoked) g.MarkRevoked(0);
+            resourceWriteCards.Remove(sessionId);
+        }
     }
 
     private static void DeletePracticeDirectoryIfPresent(string storeDirectory,string sessionId)

@@ -146,6 +146,8 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     MemoryNoticeRecord? MemoryNotice=null,
     // M6 #136, D-71 §7, D-105. Opaque metadata for single-resource grants (never stores note bodies).
     ResourceGrantMeta? ResourceGrant=null,
+    // M15 #338. Durable trace metadata for external write diff cards (proposer, target, digests, user decision).
+    ResourceWriteCardMeta? ResourceWriteCard=null,
     // #228, Host R-58. Ordered URI pointers ONLY (never 600-char card summaries) + monotonic sensitivity watermark.
     string[]? ReferencedUris=null,
     SensitivityLevel? ReferenceWatermark=null,

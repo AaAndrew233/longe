@@ -118,6 +118,7 @@ public sealed partial class AgentDesk
                     }
         }
         CancelJobsUsingResource(expired);
+        ResourceWriteGenerationChanged(appIdentity, newGeneration);
     }
 
     private void StopResourcesForPackage(string packageId)
@@ -135,6 +136,7 @@ public sealed partial class AgentDesk
                     }
         }
         CancelJobsUsingResource(stopped);
+        StopResourceWritesForPackage(packageId);
     }
 
     private void CancelJobsUsingResource(IReadOnlyCollection<LiveResourceGrant> invalidated)
@@ -164,26 +166,31 @@ public sealed partial class AgentDesk
 
     private ExternalToolCapability[] ResourceCapabilitiesFor(Conversation session, string executor)
     {
+        List<ExternalToolCapability> caps = [];
         var g = ActiveResourceGrant(session, executor);
-        if (g == null) return [];
-        var provider = LiveProviderFor(g.Meta.AppIdentity, g.Meta.AppKey);
-        if (!g.Matches(provider) || provider?.Usable != true) return [];
-        var avail = provider.Usable ? CapabilityAvailability.Available : CapabilityAvailability.Unavailable;
-        var verif = provider.Usable ? VerificationStatus.Verified : VerificationStatus.Unverified;
-        return [new ExternalToolCapability(
-            ResourceGrantPolicy.ToolName,
-            g.Meta.InterfaceId,
-            g.Meta.AppIdentity,
-            g.Meta.AppName,
-            g.Meta.AppGeneration,
-            g.Meta.ResourceId,
-            g.Meta.ResourceLabel,
-            g.Meta.Action,
-            g.Meta.Executor,
-            g.Meta.ProviderDigest,
-            g.Meta.GrantId,
-            avail,
-            verif)];
+        if (g != null)
+        {
+            var provider = LiveProviderFor(g.Meta.AppIdentity, g.Meta.AppKey);
+            if (g.Matches(provider) && provider?.Usable == true)
+            {
+                caps.Add(new ExternalToolCapability(
+                    ResourceGrantPolicy.ToolName,
+                    g.Meta.InterfaceId,
+                    g.Meta.AppIdentity,
+                    g.Meta.AppName,
+                    g.Meta.AppGeneration,
+                    g.Meta.ResourceId,
+                    g.Meta.ResourceLabel,
+                    g.Meta.Action,
+                    g.Meta.Executor,
+                    g.Meta.ProviderDigest,
+                    g.Meta.GrantId,
+                    CapabilityAvailability.Available,
+                    VerificationStatus.Verified));
+            }
+        }
+        caps.AddRange(ResourceWriteCapabilitiesFor(session, executor));
+        return [.. caps];
     }
 
     // Trusted Host UI: list wired providers for longe.resource.read@1.
