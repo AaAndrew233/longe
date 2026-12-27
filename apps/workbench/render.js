@@ -204,6 +204,19 @@ function pair(key,value){
   row.append(node('span',key),node('span',value??'未记录'))
   return row
 }
+// D-112 (#302). Read-only identifier row with one-click copy; never triggers model calls.
+function copyablePair(key,value){
+  const row=node('div',null,'pair pairCopy')
+  const wrap=node('span',null,'pairValue')
+  const code=node('code',value,'monoId')
+  const copy=button('复制',()=>copyValue(value),'copyIdBtn')
+  copy.prepend(symbol('copy'))
+  copy.title='复制'+key
+  copy.setAttribute('aria-label','复制'+key)
+  wrap.append(code,copy)
+  row.append(node('span',key),wrap)
+  return row
+}
 const hlWords=text=>new Set(text.split(' '))
 const hlCLike=hlWords('abstract as assert async await base bool boolean break byte case catch char class const continue decimal default defer delegate delete do double dynamic else enum event explicit export extends extern false final finally fixed float fn for foreach from func function get go goto if impl implements implicit import in init inout instanceof int interface internal is let lock long loop map match mod module move mut namespace nameof native new nil null object of operator out override package params private protected protocol public readonly record ref register required return sbyte sealed select self set short sizeof static string struct super switch synchronized template this throw throws trait transient true try type typedef typename typeof uint ulong undefined union unsafe unsigned use using val var virtual void volatile when where while with yield')
 const hlHashLike=hlWords('and as assert async await begin break case class continue def del do done elif else elsif end ensure esac except export false False fi finally for from function global if import in is lambda let local module nil None nonlocal not or pass raise require rescue return self set source then true True try unless until when while with yield FROM RUN COPY WORKDIR ENV ARG CMD ENTRYPOINT EXPOSE')

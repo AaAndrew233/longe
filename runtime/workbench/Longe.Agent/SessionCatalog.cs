@@ -31,6 +31,7 @@ public sealed partial class AgentDesk
     private object Organize(OrganizeInput input)
     {
         var s=log.Read(input.Session);
+        if (log.IsDeletionReserved(s.Id)) throw new DeskError("DELETING");
         Fresh(s,input.Expected);
         if (s.Archived && input.Action!="restore") throw new DeskError("READ_ONLY");
         var text=input.Text==null ? "" : Wire.Plain(input.Text,input.Action=="feedback"?2000:128).Trim();
@@ -99,6 +100,10 @@ public sealed partial class AgentDesk
     private object Organization(OrganizationInput input)
     {
         if (string.IsNullOrEmpty(input.Action)) throw new DeskError("BAD_INPUT");
+        if ((input.Session!=null && Wire.ValidId(input.Session) && log.IsDeletionReserved(input.Session)) ||
+            (input.Sessions!=null && input.Sessions.Any(sid=>Wire.ValidId(sid) && log.IsDeletionReserved(sid))) ||
+            (input.Members!=null && input.Members.Any(m=>m!=null && Wire.ValidId(m.Session) && log.IsDeletionReserved(m.Session))))
+            throw new DeskError("DELETING");
         if (input.Action=="archiveGroup") return ArchiveGroup(input);
         var facts=CollectOrganizationFacts();
         return input.Action switch
@@ -182,6 +187,8 @@ public sealed partial class AgentDesk
     private object Fork(ForkInput input)
     {
         var source=log.Read(input.Session);
+        if (log.IsDeletionReserved(source.Id) || (Wire.ValidId(input.Child) && log.IsDeletionReserved(input.Child)))
+            throw new DeskError("DELETING");
         Fresh(source,input.Expected);
         if (source.Archived) throw new DeskError("READ_ONLY");
         if (Resolve(source.Model) is { } adapter &&

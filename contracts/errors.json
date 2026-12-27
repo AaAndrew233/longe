@@ -58,5 +58,7 @@
   "DEBUG_HEADER_FORBIDDEN": "正式版拒绝调试请求头。",
   "LG_FORBIDDEN": "正式版不接受调试命令客户端。",
   "LG_ROUTE_FORBIDDEN": "正式版已禁用该调试控制入口。",
-  "DEV_CERT_FORBIDDEN": "正式版拒绝开发签名证书。"
+  "DEV_CERT_FORBIDDEN": "正式版拒绝开发签名证书。",
+  "DELETING": "该会话正在删除占位中，拒绝并发修改。",
+  "NOT_ARCHIVED": "只能永久删除已归档的空闲会话。"
 }
