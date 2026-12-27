@@ -348,6 +348,12 @@ def formal():
     org_runs = [r.attrib["testName"] for r in cases if "SessionOrganizationFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(org_cases) != 140 or len(org_runs) != len(org_cases) or len(set(org_runs)) != len(org_cases):
         raise ValueError("Incomplete or duplicate session-organization replay")
+    # S-11, S-12 / R-10. All 64 validity combinations, four budget boundaries and 16 clock projections.
+    meter_bytes = (ROOT / "formal/vectors/context-meter-vectors.json").read_bytes()
+    meter_cases = json.loads(meter_bytes)["vectors"]
+    meter_runs = [r.attrib["testName"] for r in cases if "ContextMeterFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    if len(meter_cases) != 84 or len(meter_runs) != len(meter_cases) or len(set(meter_runs)) != len(meter_cases):
+        raise ValueError("Incomplete or duplicate context-meter replay")
     # #228 / R-56 / A-102: shared C#/JS reference parser parity vectors.
     run(["node", "--test", "--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "references-js.xml"), "tests/references.test.mjs"])
@@ -371,6 +377,12 @@ def formal():
             raise ValueError(f"Incomplete or duplicate replay of {file}")
         collab_vectors[file] = {"vectors": len(rows), "sha256": sha256(raw).hexdigest()}
     collab_total = sum(x["vectors"] for x in collab_vectors.values())
+    # S-13 / R-5. The replay enumerates all 64 permission rows in one test.
+    web_bytes = (ROOT / "formal/vectors/web-permission-vectors.json").read_bytes()
+    web_rows = json.loads(web_bytes)["vectors"]
+    web_runs = [r for r in cases if r.attrib["testName"].endswith("WebPermissionFormalVectorTests.ExhaustivePermissionMatrixMatchesLean")]
+    if len(web_rows) != 64 or len(web_runs) != 1:
+        raise ValueError("Missing web permission replay")
     # D-102, D-107 (#209, #210). Unified memory policy formal replay.
     memory_policy = (ROOT / "formal/vectors/memory-policy-vectors.json").read_bytes()
     memory_policy_cases = json.loads(memory_policy)["vectors"]
@@ -379,15 +391,17 @@ def formal():
         raise ValueError("Incomplete or duplicate memory-policy replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)
-                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(command_cases) + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + 3),
+                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(command_cases) + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + len(meter_cases) + 3),
             "collaboration":collab_vectors,
             "resourceGrantVectors":len(resource_grant_cases), "resourceGrantSha256":sha256(resource_grant).hexdigest(),
             "referencesJsParity": ref_js,
+            "webPermissionVectors":len(web_rows), "webPermissionSha256":sha256(web_bytes).hexdigest(),
             "worker":worker_vectors,
             "memoryPolicyVectors":len(memory_policy_cases), "memoryPolicySha256":sha256(memory_policy).hexdigest(),
             "rearviewVectors":len(rearview_cases), "rearviewSha256":sha256(rearview).hexdigest(),
             "commandVectors":len(command_cases), "commandSha256":sha256(command_bytes).hexdigest(),
             "sessionOrganizationVectors":len(org_cases),
+            "contextMeterVectors":len(meter_cases), "contextMeterSha256":sha256(meter_bytes).hexdigest(),
             "sessionOrganizationSha256":sha256(org_bytes).hexdigest(),
             "hostVectors":count,
             "storageVectors":len(storage_inputs), "storageSha256":sha256(storage).hexdigest(),
@@ -552,6 +566,13 @@ def browser():
         if len(list(ET.parse(output(result)).iter("testcase"))) < minimum:
             raise ValueError("Missing local/team isolation checks")
     for image in ("team-dual-light", "team-dual-dark", "team-public-390", "team-private-390", "team-no-model"):
+        output(image + ".png")
+    # S-13 / #310. Real desktop search settings and both approval scopes, with no live external requests.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "web-search.xml"),"tests/browser/web-search.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","web-search.xml"])
+    for image in ("web-search-light", "web-search-dark", "web-review-once", "web-review-session"):
         output(image + ".png")
     # M11 / D-102 (#215). Desktop unified memory dialog, dual-track notices, consolidation & archive restore.
     run(["node","--test","--test-reporter=junit",

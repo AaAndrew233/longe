@@ -319,6 +319,8 @@ internal static class DesktopOperationPolicy
             (true, "grant") => AgentOperationKind.DesktopProjectDirectoryGrant,
             (true, "revoke") => AgentOperationKind.DesktopProjectDirectoryGrant,
             (true, "editor") => AgentOperationKind.DesktopProjectDirectoryGrant,
+            (true, "webSettings") => AgentOperationKind.DesktopProviderLocalEdit,
+            (true, "webSettingsChange") => AgentOperationKind.DesktopSecretLocalEdit,
             (true, "providers") => AgentOperationKind.DesktopProviderLocalEdit,
             (true, "provider") => AgentOperationKind.DesktopProviderLocalEdit,
             (true, "connection") => AgentOperationKind.DesktopProviderLocalEdit,

@@ -1,5 +1,6 @@
 import Formal.HostVectors
 import Formal.WorkbenchVectors
+import Formal.ContextMeterVectors
 import Formal.HarnessVectors
 import Formal.ViewsVectors
 import Formal.HarnessProtocolVectors
@@ -23,6 +24,7 @@ import Formal.MemoryPolicyVectors
 import Formal.WorkOwnershipVectors
 import Formal.CharterGateVectors
 import Formal.RearviewVectors
+import Formal.WebPermissionVectors
 import Formal.ResourceGrantVectors
 import Formal.ReferencesVectors
 import Formal.SessionOrganizationVectors
@@ -37,12 +39,13 @@ import Formal.RemoteAccessVectors
 
 def manifest : List Formal.VectorFile :=
   [ Formal.Host.vectorFile, Formal.Workbench.vectorFile, Formal.Workbench.ledgerVectorFile, Formal.Harness.vectorFile, Formal.Views.vectorFile, Formal.HarnessProtocol.vectorFile, Formal.Liupei.vectorFile,
+    Formal.ContextMeter.vectorFile,
     Formal.Storage.vectorFile, Formal.LiupeiReins.vectorFile, Formal.Admission.vectorFile, Formal.Dependencies.vectorFile, Formal.DeveloperMode.vectorFile,
     Formal.TurnCheck.vectorFile, Formal.ColdReview.vectorFile,
     Formal.WorkerIsolation.vectorFile, Formal.WorkerConfig.vectorFile, Formal.WorkerTaint.vectorFile, Formal.WorkerLifecycle.vectorFile,
     Formal.Wiring.vectorFile, Formal.AppWorker.vectorFile, Formal.LocalAgent.vectorFile, Formal.Command.vectorFile,
     Formal.MemoryPolicy.vectorFile, Formal.WorkOwnership.vectorFile, Formal.CharterGate.vectorFile,
-    Formal.Rearview.vectorFile, Formal.ResourceGrant.vectorFile, Formal.References.vectorFile,
+    Formal.Rearview.vectorFile, Formal.WebPermission.vectorFile, Formal.ResourceGrant.vectorFile, Formal.References.vectorFile,
     Formal.SessionOrganization.vectorFile, Formal.TeamHost.vectorFile, Formal.LibrarySkill.vectorFile,
     Formal.RemoteAccess.vectorFile ]
 

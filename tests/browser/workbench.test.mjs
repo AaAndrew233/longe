@@ -3905,6 +3905,57 @@ test('D-28 / two real local turns, calls, inspection, receipts and a bounded for
     receipts:1,externalRequests:0,observedAfterRestart:true,inheritedTurns:1,inheritedGrants:0}))
 })
 
+// S-11, S-12 (#309, #311). The signed workbench and real Host send exactly two requests to a local fixture.
+test('S-11 S-12 / context ring mirrors admission and the trace shows host time without editing the question',
+  {timeout:120000},async t=>{
+  const {launch,errors,outside}=await entry(t)
+  const page=await launch(),desk=await openApp(page),model=await loopbackModel(t)
+  const input='今天处理哪些工作？'
+  await model.connect(page)
+  await say(page,input)
+  const ring=desk.locator('#contextRing'),panel=desk.locator('#contextPanel:popover-open')
+  await desk.locator('#contextPct').filter({hasText:/约/}).waitFor()
+  await ring.click()
+  await panel.getByText('本地估算',{exact:true}).waitFor()
+  await shot(page,'input-estimate')
+  await page.keyboard.press('Escape')
+  await panel.waitFor({state:'hidden'})
+  await say(page,'接着核对日期。')
+  await desk.locator('#record [data-kind=answer]').nth(1).waitFor()
+  assert.equal(model.bodies.length,2)
+  const sent=model.bodies[0].messages
+  assert.match(sent.at(-2).content,/longe-runtime/)
+  assert.doesNotMatch(sent.at(-2).content,/bash|arm64|x64/)
+  assert.ok(sent.at(-1).content.endsWith(input))
+  assert.deepEqual(model.bodies[1].messages.slice(0,sent.length),sent)
+  assert.doesNotMatch(await ring.innerText(),/约/)
+  await ring.click()
+  await panel.getByText('提供方用量与新增估算',{exact:true}).waitFor()
+  const parts=panel.getByRole('group',{name:'上下文构成'})
+  for(const label of ['固定前缀','历史','工具输出','附件','新增内容'])await parts.getByText(label,{exact:true}).waitFor()
+  const expected=await desk.locator('body').evaluate(()=>{
+    const event=events.findLast(e=>e.item.kind==='modelIntent').item.options
+    return {used:event.estimatedInput,limit:Math.min(event.maxInput,event.capacity-event.reserve)}
+  })
+  assert.ok((await panel.innerText()).includes(expected.used.toLocaleString()+' / '+expected.limit.toLocaleString()))
+  assert.equal((await parts.innerText()).replaceAll(',','').match(/\d+/g).map(Number).reduce((a,b)=>a+b),expected.used)
+  for(const [w,h,dark] of [[1024,768,false],[702,587,true]]){
+    await setTheme(page,dark)
+    await checkGeometry(page,w,h)
+    if(!await panel.isVisible())await ring.click()
+    await panel.waitFor()
+    assert.ok(await panel.evaluate(p=>p.scrollWidth-p.clientWidth<=2 && p.getBoundingClientRect().bottom<=innerHeight))
+    await shot(page,'input-parts-'+w)
+  }
+  await page.keyboard.press('Escape')
+  await desk.locator('#traceTab').click()
+  await desk.locator('#evidence').getByText(/运行时上下文/).first().waitFor()
+  await shot(page,'input-clock')
+  assert.equal(model.bodies.length,2)
+  assert.deepEqual(errors,[])
+  assert.deepEqual(outside,[])
+})
+
 /* S-10. Feed a reversed delivery order to the installed renderer. This fixture
  * intercepts list and snapshot only. It is neither a provider nor a runner test. */
 test('S-10 S-17 / ordinary conversation replay joins calls by identity and renders inert Markdown',

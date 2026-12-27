@@ -11,6 +11,12 @@ import Formal
 #print axioms Formal.exhaustiveCard_prod
 #print axioms Formal.exhaustiveCard_bool
 #print axioms Formal.exhaustiveCard_option
+#print axioms Formal.ContextMeter.changed_discards_report
+#print axioms Formal.ContextMeter.missing_uses_whole
+#print axioms Formal.ContextMeter.anchored_counts_delta
+#print axioms Formal.ContextMeter.fits_preserves_reply
+#print axioms Formal.ContextMeter.compact_drops_old_clock
+#print axioms Formal.ContextMeter.no_command_no_platform
 #print axioms Formal.Host.removal_survives_boots
 #print axioms Formal.Host.disable_survives_boots
 #print axioms Formal.Host.agent_cannot_manage
@@ -607,6 +613,10 @@ import Formal
 #print axioms Formal.Rearview.full_never_writes
 #print axioms Formal.Rearview.freeze_ignores_local
 #print axioms Formal.Rearview.reference_matches_freeze
+#print axioms Formal.WebPermission.stale_never_sends
+#print axioms Formal.WebPermission.no_service_no_request
+#print axioms Formal.WebPermission.read_requires_exact
+#print axioms Formal.WebPermission.allow_iff
 #print axioms Formal.ResourceGrant.bindingsMatch_iff
 #print axioms Formal.ResourceGrant.write_always_denied
 #print axioms Formal.ResourceGrant.cross_resource_always_denied
