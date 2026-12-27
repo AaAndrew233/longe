@@ -18,7 +18,7 @@
 | M14 | 选择性对齐 DeepSeek Harness v0.4 | | 进行中 |
 | M15 | 灯下联动：读书、笔记与书稿发布 | | 计划中 |
 
-依赖和退出条件见[构建顺序](../docs/build-order.md)、[应用架构 v2](../docs/app-architecture.md) 第 7 节、[桌面客户端规划](../docs/desktop-app-plan.md)、[Longe Worker 设计](../docs/longe-worker.md)、[统一记忆系统设计](../docs/memory-system.md)、[M14 任务索引](https://github.com/xnoetic/longe/issues/305)与[灯下联动规划](../docs/dengxia-linkage.md)。GitHub 里程碑编号现已与本表 `M1` 至 `M15` 一一对应。
+依赖和退出条件见[构建顺序](../docs/build-order.md)、[应用架构 v2](../docs/app-architecture.md) 第 7 节、[桌面客户端规划](../docs/desktop-app-plan.md)、[Longe Worker 设计](../docs/longe-worker.md)、[统一记忆系统设计](../docs/memory-system.md)、[M14 任务索引](https://github.com/xnoetic/longe/issues/305)、[灯下联动规划](../docs/dengxia-linkage.md)与 [M15 任务索引](https://github.com/xnoetic/longe/issues/328)。GitHub 里程碑编号现已与本表 `M1` 至 `M15` 一一对应。
 
 M15 是规划里程碑：含义都还没有裁定，待裁定事项列在[灯下联动规划](../docs/dengxia-linkage.md)第 6 节，编号和名字本身也在其中（M15-16）。
 

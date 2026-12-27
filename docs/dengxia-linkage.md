@@ -5,6 +5,7 @@
 - **日期**：2026-12-27
 - **状态**：规划稿。没有任何一条写进语义包，也没有任何一条算裁定。第 6 节的待裁定事项由负责人选定、记入 `semantics/decisions.md` 之后，才改语义包、Lean 模型和代码（`AGENTS.md` 第 2、5 节）。文中的接口名、字段名、包 ID 都是候选名。
 - **对侧文档**：灯下仓库的[灯下与 Longe 联动设计](https://github.com/xnoetic/dengxia/blob/main/docs/superpowers/specs/2026-12-27-longe-linkage-design.md)（私有仓库）。灯下那一侧要做的事以那份为准，这里只写 Longe 用到它的哪一部分。
+- **任务**：索引是 [#328](https://github.com/xnoetic/longe/issues/328)，各批是 #329 至 #341，都挂在里程碑 [M15](https://github.com/xnoetic/longe/milestone/15) 下。灯下那一侧的总览是 xnoetic/dengxia#87。
 - **读的是什么**：Longe `main` `e2ecd6e`，灯下 `main` `5c729d3`。两边都只读了文档和代码，没有运行任何一侧。没有核实的列在第 10 节。
 
 ## 1. 要做成什么
