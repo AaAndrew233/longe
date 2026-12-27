@@ -431,6 +431,11 @@ function sync(initial){
         await loadSkills().catch(()=>{})
         if(session!==selected||aborted)return
       }
+      if(data.history.some(entry=>entry.item.skill?.provider)){
+        const rows=await libraryRows(true).catch(()=>null)
+        if(session!==selected||aborted)return
+        libraryHistory=rows
+      }
       // R-16. Keep the stream and draft revision paired with the server cursor.
       if(data.seq < ledger.getCursor().headSeq || data.through < through)return
       state=keepFiles(data,state)
@@ -605,11 +610,12 @@ async function send(){
     }
     pinned=true
     const exec=activeAgentId()
-    const writeMode=exec!=='liupei'&&!isLocalAgent(exec)&&!!state.canWrite&&!skill
+    const writeMode=exec!=='liupei'&&!isLocalAgent(exec)&&!!state.canWrite&&(!skill||!!skill.library)
     const carry=continuePlanSeq!=null&&exec==='longe'&&!writeMode&&!skill&&state.bound?continuePlanSeq:null
     pending={session,request:id(),expected:state.seq,draftVersion:version,revision:state.revision,
       model:state.model,text:input.value,write:writeMode,
-      skill:skill?{id:skill.id,digest:skill.digest,catalog:catalog.catalog}:null,method:null,
+      skill:skill?{id:skill.id,digest:skill.digest,catalog:skill.catalog||catalog.catalog,
+        ...(skill.library?{library:skill.library}:{})}:null,method:null,
       attachments:draftFiles().length?draftFiles().map(f=>f.id):null,
       executor:exec,methodOptions:methodOptionsPayload(),
       ...(carry!=null?{continuePlanSeq:carry}:{})}
@@ -629,7 +635,8 @@ async function send(){
       }
       if(e?.message==='STORAGE_PAUSED')spaceRefused()
       else if(e?.message==='STALE'&&skill){
-        await loadSkills(true)
+        if(skill.library){pick(null);forgetLibrary()}
+        else await loadSkills(true)
         alertBox(skill?msg(e):'技能目录已更新，请重新选择技能。草稿已保留。')
       }
       else if(e?.message==='WORKTREE_CLEANED'){
@@ -848,7 +855,8 @@ Longe.signal.addEventListener('abort',()=>{
   openedColdReviews.clear()
   openedTurnChecks.clear()
   openedCalls.clear()
-  catalog=skill=null
+  catalog=skill=libraryHistory=null
+  forgetLibrary()
   setContinuePlan(null)
   preferredAgent='longe'
   resetLiupeiOptions()

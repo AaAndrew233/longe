@@ -58,3 +58,7 @@ import Formal.TeamHost
 import Formal.TeamHostVectors
 import Formal.LeadLegion
 import Formal.LeadLegionVectors
+import Formal.LibrarySkill
+import Formal.LibrarySkillVectors
+import Formal.RemoteAccess
+import Formal.RemoteAccessVectors

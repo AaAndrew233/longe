@@ -124,9 +124,14 @@ def unit():
     programs = [int(found[1]) for name in names if (found := re.search(r"\.CenterScenarios\.A(8\d|90)_", name))]
     if set(programs) != set(range(80, 91)) or len(programs) < 24:
         raise ValueError(f"Missing background program cases: {sorted(set(range(80, 91)) - set(programs))}, {len(programs)}")
+    # Host F-13, R-44 and R-45. What came with Longe, on real installations: A-91 to A-94.
+    bundled = [int(found[1]) for name in names if (found := re.search(r"\.CenterScenarios\.A(9[1-4])_", name))]
+    if set(bundled) != set(range(91, 95)) or len(bundled) < 23:
+        raise ValueError(f"Missing bundled application cases: {sorted(set(range(91, 95)) - set(bundled))}, {len(bundled)}")
     if sum(".RearviewTests.R5" in row.attrib["testName"] for row in records) < 9:
         raise ValueError("Missing Rearview receipt, storage or freeze tests")
-    required = {"D27_PreviousMainIsRetiredButTheCurrentWorkbenchIsLive",
+    required = {"A91_ThisBuildBringsTheWorkbenchAndAWorkingSkillLibrary",
+                "D27_PreviousMainIsRetiredButTheCurrentWorkbenchIsLive",
                 "S21_CatalogueSignatureBindsTheExactPackage",
                 "S21_OtherApplicationDoesNotInheritTheWorkbenchSkills",
                 "T16_UpgradeAndReinstallKeepWorkButNeverCarryAuthorityAcrossLeases",
@@ -146,7 +151,7 @@ def unit():
         raise ValueError("Missing Host runtime cases: " + ", ".join(sorted(required - actual)))
     return {"passed": passed, "injectionCases": len(binding), "crossEndCases": len(cross_end),
             "nestedCases": len(nested), "viewCases": len(views), "handoff": sorted(required),
-            "takenFromReuse": ported, "wired": wired, "backgroundPrograms": len(programs)}
+            "takenFromReuse": ported, "wired": wired, "backgroundPrograms": len(programs), "bundled": len(bundled)}
 
 
 def workbench():
@@ -219,19 +224,32 @@ def workbench():
                          "maxEstimatedInput": max(x["bound"] for x in hops)}}
 
 
+def check_host_replay(rows, cases):
+    # Preserve the 459 existing Host cases and require each bundled companion decision.
+    beside = {(home, state, trusted) for home in ("prepare", "open", "management")
+              for state in ("fresh", "active", "disabled", "removed", "repair", "unreadable")
+              for trusted in (False, True)}
+    choices = [v for v in rows if v["op"] == "beside"]
+    if (len(rows) != 459 + len(beside) or len(choices) != len(beside) or
+            {(v["home"], v["state"], v["trusted"]) for v in choices} != beside):
+        raise ValueError("Incomplete Longe vector coverage")
+    prefix = "Formal.Replay.Tests.HostFormalVectorTests.MatchesLean"
+    expected = {f'{prefix}(op: "{v["op"]}", name: "{v["name"]}")' for v in rows}
+    runs = [r.attrib["testName"] for r in cases if r.attrib["testName"].startswith(prefix + "(")]
+    if len(expected) != len(rows) or len(runs) != len(rows) or set(runs) != expected:
+        raise ValueError("Expected one real replay per distinct Host vector")
+
+
 def formal():
     env = dict(os.environ, LONGE_FORMAL_REPORT=str(OUT / "model.trx"))
     env.pop("FORMAL_VECTORS_DIR", None)
     env.pop("FORMAL_GATE_REPLAY_TESTS", None)
     run(["bash","formal/gate/formal-gate.sh"], env=env)
     vectors = (ROOT / "formal/vectors/host-vectors.json").read_bytes()
-    count = len(json.loads(vectors)["vectors"])
-    if count != 459:
-        raise ValueError("Incomplete Longe vector coverage")
+    host_rows = json.loads(vectors)["vectors"]
+    count = len(host_rows)
     cases = ET.parse(output("model.trx")).findall(".//{*}UnitTestResult")
-    replayed = [r for r in cases if ".HostFormalVectorTests.MatchesLean" in r.attrib["testName"]]
-    if len(replayed) != count:
-        raise ValueError(f"Expected one real replay per vector, ran {len(replayed)}")
+    check_host_replay(host_rows, cases)
     workbench = (ROOT / "formal/vectors/workbench-vectors.json").read_bytes()
     inputs = json.loads(workbench)["vectors"]
     runs = [r.attrib["testName"] for r in cases if "WorkbenchFormalVectorTests.MatchesLean" in r.attrib["testName"]]
@@ -276,7 +294,9 @@ def formal():
                                 ("local-agent-vectors.json", "LocalAgentFormalVectorTests", 376),
                                 ("wiring-vectors.json", "WiringFormalVectorTests", 274),
                                 ("references-vectors.json", "ReferencesFormalVectorTests", 308),
-                                ("app-worker-vectors.json", "AppWorkerFormalVectorTests", 1209)):
+                                ("library-skill-vectors.json", "LibrarySkillFormalVectorTests", 40),
+                                ("app-worker-vectors.json", "AppWorkerFormalVectorTests", 1209),
+                                ("remote-access-vectors.json", "RemoteAccessFormalVectorTests", 333)):
         raw = (ROOT / "formal/vectors" / file).read_bytes()
         rows = json.loads(raw)["vectors"]
         runs = [r.attrib["testName"] for r in cases if f"{cls}.MatchesLean" in r.attrib["testName"]]
@@ -449,6 +469,8 @@ def browser():
         raise ValueError("Missing strict loopback tests")
     run(["npm","ci","--prefer-offline","--ignore-scripts","--no-audit","--no-fund"],
         cwd=ROOT/"tests/browser")
+    run(["python3", "-B", "tests/browser/production_entry.py"])
+    run(["python3", "-B", "tests/browser/production_layout.py"])
     # #146: the main browser suite combines entry, connection and workbench tests (57+ cases)
     # and exceeds 900s under concurrent load; give this call 1800s and record its elapsed time.
     main_suite_start = time.monotonic()
@@ -490,14 +512,29 @@ def browser():
     run(["python3","-B","build/check-results.py","wiring.xml"])
     if len(list(ET.parse(output("wiring.xml")).iter("testcase"))) < 9:
         raise ValueError("Missing wiring checks between real pages")
-    # S-40 to S-45 / R-37 to R-43. An application with a background program, as its owner meets it. The product has
-    # none yet, so the same Host gets one from outside.
+    # S-40 to S-45 / R-37 to R-43. An application with a background program, as its owner meets it. This one also has
+    # to fail on purpose, so the same Host gets it from outside.
     run(["node","--test","--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "appworker.xml"),"tests/browser/appworker.test.mjs"],
         env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
     run(["python3","-B","build/check-results.py","appworker.xml"])
     if len(list(ET.parse(output("appworker.xml")).iter("testcase"))) < 2:
         raise ValueError("Missing background program checks in real pages")
+    # S-46, S-47 / R-44. The real workbench, and a second application that came with the same Longe.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "bundled.xml"),"tests/browser/bundled.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","bundled.xml"])
+    if len(list(ET.parse(output("bundled.xml")).iter("testcase"))) < 2:
+        raise ValueError("Missing bundled application checks in real pages")
+    # semantics/skills F-1, F-2. The signed skill library that comes with this build, in the product's own Host. The
+    # home folder it looks into is a throwaway one.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "skills.xml"),"tests/browser/skills.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","skills.xml"])
+    if len(list(ET.parse(output("skills.xml")).iter("testcase"))) < 6:
+        raise ValueError("Missing skill library checks in real pages")
     # Host S-49 to S-53 / R-46 to R-50 and workbench S-85 to S-88 / R-50 to R-53 (D-101). The desk on the prebuilt
     # Host. The local Agent programs are stand-ins, so no account is used and nothing leaves this computer.
     run(["node","--test","--test-reporter=junit",
@@ -506,6 +543,16 @@ def browser():
     run(["python3","-B","build/check-results.py","desk.xml"])
     if len(list(ET.parse(output("desk.xml")).iter("testcase"))) < 5:
         raise ValueError("Missing desk and local Agent checks")
+    # A-15 / D-104. Distinct ledgers and two real loopback hosts, including the no-model path.
+    for result, script, minimum in (("team-ledger.xml","tests/team-ledger.test.mjs",6),
+                                    ("team.xml","tests/browser/team.test.mjs",2)):
+        run(["node","--test","--test-reporter=junit","--test-reporter-destination=" + str(OUT / result),script],
+            env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+        run(["python3","-B","build/check-results.py",result])
+        if len(list(ET.parse(output(result)).iter("testcase"))) < minimum:
+            raise ValueError("Missing local/team isolation checks")
+    for image in ("team-dual-light", "team-dual-dark", "team-public-390", "team-private-390", "team-no-model"):
+        output(image + ".png")
     # M11 / D-102 (#215). Desktop unified memory dialog, dual-track notices, consolidation & archive restore.
     run(["node","--test","--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "memory-desktop.xml"),"tests/browser/memory-desktop.test.mjs"],
@@ -542,6 +589,13 @@ def browser():
     run(["python3","-B","build/check-results.py","lead-legion.xml"])
     if len(list(ET.parse(output("lead-legion.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing M9 Lead/Legion browser checks")
+    # Host S-70 to S-72 / R-73 to R-76 (D-104, #247). Personal remote access UI in light/dark themes.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "remote-access.xml"),"tests/browser/remote-access.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","remote-access.xml"])
+    if len(list(ET.parse(output("remote-access.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing remote access UI checks")
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
                  "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
                  "lead-legion-lead-light-1024","lead-legion-lead-dark-1024","lead-legion-legion-light-1024","lead-legion-legion-dark-390",
@@ -554,7 +608,7 @@ def browser():
                  "agent-classic-search","agent-classic-inspect-390","agent-classic-details","agent-classic-replay-chat",
                  "agent-classic-replay-call","agent-home-1440","agent-apps-menu","agent-projects-1024","agent-preferences",
                  "agent-home-390","agent-projects-390","agent-start-1024","agent-review-702","agent-declined-702","agent-mobile-390",
-                 "agent-published-1024","agent-reading-702","workspace-library-1440","workspace-pages-820",
+                 "agent-library-choice","agent-published-1024","agent-reading-702","workspace-library-1440","workspace-pages-820",
                  "workspace-management-1440","workspace-pair-1440","workspace-layout-1440",
                  "workspace-reversed-1440","workspace-focus-1440","workspace-pair-1120",
                  "workspace-pair-390","workspace-drawer-390","empty-1120","empty-390","management-1120","management-390","removed-1120",
@@ -591,7 +645,12 @@ def browser():
                  # F-12, S-40 to S-45. What the owner reads about a background program.
                  *(f"appworker-{name}{tone}-{width}" for name in ("preview","detail","held","problem","refused")
                    for tone in ("","-dark") for width in (1120,390)),
-                 *(f"appworker-{name}{tone}-390" for name in ("export","retried") for tone in ("","-dark"))):
+                 *(f"appworker-{name}{tone}-390" for name in ("export","retried") for tone in ("","-dark")),
+                 # F-13, S-47. The list behind 「随附应用」 when more than one can be taken.
+                 *(f"bundled-list{tone}-{width}" for tone in ("","-dark") for width in (1120,390)),
+                 # semantics/skills S-1, S-3. What the owner reads before a skill comes in or changes.
+                 *(f"skills-{name}{tone}-{width}" for name in ("discover","library","compare")
+                   for tone in ("","-dark") for width in (1120,390))):
         output(name + ".png")
     if sys.platform == "darwin":
         for name in ("agent-usage-rail","agent-usage-overview","agent-usage-hover","agent-usage-detail","agent-usage-scroll","agent-usage-dark",
@@ -655,9 +714,15 @@ def browser():
                  "restarted":True, "externalRequests":0}.items())):
         raise ValueError("Incomplete workbench and lifecycle evidence")
     cases = list(ET.parse(output("browser.xml")).iter("testcase"))
+    if not any(c.get("file", "").endswith("workbench.test.mjs") and
+               c.get("name", "").startswith("S-2 / A-5 A-6 A-7 A-9 A-10 A-20 /") for c in cases):
+        raise ValueError("Missing real skill choice, write approval and live wiring revocation")
     for name, expected_count in (("entry.test.mjs",8), ("workbench.test.mjs",33), ("connection.test.mjs",3)):
         if sum(case.get("file","").endswith(name) for case in cases) < expected_count:
             raise ValueError("Missing browser suite: " + name)
+    if sum(case.get("file","").endswith("entry.test.mjs") and case.get("name","").startswith("A-108 /")
+           for case in cases) != 1:
+        raise ValueError("Missing initial desktop appearance evidence")
     for prefix, count in (("#226 /", 1), ("S-26 / #225 ", 1), ("D-27 /", 2), ("D-28 /", 2), ("D-29 /", 2), ("D-33 /", 1), ("S-44 S-38 /", 1), ("D-35 S-37 /", 1), ("S-40 S-41 S-43 /", 1), ("S-40 /", 1), ("S-37 /", 1), ("S-45 S-46 S-49 /", 1), ("S-47 S-48 S-49 /", 1), ("S-50 S-51 /", 1), ("S-51 S-52 S-53 /", 1), ("S-54 S-55 S-56 S-57 /", 1), ("S-58 S-59 S-60 S-61 S-62 /", 1), ("S-63 S-64 S-65 /", 1), ("S-66 S-72 S-76 /", 1), ("S-20 S-21 /", 1), ("S-21 /", 1)):
         if sum(case.get("file","").endswith("workbench.test.mjs") and case.get("name","").startswith(prefix)
                for case in cases) < count:

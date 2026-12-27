@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Longe.Agent.Core.Ports;
+using Longe.Agent.Ports;
 using Longe.Agent.Core.References;
 
 namespace Longe.Agent;
@@ -309,6 +310,25 @@ public sealed partial class AgentDesk
     public async Task<object> SubmitWithReferencesAsync(JsonElement input, CancellationToken token)
     {
         var req = input.Input<Submission>();
+        if (!DesktopOperationPolicy.TryMap("submit",false,out var actor,out var kind) ||
+            !operationAuthorizer.IsAllowed(actor,kind)) throw new DeskError("DENIED");
+        // Both providers may need to finish another call in this same application.
+        // Do their I/O outside the slot, then re-enter this lease once for the final CAS.
+        var wantsLibrary = req.Skill?.Library != null;
+        var library = wantsLibrary ? await ReadLibraryAsync("submit",input).ConfigureAwait(false) : null;
+        var notes = wantsLibrary && library == null ? null :
+            await PrepareNotesAsync(req,token).ConfigureAwait(false);
+        object? accepted = null;
+        await binding.AtBoundary(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            accepted = InvokePrepared("submit",input,false,library,notes);
+        },token).ConfigureAwait(false);
+        return accepted ?? throw new DeskError("DENIED");
+    }
+
+    private async Task<NoteProjection?> PrepareNotesAsync(Submission req, CancellationToken token)
+    {
         Conversation s;
         string[] uris;
         SensitivityLevel modelMax;
@@ -319,7 +339,7 @@ public sealed partial class AgentDesk
             s = log.Read(req.Session);
             var (grant, _) = ActiveNoteGrant(s);
             if (grant == null || !Wire.ValidId(req.Request) || string.IsNullOrEmpty(req.Text) || s.Requests.ContainsKey(req.Request) || req.Expected != s.Seq)
-                return Invoke("submit", input, false);
+                return null;
             grantId = grant.Meta.GrantId;
             modelMax = ReferenceLimit(Resolve(s));
             var current = ReferenceContext.ExtractUris(req.Text, EffectiveReferenceRegistry)
@@ -327,7 +347,7 @@ public sealed partial class AgentDesk
             var prior = ReferenceContext.PriorTurnUris(s).Except(current, StringComparer.Ordinal)
                 .Take(ReferencePolicy.MaxPriorTurnCards);
             uris = current.Concat(prior).Where(u => u.StartsWith("longe://note/", StringComparison.Ordinal)).ToArray();
-            if (uris.Length == 0) return Invoke("submit", input, false);
+            if (uris.Length == 0) return null;
         }
         var map = new Dictionary<string, (ReferenceAccessContext Context, ReferenceTargetObject Target)?>(StringComparer.Ordinal);
         foreach (var uri in uris)
@@ -338,16 +358,7 @@ public sealed partial class AgentDesk
             var resolved = await ResolveOneNoteAsync(s, reference, modelMax, token).ConfigureAwait(false);
             if (resolved is { } pair) map[uri] = (pair.Context, pair.Target with { Fields = null });
         }
-        object? accepted = null;
-        await binding.AtBoundary(() =>
-        {
-            lock (sync)
-            {
-                if (closed) throw new DeskError("DENIED");
-                accepted = InvokeWithNotes("submit", input, false, new NoteProjection(grantId, map));
-            }
-        }, token).ConfigureAwait(false);
-        return accepted ?? throw new DeskError("DENIED");
+        return new NoteProjection(grantId,map);
     }
 
     private RenderedReferencesBlock BuildReferencesForTurn(Conversation s, string[] currentTurnUris,
