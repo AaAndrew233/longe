@@ -11,7 +11,7 @@ namespace Longe.Agent.Tests;
 // export coverage, and zero-leakage into subsequent model requests.
 public sealed class ProviderRequestIdTests
 {
-    private static string Data(object o)=>"data: "+Wire.Text(o)+"\n\n";
+    private static string Data(object o)=>"data: "+TestWire.Text(o)+"\n\n";
     private static string SseEvent(string type,object payload)=>"event: "+type+"\n"+Data(payload);
 
     private static string AnthropicOkBody(string text="回复内容")=>

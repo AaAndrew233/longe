@@ -143,7 +143,7 @@ static void Retire(string file,string retiredFile,string owner)
     {
         using var previous = JsonDocument.Parse(File.ReadAllBytes(file));
         var key = Convert.FromBase64String(previous.RootElement.GetProperty("publicKey").GetString()!);
-        var bundle = previous.RootElement.GetProperty("bundle").Deserialize<SignedBundle>(DevelopmentProfile.Json)!;
+        var bundle = previous.RootElement.GetProperty("bundle").Deserialize<SignedBundle>(CatalogueJson.Options)!;
         // R-13. The previous fixture may use a manifest form this build no longer admits. Its owner is
         // still its package ID and publisher key.
         using var manifest = JsonDocument.Parse(bundle.Manifest);
@@ -151,11 +151,11 @@ static void Retire(string file,string retiredFile,string owner)
         if (earlier != owner && !retired.Contains(earlier)) retired.Add(earlier);
     }
     retired.Sort(StringComparer.Ordinal);
-    File.WriteAllText(retiredFile,JsonSerializer.Serialize(retired,new JsonSerializerOptions(DevelopmentProfile.Json) { WriteIndented=true }) + "\n");
+    File.WriteAllText(retiredFile,JsonSerializer.Serialize(retired,new JsonSerializerOptions(CatalogueJson.Options) { WriteIndented=true }) + "\n");
 }
 
-static T Load<T>(string file) => JsonSerializer.Deserialize<T>(File.ReadAllBytes(file),DevelopmentProfile.Json)!;
-static void Save<T>(string file,T value) => File.WriteAllText(file,JsonSerializer.Serialize(value,DevelopmentProfile.Json) + "\n");
+static T Load<T>(string file) => JsonSerializer.Deserialize<T>(File.ReadAllBytes(file),CatalogueJson.Options)!;
+static void Save<T>(string file,T value) => File.WriteAllText(file,JsonSerializer.Serialize(value,CatalogueJson.Options) + "\n");
 
 // R-37. A program archive holds assemblies and nothing else, all at the top level.
 static async Task<byte[]> CompileAsync(string project)
@@ -237,3 +237,18 @@ static string Sources(string project)
 
 internal sealed record Distribution(byte[] PublicKey,SignedBundle Bundle,string Editor,byte[] EditorSignature,byte[] SkillsSignature);
 internal sealed record Parcel(byte[] PublicKey,SignedBundle Bundle,string Source);
+
+// The development packer reads public catalogue DTOs from both applications.
+// Do not put its reflection resolver into the runtime's AOT context.
+file static class CatalogueJson
+{
+    internal static readonly JsonSerializerOptions Options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+    {
+        UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+        PropertyNameCaseInsensitive=false,
+        RespectRequiredConstructorParameters=true,
+        AllowDuplicateProperties=false,
+        NumberHandling=System.Text.Json.Serialization.JsonNumberHandling.Strict,
+        Converters={new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase,allowIntegerValues:false)}
+    };
+}

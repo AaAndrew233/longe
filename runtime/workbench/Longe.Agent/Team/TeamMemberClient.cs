@@ -22,14 +22,6 @@ public sealed record TeamConnectionMetadata(
 
 public sealed class TeamMemberClient : IDisposable
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = false,
-        AllowDuplicateProperties = false,
-        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
-    };
-
     private readonly HttpClient http;
     private readonly bool ownsHttp;
     private readonly TeamMemberCredentialStore credentials;
@@ -232,7 +224,7 @@ public sealed class TeamMemberClient : IDisposable
             ValidId(targetMemberId) ? $"/team/api/members/{targetMemberId}/revoke" :
                 throw new TeamProtocolException("BAD_INPUT", 400, "成员编号无效。"),
             meta,
-            body: new { },
+            body: new TeamRevokeBody(),
             cancellationToken);
 
     public Task<TeamCapabilitiesResponse> GetCapabilitiesAsync(TeamConnectionMetadata meta, CancellationToken cancellationToken = default) =>
@@ -257,7 +249,7 @@ public sealed class TeamMemberClient : IDisposable
     private static void ValidatePublic(string text,IReadOnlyList<MaterializedSnippet> snippets)
     {
         var accepted=TeamSnippetMaterializer.ValidateSubmission(text,
-            snippets.Select(s=>JsonSerializer.SerializeToElement(s,JsonOptions)).ToArray(),"");
+            snippets.Select(s=>JsonSerializer.SerializeToElement(s,TeamJsonContext.Wire.MaterializedSnippet)).ToArray(),"");
         if (!accepted.Ok)
             throw new TeamProtocolException(accepted.ErrorCode ?? "INVALID_REFERENCE",400,"请先移除本机路径或改为摘录。");
     }
@@ -290,7 +282,8 @@ public sealed class TeamMemberClient : IDisposable
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         if (body is not null)
         {
-            var json = JsonSerializer.Serialize(body, JsonOptions);
+            var json = JsonSerializer.Serialize(body, TeamJsonContext.Wire.GetTypeInfo(body.GetType())
+                ?? throw new NotSupportedException("Unknown team request"));
             request.Content = new StringContent(json, Encoding.UTF8, "application/json");
         }
 
@@ -301,7 +294,7 @@ public sealed class TeamMemberClient : IDisposable
             TeamErrorBody? err = null;
             try
             {
-                err = JsonSerializer.Deserialize<TeamErrorBody>(payload, JsonOptions);
+                err = JsonSerializer.Deserialize(payload, TeamJsonContext.Wire.TeamErrorBody);
             }
             catch (JsonException)
             {
@@ -317,7 +310,7 @@ public sealed class TeamMemberClient : IDisposable
         if (response.StatusCode == HttpStatusCode.NoContent || string.IsNullOrWhiteSpace(payload))
             throw new TeamProtocolException("EMPTY_RESPONSE", 502, "团队主机返回空响应。");
 
-        return JsonSerializer.Deserialize<T>(payload, JsonOptions)
+        return JsonSerializer.Deserialize(payload, TeamJsonContext.Contract<T>())
             ?? throw new TeamProtocolException("BAD_RESPONSE", 502, "团队主机响应解析失败。");
     }
 

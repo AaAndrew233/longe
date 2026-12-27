@@ -433,7 +433,7 @@ public sealed partial class ApplicationCenter
     }
 
     private string Connection(WiringConsent consent) => Convert.ToHexStringLower(HMACSHA256.HashData(previewSecret,
-        JsonSerializer.SerializeToUtf8Bytes(new { kind="wiring",consent.User,consent.Interface,consent.Serial })))[..32];
+        JsonSerializer.SerializeToUtf8Bytes(new ConnectionTag("wiring",consent.User,consent.Interface,consent.Serial),CoreJsonContext.Strict.ConnectionTag)))[..32];
 
     private WiringNode Caller(WiringPage page)
     {
@@ -569,7 +569,7 @@ public sealed partial class ApplicationCenter
     // character, which a page gets by cutting a text, cannot be.
     private static bool Written(JsonElement value)
     {
-        try { return JsonSerializer.SerializeToUtf8Bytes(value).Length > 0; }
+        try { return JsonSerializer.SerializeToUtf8Bytes(value,CoreJsonContext.Strict.JsonElement).Length > 0; }
         catch (Exception error) when (error is JsonException or InvalidOperationException) { return false; }
     }
 

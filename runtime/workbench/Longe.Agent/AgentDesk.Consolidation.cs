@@ -73,25 +73,21 @@ public sealed partial class AgentDesk
             // the outer Host slot gate. BoundaryAsync reacquires the live lease.
             await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             var result = await run.ExecuteAsync().ConfigureAwait(false);
-            return JsonSerializer.SerializeToElement(new
-            {
-                ok = result.Succeeded,
-                batchId = result.BatchId,
-                deduplicatedCount = result.DeduplicatedCount,
-                mergedClusterCount = result.MergedClusterCount,
-                expiredStatusReminderCount = result.ExpiredStatusReminderCount,
-                expiredStatusMemoryIds = result.ExpiredStatusMemoryIds,
-                skippedHighSensitivityClusterCount = result.SkippedHighSensitivityClusterCount,
-                errorCode = result.ErrorCode,
-                error = result.ErrorMessage
-            }, Wire.Json);
+            return JsonSerializer.SerializeToElement(new ConsolidateMemoriesView(
+                Ok: result.Succeeded,
+                BatchId: result.BatchId,
+                DeduplicatedCount: result.DeduplicatedCount,
+                MergedClusterCount: result.MergedClusterCount,
+                ExpiredStatusReminderCount: result.ExpiredStatusReminderCount,
+                ExpiredStatusMemoryIds: result.ExpiredStatusMemoryIds,
+                SkippedHighSensitivityClusterCount: result.SkippedHighSensitivityClusterCount,
+                ErrorCode: result.ErrorCode,
+                Error: result.ErrorMessage), AgentJsonContext.Strict.ConsolidateMemoriesView);
         }
         catch (DeskError e) when (e.Code == MemoryConsolidator.ErrorConsolidationStale)
         {
-            return JsonSerializer.SerializeToElement(new
-            {
-                ok = false, errorCode = e.Code, error = MemoryConsolidator.StaleMessage
-            }, Wire.Json);
+            return JsonSerializer.SerializeToElement(new MemoryMutationView(
+                Ok: false, ErrorCode: e.Code, Error: MemoryConsolidator.StaleMessage), AgentJsonContext.Strict.MemoryMutationView);
         }
         catch (ModelError error) { throw new DeskError(error.Code); }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)

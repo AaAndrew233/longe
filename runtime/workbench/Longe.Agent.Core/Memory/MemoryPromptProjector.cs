@@ -31,14 +31,14 @@ public static class MemorySnapshotCodec
     public const string RecallSnapshotEntryKind = "memory_recall_snapshot";
 
     public static string SerializeRefs(IReadOnlyList<MemorySnapshotRef> refs) =>
-        JsonSerializer.Serialize(refs, CoreDigest.Json);
+        JsonSerializer.Serialize(refs, AgentCoreJsonContext.Stored.SnapshotRefs);
 
     public static IReadOnlyList<MemorySnapshotRef> DeserializeRefs(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return [];
         try
         {
-            return JsonSerializer.Deserialize<List<MemorySnapshotRef>>(json, CoreDigest.Json) ?? [];
+            return JsonSerializer.Deserialize(json, AgentCoreJsonContext.Stored.MutableSnapshotRefs) ?? [];
         }
         catch (JsonException)
         {

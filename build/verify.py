@@ -150,6 +150,10 @@ def unit():
               if row.attrib["testName"].startswith("Longe.Host.Tests.CenterScenarios.")}
     if required - actual:
         raise ValueError("Missing Host runtime cases: " + ", ".join(sorted(required - actual)))
+    if sum(name.startswith("Longe.Host.Tests.RouteContractTests.") for name in names) < 2:
+        raise ValueError("Missing ROUTES.md EndpointDataSource contract gate")
+    if sum(name.startswith("Longe.Host.Tests.JsonContractTests.") for name in names) < 9:
+        raise ValueError("Missing generated JSON compatibility cases")
     return {"passed": passed, "injectionCases": len(binding), "crossEndCases": len(cross_end),
             "nestedCases": len(nested), "viewCases": len(views), "handoff": sorted(required),
             "takenFromReuse": ported, "wired": wired, "backgroundPrograms": len(programs), "bundled": len(bundled)}
@@ -912,6 +916,65 @@ def relay_e2e():
             "vectorsSha256": sha256(vectors).hexdigest(),
             "loopbackOnly": True}
 
+def nativeaot_parity():
+    import platform
+    machine = platform.machine().lower()
+    arch = "arm64" if machine in ("arm64", "aarch64") else "x64"
+    os_prefix = "osx" if sys.platform == "darwin" else "linux"
+    rid = f"{os_prefix}-{arch}"
+    import tempfile
+    run(["python3", "-B", "tools/aot/test_route_parity.py", "-v"])
+    # A rerun must not consume a stale native library or an old parity report.
+    # Both publish folders and the probe target are new, even in a reused checkout.
+    with tempfile.TemporaryDirectory(prefix="host-parity-", dir=OUT) as raw:
+        folder = Path(raw)
+        aot_dir = folder / "aot"
+        jit_dir = folder / "jit"
+        report_path = folder / "route-parity.json"
+        options = ["host/Longe.Host/Longe.Host.csproj", "-c", "Release", "--nologo", "-m:1",
+                   "-p:TreatWarningsAsErrors=true", "-p:PublishReadyToRun=false"]
+        run(["dotnet", "publish", *options, "-r", rid, "--self-contained", "true", "-p:LongePublishAot=true", "-warnaserror", "-o", str(aot_dir)], timeout=900)
+        run(["dotnet", "build", *options, "-o", str(jit_dir)], timeout=300)
+        if sys.platform == "darwin":
+            import apple_link_map
+            symbols = apple_link_map.verify(ROOT, aot_dir, rid)
+        library = "libe_sqlite3.dylib" if sys.platform == "darwin" else "libe_sqlite3.so"
+        if not (aot_dir / library).is_file() or (aot_dir / library).is_symlink():
+            raise ValueError(f"Missing M11 SQLite asset {library}")
+        run(["python3", "-B", "tools/aot/run-route-parity.py",
+             "--jit-dll", str(jit_dir / "Longe.Host.dll"), "--aot-bin", str(aot_dir / "Longe.Host"),
+             "--runs", "3", "--report", str(report_path)], timeout=300)
+        report_path.replace(OUT / "route-parity.json")
+        # Exercise both sides of the resource bridge on the same builds as the transport probes.
+        # A successful denial sample for /api/authority cannot detect a broken positive reply.
+        browser_cases = {}
+        for mode in ("jit", "aot"):
+            name = f"shiye-{mode}.xml"
+            run(["node", "--test", "--test-concurrency=1", "--test-reporter=junit",
+                 "--test-reporter-destination=" + str(OUT / name),
+                 "tests/browser/shiye.test.mjs", "tests/browser/shiye-pointers.test.mjs"],
+                env=dict(os.environ, LONGE_TEST_PARITY_TREE=folder.name, LONGE_TEST_PARITY_MODE=mode),
+                timeout=410)
+            run(["python3", "-B", "build/check-results.py", name])
+            cases = [case.get("name", "") for case in ET.parse(output(name)).iter("testcase")]
+            if len(cases) != 2 or any(not case.endswith(f" [{mode}]") for case in cases) or \
+                    any(not any(case.startswith(issue) for case in cases) for issue in ("M6 #136 ", "M6 #229 ")):
+                raise ValueError(f"Incomplete resource grant coverage on {mode}")
+            browser_cases[mode] = len(cases)
+    evidence = json.loads(output("route-parity.json").read_bytes())
+    inventory = (ROOT / "contracts/ROUTES.md").read_text(encoding="utf-8")
+    live = re.findall(r"^\| `[A-Z]+` \| `/[^`]*` \| [^|]+ \| `covered` \|$", inventory, re.M)
+    if (evidence.get("pass") is not True or evidence.get("diffCount") != 0 or
+            not live or evidence.get("routesChecked") != len(live) or
+            evidence.get("checksExecuted", 0) != evidence["routesChecked"] + 5 or
+            any(len(evidence.get("metrics", {}).get(key, {}).get("productionHandoffMs", [])) != 3
+                for key in ("jit", "aot"))):
+        raise ValueError("Incomplete or failing JIT vs NativeAOT route parity")
+    if sys.platform == "darwin":
+        evidence["localLinkMap"] = symbols
+    evidence["resourceBrowserCases"] = browser_cases
+    return evidence
+
 
 def frozen_evidence():
     built = steps["host-build"].get("evidence", {}).get("candidate")
@@ -940,6 +1003,7 @@ step("dsh-output-retention",dsh_harness)
 step("cordis-lean",cordis_models)
 step("legacy-reuse",legacy_reuse)
 step("reuse-lean",reuse_models)
+step("nativeaot-parity",nativeaot_parity,requires="host-build")
 step("m2-evidence", frozen_evidence, requires="browser")
 
 unchanged = local_context() == CONTEXT
@@ -954,7 +1018,9 @@ result = {
                      "physical offline test", "live model acceptance", "Windows-specific behavior", "full DSH equivalence",
                      "Longe Worker on a live PostgreSQL database",
                      "optional semantic vector enhancement against live external embedding clouds",
-                     "a real Codex, Claude Code or pi program with an account"],
+                     "a real Codex, Claude Code or pi program with an account",
+                     "#241 signed .app Sparkle upgrade keychain regression (awaiting #241 merge)",
+                     "osx-x64 NativeAOT runtime execution (requires an Intel Mac, D-20)"],
     "steps": steps,
 }
 result["outsideScope"].extend(directory_exclusions().values())

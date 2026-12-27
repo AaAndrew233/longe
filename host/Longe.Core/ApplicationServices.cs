@@ -151,6 +151,8 @@ internal static class ServiceProtocol
     internal static string? Required(string method, bool owner) => Operations.GetValueOrDefault((owner, method));
 }
 
+public sealed record CatalogueEntry(string Key, string Name, string Version, string KeyFingerprint, string Publisher, SignedBundle Bundle);
+
 public sealed partial class ApplicationCenter
 {
     private BundledPackage? Included(string identity) => extensions?.Included.FirstOrDefault(p =>
@@ -184,9 +186,9 @@ public sealed partial class ApplicationCenter
         });
     }
 
-    public object[] Catalogue() => extensions?.Included.Select(p => Admitted(p) is { } package ?
-        (object)new { key=Key(package.Owner), name=package.Application!.Name, package.Version,
-            package.KeyFingerprint, p.Publisher, p.Bundle } : null).OfType<object>().ToArray() ?? [];
+    public CatalogueEntry[] Catalogue() => extensions?.Included.Select(p => Admitted(p) is { } package ?
+        new CatalogueEntry(Key(package.Owner), package.Application!.Name, package.Version,
+            package.KeyFingerprint, p.Publisher, p.Bundle) : null).OfType<CatalogueEntry>().ToArray() ?? [];
 
     // D-27, R-44. What came with this Longe. Only the Host composition root can designate Home, and only that one
     // may be opened. The others wait until it is open.
