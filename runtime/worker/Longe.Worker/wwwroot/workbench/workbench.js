@@ -2078,6 +2078,10 @@
         unsettledBySession.set(sessionId, pending);
       }
       const resp = await apiJson(sessionPath(sessionId, '/turns'), { json: { requestId: pending.requestId, ...body } });
+      // A successful transport can still return an empty, truncated or unrelated
+      // reply. Keep the editable text and the retry key until this turn is acknowledged.
+      if (resp?.requestId !== pending.requestId || !Number.isSafeInteger(resp.acceptedSeq) || resp.acceptedSeq < 1)
+        throw new TypeError('missing receipt');
       // A late response cannot settle a different account or a later submission.
       if (epoch !== principalEpoch || unsettledBySession.get(sessionId) !== pending) return;
       unsettledBySession.delete(sessionId);
@@ -2092,10 +2096,15 @@
       appendMessageBubble('user', text, resp.acceptedSeq);
       if (resp.skippedHighSensitivityMemoryCount > 0) showSkippedMemories(resp.skippedHighSensitivityMemoryCount);
     } catch (err) {
-      const uncertain = err instanceof TypeError || err?.status >= 500;
+      const uncertain = err instanceof TypeError || err?.status >= 500 || ['OFFLINE', 'STORAGE'].includes(err?.code);
       if (epoch !== principalEpoch || (pending && unsettledBySession.get(pending.sessionId) !== pending)) return;
       if (pending && !uncertain) unsettledBySession.delete(pending.sessionId);
       if (sendView !== viewSerial) return;
+      // Model and Profile lookup failures do not revoke the session.
+      if (pending && err?.status === 404 && err.code === 'NOT_FOUND') {
+        detachUnreadableSession(pending.sessionId);
+        return;
+      }
       if (err?.code === 'SECRET_SHAPE_BLOCKED') {
         showPhishingBanner('danger', err.message || PHISHING_OUTBOUND_BLOCK_MSG);
       } else if (err?.code === 'SECRET_SHAPE_CONFIRM_REQUIRED') {
