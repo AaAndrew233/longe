@@ -39,6 +39,12 @@ import Formal
 #print axioms Formal.Host.voided_request_never_executes
 #print axioms Formal.Host.one_change_whichever_arrives_first
 #print axioms Formal.Host.accepted_request_is_not_voided
+#print axioms Formal.Command.no_silent_fallback
+#print axioms Formal.Command.once_requires_user_and_match
+#print axioms Formal.Command.once_does_not_persist
+#print axioms Formal.Command.timeout_never_promotes_itself
+#print axioms Formal.Command.ended_turn_cannot_continue
+
 #print axioms Formal.Workbench.only_fresh_is_accepted
 #print axioms Formal.Workbench.replay_after_acceptance
 #print axioms Formal.Workbench.no_admission_after_void

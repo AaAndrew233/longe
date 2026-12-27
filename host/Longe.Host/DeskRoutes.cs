@@ -20,6 +20,13 @@ internal static class DeskRoutes
         var shelf=Order.Select(id=>(Id:id,
             Manifest:JsonSerializer.Deserialize<ApplicationManifest>(File.ReadAllText(Path.Combine(root,id,"longe-plugin.json")),
                 DevelopmentProfile.Json)!)).ToArray();
+        // S-41. Capture once during startup. Only the trusted settings page needs the search paths.
+        CommandRuntime.Initialize();
+        app.MapGet("/api/command-environment",(HttpRequest request)=>
+        {
+            Trusted(request);
+            return Results.Json(CommandRuntime.Describe());
+        });
         app.MapGet("/api/shelf",(HttpRequest request)=>
         {
             Trusted(request);

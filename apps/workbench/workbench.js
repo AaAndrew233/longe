@@ -66,6 +66,7 @@ const stepLabels={accepted:'任务与来源',answer:'答复',plan:'拟定计划'
   covenant:'约定卡',covenantAccepted:'接受约定卡',covenantReturned:'退回约定卡',coldRead:'冷读',liupei:'装盘快照',
   projectPlanReview:'拟定计划契约',projectPlanAccepted:'接受计划契约',reviseProjectPlan:'修改计划契约',
   projectPlanAmendReview:'提议修订计划契约',projectPlanAmended:'批准契约修订',reviseProjectPlanAmend:'修改契约修订',
+  commandScope:'命令写入范围',commandBackground:'后台命令',commandEnd:'后台命令结果',
   workspaceDiff:'工作区真实改动对账',hostVerifyResult:'宿主独立复验',deviationAttribution:'偏离人工归因',
   coldReviewIntent:'独立冷复核请求',coldReviewRead:'冷复核外发读取',coldReviewResult:'独立冷复核结果',coldReviewFailed:'独立冷复核中断',coldReviewTriage:'冷复核消项',
   normsCheckupIntent:'规范冷体检请求',normsCheckupResult:'规范冷体检结果',normsCheckupFailed:'规范冷体检中断',
@@ -268,6 +269,10 @@ function render(){
   $('project').textContent=s.archived?'已归档':s.bound?projectTitle(s):activeAgent().label
   $('projectLabel').textContent=projectTitle(s)
   $('entry').hidden=false
+  const jobs=$('backgroundJobs')
+  jobs.hidden=!s.hasBackground||!s.busy
+  jobs.textContent=s.backgroundCount?'后台命令 · '+s.backgroundCount+' 条运行中':'查看后台命令'
+  jobs.onclick=()=>present('background')
   $('phase').textContent=s.hostVerifying?'宿主独立复验中…':s.orphan?'上次执行已中断':phases[s.phase]||(s.tutorial?'离线练习':'')
   nameModel(s)
   const agentBtn=$('agent'),targetHost=has?$('agentSlot'):$('scope')

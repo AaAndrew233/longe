@@ -295,6 +295,7 @@ internal static class DesktopOperationPolicy
             (true, "decide") => AgentOperationKind.DecisionApproveOrReject,
             (true, "coldReviewPreview") => AgentOperationKind.ColdReviewTrigger,
             (true, "coldReviewStart") => AgentOperationKind.ColdReviewTrigger,
+            (true, "background" or "stopBackground") => AgentOperationKind.DesktopTerminalAccess,
             (true, "hostVerifyPreview") => AgentOperationKind.DesktopTerminalAccess,
             (true, "hostVerify") => AgentOperationKind.DesktopTerminalAccess,
             (true, "normsCheckupPreview") => AgentOperationKind.ColdReviewTrigger,

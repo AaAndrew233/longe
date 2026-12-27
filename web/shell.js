@@ -1269,6 +1269,7 @@ if (!isDetachedWindow) {
 
 // D-67. Full-screen Cindy-inspired Settings page in the trusted Host document.
 const settingsPage=createSettingsPage({
+  getCommandEnvironment:()=>api('command-environment'),
   isEnded:()=>connection.ended,
   isUnavailable:()=>connection.unavailable,
   getSnapshot:()=>snapshot,
@@ -2043,7 +2044,7 @@ async function scoped(target,payload,data) {
   const valid=typeof session==='string' && /^[a-f0-9]{32}$/.test(session)
   if (data.operation==='authority') {
     if (!valid || target.pane.hidden || document.querySelector('dialog[open]') ||
-        !['agent','materials','model','models','editor','review','publication','project','access','worktree','material','file','export','coldReview','hostVerify','normsCheckup','resourceGrant','resourceRevoke'].includes(op)) throw failure('DENIED')
+        !['agent','materials','model','models','editor','review','publication','project','access','worktree','material','file','export','coldReview','hostVerify','background','normsCheckup','resourceGrant','resourceRevoke'].includes(op)) throw failure('DENIED')
     const workspaceId = target.sessions?.find(r => r.session === session)?.workspace || ''
     const result=await present({view:op,session,task:input.task,material:input.material,anchor:placed(target,input.anchor),owner:target,pageName:target.name,
       openModelsCentre:({focus,register})=>settingsPage.openModelsAuthority({focus,register}),

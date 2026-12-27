@@ -749,8 +749,13 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
     resetViewClass()
     const rows=[]
     if(data.command){
-      rows.push(info('项目',data.folder),info('限时',data.seconds+' 秒'),node('pre',data.command,'ownerCmd'),
-        node('p','命令以你的身份运行，没有沙箱，可能影响项目以外的内容。','ownerNote'))
+      rows.push(info('工作目录',data.workdir||data.folder),info('命令解释器',data.shell||'不可用'),
+        info('写入范围',data.writeScope||'未确认'),info('运行方式',data.background?'本轮后台，最长 30 分钟':'前台，限时 '+data.seconds+' 秒'),
+        node('pre',data.command,'ownerCmd'))
+      if(data.continueInBackground)rows.push(node('p','命令已暂停。继续后沿用原写入范围，本轮结束时自动停止。','ownerNote'))
+      else if(data.escalationReason)rows.push(info('放宽理由',data.escalationReason),
+        node('p','这一次可以改动项目外的文件。下一条命令仍按当前权限执行。','ownerWarning'))
+      else rows.push(node('p','命令以你的身份运行。写入范围不限制读取文件或联网。','ownerNote'))
     } else {
       dialog.classList.add('ownerReview')
       rows.push(
@@ -758,18 +763,20 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
         ...comparison(data,data.before,data.after,'修改后的全文')
       )
     }
-    rows.push(node('p','拒绝后任务继续，执行者会得知结果。关闭窗口保留待决定状态。','ownerNote'))
+    rows.push(node('p',data.continueInBackground?'结束命令后，执行者会收到超时结果。关闭窗口保留暂停状态。':
+      '拒绝后任务继续，执行者会得知结果。关闭窗口保留待决定状态。','ownerNote'))
     const mode=data.access==='read'?'plan':(data.access||'ask')
     const quick=data.command
-      ?(mode!=='full'&&commit('完全访问并批准','decide',()=>({...decide(true),mode:'full'}),'caution'))
+      ?(!data.continueInBackground&&!data.escalationReason&&mode!=='full'&&commit('完全访问并批准','decide',()=>({...decide(true),mode:'full'}),'caution'))
       :(mode==='ask'&&commit('允许编辑并批准','decide',()=>({...decide(true),mode:'acceptEdits'}),'secondary'))
     if(quick)quick.title=data.command
       ?'批准本次运行，并将本会话切换为「完全访问」（后续读写和命令直接放行，不限目录）'
       :'批准本次写入，并将本会话切换为「允许编辑」（后续项目内文件修改不再询问）'
-    page(data.command?'核对命令':data.create?'核对新文件':'核对文件修改',rows,[
-      commit('拒绝','decide',decide(false),'secondary'),
+    const approve=data.continueInBackground?'继续在后台跑':data.escalationReason?'仅这一次放宽并运行':data.command?'批准运行':'批准写入'
+    page(data.continueInBackground?'命令已超时':data.escalationReason?'申请放宽写入范围':data.command?'核对命令':data.create?'核对新文件':'核对文件修改',rows,[
+      commit(data.continueInBackground?'结束命令':'拒绝','decide',decide(false),'secondary'),
       quick,
-      commit(data.command?'批准运行':'批准写入','decide',decide(true))
+      commit(approve,'decide',decide(true),data.escalationReason&&!data.continueInBackground?'caution':'primary')
     ])
   }
   // R-41 §1, T-93. The covenant card: accept it, or return it with advice. There is no bare refusal.
@@ -1103,6 +1110,35 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
       })
     ])
   }
+  // S-9. A workbench can request that this trusted view open, never choose a process to stop.
+  async function background(){
+    resetViewClass()
+    const paint=data=>{
+      const rows=[]
+      for(const entry of data.commands){
+        const box=node('section',null,'ownerBackground')
+        const summary=group(node('strong',entry.status),node('span',new Date(entry.started).toLocaleString(),'ownerNote'))
+        if(entry.running&&entry.status!=='正在停止')summary.append(button('停止命令',async()=>{
+          let data=await call('stopBackground',{session,task,resourceId:entry.resourceId})
+          if(closed)return
+          paint(data)
+          // A stop request is not an exit receipt. Keep the pending state until the host confirms.
+          for(let i=0;i<12&&data.commands.some(c=>c.resourceId===entry.resourceId&&c.running);i++){
+            await new Promise(resolve=>setTimeout(resolve,150))
+            if(closed)return
+            data=await call('background',{session,task})
+          }
+          if(!closed)paint(data)
+        },'secondary',true))
+        box.append(summary,node('pre',entry.command,'ownerCmd'),node('p',entry.scope,'ownerNote'))
+        rows.push(box)
+      }
+      if(!rows.length)rows.push(node('p','本轮没有后台命令。'))
+      page('后台命令',rows,[button('刷新',background),button('关闭',()=>finish(),'primary')])
+    }
+    try {paint(await call('background',{session,task}))}
+    catch(e){if(e.code!=='STALE')throw e;page('后台命令',[node('p','本轮已结束，结果可在轨迹中查看。')],[button('关闭',()=>finish(),'primary')])}
+  }
   // D-89 (#177). Trusted Host-only independent re-execution of frozen plan verifyCommands.
   async function hostVerify(){
     resetViewClass()
@@ -1327,6 +1363,6 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
     ])
   }
   // Not awaited: a view closed during its first read is over at once, however long that read takes.
-  run(({agent,materials,editor,review,publication,project,material:showMaterial,file:projectFile,export:exportSession,coldReview,hostVerify,normsCheckup,resourceGrant,resourceRevoke})[view],true)
+  run(({agent,materials,editor,review,publication,project,material:showMaterial,file:projectFile,export:exportSession,coldReview,hostVerify,background,normsCheckup,resourceGrant,resourceRevoke})[view],true)
   return result
 }

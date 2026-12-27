@@ -227,6 +227,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
                     (false,"memoryDelete")=>MemoryDelete(input.Input<MemoryDeleteInput>()),
                     (false,"memoryMaintain")=>MemoryMaintain(input.Input<MemoryMaintainInput>()),
                     (true,"review")=>Review(input.Input<StopInput>()),
+                    (true,"background")=>BackgroundList(input.Input<BackgroundInput>(),false),
+                    (true,"stopBackground")=>BackgroundList(input.Input<BackgroundInput>(),true),
                     (true,"decide")=>Decide(input.Input<ReviewInput>()),
                     (true,"coldReviewPreview")=>PreviewColdReview(input.Input<ColdReviewPreviewInput>()),
                     (true,"coldReviewStart")=>StartColdReview(input.Input<ColdReviewStartInput>()),
@@ -614,6 +616,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
             // ordinary task (which is not held to the old plan unless continuePlanSeq was explicitly requested).
             activePlan=ActivePlanFor(s),
             action=job?.Pending?.Action?.Subject,
+            backgroundCount=job?.Commands.Values.Count(c=>!c.Run.Result.IsCompleted) ?? 0,
+            hasBackground=job?.Commands.Count>0,
             access=projectTools && LocalAgents.Seat(s.Model)==null ? s.Mode : (AccessMode?)null,
             agent=Seated(s),
             folder=HasPresentWorkspace(s.Workspace,s.Tutorial),
@@ -684,6 +688,19 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var s=log.Read(input.Session);
         active.TryGetValue(s.Id,out var job);
         var liveId=job!=null && !string.IsNullOrEmpty(job.Step) ? $"model:{job.Id}:{job.Step}" : null;
+        if (job!=null && job.Commands.TryGetValue(input.ResourceId,out var command))
+        {
+            Check(job,false);
+            if (input.Generation!=binding.Generation) throw new DeskError("STALE");
+            var resync=input.Cursor<0 || input.Cursor>command.Run.Cursor;
+            (string Text,int Cursor,bool More) slice;
+            try { slice=command.Run.ReadFrom(resync ? 0 : (int)input.Cursor); }
+            catch (ToolRefusal) { resync=true;slice=command.Run.ReadFrom(0); }
+            return new {resourceId=command.Id,outcome=resync ? "snapshotResync" : "delta",resync,
+                generation=binding.Generation,state=s.Resources[command.Id].State,cursor=slice.Cursor,
+                delta=resync ? null : slice.Text,text=resync ? slice.Text : null,more=slice.More,seq=s.Seq,
+                droppedBytes=command.Run.DroppedBytes,notice=command.OutputNotice};
+        }
         if (liveId!=null && liveId==input.ResourceId)
         {
             var head=job!.Visible.Length;

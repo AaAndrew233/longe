@@ -158,6 +158,9 @@ function buildTrace(events,s){
         k==='normsCheckupResult'?'规范冷体检完成 · '+(e.model||''):
         '规范冷体检未完成 · '+(e.text||'')
       add(entry,k==='coldReviewFailed'||k==='normsCheckupFailed'?'error':'context',label,turn,{model:e.model,options:e.options,usage:e.usage,code:e.code})
+    }else if(k==='commandScope'||k==='commandBackground'||k==='commandEnd'){
+      const label=k==='commandScope'?'命令写入范围':k==='commandBackground'?'后台命令':'后台命令结果'
+      add(entry,['FAILED','UNKNOWN'].includes(e.code)?'error':'context',label+' · '+(e.text||''),turn,{code:e.code})
     }else if(k==='hostVerifyResult'||k==='workspaceDiff'||k==='deviationAttribution'){
       const label=k==='hostVerifyResult'?'宿主独立复验 · '+(e.hostVerify?.command||'')+' · '+(e.text||''):
         k==='workspaceDiff'?'工作区对账 · '+(e.workspaceDiff?.gitAvailable?(e.workspaceDiff.changedPaths?.length||0)+' 处变动':'非 Git 目录'):

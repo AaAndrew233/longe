@@ -397,6 +397,10 @@ public sealed partial class AgentDesk
         if (wait.Action is { } act)
             return new {wait.Kind,decision=wait.Id,wait.Text,wait.Until,model=job.Snapshot.Label,
                 sources=Array.Empty<SourceStamp>(),act.Tool,target=act.Path,act.Create,act.Before,act.After,act.Command,act.Seconds,
+                workdir=act.Execution?.Directory.Path,shell=act.Execution?.Shell,background=act.Execution?.Background,
+                act.EscalationReason,act.ContinueInBackground,
+                writeScope=act.Execution==null ? null : CommandRuntime.Label(act.RunningScope ??
+                    (act.EscalationReason!=null ? Core.CommandScope.Once : Core.CommandScope.Workspace)),
                 change=act.Before==null ? null : LineDiff.Compare(act.Before,act.After!),
                 folder=job.Project!.Root,access=job.Session.Mode,provenance=wait.Provenance};
         if (wait.ProjectPlan is { } planDraft)
@@ -545,7 +549,7 @@ public sealed partial class AgentDesk
                     throw new DeskError("STALE");
             }
         }
-        else if (input.Mode!=null && (wait.Action==null || !input.Approve || input.Revise!=null ||
+        else if (input.Mode!=null && (wait.Action==null || wait.Action.ContinueInBackground || wait.Action.EscalationReason!=null || !input.Approve || input.Revise!=null ||
             !projectTools || !Enum.IsDefined(input.Mode.Value) ||
             !ProjectTools.AllowsWithoutAsking(input.Mode.Value,wait.Action.Tool) ||
             job.Project==null || !job.Project.AllowsAction(input.Mode.Value,wait.Action)))

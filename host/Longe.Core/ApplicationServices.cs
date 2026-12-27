@@ -114,6 +114,8 @@ internal static class ServiceProtocol
             [(true, "access")] = "agent@1",
             [(true, "coldReviewPreview")] = "agent@1",
             [(true, "coldReviewStart")] = "agent@1",
+            [(true, "background")] = "agent@1",
+            [(true, "stopBackground")] = "agent@1",
             [(true, "hostVerifyPreview")] = "agent@1",
             [(true, "hostVerify")] = "agent@1",
             [(true, "normsCheckupPreview")] = "agent@1",

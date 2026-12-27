@@ -141,6 +141,7 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     MemoryNoticeRecord? MemoryNotice=null,
     // M6 #136, D-71 §7, D-105. Opaque metadata for single-resource grants (never stores note bodies).
     ResourceGrantMeta? ResourceGrant=null,
+    int? CommandCursor=null,
     // #228, Host R-58. Ordered URI pointers ONLY (never 600-char card summaries) + monotonic sensitivity watermark.
     string[]? ReferencedUris=null,
     SensitivityLevel? ReferenceWatermark=null);
@@ -287,7 +288,7 @@ internal sealed class Conversation(string id)
         {
             var stage=HarnessDecisions.StageOf(existing.Phase);
             var sameGen=note.Generation==null || existing.Generation==null || note.Generation==existing.Generation;
-            if (note.Kind is "modelIntent" or "dispatch" or "tool" or "toolStarted")
+            if (note.Kind is "modelIntent" or "dispatch" or "tool" or "toolStarted" or "commandBackground")
             {
                 if (HarnessDecisions.StepTurnEvent(stage, TurnEventKind.Execute, sameGen) != TurnVerdict.Allow)
                     throw new DeskError("HISTORY_BROKEN");
@@ -433,13 +434,33 @@ internal sealed class Conversation(string id)
                 {
                     var stepped=HarnessDecisions.StepResource(r.State,ResourceAction.Stop,true,sameGen);
                     if (stepped.Kind==ResourceOutcomeKind.Next)
-                        Resources[key]=r with { State=stepped.State!.Value, OutputCursor=frame.Seq };
+                        Resources[key]=r with { State=stepped.State!.Value, OutputCursor=r.Kind=="backgroundCommand" ? r.OutputCursor : frame.Seq };
                 }
             }
         }
         if (!string.IsNullOrEmpty(note.Step))
         {
-            if (note.Kind is "modelIntent" or "dispatch" or "settled" or "attemptFailed" or "modelInterrupted")
+            if (note.Kind=="commandBackground")
+            {
+                var id=note.Step;
+                if (!sameGen || !Wire.ValidId(id) || Resources.ContainsKey(id)) throw new DeskError("HISTORY_BROKEN");
+                Resources[id]=new ExecutionResourceSnapshot(id,"backgroundCommand",Id,note.Task,
+                    ResourceState.Running,0,false,Step:id,Generation:turnGen);
+            }
+            else if (note.Kind=="commandEnd")
+            {
+                var id=note.Step;
+                if (!sameGen || !Resources.TryGetValue(id,out var prior) || prior.Kind!="backgroundCommand" || prior.TaskId!=note.Task ||
+                    prior.State is not (ResourceState.Running or ResourceState.Stopping)) throw new DeskError("HISTORY_BROKEN");
+                var state=note.Code switch
+                {
+                    "EXITED"=>ResourceState.Completed, "FAILED"=>ResourceState.Failed,
+                    "STOPPED"=>ResourceState.Stopped, _=>ResourceState.Unknown
+                };
+                Resources[id]=prior with {State=state,OutputCursor=note.CommandCursor ?? 0,
+                    CompletionEvidence=note.Code,Artifacts=note.Artifacts};
+            }
+            else if (note.Kind is "modelIntent" or "dispatch" or "settled" or "attemptFailed" or "modelInterrupted")
             {
                 var id=$"model:{note.Task}:{note.Step}";
                 if (note.Kind=="modelIntent")

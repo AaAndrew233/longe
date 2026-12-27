@@ -336,6 +336,12 @@ def formal():
             raise ValueError(f"Incomplete or duplicate replay of {file}")
         worker_vectors[file] = {"vectors": len(rows), "sha256": sha256(raw).hexdigest()}
     worker_total = sum(x["vectors"] for x in worker_vectors.values())
+    # R-22, R-3 (#306–308). Check every launch decision and every background admission.
+    command_bytes = (ROOT / "formal/vectors/command-vectors.json").read_bytes()
+    command_cases = json.loads(command_bytes)["vectors"]
+    command_runs = [r.attrib["testName"] for r in cases if "CommandFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    if len(command_cases) != 128 or len(command_runs) != 128 or len(set(command_runs)) != 128:
+        raise ValueError("Incomplete or duplicate command replay")
     # D-106 / F-14 (#261). Session groups & custom tags formal decision core.
     org_bytes = (ROOT / "formal/vectors/session-organization-vectors.json").read_bytes()
     org_cases = json.loads(org_bytes)["vectors"]
@@ -373,13 +379,14 @@ def formal():
         raise ValueError("Incomplete or duplicate memory-policy replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)
-                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + 3),
+                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(command_cases) + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + 3),
             "collaboration":collab_vectors,
             "resourceGrantVectors":len(resource_grant_cases), "resourceGrantSha256":sha256(resource_grant).hexdigest(),
             "referencesJsParity": ref_js,
             "worker":worker_vectors,
             "memoryPolicyVectors":len(memory_policy_cases), "memoryPolicySha256":sha256(memory_policy).hexdigest(),
             "rearviewVectors":len(rearview_cases), "rearviewSha256":sha256(rearview).hexdigest(),
+            "commandVectors":len(command_cases), "commandSha256":sha256(command_bytes).hexdigest(),
             "sessionOrganizationVectors":len(org_cases),
             "sessionOrganizationSha256":sha256(org_bytes).hexdigest(),
             "hostVectors":count,
