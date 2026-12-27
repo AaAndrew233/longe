@@ -16,13 +16,25 @@ internal sealed record ShellPreferences(
     bool AutoCleanupArtifacts=false,
     DateTimeOffset? LastCleanupAt=null,
     long? LastCleanupBytes=null,
+    // R-55 (#230). Default-off automatic cleanup for archived Longe-managed Git worktrees.
+    bool AutoCleanupWorktrees=false,
+    int WorktreeQuietMinutes=60,
     // R-46, R-50, workbench R-53: how the desk looks, whether it is open, the reminder, and who keeps it.
     string DeskStyle="lacquer",
     bool DeskOpen=true,
     bool DeskHints=true,
     string Steward="longe",
     // R-50. What the owner does not want to be reminded of again. Marks computed in the window, never a title.
-    string[]? DeskPassed=null);
+    string[]? DeskPassed=null,
+    // R-63. Window layout geometry and right panel width migrated out of browser localStorage.
+    string LayoutNav="left",
+    string LayoutSide="right",
+    int? LayoutNavWidth=null,
+    int LayoutSideWidth=360,
+    int LayoutSideHeight=330,
+    bool LayoutRail=true,
+    bool LayoutTabs=true,
+    int RightPanelWidth=0);
 
 internal sealed record ShellPreferencesPatch(
     long Revision,
@@ -36,12 +48,23 @@ internal sealed record ShellPreferencesPatch(
     string? UserInstructionsDir=null,
     bool ClearUserInstructionsDir=false,
     bool? AutoCleanupArtifacts=null,
+    bool? AutoCleanupWorktrees=null,
+    int? WorktreeQuietMinutes=null,
     string? DeskStyle=null,
     bool? DeskOpen=null,
     bool? DeskHints=null,
     string? Steward=null,
     bool StewardConfirmed=false,
-    string? DeskPass=null);
+    string? DeskPass=null,
+    string? LayoutNav=null,
+    string? LayoutSide=null,
+    int? LayoutNavWidth=null,
+    bool ClearLayoutNavWidth=false,
+    int? LayoutSideWidth=null,
+    int? LayoutSideHeight=null,
+    bool? LayoutRail=null,
+    bool? LayoutTabs=null,
+    int? RightPanelWidth=null);
 
 // D-27, D-67. The loopback port changes at restart. Store shell preferences in the owner's
 // profile, outside every app's scope, and reject an old tab overwriting a newer choice.
@@ -113,12 +136,22 @@ internal sealed class ShellSettings(string home)
                 patch.AutoCleanupArtifacts ?? current.AutoCleanupArtifacts,
                 current.LastCleanupAt,
                 current.LastCleanupBytes,
+                patch.AutoCleanupWorktrees ?? current.AutoCleanupWorktrees,
+                patch.WorktreeQuietMinutes ?? current.WorktreeQuietMinutes,
                 patch.DeskStyle ?? current.DeskStyle,
                 patch.DeskOpen ?? current.DeskOpen,
                 patch.DeskHints ?? current.DeskHints,
                 nextSteward,
                 patch.DeskPass is not { } pass || current.DeskPassed?.Contains(pass)==true ? current.DeskPassed :
-                    [..(current.DeskPassed ?? []).TakeLast(MaxPassed-1),pass]);
+                    [..(current.DeskPassed ?? []).TakeLast(MaxPassed-1),pass],
+                patch.LayoutNav ?? current.LayoutNav,
+                patch.LayoutSide ?? current.LayoutSide,
+                patch.ClearLayoutNavWidth ? null : patch.LayoutNavWidth ?? current.LayoutNavWidth,
+                patch.LayoutSideWidth ?? current.LayoutSideWidth,
+                patch.LayoutSideHeight ?? current.LayoutSideHeight,
+                patch.LayoutRail ?? current.LayoutRail,
+                patch.LayoutTabs ?? current.LayoutTabs,
+                patch.RightPanelWidth ?? current.RightPanelWidth);
             if (!Valid(merged)) throw new HostError("BAD_INPUT");
             if (Same(merged,current)) return current;
             var next=merged with {Revision=current.Revision+1};
@@ -164,8 +197,13 @@ internal sealed class ShellSettings(string home)
         a.ChatWidth==b.ChatWidth && a.SendShortcut==b.SendShortcut && a.TerminalFontSize==b.TerminalFontSize &&
         a.ShowSolarTermName==b.ShowSolarTermName && a.UserInstructionsDir==b.UserInstructionsDir &&
         a.AutoCleanupArtifacts==b.AutoCleanupArtifacts &&
+        a.AutoCleanupWorktrees==b.AutoCleanupWorktrees &&
+        a.WorktreeQuietMinutes==b.WorktreeQuietMinutes &&
         a.DeskStyle==b.DeskStyle && a.DeskOpen==b.DeskOpen && a.DeskHints==b.DeskHints && a.Steward==b.Steward &&
         (a.DeskPassed ?? []).SequenceEqual(b.DeskPassed ?? []) &&
+        a.LayoutNav==b.LayoutNav && a.LayoutSide==b.LayoutSide && a.LayoutNavWidth==b.LayoutNavWidth &&
+        a.LayoutSideWidth==b.LayoutSideWidth && a.LayoutSideHeight==b.LayoutSideHeight &&
+        a.LayoutRail==b.LayoutRail && a.LayoutTabs==b.LayoutTabs && a.RightPanelWidth==b.RightPanelWidth &&
         a.LastCleanupAt==b.LastCleanupAt && a.LastCleanupBytes==b.LastCleanupBytes;
 
     private static bool Valid(ShellPreferences value) =>
@@ -173,8 +211,15 @@ internal sealed class ShellSettings(string home)
         value.ChatWidth is "standard" or "wide" &&
         value.SendShortcut is "enter" or "mod-enter" &&
         value.TerminalFontSize is >=12 and <=16 &&
+        value.WorktreeQuietMinutes is >=Longe.Agent.WorktreeAutoCleanup.MinQuietMinutes and <=Longe.Agent.WorktreeAutoCleanup.MaxQuietMinutes &&
         value.DeskStyle is "lacquer" or "water" or "scroll" or "stone" or "bamboo" &&
         value.Steward is "longe" or "codex" or "claude" or "pi" &&
+        value.LayoutNav is "left" or "right" &&
+        value.LayoutSide is "left" or "right" &&
+        value.LayoutNavWidth is null or (>=144 and <=1024) &&
+        value.LayoutSideWidth is >=144 and <=1024 &&
+        value.LayoutSideHeight is >=144 and <=1024 &&
+        value.RightPanelWidth is 0 or (>=240 and <=820) &&
         (value.DeskPassed==null || value.DeskPassed.Length<=MaxPassed &&
             value.DeskPassed.All(p=>p is {Length:14} && p.All(char.IsAsciiHexDigitLower))) &&
         (value.UserInstructionsDir==null || (value.UserInstructionsDir.Length<=1024 &&
@@ -233,4 +278,50 @@ internal sealed class RailSettings(string home)
     private static bool Opaque(IReadOnlyList<string>? ids,int limit) =>
         ids!=null && ids.Count<=limit && ids.Distinct().Count()==ids.Count &&
         ids.All(id=>id is {Length:>=16 and <=128} && id.All(char.IsAsciiHexDigitLower));
+}
+
+internal sealed record RailGroupView(IReadOnlyList<string> CollapsedGroups,long Revision);
+
+// D-106 / R-12 / D-16 / D-103. Group collapse state lives in an additive profile file so
+// shell-rail-v1.json remains strictly compatible across upgrades and rollbacks under
+// DevelopmentProfile.Json. Only opaque group identities are stored, never names or paths.
+internal sealed class RailGroupSettings(string home)
+{
+    private const string Name="shell-rail-groups-v1.json";
+    private const int MaxGroups=1000;
+    private readonly Lock gate=new();
+
+    internal RailGroupView Read()
+    {
+        lock (gate)
+        {
+            var info=new FileInfo(Path.Combine(home,Name));
+            if (!info.Exists && info.LinkTarget==null && !Directory.Exists(info.FullName))
+                return new([],0);
+            RailGroupView value;
+            try { value=DevelopmentProfile.Load<RailGroupView>(home,Name,256*1024); }
+            catch (System.Text.Json.JsonException) { throw new HostError("READ_ONLY"); }
+            if (value.Revision is <1 or >=9007199254740991L || !Valid(value)) throw new HostError("READ_ONLY");
+            return value;
+        }
+    }
+
+    internal RailGroupView Save(RailGroupView input)
+    {
+        lock (gate)
+        {
+            var current=Read();
+            if (input.Revision!=current.Revision) throw new HostError("STALE");
+            if (!Valid(input)) throw new HostError("BAD_INPUT");
+            if (input.CollapsedGroups.SequenceEqual(current.CollapsedGroups)) return current;
+            var next=input with {Revision=current.Revision+1};
+            DevelopmentProfile.Store(home,Name,next);
+            return next;
+        }
+    }
+
+    private static bool Valid(RailGroupView view) =>
+        view.CollapsedGroups!=null && view.CollapsedGroups.Count<=MaxGroups &&
+        view.CollapsedGroups.Distinct().Count()==view.CollapsedGroups.Count &&
+        view.CollapsedGroups.All(id=>id is {Length:>=16 and <=128} && id.All(char.IsAsciiHexDigitLower));
 }

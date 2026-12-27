@@ -133,7 +133,9 @@ export async function start() {
   }
   const env = developmentEnv()
   if (process.env.LONGE_DEV_PREBUILT !== '1')
-    command('dotnet', ['build', 'host/Longe.slnx', '-c', 'Debug', '--nologo', '--verbosity', 'quiet'], env)
+    // Match the verification build. A clean checkout must not depend on shared
+    // MSBuild worker nodes from other SDK versions or other Longe profiles.
+    command('dotnet', ['build', 'host/Longe.slnx', '-c', 'Debug', '-m:1', '--nologo', '--verbosity', 'quiet'], env)
 
   // Only a new, explicitly initialized profile is fresh. The Host never migrates on startup.
   if (!existsSync(home)) {
