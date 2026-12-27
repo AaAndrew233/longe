@@ -765,18 +765,25 @@ export function createSettingsPage(ctx) {
     function numField({ id, label, value, min, max, step = 1, unit, floorOnly = false, onCommit }) {
       const wrap = node('div', null, 'spNumField')
       const input = node('input', null, 'uiInput spNumInput')
-      input.type = 'number'
+      input.type = 'text'
       input.id = id
       input.inputMode = 'numeric'
-      input.min = String(min)
-      input.max = String(max)
-      input.step = String(step)
+      input.pattern = '[0-9]*'
+      input.autocomplete = 'off'
       input.value = String(value)
+      input.setAttribute('role', 'spinbutton')
       input.setAttribute('aria-label', label)
+      input.setAttribute('aria-valuemin', String(min))
+      input.setAttribute('aria-valuemax', String(max))
+      input.setAttribute('aria-valuenow', String(value))
+      let arrowDirty = false
       const commit = () => {
-        const raw = Number(input.value.trim())
+        arrowDirty = false
+        const text = input.value.trim()
+        const raw = /^\d+$/.test(text) ? Number(text) : NaN
         if (!Number.isInteger(raw)) {
           input.value = String(value)
+          input.setAttribute('aria-valuenow', String(value))
           advancedNotice = `${label}须填写整数。`
           advancedNoticeBad = true
           if (isOpen && activeTab === 'general') renderActiveTab()
@@ -784,6 +791,7 @@ export function createSettingsPage(ctx) {
         }
         if (raw < min || raw > max) {
           input.value = String(value)
+          input.setAttribute('aria-valuenow', String(value))
           advancedNotice = floorOnly
             ? `${label}不可低于默认值 ${min}（最大 ${max}），且不可关闭。`
             : `${label}须在 ${min} 至 ${max} ${unit}之间。`
@@ -797,10 +805,18 @@ export function createSettingsPage(ctx) {
         onCommit(raw)
       }
       input.addEventListener('change', commit)
+      input.addEventListener('blur', () => { if (arrowDirty) commit() })
       input.addEventListener('keydown', e => {
         if (e.key === 'Enter' && !e.isComposing) {
           e.preventDefault()
           input.blur()
+        } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.isComposing) {
+          e.preventDefault()
+          const cur = /^\d+$/.test(input.value.trim()) ? Number(input.value.trim()) : value
+          const next = Math.max(min, Math.min(max, cur + (e.key === 'ArrowUp' ? step : -step)))
+          input.value = String(next)
+          input.setAttribute('aria-valuenow', String(next))
+          arrowDirty = next !== value
         }
       })
       wrap.append(input, node('span', unit, 'spNumUnit'))
