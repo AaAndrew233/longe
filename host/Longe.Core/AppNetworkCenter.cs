@@ -234,6 +234,8 @@ public sealed partial class ApplicationCenter
         CancellationTokenSource linkedCts;
         string rawPath = input.Path;
         string method = input.Method ?? "GET";
+        AccountTriple? authTriple = null;
+        PersistedAccountConsent? authConsent = null;
 
         await slot.Gate.WaitAsync(callerToken).ConfigureAwait(false);
         try
@@ -305,6 +307,25 @@ public sealed partial class ApplicationCenter
             }
             dest = admitted;
 
+            // R-85: When `account` slot is specified, verify consent, audience==dest.origin, and slot path/method subset BEFORE rate-limit/send.
+            if (!string.IsNullOrEmpty(input.Account))
+            {
+                try
+                {
+                    var (triple, consent) = RequireAuthenticatedSlot(
+                        input.Key, slot.Label.Identity, lease.KeyFingerprint, lease.Accounts,
+                        input.Account, dest, rawPath, method);
+                    authTriple = triple;
+                    authConsent = consent;
+                }
+                catch (HostError accErr)
+                {
+                    RecordNetworkDiagnostic(input.Key, appId, appName, dest.Id, dest.Origin, rawPath, method,
+                        accErr.Code, "none", accErr.Code);
+                    throw;
+                }
+            }
+
             // Reserve rate-limit slot and register in-flight request bound to exact (key, generation, lease.Stopping).
             linkedCts = CancellationTokenSource.CreateLinkedTokenSource(callerToken, lease.Stopping);
             flight = new NetworkFlight(lease.Info.Generation, dest.Origin, linkedCts);
@@ -335,9 +356,62 @@ public sealed partial class ApplicationCenter
         try
         {
             var client = new AppNetworkClient(NetworkEgressPolicy, NetworkEgressNetwork);
-            var sent = await client.SendAsync(
-                dest, rawPath, encodedQuery, method, bodyBytes, bodyContentType,
-                NetworkCaps, NetworkTimeout, linkedCts.Token).ConfigureAwait(false);
+            AppNetworkSendResult sent;
+
+            if (authTriple is { } triple && authConsent is { } consent)
+            {
+                var exchange = TokenExchange();
+                var acquired = await exchange.AcquireAccessTokenAsync(
+                    triple, slot.Label.Identity, consent.SlotId, consent.Audience, consent.Scopes,
+                    forceRefresh: false, linkedCts.Token).ConfigureAwait(false);
+                if (acquired.AccessToken == null)
+                {
+                    if (acquired.SignedOutTriple) HandleTripleSignedOutFromInvalidGrant(triple);
+                    var code = acquired.ErrorCode ?? "ACCOUNT_SIGNIN_REQUIRED";
+                    RecordNetworkDiagnostic(input.Key, appId, appName, dest.Id, dest.Origin, rawPath, method,
+                        code, "exchange", code);
+                    throw new HostError(code, StatusForNetworkError(code));
+                }
+
+                var currentToken = acquired.AccessToken;
+                sent = await client.SendAsync(
+                    dest, rawPath, encodedQuery, method, bodyBytes, bodyContentType,
+                    NetworkCaps, NetworkTimeout, linkedCts.Token,
+                    authorizationBearer: currentToken,
+                    echoGuard: (body, rawHeaders) => exchange.ContainsMasterOrAccessEcho(triple, currentToken, body, rawHeaders),
+                    intercept401ForRefresh: true)
+                    .ConfigureAwait(false);
+
+                // R-86: On business 401, perform one single-flight refresh and distinguish invalid_target/invalid_scope/invalid_grant/networkError!
+                if (sent.Response.Status == 401)
+                {
+                    var refreshed = await exchange.AcquireAccessTokenAsync(
+                        triple, slot.Label.Identity, consent.SlotId, consent.Audience, consent.Scopes,
+                        forceRefresh: true, linkedCts.Token, failedAccessToken: currentToken).ConfigureAwait(false);
+                    if (refreshed.AccessToken == null)
+                    {
+                        if (refreshed.SignedOutTriple) HandleTripleSignedOutFromInvalidGrant(triple);
+                        var code = refreshed.ErrorCode ?? "ACCOUNT_SIGNIN_REQUIRED";
+                        RecordNetworkDiagnostic(input.Key, appId, appName, dest.Id, dest.Origin, rawPath, method,
+                            code, "exchange", code);
+                        throw new HostError(code, StatusForNetworkError(code));
+                    }
+
+                    var retryToken = refreshed.AccessToken;
+                    sent = await client.SendAsync(
+                        dest, rawPath, encodedQuery, method, bodyBytes, bodyContentType,
+                        NetworkCaps, NetworkTimeout, linkedCts.Token,
+                        authorizationBearer: retryToken,
+                        echoGuard: (body, rawHeaders) => exchange.ContainsMasterOrAccessEcho(triple, retryToken, body, rawHeaders))
+                        .ConfigureAwait(false);
+                }
+            }
+            else
+            {
+                sent = await client.SendAsync(
+                    dest, rawPath, encodedQuery, method, bodyBytes, bodyContentType,
+                    NetworkCaps, NetworkTimeout, linkedCts.Token).ConfigureAwait(false);
+            }
 
             // R-81: re-verify app is still active on the EXACT same generation and flight wasn't cancelled before delivering!
             if (IsUnavailable || linkedCts.IsCancellationRequested || !StillLiveForDelivery(input.Key, slot, input.Generation, dest.Origin))
@@ -397,13 +471,17 @@ public sealed partial class ApplicationCenter
     {
         "DENIED" => 403,
         "NETWORK_DESTINATION_UNDECLARED" or "NETWORK_PATH_REFUSED" or "NETWORK_METHOD_REFUSED"
-            or "NETWORK_ADDRESS_REFUSED" => 403,
+            or "NETWORK_ADDRESS_REFUSED" or "ACCOUNT_SLOT_UNDECLARED" or "ACCOUNT_AUDIENCE_MISMATCH"
+            or "ACCOUNT_CONSENT_REQUIRED" => 403,
+        "ACCOUNT_SIGNIN_REQUIRED" => 401,
         "NETWORK_REQUEST_TOO_LARGE" => 413,
         "NETWORK_RATE_LIMITED" => 429,
         "NETWORK_TIMEOUT" => 504,
         "NETWORK_CANCELLED" => 409,
         "NETWORK_REDIRECT_REFUSED" or "NETWORK_CONTENT_TYPE_REFUSED" or "NETWORK_RESPONSE_TOO_LARGE"
-            or "NETWORK_CERT_INVALID" or "NETWORK_PROXY_FAILED" or "NETWORK_UNREACHABLE" => 502,
+            or "NETWORK_CERT_INVALID" or "NETWORK_PROXY_FAILED" or "NETWORK_UNREACHABLE"
+            or "ACCOUNT_TOKEN_ECHO_REFUSED" or "ACCOUNT_DISCOVERY_INVALID" or "ACCOUNT_LOGIN_FAILED" => 502,
+        "ACCOUNT_VAULT_UNAVAILABLE" => 503,
         _ => 400
     };
 }

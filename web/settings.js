@@ -22,6 +22,7 @@ const TABS = [
   { id: 'terminal', label: '终端', icon: 'terminal', group: 1 },
   { id: 'shortcuts', label: '快捷键', icon: 'keyboard', group: 1 },
   { id: 'apps', label: '应用管理', icon: 'apps', group: 2 },
+  { id: 'accounts', label: '账户', icon: 'account', group: 2 },
   { id: 'help', label: '帮助与教程', icon: 'help', group: 2, wide: true, fill: true, flush: true },
   { id: 'about', label: '运行状态与关于', icon: 'info', group: 2 }
 ]
@@ -55,6 +56,7 @@ const SEARCH_CATALOG = [
   { id: 'terminal-model-assist', tab: 'terminal', title: '模型智能补全', section: '行内自动补全', keywords: '终端 模型 补全 ai 建议' },
   { id: 'tab-shortcuts', tab: 'shortcuts', title: '键盘快捷键速查', section: '快捷键', keywords: '快捷键 键盘 按键 组合键 shortcut keymap' },
   { id: 'tab-apps', tab: 'apps', title: '应用管理与签名包', section: '应用管理', keywords: '应用 管理 安装 卸载 停用 启用 重装 导出 随附 app package' },
+  { id: 'tab-accounts', tab: 'accounts', title: '远端账户与授权', section: '账户', keywords: '账户 登录 授权 退出 撤权 身份提供方 issuer clientId account oauth' },
   { id: 'wirings', tab: 'apps', title: '应用之间的接线', section: '应用管理', keywords: '接线 接口 提供方 使用方 撤回 更换 接替 确认 wiring' },
   { id: 'developer-mode', tab: 'apps', title: '开发者模式', section: '应用管理', keywords: '开发者 开发者模式 打包 本机开发者 试验接口 developer pack' },
   { id: 'developer-loopback', tab: 'apps', title: '本机假服务回环来源', section: '应用管理', keywords: '联网 回环 loopback localhost 127.0.0.1 假服务 开发者模式 network' },
@@ -222,6 +224,11 @@ export function createSettingsPage(ctx) {
   let appsSearch = ''
   let appsNotice = ''
   let appsNoticeBad = false
+  let accountsNotice = ''
+  let accountsNoticeBad = false
+  let accountsPollTimer = 0
+  let accountsActiveLogins = new Map() // loginId -> { appKey, slotId }
+  let accountsBusy = false
   const appsNoticeEl = node('p', '', 'spAppsNotice')
   appsNoticeEl.id = 'settingsAppsNotice'
   appsNoticeEl.setAttribute('role', 'status')
@@ -595,6 +602,7 @@ export function createSettingsPage(ctx) {
     if (changed) {
       mainEl.scrollTop = 0
       if (activeTab !== 'apps') { appsNotice = ''; appsNoticeBad = false; paintAppsNotice() }
+      if (activeTab === 'accounts') ctx.readAccounts?.().catch(() => {})
       if (activeTab === 'about') { storageOverviewPhase = 'idle'; rearviewSummaryPhase = 'idle' }
     }
     renderActiveTab({ focusProvider, helpTopic, helpGap, focusHelp, resetScroll: changed })
@@ -1650,6 +1658,313 @@ export function createSettingsPage(ctx) {
       }))
     }
     return section('', card(...items))
+  }
+
+  // R-83..R-86, D-118, D-119. Trusted 「账户」 page grouped by (issuer, clientId).
+  // Shows clientId beside issuer ONLY when the same issuer has more than one clientId (D-119 #3).
+  function stopAccountsPolling() {
+    if (accountsPollTimer) {
+      clearInterval(accountsPollTimer)
+      accountsPollTimer = 0
+    }
+  }
+
+  function ensureAccountsPolling() {
+    const state = ctx.accountsState?.()
+    const pending = state?.pendingLogins || []
+    for (const p of pending) {
+      if (p.phase === 'pending') accountsActiveLogins.set(p.loginId, { appKey: p.appKey, slotId: p.slotId })
+    }
+    if (!accountsActiveLogins.size) {
+      stopAccountsPolling()
+      return
+    }
+    if (accountsPollTimer) return
+    accountsPollTimer = setInterval(async () => {
+      if (ctx.isEnded()) { stopAccountsPolling(); return }
+      let anyTerminal = false
+      for (const loginId of [...accountsActiveLogins.keys()]) {
+        try {
+          const st = await ctx.pollAccountLogin(loginId)
+          if (st.phase !== 'pending') {
+            accountsActiveLogins.delete(loginId)
+            anyTerminal = true
+            if (st.phase === 'completed') {
+              accountsNotice = '已完成账户授权。'
+              accountsNoticeBad = false
+              ctx.notifyPagesAccountChanged?.()
+            } else if (st.phase === 'cancelled') {
+              accountsNotice = '已取消本次浏览器登录授权。'
+              accountsNoticeBad = false
+            } else if (st.phase === 'timeout') {
+              accountsNotice = ctx.message?.('ACCOUNT_LOGIN_TIMEOUT') || '登录等待已超时，临时回调监听已关闭。'
+              accountsNoticeBad = true
+            } else {
+              accountsNotice = ctx.message?.(st.errorCode || 'ACCOUNT_LOGIN_FAILED') || '登录未完成，请重试。'
+              accountsNoticeBad = true
+            }
+          }
+        } catch {
+          accountsActiveLogins.delete(loginId)
+          anyTerminal = true
+        }
+      }
+      if (!accountsActiveLogins.size) stopAccountsPolling()
+      if (anyTerminal) {
+        await ctx.readAccounts?.().catch(() => {})
+        if (isOpen && activeTab === 'accounts') renderAccounts()
+      }
+    }, 350)
+  }
+
+  async function openAccountConsentModal(appKey, slotId) {
+    if (accountsBusy || ctx.isEnded()) return
+    accountsBusy = true
+    accountsNotice = ''
+    accountsNoticeBad = false
+    try {
+      const preview = await ctx.previewAccountConsent(appKey, slotId)
+      const body = []
+      if (preview.borrowingExistingLogin) {
+        const banner = node('div', null, 'flagNote')
+        const copy = node('div')
+        const acctLabel = [preview.accountDisplayName, preview.accountSubject].filter(Boolean).join(' · ')
+        copy.append(
+          node('strong', '将使用已登录的账户'),
+          node('p', acctLabel
+            ? `当前已登录账户：${acctLabel}。确认后将向「${preview.appName}」开放下列限定受众与权限；访问令牌由宿主代为注入，应用无法读取主凭据。`
+            : `确认后将复用已登录的主凭据，向「${preview.appName}」开放下列限定受众与权限；访问令牌由宿主代为注入，应用无法读取主凭据。`)
+        )
+        banner.append(svgUse('info'), copy)
+        body.push(banner)
+      } else {
+        body.push(node('p', '确认后将在系统默认浏览器打开身份提供方的登录页面，Longe 仅在登录期间临时监听本机随机回环端口。'))
+      }
+      const dl = node('dl')
+      const rowsData = [
+        ['应用', `${preview.appName}（${preview.appId}）`],
+        ['发布者', preview.publisher],
+        ['身份提供方', preview.issuer],
+        ['客户端标识', preview.clientId],
+        ['槽位与目的地', `${preview.slotId} → ${preview.destination}（${preview.audience}）`],
+        ['申请范围', (preview.scopes || []).join('、')],
+        ['允许路径', (preview.paths || []).join('、')],
+        ['允许方法', (preview.methods || []).join('、')]
+      ]
+      for (const [k, v] of rowsData) {
+        dl.append(node('dt', k), node('dd', v, ['身份提供方', '客户端标识', '槽位与目的地', '申请范围', '允许路径', '允许方法'].includes(k) ? 'mono' : ''))
+      }
+      body.push(dl)
+      if (preview.borrowingExistingLogin && preview.needsBrowserConsent) {
+        body.push(node('p', '该应用需要的受众或范围尚未全部同意，确认后将在系统浏览器打开免密增量同意页面。', 'note'))
+      }
+      const confirmText = !preview.borrowingExistingLogin
+        ? '确认并打开浏览器登录'
+        : preview.needsBrowserConsent
+          ? '确认并打开浏览器补充同意'
+          : '确认授权使用'
+      const cancelBtn = actionBtn('取消', () => ctx.closeModal?.(), 'secondary')
+      const okBtn = actionBtn(confirmText, async () => {
+        ctx.closeModal?.()
+        try {
+          const started = await ctx.connectAccount(appKey, slotId)
+          if (started.phase === 'completed') {
+            accountsNotice = `已授权「${preview.appName}」使用该账户槽位。`
+            accountsNoticeBad = false
+          } else if (started.loginId) {
+            accountsActiveLogins.set(started.loginId, { appKey, slotId })
+            accountsNotice = preview.borrowingExistingLogin
+              ? '已在系统浏览器打开增量同意页面，请在浏览器中完成确认。'
+              : '已在系统浏览器打开登录页面，请在浏览器中完成登录。'
+            accountsNoticeBad = false
+            ensureAccountsPolling()
+          }
+        } catch (err) {
+          accountsNotice = ctx.message?.(err?.code || 'ACCOUNT_LOGIN_FAILED') || '无法发起登录授权。'
+          accountsNoticeBad = true
+        }
+        if (isOpen && activeTab === 'accounts') renderAccounts()
+      }, 'primary', null, 'confirmAccountConsent')
+      ctx.modal?.(`授权「${preview.appName}」使用账户`, body, [cancelBtn, okBtn])
+    } catch (err) {
+      accountsNotice = ctx.message?.(err?.code || 'BAD_INPUT') || '无法加载账户授权预检。'
+      accountsNoticeBad = true
+      if (isOpen && activeTab === 'accounts') renderAccounts()
+    } finally {
+      accountsBusy = false
+    }
+  }
+
+  function confirmSignOutGroup(group) {
+    const label = group.showClientId ? `${group.issuer}（clientId: ${group.clientId}）` : group.issuer
+    const body = [
+      node('p', `确定退出「${label}」的登录状态吗？`),
+      node('p', 'Longe 会先清除本机保存的主刷新令牌与全部派生的受众访问令牌，再通知远端身份提供方吊销；不影响同一身份提供方下的其他客户端标识。')
+    ]
+    const cancelBtn = actionBtn('取消', () => ctx.closeModal?.(), 'secondary')
+    const okBtn = actionBtn('确认退出登录', async () => {
+      ctx.closeModal?.()
+      try {
+        const res = await ctx.signOutAccount(group.issuer, group.clientId)
+        accountsNotice = res.remoteRevoked
+          ? `已退出「${label}」，本机凭据已清除且远端已吊销。`
+          : `已退出「${label}」，本机凭据已清除；远端未能应答吊销请求，远端会话可能仍有效。`
+        accountsNoticeBad = false
+      } catch (err) {
+        accountsNotice = ctx.message?.(err?.code || 'UNAVAILABLE') || '退出登录失败。'
+        accountsNoticeBad = true
+      }
+      if (isOpen && activeTab === 'accounts') renderAccounts()
+    }, 'danger', null, 'confirmAccountSignOut')
+    ctx.modal?.('退出远端账户？', body, [cancelBtn, okBtn])
+  }
+
+  function renderAccounts() {
+    const state = ctx.accountsState?.() || { readable: true, vaultAvailable: true, groups: [], pendingLogins: [] }
+    ensureAccountsPolling()
+    const unavailable = ctx.isUnavailable() || !!ctx.getStorage()?.admissionPaused
+
+    const refreshBtn = actionBtn('刷新', () => {
+      ctx.readAccounts?.().catch(() => {})
+    }, 'secondary', 'refresh', 'settingsAccountsRefresh')
+    const head = pageHeader('账户', '统一管理应用声明的远端账户槽位与主凭据。访问令牌仅由宿主代发注入，应用无法读取。', [refreshBtn])
+    const blocks = [head]
+
+    if (accountsNotice) {
+      const note = node('p', accountsNotice, 'spAppsNotice' + (accountsNoticeBad ? ' bad' : ''))
+      note.id = 'settingsAccountsNotice'
+      note.setAttribute('role', accountsNoticeBad ? 'alert' : 'status')
+      blocks.push(note)
+    }
+    if (!state.readable) {
+      blocks.push(card(row({ title: '账户账本只读', hint: '本地账户授权账本无法读取，已切换为只读保护。' })))
+    }
+    if (!state.vaultAvailable) {
+      blocks.push(card(row({ title: '系统安全存储不可用', hint: '当前环境无法访问系统安全凭据库，无法保存或读取远端账户主刷新令牌。' })))
+    }
+
+    const groups = state.groups || []
+    if (!groups.length) {
+      const empty = node('div', null, 'spEmptyState')
+      const ic = node('div', null, 'spEmptyIcon')
+      ic.append(svgUse('account'))
+      empty.append(
+        ic,
+        node('h3', '暂无远端账户槽位'),
+        node('p', '安装声明了远端账户槽位（accounts）的应用后，将在这里按身份提供方分组展示并集中管理登录与撤权。')
+      )
+      blocks.push(empty)
+      const wrap = node('div')
+      wrap.dataset.settingId = 'tab-accounts'
+      wrap.append(...blocks)
+      contentEl.replaceChildren(wrap)
+      return
+    }
+
+    for (const g of groups) {
+      const groupCard = node('div', null, 'spCard spAccountGroup')
+      groupCard.dataset.accountIssuer = g.issuer
+      groupCard.dataset.accountClientId = g.clientId
+
+      const gHead = node('div', null, 'spAccountHead')
+      const gTitle = node('div', null, 'spAccountTitle')
+      gTitle.append(node('span', g.issuer, 'mono spAccountIssuer'))
+      if (g.showClientId) {
+        gTitle.append(node('span', 'clientId: ' + g.clientId, 'tag spAccountClientTag'))
+      }
+      gTitle.append(node('span', g.signedIn ? '已登录' : '未登录', 'spPill ' + (g.signedIn ? 'ok' : '')))
+
+      const gActions = node('div', null, 'spAppActions')
+      if (g.signedIn) {
+        const signOutBtn = actionBtn('退出登录', () => confirmSignOutGroup(g), 'secondary')
+        signOutBtn.dataset.accountSignout = g.issuer + '|' + g.clientId
+        signOutBtn.disabled = unavailable
+        gActions.append(signOutBtn)
+      }
+      gHead.append(gTitle, gActions)
+      groupCard.append(gHead)
+
+      if (g.signedIn) {
+        const metaParts = []
+        if (g.displayName || g.subject) metaParts.push('账户：' + [g.displayName, g.subject].filter(Boolean).join(' · '))
+        if (g.approvedAudiences?.length) metaParts.push('已批受众：' + g.approvedAudiences.join('、'))
+        if (g.approvedScopes?.length) metaParts.push('已批范围：' + g.approvedScopes.join('、'))
+        if (metaParts.length) groupCard.append(node('p', metaParts.join('　|　'), 'spAccountMeta'))
+      }
+
+      const appList = node('div', null, 'spAccountApps')
+      if (!g.apps?.length) {
+        appList.append(row({ title: '暂无已安装应用使用此账户', hint: '可点击右上角「退出登录」清除主凭据。' }))
+      } else {
+        for (const app of g.apps) {
+          const appRow = node('div', null, 'spAccountAppRow')
+          appRow.dataset.accountApp = app.appId
+          appRow.dataset.accountSlot = app.slotId
+
+          const info = node('div', null, 'spAccountAppInfo')
+          const nameLine = node('div', null, 'spAppName')
+          nameLine.append(node('b', app.appName), node('span', app.slotId, 'tag'))
+          const statusLabel = app.consented && g.signedIn && !app.needsIncrementalConsent ? '已授权'
+            : app.consented && g.signedIn && app.needsIncrementalConsent ? '待补充同意'
+            : '未授权'
+          const statusTone = statusLabel === '已授权' ? 'ok' : statusLabel === '待补充同意' ? 'warn' : ''
+          nameLine.append(node('span', statusLabel, 'spPill ' + statusTone))
+          info.append(
+            nameLine,
+            node('small', `发布者 ${app.publisher} · 受众 ${app.audience} · 范围 ${(app.scopes || []).join('、')} · 路径 ${(app.paths || []).join('、')} · 方法 ${(app.methods || []).join('、')}`)
+          )
+
+          const pendingLogin = (state.pendingLogins || []).find(p =>
+            p.phase === 'pending' && p.appKey === app.appKey && p.slotId === app.slotId)
+          const acts = node('div', null, 'spAppActions')
+          if (pendingLogin) {
+            acts.append(node('span', '等待浏览器授权…', 'spAccountWaiting'))
+            const cancelBtn = actionBtn('取消', async () => {
+              await ctx.cancelAccountLogin(pendingLogin.loginId)
+              accountsActiveLogins.delete(pendingLogin.loginId)
+              if (isOpen && activeTab === 'accounts') renderAccounts()
+            }, 'secondary')
+            cancelBtn.dataset.accountCancel = pendingLogin.loginId
+            acts.append(cancelBtn)
+          } else {
+            if (!app.consented || !g.signedIn || app.needsIncrementalConsent) {
+              const btnLabel = !g.signedIn ? '登录并授权'
+                : app.needsIncrementalConsent ? '补充同意'
+                : '授权使用'
+              const connectBtn = actionBtn(btnLabel, () => openAccountConsentModal(app.appKey, app.slotId), 'primary')
+              connectBtn.dataset.accountConnect = app.appId + ':' + app.slotId
+              connectBtn.disabled = unavailable || !state.vaultAvailable || !state.readable
+              acts.append(connectBtn)
+            }
+            if (app.consented) {
+              const revokeBtn = actionBtn('收回授权', async () => {
+                try {
+                  await ctx.revokeAppAccount(app.appKey, app.slotId)
+                  accountsNotice = `已收回「${app.appName}」的账户授权，不影响同账户下其他应用。`
+                  accountsNoticeBad = false
+                } catch (err) {
+                  accountsNotice = ctx.message?.(err?.code || 'UNAVAILABLE') || '收回授权失败。'
+                  accountsNoticeBad = true
+                }
+                if (isOpen && activeTab === 'accounts') renderAccounts()
+              }, 'secondary')
+              revokeBtn.dataset.accountRevoke = app.appId + ':' + app.slotId
+              revokeBtn.disabled = unavailable || !state.readable
+              acts.append(revokeBtn)
+            }
+          }
+          appRow.append(info, acts)
+          appList.append(appRow)
+        }
+      }
+      groupCard.append(appList)
+      blocks.push(groupCard)
+    }
+
+    const wrap = node('div')
+    wrap.dataset.settingId = 'tab-accounts'
+    wrap.append(...blocks)
+    contentEl.replaceChildren(wrap)
   }
 
   function helpPracticeBridge() {
@@ -2716,6 +3031,7 @@ export function createSettingsPage(ctx) {
       case 'terminal': renderTerminal(); break
       case 'shortcuts': renderShortcuts(); break
       case 'apps': renderApps(); break
+      case 'accounts': renderAccounts(); break
       case 'help': renderHelp(opts); break
       case 'about': renderAbout(); break
     }
@@ -2759,6 +3075,9 @@ export function createSettingsPage(ctx) {
     appsNotice = ''
     appsNoticeBad = false
     paintAppsNotice()
+    accountsNotice = ''
+    accountsNoticeBad = false
+    stopAccountsPolling()
     prefMessage = ''
     prefMessageBad = false
     if (tab === 'about') { storageOverviewPhase = 'idle'; rearviewSummaryPhase = 'idle' }
@@ -2787,6 +3106,9 @@ export function createSettingsPage(ctx) {
     appsNotice = ''
     appsNoticeBad = false
     paintAppsNotice()
+    accountsNotice = ''
+    accountsNoticeBad = false
+    stopAccountsPolling()
     cancelPendingHighlight()
     activeConfirmClose?.()
     clearSearch()
@@ -2929,7 +3251,9 @@ export function createSettingsPage(ctx) {
         renderActiveTab()
       } else if (reason === 'sessions' && activeTab === 'general') {
         if (!contentEl.contains(document.activeElement) || document.activeElement?.tagName !== 'INPUT') renderActiveTab()
-      } else if (reason === 'state' && ['apps', 'about'].includes(activeTab)) {
+      } else if (reason === 'state' && ['apps', 'accounts', 'about'].includes(activeTab)) {
+        renderActiveTab()
+      } else if (reason === 'accounts' && activeTab === 'accounts') {
         renderActiveTab()
       }
     }

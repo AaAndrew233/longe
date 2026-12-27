@@ -18,6 +18,9 @@ internal sealed record AppLease(RunningApp Info, string Token, string[] Capabili
     public WorkerDeclaration? Worker { get; init; }
     // R-77, R-79. Verified declared network destinations and signer for this generation.
     public IReadOnlyList<NetworkDestination> Network { get; init; } = [];
+    // R-82, R-85. Verified normalized account slots and publisher key fingerprint for this generation.
+    public IReadOnlyList<NormalizedAccountSlot> Accounts { get; init; } = [];
+    public string KeyFingerprint { get; init; } = "";
     public Signer Signer { get; init; } = Signer.Bundled;
 }
 
@@ -180,6 +183,8 @@ public sealed class HostRuntime : IAsyncDisposable, IStartupProbe
                     Consumes=application.Consumes ?? [],
                     Worker=application.Worker,
                     Network=application.Network ?? [],
+                    Accounts=AppAccountPolicy.NormalizeAll(application.Network, application.Accounts),
+                    KeyFingerprint=package.KeyFingerprint,
                     Signer=package.Signer
                 };
             ctx.On<Inspection>(InspectEvent,query =>

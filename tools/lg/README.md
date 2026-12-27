@@ -26,6 +26,7 @@
 | 生成案头与本机 Agent 样例 | 先预览 `./lg data seed desk`，确认后加 `--write`，开发者模式要开着。在全新临时目录签出比随带的旧一版的待办（货架上给「更新」）、改过一处的一版和试运行会失败的一版，另写 Codex 和 Claude Code 的离线替身，不联网，也不用账号。把返回的 `start.PATH` 放在最前面再启动 Longe，就能演示交给本机 Agent。在替身旁边写 `codex.mode`，内容用 `login`、`old` 或 `slow`，可以看没登录、版本太旧和做到一半的样子。返回的 `say` 是三句同类的话，各开一段会话说一遍，案头会提一次。不安装、不启动。 |
 | 生成拾页笔记合成样例 | 先预览 `./lg data seed shiye`，确认后加 `--write`。在全新临时目录签出纯页面签名应用 `shiye-1.0.0.longe`（使用正式接口 `longe.resource.read@1`，无工作进程）并生成 `shiye-seed-books.json`（含两本同名《山谷书店》与一本《秋日手札》及哨兵编号）。不安装、不启动。 |
 | 生成应用联网与本机假服务样例 | 先预览 `./lg data seed network`，确认后加 `--write`，开发者模式要开着。在全新临时目录签出带 `network` 目的地的 `network-reader-1.0.0.longe`、扩大范围触发重确认的 `network-reader-1.1.0.longe`，并写出带回环目的地的 `mock-loopback-app/` 文件夹与可本地运行的零依赖假服务脚本 `mock-server.mjs`。不安装、不启动、不发外网请求。 |
+| 生成远端账户槽位与假 IdP 样例 | 先预览 `./lg data seed accounts`，确认后加 `--write`，开发者模式要开着。在全新临时目录签出共用 `(issuer, clientId)` 的阅读与跨服写作示例包、变更 `clientId` 触发重确认的升级包及省略 `issuer` 的单站示例包，并写出零依赖本地假身份提供方与双业务服务脚本 `mock-idp-suite.mjs`。不安装、不启动、不发外网请求。 |
 | 生成技能库样例 | 先预览 `./lg data seed skills`，确认后加 `--write`。在全新临时目录写出能导入的「写周报」、改过以后的同一份、另一份同名的和「评审清单」，再加十一份各有一处毛病、应当拒收的文件夹。把 `samples` 里的路径粘贴进技能库的「发现」，页面应出现同一项的 `says`。试更新时先导入 `update.of`，再把它的内容换成 `update.with` 的，然后点「检查更新」。不读写 `~/.claude/skills` 这类用户目录，不安装、不启动、不发模型请求。 |
 | 预览或制作开发包 | `./lg pack <目录> <输出文件>`，确认后加 `--write`。开发者模式打开时才签名，与应用管理的打包用同一把本机开发密钥、同一套判定，被拒时 `result.detail` 逐项给出原因。见[本机契约](../../docs/local-package.md)。 |
 | 启动和停止 | `./lg up --write`、`./lg down --write`。`down` 等应用的后台程序也都退出了才答复已停止，正常几秒内。 |

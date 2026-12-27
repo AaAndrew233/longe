@@ -134,13 +134,20 @@ def destJson (d : NetworkDest) : String :=
 
 def destsJson (ds : List NetworkDest) : String := listJson destJson ds
 
+def accountJson (a : AccountSlot) : String :=
+  objJson [("id", strJson a.id), ("issuer", strJson a.issuer), ("clientId", strJson a.clientId),
+           ("destination", strJson a.destination), ("audience", strJson a.audience),
+           ("scopes", strs a.scopes), ("paths", strs a.paths), ("methods", strs a.methods)]
+
+def accountsJson (xs : List AccountSlot) : String := listJson accountJson xs
+
 def factsJson (h : HostFacts) (p : Facts) : List (String × String) :=
   [("envelope", boolJson p.envelope), ("signer", strJson (signerName p.signer)),
    ("declarations", strs (declNames p.declarations)), ("outdated", boolJson p.outdated),
    ("fields", boolJson p.fields), ("contract", strJson p.contract),
    ("capabilities", strs p.capabilities), ("experimental", strs p.experimental),
    ("provides", strs p.provides), ("consumes", strs p.consumes), ("supersedes", strs p.supersedes),
-   ("worker", boolJson p.worker), ("network", destsJson p.network),
+   ("worker", boolJson p.worker), ("network", destsJson p.network), ("accounts", accountsJson p.accounts),
    ("mode", boolJson h.mode), ("registered", strs h.registered), ("contracts", contractsJson h.contracts),
    ("interfaces", strs h.interfaces), ("loopbackOrigins", strs h.loopbackOrigins)]
 
@@ -263,7 +270,35 @@ def inspectVectors : List String :=
     let h : HostFacts := { mode := m, registered := [], contracts := registry, loopbackOrigins := allowedLb }
     let q : Facts := { baseline with signer := s, network := net }
     vec "inspect" s!"network-{cname}" (factsJson h q) (strJson (verdictText (inspect h q)))
-  main ++ envelope ++ dropped ++ interfaces ++ workers ++ networkInspect
+  -- R-82。清单 `accounts` 字段：有效槽位、缺失 clientId、带空白 clientId、audience 错配、越出 destination 子集与回环 issuer 例外。
+  let goodAcc : AccountSlot :=
+    ⟨"main", "https://id.example.com", "client-app", "dengxia", "https://dengxia.ai",
+     ["books:read"], ["/open/v1/"], ["GET"]⟩
+  let loopAcc : AccountSlot :=
+    ⟨"main", "http://127.0.0.1:17401", "client-app", "mock", "http://127.0.0.1:17399",
+     ["books:read"], ["/open/v1/"], ["GET"]⟩
+  let accCases : List (String × Signer × Bool × List String × List NetworkDest × List AccountSlot) :=
+    [ ("https-valid", .bundled, false, [], [goodDest], [goodAcc]),
+      ("single-site-issuer-eq-dest", .localKey, true, [], [goodDest],
+        [{ goodAcc with issuer := "https://dengxia.ai" }]),
+      ("empty-clientId", .localKey, true, [], [goodDest], [{ goodAcc with clientId := "" }]),
+      ("space-clientId", .localKey, true, [], [goodDest], [{ goodAcc with clientId := "bad client" }]),
+      ("unknown-dest", .localKey, true, [], [goodDest], [{ goodAcc with destination := "missing" }]),
+      ("audience-mismatch", .localKey, true, [], [goodDest], [{ goodAcc with audience := "https://other.example" }]),
+      ("path-not-subset", .localKey, true, [], [goodDest], [{ goodAcc with paths := ["/open/v2/"] }]),
+      ("method-not-subset", .localKey, true, [], [goodDest], [{ goodAcc with methods := ["DELETE"] }]),
+      ("empty-scopes", .localKey, true, [], [goodDest], [{ goodAcc with scopes := [] }]),
+      ("dup-slot-id", .localKey, true, [], [goodDest], [goodAcc, goodAcc]),
+      ("loopback-issuer-bundled-refused", .bundled, true, ["http://127.0.0.1:17399", "http://127.0.0.1:17401"],
+        [loopDest], [loopAcc]),
+      ("loopback-issuer-unlisted-refused", .localKey, true, ["http://127.0.0.1:17399"], [loopDest], [loopAcc]),
+      ("loopback-issuer-allowed", .localKey, true, ["http://127.0.0.1:17399", "http://127.0.0.1:17401"],
+        [loopDest], [loopAcc]) ]
+  let accountInspect := accCases.map fun (cname, s, m, allowedLb, net, accs) =>
+    let h : HostFacts := { mode := m, registered := [], contracts := registry, loopbackOrigins := allowedLb }
+    let q : Facts := { baseline with signer := s, network := net, accounts := accs }
+    vec "inspect" s!"account-{cname}" (factsJson h q) (strJson (verdictText (inspect h q)))
+  main ++ envelope ++ dropped ++ interfaces ++ workers ++ networkInspect ++ accountInspect
 
 /-! ## 升级与恢复 -/
 
@@ -363,9 +398,50 @@ def updateNetworkVectors : List String :=
         ("networkReconfirmed", boolJson reconfirmed)] ++ factsJson h p)
       (strJson (updateText (updateNetwork h cur curNet p reconfirmed)))
 
+def updateAccountsVectors : List String :=
+  let baseDest : NetworkDest := ⟨"dengxia", "https://dengxia.ai", ["/open/v1/"], ["GET", "POST"]⟩
+  let baseAcc : AccountSlot :=
+    ⟨"main", "https://id.example.com", "client-a", "dengxia", "https://dengxia.ai",
+     ["books:read"], ["/open/v1/books/"], ["GET"]⟩
+  let narrowAcc : AccountSlot :=
+    { baseAcc with paths := ["/open/v1/books/public/"] }
+  let changedClient : AccountSlot :=
+    { baseAcc with clientId := "client-b" }
+  let changedIssuer : AccountSlot :=
+    { baseAcc with issuer := "https://id2.example.com" }
+  let addedScope : AccountSlot :=
+    { baseAcc with scopes := ["books:read", "books:write"] }
+  let widenedPath : AccountSlot :=
+    { baseAcc with paths := ["/open/v1/"] }
+  let addedMethod : AccountSlot :=
+    { baseAcc with methods := ["GET", "POST"] }
+  let cases : List (String × List AccountSlot × List AccountSlot × Bool) :=
+    [ ("unchanged", [baseAcc], [baseAcc], false),
+      ("removed-slot", [baseAcc], [], false),
+      ("narrowed-path", [baseAcc], [narrowAcc], false),
+      ("changed-clientId-unconfirmed", [baseAcc], [changedClient], false),
+      ("changed-clientId-confirmed", [baseAcc], [changedClient], true),
+      ("changed-issuer-unconfirmed", [baseAcc], [changedIssuer], false),
+      ("changed-issuer-confirmed", [baseAcc], [changedIssuer], true),
+      ("added-scope-unconfirmed", [baseAcc], [addedScope], false),
+      ("added-scope-confirmed", [baseAcc], [addedScope], true),
+      ("widened-path-unconfirmed", [baseAcc], [widenedPath], false),
+      ("widened-path-confirmed", [baseAcc], [widenedPath], true),
+      ("added-method-unconfirmed", [baseAcc], [addedMethod], false),
+      ("added-method-confirmed", [baseAcc], [addedMethod], true) ]
+  cases.map fun (name, curAccs, candAccs, accReconf) =>
+    let h : HostFacts := { mode := false, registered := [], contracts := registry }
+    let cur : Contract := ⟨⟨1, 0, 0⟩, 1⟩
+    let p : Facts := { baseline with network := [baseDest], accounts := candAccs }
+    vec "updateAccounts" name
+      ([("current", strJson (contractText cur)), ("currentNetwork", destsJson [baseDest]),
+        ("currentAccounts", accountsJson curAccs),
+        ("networkReconfirmed", boolJson false), ("accountReconfirmed", boolJson accReconf)] ++ factsJson h p)
+      (strJson (updateText (updateAccounts h cur [baseDest] curAccs p false accReconf)))
+
 def vectorFile : VectorFile :=
   { fileName := "admission-vectors.json"
-    vectors := rangeVectors ++ selectVectors ++ capVectors ++ interfaceVectors ++ inspectVectors ++ updateVectors ++ updateNetworkVectors ++ reinstallVectors ++
+    vectors := rangeVectors ++ selectVectors ++ capVectors ++ interfaceVectors ++ inspectVectors ++ updateVectors ++ updateNetworkVectors ++ updateAccountsVectors ++ reinstallVectors ++
       packVectors }
 
 end Formal.Admission

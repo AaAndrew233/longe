@@ -24,6 +24,9 @@ public sealed record AppSummary(string Key, string Id, string Name, string[] Cap
     // R-77. Declared outbound network destinations of the installed package.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public NetworkDestination[]? Network { get; init; }
+    // R-82. Declared normalized remote account slots of the installed package.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public NormalizedAccountSlot[]? Accounts { get; init; }
 }
 public sealed record CenterView(string View, AppSummary[] Applications, RuntimeView Runtime,
     bool PreviousContent, string? Diagnostic, LaunchPlan Home, RetainedHistory[] Histories, BundledView[] Bundled);
@@ -40,13 +43,18 @@ public sealed record Preview(string Key, ApplicationManifest Application, string
     // R-78. Non-null when upgrade or replace widens declared network destinations; commit requires matching digest.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public NetworkWidening? NetworkWidened { get; init; }
+    // R-82, D-119. Non-null when upgrade or replace widens or alters declared account slots (incl. clientId change).
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AccountWidening? AccountsWidened { get; init; }
 }
 // R-34. Takeover repeats the list the preview showed. The commit compares it with the list at that moment.
-// R-78. NetworkWideningDigest confirms the exact widening digest shown in preview when network access widens.
+// R-78, R-82. NetworkWideningDigest and AccountWideningDigest confirm the exact digests shown in preview.
 public sealed record Decision(string Key, Command Change, SignedBundle? Package = null, string? Seal = null,
     TrialResult? Trial = null, WiringMark[]? Takeover = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    string? NetworkWideningDigest = null);
+    string? NetworkWideningDigest = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? AccountWideningDigest = null);
 public sealed record TrialResult(string Stamp, bool Ready);
 // R-10. The original window sends back exactly the command it confirmed.
 public sealed record VoidRequest(string Key, Command Change);
@@ -172,6 +180,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
         {
             Volatile.Write(ref mode,ReadMode());
             LoadLoopbackOrigins();
+            LoadAccounts();
             // A pre-D-9 draft is never run or assigned to a new publisher. Offer its owner export
             // independently; unreadable early state never means a fresh install.
             var previous = Path.Combine(home,DevelopmentProfile.PreviousDraft);
@@ -391,7 +400,8 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
                     extensions != null && Directory.Exists(Owner(pair.Key,slot).Store),
                     Statuses(nodes,node.Id,Split(node.Id).Publisher,node.Deps,node.Dev),Dependents(nodes,node.Id),node.Dev)
                     { Worker=lease == null ? null : slot.Worker.View(),Files=Keeps(slot,state.Data.Saved),
-                      Network=meta?.Network is { Length: > 0 } net ? net : null });
+                      Network=meta?.Network is { Length: > 0 } net ? net : null,
+                      Accounts=meta?.Accounts is { Length: > 0 } ? AppAccountPolicy.NormalizeAll(meta.Network, meta.Accounts) : null });
             }
             catch (Exception error) when (BadFile(error) || error is HostError) { broken = true; }
         }
@@ -435,11 +445,12 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
         var generation = state?.Generation ?? 0;
         var (takeover,losing) = WiringPreview(candidate,action,rev);
         var networkWidened = NetworkWideningFor(key,action,candidate);
+        var accountsWidened = AccountWideningFor(key,action,candidate);
         return new Preview(key,candidate.Application!,Included(candidate.Owner)?.Publisher ?? VerifiedPackage.LocalPublisher,candidate.KeyFingerprint,
             action,candidate.Digest,rev,generation,state?.Version,Seal(key,action,candidate.Digest,rev,generation),
             Statuses(Nodes(),candidate.Owner,candidate.KeyFingerprint,candidate.Requires,candidate.ReliesOnMode),
             candidate.Contract.Version.ToString(),candidate.Signer,candidate.Experimental.ToArray())
-            { Takeover=takeover,Losing=losing,NetworkWidened=networkWidened };
+            { Takeover=takeover,Losing=losing,NetworkWidened=networkWidened,AccountsWidened=accountsWidened };
     }
 
     private Receipt? VoidedInstall(string key, Command command)
@@ -516,6 +527,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
         }
         if (Judge(candidate.Owner,input.Change.Action,candidate) is { } refused) throw refused;
         if (CheckNetworkReconfirm(input.Key,input.Change.Action,candidate,input.NetworkWideningDigest) is { } netRefused) throw netRefused;
+        if (CheckAccountReconfirm(input.Key,input.Change.Action,candidate,input.AccountWideningDigest) is { } accRefused) throw accRefused;
         var capabilities = candidate.Application?.Capabilities ?? throw new HostError("BAD_PACKAGE");
         return new TrialPage(TrialStamp(input,copy),candidate.Html,capabilities,
             capabilities.Contains("data.read") ? copy.Text : null,copy.Revision);
@@ -544,17 +556,33 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
             // R-21. The cross-application decision and this application's intent are one update. The
             // lock covers only that synchronous prefix; the trial runs after it is released.
             // R-34. The takeover list is part of the same decision; what it takes over is committed with the trial's end.
+            var previousAccounts = cmd.Action is "upgrade" or "replace" or "uninstall"
+                ? slot.Service.ActiveAccounts()
+                : [];
             Task<Receipt> started;
             TakeoverRow[] rows = [];
             lock (crossApp)
                 started = slot.Service.ApplyAsync(cmd,selected,activation ? VerifyTrial : null,(action,candidate) =>
                     CrossCheck(slot)(action,candidate) ??
                     CheckNetworkReconfirm(input.Key,action,candidate,input.NetworkWideningDigest) ??
+                    CheckAccountReconfirm(input.Key,action,candidate,input.AccountWideningDigest) ??
                     AcceptTakeover(slot.Label.Identity,action,candidate,input.Takeover,out rows),Committing(() => rows));
             CancelNetworkFlights(input.Key);
             Quiesce(slot);
             var result = await started;
             await SynchronizeAsync(input.Key,slot);
+            if (result.Phase == "applied")
+            {
+                if (cmd.Action == "uninstall")
+                {
+                    await OnAccountAppUninstalledAsync(input.Key, slot.Label.Identity, previousAccounts).ConfigureAwait(false);
+                }
+                else if (cmd.Action is "upgrade" or "replace")
+                {
+                    var nextAccounts = slot.Service.ActiveAccounts();
+                    await OnAccountUpgradeCommittedAsync(input.Key, slot.Label.Identity, previousAccounts, nextAccounts).ConfigureAwait(false);
+                }
+            }
             return result;
         }
         finally { slot.Gate.Release(); }
@@ -754,6 +782,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
     private async Task DisposeCoreAsync()
     {
         CancelAllNetworkFlights();
+        await DisposeAccountsAsync().ConfigureAwait(false);
         views.RevokeAll("shutdown");
         await resuming.WaitAsync();
         try

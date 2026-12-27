@@ -636,20 +636,22 @@ export async function startDetachedWindow({
       if (operation === 'network') {
         const destination = data.text
         const opts = data.revision ?? {}
-        const allowedKeys = new Set(['path', 'query', 'method', 'body', 'contentType'])
+        const allowedKeys = new Set(['path', 'query', 'method', 'body', 'contentType', 'account'])
         if (typeof destination !== 'string' || !destination || !opts || typeof opts !== 'object' || Array.isArray(opts) ||
             Object.keys(opts).some(k => !allowedKeys.has(k)))
           return reply({ error: 'BAD_INPUT', detail: message('BAD_INPUT') })
-        const { path, query = null, method = 'GET', body = null, contentType = null } = opts
+        const { path, query = null, method = 'GET', body = null, contentType = null, account = null } = opts
         if (typeof path !== 'string' || !path || typeof method !== 'string' ||
             (body !== null && typeof body !== 'string') ||
             (contentType !== null && typeof contentType !== 'string') ||
+            (account !== null && (typeof account !== 'string' || !account)) ||
             (query !== null && (typeof query !== 'object' || Array.isArray(query))))
           return reply({ error: 'BAD_INPUT', detail: message('BAD_INPUT') })
         const reqBody = { key: view.appKey, generation: view.generation, token: payload.token, destination, path, method }
         if (query !== null) reqBody.query = query
         if (body !== null) reqBody.body = body
         if (contentType !== null) reqBody.contentType = contentType
+        if (account !== null) reqBody.account = account
         const timer = AbortSignal.timeout(35000)
         const combined = AbortSignal.any([networkAbort.signal, timer])
         try {
@@ -665,12 +667,31 @@ export async function startDetachedWindow({
           if (!resp.ok) {
             const code = val?.code || 'NETWORK_UNREACHABLE'
             if (code === 'NETWORK_CANCELLED' || code === 'DENIED') verifyLiveGeneration()
+            if (code === 'ACCOUNT_SIGNIN_REQUIRED') {
+              changes.postMessage('accounts')
+              port?.postMessage({ accountChanged: true })
+            }
             return reply({ error: code, detail: message(code) })
           }
           reply({ value: val })
         } catch {
           if (phase !== 'active') return
           const code = networkAbort.signal.aborted ? 'NETWORK_CANCELLED' : timer.aborted ? 'NETWORK_TIMEOUT' : 'OFFLINE'
+          reply({ error: code, detail: message(code) })
+        }
+        return
+      }
+      if (operation === 'accountStatus') {
+        const slot = data.text
+        if (typeof slot !== 'string' || !slot)
+          return reply({ error: 'BAD_INPUT', detail: message('BAD_INPUT') })
+        try {
+          const val = await api('accounts/status', { key: view.appKey, generation: view.generation, token: payload.token, slot })
+          if (phase === 'active') reply({ value: val })
+        } catch (error) {
+          if (phase !== 'active') return
+          const code = error.code || 'DENIED'
+          if (code === 'NETWORK_CANCELLED' || code === 'DENIED') verifyLiveGeneration()
           reply({ error: code, detail: message(code) })
         }
         return
