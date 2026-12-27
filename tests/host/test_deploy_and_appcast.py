@@ -8,8 +8,8 @@ import importlib.util
 import json
 from pathlib import Path
 import plistlib
-import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -34,6 +34,63 @@ ASSEMBLE = _load("assemble_and_sign", DEPLOY_DIR / "assemble_and_sign.py")
 APPCAST = _load("generate_appcast", DEPLOY_DIR / "generate_appcast.py")
 
 
+# codesign and clang's Mach-O output exist only on macOS. build/verify.py lists this check as outside its scope elsewhere.
+if sys.platform == "darwin":
+    class MacSigningTests(unittest.TestCase):
+        def test_inside_out_adhoc_signing_and_d99_worker_entitlements(self):
+            with tempfile.TemporaryDirectory(prefix="longe-app-sign-") as td:
+                td_path = Path(td)
+                runtime_dir = td_path / "runtime"
+                runtime_dir.mkdir()
+
+                def clang(name: str, source: str, *flags: str) -> Path:
+                    src, out = td_path / f"{Path(name).name}.c", td_path / name
+                    src.write_text(source, encoding="utf-8")
+                    subprocess.run(["clang", "-O2", *flags, "-o", str(out), str(src)], check=True)
+                    return out
+
+                # Small Mach-O stand-ins, so the signing order is checked on any Mac without a prior shell or Worker build.
+                shell_bin = clang("Longe", "int main(void){return 0;}\n")
+                shell_dylib = clang("libLongeShellCore.dylib", "int longe_shell(void){return 0;}\n", "-dynamiclib")
+                clang("runtime/libe_sqlite3.dylib", "int sqlite3_stub(void){return 0;}\n", "-dynamiclib")
+                # A non-Mach-O managed assembly sits next to it under Resources/runtime/.
+                (runtime_dir / "Longe.Host.dll").write_bytes(b"managed-assembly")
+
+                # Compile a tiny Mach-O host launcher (simulates D-99 worker-capable Helpers/longe-host).
+                launcher_bin = clang("longe-host", '#include <stdio.h>\nint main(void){puts("worker-ok");return 0;}\n')
+
+                out_app = td_path / "Longe.app"
+                report = ASSEMBLE.assemble(
+                    out_app=out_app,
+                    shell_bin=shell_bin,
+                    shell_dylib=shell_dylib,
+                    host_launcher=launcher_bin,
+                    runtime_dir=runtime_dir,
+                    info_plist=ROOT / "desktop/macos/Sources/LongeShell/Info.plist",
+                    host_entitlements=DEPLOY_DIR / "longe-host.entitlements",
+                    shell_entitlements=ROOT / "desktop/macos/Sources/LongeShell/LongeShell.entitlements",
+                    identity="-",
+                )
+                self.assertTrue(report["adHoc"])
+                # Order check: runtime libe_sqlite3.dylib signed BEFORE longe-host, longe-host BEFORE Longe, Longe BEFORE outer .app.
+                order = report["signedOrder"]
+                idx_sqlite = order.index("Contents/Resources/runtime/libe_sqlite3.dylib")
+                idx_host = order.index("Contents/Helpers/longe-host")
+                idx_shell = order.index("Contents/MacOS/Longe")
+                idx_app = order.index(".")
+                self.assertTrue(idx_sqlite < idx_host < idx_shell < idx_app)
+
+                # Verify zero entitlements on outer shell binary, allow-jit on Helpers/longe-host.
+                ent_shell = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(out_app / "Contents/MacOS/Longe")], capture_output=True)
+                self.assertNotIn(b"allow-jit", ent_shell.stdout + ent_shell.stderr)
+                ent_host = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(out_app / "Contents/Helpers/longe-host")], capture_output=True)
+                self.assertIn(b"com.apple.security.cs.allow-jit", ent_host.stdout)
+
+                # Verify signed Hardened-Runtime launcher executes cleanly (D-99 helper launch sanity).
+                run_helper = subprocess.run([str(out_app / "Contents/Helpers/longe-host")], capture_output=True, text=True, check=True)
+                self.assertEqual(run_helper.stdout.strip(), "worker-ok")
+
+
 class DeployAndSparkleTests(unittest.TestCase):
     def test_macho_magic_detection_and_code_dir_guard(self):
         sqlite_dylib = ROOT / "runtime/worker/Longe.Worker/bin/Debug/net10.0/runtimes/osx-arm64/native/libe_sqlite3.dylib"
@@ -48,58 +105,6 @@ class DeployAndSparkleTests(unittest.TestCase):
             (fake_app / "Contents/Helpers/bad.json").write_text("{}", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "Non-Mach-O"):
                 ASSEMBLE.verify_code_dirs_macho_only(fake_app)
-
-    def test_inside_out_adhoc_signing_and_d99_worker_entitlements(self):
-        shell_bin = Path("/tmp/longe-shell-build/Longe")
-        shell_dylib = Path("/tmp/longe-shell-build/libLongeShellCore.dylib")
-        sqlite_dylib = ROOT / "runtime/worker/Longe.Worker/bin/Debug/net10.0/runtimes/osx-arm64/native/libe_sqlite3.dylib"
-        if not (shell_bin.exists() and sqlite_dylib.exists()):
-            self.skipTest("Requires built /tmp/longe-shell-build/Longe and osx-arm64 libe_sqlite3.dylib")
-
-        with tempfile.TemporaryDirectory(prefix="longe-app-sign-") as td:
-            td_path = Path(td)
-            runtime_dir = td_path / "runtime"
-            runtime_dir.mkdir()
-            # Include real libe_sqlite3.dylib AND a non-Mach-O managed assembly under Resources/runtime/.
-            shutil.copy2(sqlite_dylib, runtime_dir / "libe_sqlite3.dylib")
-            (runtime_dir / "Longe.Host.dll").write_bytes(b"managed-assembly")
-
-            # Compile a tiny Mach-O host launcher (simulates D-99 worker-capable Helpers/longe-host).
-            c_src = td_path / "launcher.c"
-            c_src.write_text('#include <stdio.h>\nint main(void){puts("worker-ok");return 0;}\n', encoding="utf-8")
-            launcher_bin = td_path / "longe-host"
-            subprocess.run(["clang", "-O2", "-o", str(launcher_bin), str(c_src)], check=True)
-
-            out_app = td_path / "Longe.app"
-            report = ASSEMBLE.assemble(
-                out_app=out_app,
-                shell_bin=shell_bin,
-                shell_dylib=shell_dylib if shell_dylib.exists() else None,
-                host_launcher=launcher_bin,
-                runtime_dir=runtime_dir,
-                info_plist=ROOT / "desktop/macos/Sources/LongeShell/Info.plist",
-                host_entitlements=DEPLOY_DIR / "longe-host.entitlements",
-                shell_entitlements=ROOT / "desktop/macos/Sources/LongeShell/LongeShell.entitlements",
-                identity="-",
-            )
-            self.assertTrue(report["adHoc"])
-            # Order check: runtime libe_sqlite3.dylib signed BEFORE longe-host, longe-host BEFORE Longe, Longe BEFORE outer .app.
-            order = report["signedOrder"]
-            idx_sqlite = order.index("Contents/Resources/runtime/libe_sqlite3.dylib")
-            idx_host = order.index("Contents/Helpers/longe-host")
-            idx_shell = order.index("Contents/MacOS/Longe")
-            idx_app = order.index(".")
-            self.assertTrue(idx_sqlite < idx_host < idx_shell < idx_app)
-
-            # Verify zero entitlements on outer shell binary, allow-jit on Helpers/longe-host.
-            ent_shell = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(out_app / "Contents/MacOS/Longe")], capture_output=True)
-            self.assertNotIn(b"allow-jit", ent_shell.stdout + ent_shell.stderr)
-            ent_host = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(out_app / "Contents/Helpers/longe-host")], capture_output=True)
-            self.assertIn(b"com.apple.security.cs.allow-jit", ent_host.stdout)
-
-            # Verify signed Hardened-Runtime launcher executes cleanly (D-99 helper launch sanity).
-            run_helper = subprocess.run([str(out_app / "Contents/Helpers/longe-host")], capture_output=True, text=True, check=True)
-            self.assertEqual(run_helper.stdout.strip(), "worker-ok")
 
     def test_appcast_breaking_compatibility_gate(self):
         prev = {
