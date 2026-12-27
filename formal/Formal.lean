@@ -60,5 +60,7 @@ import Formal.LibrarySkill
 import Formal.LibrarySkillVectors
 import Formal.RemoteAccess
 import Formal.RemoteAccessVectors
+import Formal.ContextBudget
+import Formal.ContextBudgetVectors
 import Formal.SessionDeletion
 import Formal.SessionDeletionVectors

@@ -36,6 +36,7 @@ const causes={NO_TURN:'当前会话还没有已结束的轮次。',WORKSPACE:'�
   TOOL_FAILED:'工具没有完成这次操作。',
   DECISION_FAILED:'本次决定未能完成，请核对原操作。',CANCELLED:'已停止本次请求。',
   MODEL_NOT_STARTED:'请求尚未发送。',MODEL_OUTCOME_UNKNOWN:'请求已发出，结果未知。',INTERRUPTED:'执行已中断。',SOURCE_SWITCH:'自动换来源',
+  OVERFLOW_COMPACT_RETRY:'上下文超限，已本地压缩后重发一次。',
   STEP_LIMIT:'连续执行已达步数上限，请核对进展后再发新请求。',CANCELLATION_UNPROVEN:'停止请求已发出，缺少终止证据，状态待核对。',
   UNSUPPORTED:'当前模型暂不支持这项操作。',
   AGENT_AWAY:'这位 Agent 现在不在案头上。请先把它装上或启用，或者换一位。',AGENT_MISSING:'这台电脑上还没有找到它的程序。装好后再发，或者换一位 Agent。',
