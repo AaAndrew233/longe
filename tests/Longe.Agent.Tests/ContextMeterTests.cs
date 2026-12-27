@@ -49,14 +49,14 @@ public sealed class ContextMeterTests(ITestOutputHelper output)
         public async ValueTask DisposeAsync() { listener.Close(); await loop; }
     }
 
-    private static string Event(object item)=>"data: "+Wire.Text(item)+"\n\n";
+    private static string Event(object item)=>"data: "+TestWire.Text(item)+"\n\n";
     private static string Reply(int? input)=>Event(new {
         choices=new[]{new {index=0,delta=new {content="已按本轮材料核对。"},finish_reason="stop"}},
         usage=input.HasValue ? new {prompt_tokens=input,completion_tokens=12,prompt_tokens_details=new {cached_tokens=350}} : null
     })+"data: [DONE]\n\n";
     private static string Tool(int index)=>Event(new {
         choices=new[]{new {index=0,delta=new {tool_calls=new[]{new {index=0,id="read-"+index,type="function",
-            function=new {name="read_file",arguments=Wire.Text(new {path="other.md"})}}}},finish_reason="tool_calls"}},
+            function=new {name="read_file",arguments=TestWire.Text(new {path="other.md"})}}}},finish_reason="tool_calls"}},
         usage=new {prompt_tokens=1100,completion_tokens=25}
     })+"data: [DONE]\n\n";
 
@@ -77,6 +77,28 @@ public sealed class ContextMeterTests(ITestOutputHelper output)
         t.Send(text);
         var done=await t.Wait();
         Assert.Equal("completed",done.GetProperty("phase").GetString());
+    }
+
+    [Fact]
+    public void S11_S12_SourceGeneratedRecordsPreserveExistingBoundaryKeysAndClockFields()
+    {
+        // Production must recognize the same pre-AOT fingerprints after upgrading the desktop app.
+        var source=new ContextRoutePayload("group:g1","route",7);
+        var prefix=new ContextPrefixPayload(1,"wire",["a","b"]);
+        Assert.Equal(TestWire.Digest(new {Selection="group:g1",RouteFingerprint="route",KeyRevision=7L}),Wire.Digest(source));
+        Assert.Equal(TestWire.Digest(new {version=1,wire="wire",images=new[]{"a","b"}}),Wire.Digest(prefix));
+        var accepted=new Note("accepted",RuntimeContext:new RuntimeStamp(DateTimeOffset.UnixEpoch,"UTC"));
+        var intent=new Note("modelIntent",MeterBoundary:new ContextBoundary(Wire.Digest(source),Wire.Digest(prefix),2,800),
+            Options:new RequestInfo(Stage.Answer,"模型","目的地",true,"",[],8192,1024,6144,800,2,
+                EffectiveMaxTokens:1024,EffectiveMaxInput:6144,Context:new ContextReading(800,true,new(100,600,10,20,70))));
+        var type=AgentJsonContext.GetStrictTypeInfo<Note>();
+        var original=JsonSerializer.Deserialize(TestWire.Text(accepted),type)!;
+        var recovered=JsonSerializer.Deserialize(TestWire.Text(intent),type)!;
+        Assert.Equal(accepted.RuntimeContext,original.RuntimeContext);
+        Assert.Equal(intent.MeterBoundary,recovered.MeterBoundary);
+        Assert.Equal(intent.Options!.Context,recovered.Options!.Context);
+        Assert.Equal(TestWire.Text(intent),Wire.Text(recovered));
+        Assert.Null(JsonSerializer.Deserialize("{\"kind\":\"accepted\"}",type)!.RuntimeContext);
     }
 
     [Fact]
@@ -154,7 +176,7 @@ public sealed class ContextMeterTests(ITestOutputHelper output)
         {
             using var journal=new Journal(t.Store,t.App.Identity,clock);
             var records=journal.Read(t.Id).Events.Select(e=>e.Item).Where(n=>n.Kind=="accepted").ToList();
-            return Wire.Text(records.Select(r=>r.RuntimeContext!.Project(true,false,false,false)));
+            return Wire.Text(records.Select(r=>r.RuntimeContext!.Project(true,false,false,false)).ToArray());
         }
         var before=Replay();
         clock.Advance(TimeSpan.FromDays(10));

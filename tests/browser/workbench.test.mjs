@@ -6479,6 +6479,26 @@ test('#226 / ThreadStateLedger dual-window concurrent streaming, reconnect, Send
   await desk2.locator('#record > article[data-kind=accepted]').waitFor({timeout:15000})
   await desk2.locator('#phase').filter({hasText:'运行中'}).waitFor({timeout:15000})
 
+  // R-16. Reopen this same session while an incremental poll for the old view is in
+  // flight. Its cursor must never advance the new view past the original question.
+  const body2=desk2.locator('body')
+  const accepted2=desk2.locator('#record > article[data-kind=accepted]')
+  await desk2.locator('#input:not([readonly])').waitFor()
+  const snapshotForSession=c=>c.operation==='snapshot'&&c.input.session===sessionId
+  const full=await hold(w2,'service',c=>snapshotForSession(c)&&c.input.after===0)
+  const reselect=body2.evaluate((_,sid)=>window.choose(sid),sessionId)
+  await full.held
+  const oldDelta=await hold(w2,'service',c=>snapshotForSession(c)&&c.input.after>0)
+  try {
+    await body2.evaluate(()=>{void window.sync()})
+    await oldDelta.held
+    full.release()
+    await accepted2.waitFor({state:'hidden'})
+  } finally { full.release(); oldDelta.release() }
+  await reselect
+  assert.equal(await accepted2.count(),1)
+  assert.equal(await accepted2.getAttribute('data-send-key'),sendKey)
+
   // Simulate one dropped snapshot (disconnect) on Window 1 while streaming, then recover.
   await w1.unroute('**/api/service')
   let droppedOnce=false

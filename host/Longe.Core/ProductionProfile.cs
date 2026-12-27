@@ -132,7 +132,7 @@ public static class ProductionProfile
         try
         {
             var bytes = File.ReadAllBytes(markerPath);
-            marker = JsonSerializer.Deserialize<ProductionProfileMarker>(bytes, DevelopmentProfile.Json)
+            marker = JsonSerializer.Deserialize(bytes, CoreJsonContext.Strict.ProductionProfileMarker)
                 ?? throw new JsonException("Missing marker document.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -205,7 +205,7 @@ public static class ProductionProfile
     internal static void WriteMarker(string home, ProductionProfileMarker marker)
     {
         if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(marker, DevelopmentProfile.Json);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(marker, CoreJsonContext.Strict.ProductionProfileMarker);
         var path = Path.Combine(home, Marker);
         var temp = path + ".tmp-" + Guid.NewGuid().ToString("N");
         try

@@ -183,7 +183,7 @@ F-6 至 F-8 的场景按序对应 [M3 任务索引](https://github.com/xnoetic/l
 
 按 [#226](https://github.com/xnoetic/longe/issues/226)，前端会话消息视图通过无依赖纯 JS 单一账本 `thread-state-ledger.js`（兼容 `PrepareBundledApp` 白名单拼接、Worker 经典脚本与 Node 离线单测）对账，统一桌面 `#live` / `#record` 与 Worker `streamingBubble` 归并契约：`apps/workbench/` 运行在 opaque `null` origin 的 `srcdoc` 中，**严禁直调 `new BroadcastChannel(...)`**，跨窗广播留在同源 `web/shell.js` 经桥接转发。对账以服务端单调 `seq`（Worker `eventEpoch:headEventSeq`）为权威主键，以本窗口 `performance.now()` + 递增平局号（严禁 `Date.now()`）判断快照新旧；显式区分常规增量与 `reason: 'reset'` 强制清空；支持带 TTL 上限的 `pendingReplacement` 保护窗。行键 `sendKey` 直接复用既有幂等请求号（桌面 `pending.request`、Worker `requestId`，不另造第二套持久化键），收到 `accepted` 前显式标为待确认态（R-5），遇 `STORAGE_PAUSED` / `STALE` / `FOLDER` / `unsure()` 无损退回草稿或待核对横幅。
 
-同一发送键已经受理后，迟到的失败或待核对通知都不能使它退回草稿。普通快照只接收不早于已知代次与水位的写入，旧请求不能改写更新的同一条消息。墓碑优先于消息重放，包括只带墓碑的空响应。轻量元数据补丁不清空列表，只有显式切换或重置能清除整份视图。
+同一发送键已经受理后，迟到的失败或待核对通知都不能使它退回草稿。普通快照只接收不早于已知代次与水位的写入，旧请求不能改写更新的同一条消息。墓碑优先于消息重放，包括只带墓碑的空响应。轻量元数据补丁不清空列表，只有显式切换或重置能清除整份视图。即使重新打开的是同一个会话，重置前发起的读取也不能更新重置后的游标、草稿或显示内容。
 
 对方已提交新版时，乙下一次编辑旧草稿先看什么，以及旧版单份草稿首次拆窗归谁，尚待裁定（[待裁定](open-questions.md) 5、6）。裁定前暂停依赖这两项的规则与断言，两案都不得静默写入。
 

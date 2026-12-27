@@ -300,7 +300,8 @@ internal sealed class AppWorker : IAsyncDisposable
     {
         lock (gate)
             return !asked.TryGetValue(number,out var call) ? null : JsonSerializer.SerializeToUtf8Bytes(
-                new { id=number,@interface=call.Interface,operation=call.Operation,input=call.Input });
+                new WorkerCallMessage(number,call.Interface,call.Operation,call.Input),
+                CoreJsonContext.Strict.WorkerCallMessage);
     }
 
     private void Finish(long number, WorkerEnd end, JsonElement? output = null)

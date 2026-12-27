@@ -421,21 +421,25 @@ function sync(initial){
   if(refreshing)return refreshing
   const selected=session
   const readVersion=version
+  // R-16. Reopening the same session also resets the ledger. Stale responses cannot
+  // consume the new view’s history, including empty deltas received during choose().
+  const viewFetch=ledger.beginSnapshotFetch()
+  const current=()=>!aborted&&session===selected&&ledger.isCurrentFetch(viewFetch)
   refreshing=(async()=>{
     let data=initial
     const replay=through===0
     while(true){
       const fetchMeta=ledger.beginSnapshotFetch()
       data=data||await call('snapshot',{session:selected,after:through})
-      if(session!==selected||aborted)return
+      if(!current())return
       // S-20, R-14. Ordinary chat needs no catalogue, even when replaying a long conversation.
       if(!catalog&&data.history.some(entry=>entry.item.skill)){
         await loadSkills().catch(()=>{})
-        if(session!==selected||aborted)return
+        if(!current())return
       }
       if(data.history.some(entry=>entry.item.skill?.provider)){
         const rows=await libraryRows(true).catch(()=>null)
-        if(session!==selected||aborted)return
+        if(!current())return
         libraryHistory=rows
       }
       // R-16. Keep the stream and draft revision paired with the server cursor.
@@ -469,9 +473,9 @@ function sync(initial){
     const change=[session,state.title,state.busy,state.pending,state.draftVersion,state.project,state.readOnly,state.archived,state.pinned].join('/')
     if(listed!==change){
       await list()
-      listed=change
+      if(current())listed=change
     }
-  })().finally(()=>{refreshing=null;schedule()})
+  })().catch(error=>{if(current())throw error}).finally(()=>{refreshing=null;schedule()})
   return refreshing
 }
 async function fresh(initial){await refreshing;await sync(initial)}
