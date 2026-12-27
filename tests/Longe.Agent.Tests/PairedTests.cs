@@ -168,7 +168,52 @@ public sealed class PairedTests
                 };
                 t.Send(Value("question"));
                 await t.Wait();
-                return new {recordedBeforeDispatch,requests=driver.Requests.Count};
+                var turn1End=t.Seq;
+                var crashedQuestion=Value("crashedQuestion");
+
+                // Simulate a crash after recording accepted/running/modelIntent/dispatch without a terminal event.
+                await t.Desk.DisposeAsync();
+                string onlyCrashed=Wire.Id();
+                long crashedSeq;
+                long onlyCrashedSeq;
+                using (var raw=new Journal(t.Store,t.App.Identity,TimeProvider.System))
+                {
+                    var live=raw.Read(t.Id);
+                    var task2=Wire.Id();
+                    var step2=Wire.Id();
+                    raw.Append(live,new Note("accepted",crashedQuestion,task2,JobState.Accepted,Wire.Id(),Wire.Id()));
+                    raw.Append(live,new Note("running",Task:task2,Phase:JobState.Running));
+                    raw.Append(live,new Note("modelIntent",Task:task2,Step:step2));
+                    raw.Append(live,new Note("dispatch",Task:task2,Step:step2));
+                    crashedSeq=live.Seq;
+
+                    var single=raw.Create(onlyCrashed,tutorial:true);
+                    var soloTask=Wire.Id();
+                    var soloStep=Wire.Id();
+                    raw.Append(single,new Note("accepted",crashedQuestion,soloTask,JobState.Accepted,Wire.Id(),Wire.Id()));
+                    raw.Append(single,new Note("running",Task:soloTask,Phase:JobState.Running));
+                    raw.Append(single,new Note("modelIntent",Task:soloTask,Step:soloStep));
+                    raw.Append(single,new Note("dispatch",Task:soloTask,Step:soloStep));
+                    onlyCrashedSeq=single.Seq;
+                }
+                t.Desk=new AgentDesk(t.App,[driver,new PracticeModel(true)]);
+
+                var child=Wire.Id();
+                t.Call("fork",new {session=t.Id,expected=crashedSeq,child});
+                var childSnap=t.Call("snapshot",new {session=child});
+                var childHistory=childSnap.GetProperty("history");
+                var forkOmitsUnrecoveredTurn=childSnap.GetProperty("seq").GetInt64()==turn1End
+                    && !childHistory.GetRawText().Contains(crashedQuestion,StringComparison.Ordinal);
+
+                var rejected=Assert.Throws<DeskError>(()=>t.Call("fork",
+                    new {session=onlyCrashed,expected=onlyCrashedSeq,child=Wire.Id()}));
+                return new
+                {
+                    recordedBeforeDispatch,
+                    requests=driver.Requests.Count,
+                    forkOmitsUnrecoveredTurn,
+                    forkRejectsOnlyUnrecoveredTurn=rejected.Code=="NO_TURN"
+                };
             }
             case "A11":
             {

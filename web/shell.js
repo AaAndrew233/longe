@@ -2171,7 +2171,9 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
             const item = pending.get(data.id)
             if (!item) return
             pending.delete(data.id)
-            if (data.error) item.reject(Object.assign(new Error(data.error),data.interface ? {interface:data.interface} : {}))
+            if (data.error) item.reject(Object.assign(new Error(data.error),
+              data.interface ? {interface:data.interface} : {},
+              typeof data.detail === 'string' && data.detail ? {detail:data.detail} : {}))
             else item.resolve(data.value)
           }
           resolve(port)
@@ -2817,7 +2819,7 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
         // the workbench starts work; initial reads and polling are not edits.
         if (target===homePage() && !['list','snapshot','pending','files','find'].includes(data.text)) season.settle()
         try { reply({value:await scoped(target,payload,data)}) }
-        catch(e) { reply({error:e.code || 'DENIED'}) }
+        catch(e) { reply({error:e.code || 'DENIED', ...(typeof e.info === 'string' && e.info ? {detail:e.info} : {})}) }
         return
       }
       if (!['data.read','data.write'].includes(operation)) return reply({ error:'DENIED' })

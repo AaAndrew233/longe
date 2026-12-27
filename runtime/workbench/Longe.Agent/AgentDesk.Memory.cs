@@ -121,9 +121,7 @@ public sealed partial class AgentDesk
         if (job.Executor != "longe" || s.Tutorial || s.Incognito || LocalAgents.Seat(s.Model) != null)
             return null;
 
-        var effectiveMaxInput = job.Snapshot.Capacity > 0
-            ? Math.Min(job.Snapshot.MaxInput, Math.Max(0, job.Snapshot.Capacity - job.Snapshot.Reserve))
-            : job.Snapshot.MaxInput;
+        var effectiveMaxInput = EffectiveMaxInputOf(job.Snapshot);
 
         var targetMaxLevel = DesktopEgressTrustMapper.MaxAllowedSensitivity(job.Model);
         var partition = ActiveMemoryPartition(s);
@@ -165,7 +163,7 @@ public sealed partial class AgentDesk
 
         job.Messages.Clear();
         job.Messages.AddRange(BuildHistoryLinesWithMemorySnapshots(
-            job.PreTurnHistoryRows,
+            AnnotateOversizeHandoff(s, job.Model.Profile, job.PreTurnHistoryRows),
             job.MemoryProjection,
             job.Question,
             job.Files,
@@ -305,7 +303,7 @@ public sealed partial class AgentDesk
         string[] sessionIds;
         lock (sync)
         {
-            sessionIds = log.List();
+            sessionIds = log.List().Where(id => !log.IsDeletionReserved(id)).ToArray();
         }
 
         // Read past session journals outside `sync` using a read-only Journal instance so disk I/O
