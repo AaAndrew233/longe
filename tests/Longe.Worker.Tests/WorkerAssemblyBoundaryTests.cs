@@ -55,6 +55,12 @@ public sealed class WorkerAssemblyBoundaryTests
         Assert.Contains("CREATE TABLE IF NOT EXISTS secrets", adapter.SchemaSql);
         Assert.Contains("CREATE TABLE IF NOT EXISTS skill_packages", adapter.SchemaSql);
         Assert.Contains("CREATE TABLE IF NOT EXISTS skill_catalog_revisions", adapter.SchemaSql);
+        // Schema parity only. An actual provider check requires the PostgreSQL integration tree.
+        const string flag = "screen_tool_reply INT NOT NULL DEFAULT 1";
+        var decisions = adapter.SchemaSql.Split("CREATE TABLE IF NOT EXISTS decisions (", StringSplitOptions.None);
+        Assert.Equal(2, decisions.Length);
+        Assert.Contains(flag, decisions[1].Split(");", StringSplitOptions.None)[0]);
+        Assert.Contains("ALTER TABLE decisions ADD COLUMN IF NOT EXISTS " + flag + ";", adapter.SchemaSql);
         Assert.Contains("CREATE TABLE IF NOT EXISTS agent_profiles", adapter.SchemaSql);
         Assert.Contains("CREATE TABLE IF NOT EXISTS profile_revisions", adapter.SchemaSql);
         Assert.Contains("CREATE TABLE IF NOT EXISTS model_providers", adapter.SchemaSql);

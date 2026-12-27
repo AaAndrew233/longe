@@ -206,6 +206,7 @@ public static class PostgresWorkerStoreSchema
             idempotency_key TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'pending',
             late_result_json TEXT NULL,
+            screen_tool_reply INT NOT NULL DEFAULT 1,
             created_at_utc TIMESTAMPTZ NOT NULL,
             updated_at_utc TIMESTAMPTZ NOT NULL
         );
@@ -303,6 +304,7 @@ public static class PostgresWorkerStoreSchema
             PRIMARY KEY (tenant_id, profile_id, revision)
         );
 
+        ALTER TABLE decisions ADD COLUMN IF NOT EXISTS screen_tool_reply INT NOT NULL DEFAULT 1;
         ALTER TABLE agent_profiles ADD COLUMN IF NOT EXISTS phishing_defense_mode INT NOT NULL DEFAULT 0;
         ALTER TABLE agent_profiles ADD COLUMN IF NOT EXISTS external_zero_permission BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE profile_revisions ADD COLUMN IF NOT EXISTS phishing_defense_mode INT NOT NULL DEFAULT 0;
