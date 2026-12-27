@@ -88,6 +88,10 @@
 | S-60 | 完成 | #238　A-107。双匿名管道交接、并发交错不死锁、超长帧拒收、越权拒收、父管道 EOF 优雅停机与子终端 `FD_CLOEXEC` inode 核验已在 Debug 与 R2R 产物验证。 |
 | S-61 | 完成 | #238　A-108。栏位/栏宽与右侧栏宽度已全量迁入宿主档案。Chromium 核过全新存储恢复、旧版本写入拒收、重读失败回退和注入主题的首屏。原生窗口的显示另在 P1 验证。 |
 | S-62 | 完成 | #238　A-109。生产守卫负例和终端补全在进程入口验收。正式签名包的证书链另验。 |
+| S-63 | 完成 | #240　A-110。`desktop/macos/` 纯 SwiftPM 工程、零 JIT entitlements、`ai.longe.desktop`、`macOS 14.0`（低版本标注未验证）、快首帧（74.74–95.36 ms）、单实例与 A-34 双路径已测通。 |
+| S-64 | 完成 | #240　A-111。共用 `WKWebsiteDataStore.nonPersistent()`、全框架 `NavigationGate` 与独立 `WKContentWorld` 五能力隔离桥已在真机 WKWebView 自测全部为 `true`。 |
+| S-65 | 完成 | #240　A-112。原生文件/保存/`NSOpenPanel`、访达 `srcdoc` `DataTransfer.files` 兼容、离线恢复页（`DESIGN.md` 亮暗令牌与 `#225` 公开四列 `freeze` 导出）及退出保留页面已验。 |
+| S-66 | 完成 | #240　A-113。压缩 TTL 调度器单测与 `wiring.js` `renewSession()` / `terminal.js` `renewStream()` 零 `401` 换证续租测试通过，性能对照见 `docs/perf/p1-macos-shell-perf.md`。 |
 | S-70 | 完成 | #247　A-118。默认关闭、显式开启、`LocalServer` 保持 `127.0.0.1` 回环隔离，`lg` 与 `RemoteTunnel` 无法管理远端开关。 |
 | S-71 | 完成 | #247　A-119、A-120。默认能力天花板（高危能力确定性 `403`）、禁完全访问、绑定版本与载荷哈希的逐次确认卡与「远端连接 · 受限能力」标识（亮/暗双主题已截图核验）。 |
 | S-72 | 完成 | #247　A-121。设备账本、单设备一键吊销与全局紧急断开经 `n_r` 绑定通知即时切断活跃隧道并拒连。 |
