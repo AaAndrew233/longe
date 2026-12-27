@@ -128,7 +128,7 @@ public sealed class ShiyePointerTests : IDisposable
     {
         var info = Call(desk, "resourceProviders", new { session = sid }, true).GetProperty("providers")[0];
         var input = Elem(new { session = sid, providerKey = info.GetProperty("appKey"), stamp = info.GetProperty("stamp") });
-        var listed = Elem(await desk.ResourceContainersHostAsync(input, default));
+        var listed = Assert.IsType<JsonElement>(await desk.ResourceContainersHostAsync(input, default));
         Call(desk, "resourceGrant", new
         {
             session = sid, providerKey = bridge.AppKey, choice = listed.GetProperty("choice").GetString(),
@@ -158,7 +158,7 @@ public sealed class ShiyePointerTests : IDisposable
         bridge.ConsentDigest = new string('f', 64);
         Assert.Equal(denied, await desk.ResolveReferenceAsync(request, default));
         Assert.Equal(1, bridge.Reads);
-        Assert.Equal("missing", Elem(await desk.NoteReferencesAsync(Elem(new { session = sid }), default))
+        Assert.Equal("missing", Assert.IsType<JsonElement>(await desk.NoteReferencesAsync(Elem(new { session = sid }), default))
             .GetProperty("status").GetString());
     }
 
@@ -225,7 +225,7 @@ public sealed class ShiyePointerTests : IDisposable
         desk.Invoke("create", Elem(new { session = sid, tutorial = true }), false);
 
         // Before grant: @note: returns missing, zero book exposure.
-        var unauthList = Elem(await desk.NoteReferencesAsync(Elem(new { session = sid }), default));
+        var unauthList = Assert.IsType<JsonElement>(await desk.NoteReferencesAsync(Elem(new { session = sid }), default));
         Assert.Equal("missing", unauthList.GetProperty("status").GetString());
 
         // Grant book A (bk_valley_alpha001) only.
@@ -243,7 +243,7 @@ public sealed class ShiyePointerTests : IDisposable
         Assert.Equal(0, bridge.Reads);
 
         // @note: lists ONLY book A items; same-name book B is completely invisible.
-        var listOk = Elem(await desk.NoteReferencesAsync(Elem(new { session = sid }), default));
+        var listOk = Assert.IsType<JsonElement>(await desk.NoteReferencesAsync(Elem(new { session = sid }), default));
         Assert.Equal("ok", listOk.GetProperty("status").GetString());
         var listRaw = listOk.GetRawText();
         Assert.Contains("longe://note/bk_valley_alpha001/nt_a1", listRaw);
@@ -252,7 +252,7 @@ public sealed class ShiyePointerTests : IDisposable
 
         // Authorized A while Shiye pure page is CLOSED -> PROVIDER_STOPPED (never silently launched!).
         bridge.Usable = false;
-        var stoppedList = Elem(await desk.NoteReferencesAsync(Elem(new { session = sid }), default));
+        var stoppedList = Assert.IsType<JsonElement>(await desk.NoteReferencesAsync(Elem(new { session = sid }), default));
         Assert.Equal("PROVIDER_STOPPED", stoppedList.GetProperty("status").GetString());
         var stoppedResolve = await desk.ResolveReferenceAsync(Elem(new { session = sid, uri = "longe://note/bk_valley_alpha001/nt_a1", full = true }), default);
         Assert.Equal("providerStopped", stoppedResolve.Status);

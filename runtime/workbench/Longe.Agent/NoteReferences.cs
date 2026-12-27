@@ -65,7 +65,12 @@ public sealed partial class AgentDesk
     /// Lists ONLY items inside the single authorized book A; never enumerates containers or leaks book B.</summary>
     public async Task<object> NoteReferencesAsync(JsonElement input, CancellationToken token)
     {
-        var req = input.Input<NoteReferencesInput>();
+        var response = await ListNoteReferencesAsync(input.Input<NoteReferencesInput>(), token).ConfigureAwait(false);
+        return JsonSerializer.SerializeToElement(response, AgentJsonContext.Strict.NoteList);
+    }
+
+    private async Task<NoteList> ListNoteReferencesAsync(NoteReferencesInput req, CancellationToken token)
+    {
         LiveResourceGrant? grant;
         ExternalResourceProvider? provider;
         IExternalResourceBridge? bridge;

@@ -192,7 +192,7 @@ public sealed partial class AgentDesk
     }
 
     // Trusted Host UI: fetch container list from one wired provider (NEVER exposed to sandbox or Agent).
-    private async Task<object> ResourceContainersAsync(ResourceContainersInput input, CancellationToken token)
+    private async Task<ResourceContainersView> ResourceContainersAsync(ResourceContainersInput input, CancellationToken token)
     {
         ExternalResourceProvider provider;
         IExternalResourceBridge bridge;
@@ -369,7 +369,9 @@ public sealed partial class AgentDesk
     public async Task<object> ResourceContainersHostAsync(JsonElement input, CancellationToken token)
     {
         var req = input.Input<ResourceContainersInput>();
-        return await ResourceContainersAsync(req, token).ConfigureAwait(false);
+        var response = await ResourceContainersAsync(req, token).ConfigureAwait(false);
+        // This asynchronous path bypasses InvokePrepared. Keep the Agent contract out of Host's resolver.
+        return JsonSerializer.SerializeToElement(response, AgentJsonContext.Strict.ResourceContainersView);
     }
 
     // M6 #136, R-3 / R-7. Executes one read_resource tool call against the bound single-resource grant.

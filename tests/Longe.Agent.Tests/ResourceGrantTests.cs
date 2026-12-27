@@ -112,7 +112,7 @@ public sealed class ResourceGrantTests : IDisposable
     {
         var info = Call(desk, "resourceProviders", new { session = sid }, true).GetProperty("providers")[0];
         var input = Elem(new { session=sid, providerKey=info.GetProperty("appKey"), stamp=info.GetProperty("stamp") });
-        var listed = Elem(await desk.ResourceContainersHostAsync(input, default));
+        var listed = Assert.IsType<JsonElement>(await desk.ResourceContainersHostAsync(input, default));
         return listed.GetProperty("choice").GetString()!;
     }
 
