@@ -146,7 +146,7 @@ public sealed class RemoteAccessIntegrationTests
     {
         var bodyB64 = jsonBody == null
             ? null
-            : Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(jsonBody, DevelopmentProfile.Json));
+            : Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(jsonBody, TestPackages.FixtureJson));
         var reqWire = RelayTunnelCodec.EncryptBusiness(session, new TunnelMessage
         {
             Type = "http_req",
@@ -212,7 +212,7 @@ public sealed class RemoteAccessIntegrationTests
                 if (m == HttpMethod.Post)
                 {
                     r.Headers.Add("Origin", baseUrl);
-                    r.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(body ?? new { }, DevelopmentProfile.Json));
+                    r.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(body ?? new { }, TestPackages.FixtureJson));
                     r.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
                 }
                 return r;
@@ -224,7 +224,7 @@ public sealed class RemoteAccessIntegrationTests
                 r.Headers.Add("X-Longe-Client", "lg");
                 if (m == HttpMethod.Post)
                 {
-                    r.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(body ?? new { }, DevelopmentProfile.Json));
+                    r.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(body ?? new { }, TestPackages.FixtureJson));
                     r.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
                 }
                 return r;
@@ -334,7 +334,7 @@ public sealed class RemoteAccessIntegrationTests
 
             // A-120: Side-effect request requires one-shot confirmation card bound to (targetVersion, payloadHash)
             var writePayload = new { targetVersion = "v2", text = "hello-bound" };
-            var writeBytes = JsonSerializer.SerializeToUtf8Bytes(writePayload, DevelopmentProfile.Json);
+            var writeBytes = JsonSerializer.SerializeToUtf8Bytes(writePayload, TestPackages.FixtureJson);
             var expectedHash = RemoteAccessPolicy.HashPayloadSha256(writeBytes);
             string cardId;
             var (unconfSt, unconfDoc) = await SendTunnelHttpAsync(ws1, sess1, "POST", "/api/remote/write", writePayload, token: cts.Token);

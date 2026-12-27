@@ -239,9 +239,9 @@ public sealed class TurnGuardsWatchdogRetryTests
     private static HttpResponseMessage SseTextResponse(string body) =>
         SseResponse(new MemoryStream(Encoding.UTF8.GetBytes(body)));
 
-    private static string ChatChunk(object payload) => "data: " + Wire.Text(payload) + "\n\n";
-    private static string MsgEvent(string type, object payload) => "event: " + type + "\ndata: " + Wire.Text(payload) + "\n\n";
-    private static JsonElement J(object v) => JsonSerializer.SerializeToElement(v, Wire.Json);
+    private static string ChatChunk(object payload) => "data: " + TestWire.Text(payload) + "\n\n";
+    private static string MsgEvent(string type, object payload) => "event: " + type + "\ndata: " + TestWire.Text(payload) + "\n\n";
+    private static JsonElement J(object v) => TestWire.Element(v);
 
     private static async Task<(TestSession Session, ProviderHub Hub, string Folder)> CreateProviderSessionAsync(
         HttpMessageHandler handler,

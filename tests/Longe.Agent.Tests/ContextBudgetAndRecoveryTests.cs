@@ -68,40 +68,40 @@ public sealed class ContextBudgetAndRecoveryTests
     }
 
     private static string ChatOkSse(string text, int promptTokens = 100, int completionTokens = 20) =>
-        "data: " + Wire.Text(new
+        "data: " + TestWire.Text(new
         {
             choices = new[] { new { index = 0, delta = new { content = text }, finish_reason = "stop" } },
             usage = new { prompt_tokens = promptTokens, completion_tokens = completionTokens }
         }) + "\n\ndata: [DONE]\n\n";
 
     private static string ChatLengthTruncatedSse(string partial, int promptTokens = 1200, int completionTokens = 500) =>
-        "data: " + Wire.Text(new
+        "data: " + TestWire.Text(new
         {
             choices = new[] { new { index = 0, delta = new { content = partial }, finish_reason = "length" } },
             usage = new { prompt_tokens = promptTokens, completion_tokens = completionTokens }
         }) + "\n\ndata: [DONE]\n\n";
 
     private static string ChatUnsettledTruncatedSse(string partial) =>
-        "data: " + Wire.Text(new
+        "data: " + TestWire.Text(new
         {
             choices = new[] { new { index = 0, delta = new { content = partial } } }
         }) + "\n\n";
 
     private static string AnthropicOkSse(string text, int inputTokens = 100, int outputTokens = 20) =>
-        "event: message_start\ndata: " + Wire.Text(new { type = "message_start", message = new { usage = new { input_tokens = inputTokens, output_tokens = 1 } } }) + "\n\n" +
-        "event: content_block_start\ndata: " + Wire.Text(new { type = "content_block_start", index = 0, content_block = new { type = "text", text = "" } }) + "\n\n" +
-        "event: content_block_delta\ndata: " + Wire.Text(new { type = "content_block_delta", index = 0, delta = new { type = "text_delta", text } }) + "\n\n" +
-        "event: content_block_stop\ndata: " + Wire.Text(new { type = "content_block_stop", index = 0 }) + "\n\n" +
-        "event: message_delta\ndata: " + Wire.Text(new { type = "message_delta", delta = new { stop_reason = "end_turn" }, usage = new { output_tokens = outputTokens } }) + "\n\n" +
-        "event: message_stop\ndata: " + Wire.Text(new { type = "message_stop" }) + "\n\n";
+        "event: message_start\ndata: " + TestWire.Text(new { type = "message_start", message = new { usage = new { input_tokens = inputTokens, output_tokens = 1 } } }) + "\n\n" +
+        "event: content_block_start\ndata: " + TestWire.Text(new { type = "content_block_start", index = 0, content_block = new { type = "text", text = "" } }) + "\n\n" +
+        "event: content_block_delta\ndata: " + TestWire.Text(new { type = "content_block_delta", index = 0, delta = new { type = "text_delta", text } }) + "\n\n" +
+        "event: content_block_stop\ndata: " + TestWire.Text(new { type = "content_block_stop", index = 0 }) + "\n\n" +
+        "event: message_delta\ndata: " + TestWire.Text(new { type = "message_delta", delta = new { stop_reason = "end_turn" }, usage = new { output_tokens = outputTokens } }) + "\n\n" +
+        "event: message_stop\ndata: " + TestWire.Text(new { type = "message_stop" }) + "\n\n";
 
     private static string AnthropicMaxTokensSse(string partial, int inputTokens = 1200, int outputTokens = 2048) =>
-        "event: message_start\ndata: " + Wire.Text(new { type = "message_start", message = new { usage = new { input_tokens = inputTokens, output_tokens = 1 } } }) + "\n\n" +
-        "event: content_block_start\ndata: " + Wire.Text(new { type = "content_block_start", index = 0, content_block = new { type = "text", text = "" } }) + "\n\n" +
-        "event: content_block_delta\ndata: " + Wire.Text(new { type = "content_block_delta", index = 0, delta = new { type = "text_delta", text = partial } }) + "\n\n" +
-        "event: content_block_stop\ndata: " + Wire.Text(new { type = "content_block_stop", index = 0 }) + "\n\n" +
-        "event: message_delta\ndata: " + Wire.Text(new { type = "message_delta", delta = new { stop_reason = "max_tokens" }, usage = new { output_tokens = outputTokens } }) + "\n\n" +
-        "event: message_stop\ndata: " + Wire.Text(new { type = "message_stop" }) + "\n\n";
+        "event: message_start\ndata: " + TestWire.Text(new { type = "message_start", message = new { usage = new { input_tokens = inputTokens, output_tokens = 1 } } }) + "\n\n" +
+        "event: content_block_start\ndata: " + TestWire.Text(new { type = "content_block_start", index = 0, content_block = new { type = "text", text = "" } }) + "\n\n" +
+        "event: content_block_delta\ndata: " + TestWire.Text(new { type = "content_block_delta", index = 0, delta = new { type = "text_delta", text = partial } }) + "\n\n" +
+        "event: content_block_stop\ndata: " + TestWire.Text(new { type = "content_block_stop", index = 0 }) + "\n\n" +
+        "event: message_delta\ndata: " + TestWire.Text(new { type = "message_delta", delta = new { stop_reason = "max_tokens" }, usage = new { output_tokens = outputTokens } }) + "\n\n" +
+        "event: message_stop\ndata: " + TestWire.Text(new { type = "message_stop" }) + "\n\n";
 
     private static async Task<TestSession> CreateProviderDesk(
         ScriptedHttpProvider provider,
@@ -218,7 +218,7 @@ public sealed class ContextBudgetAndRecoveryTests
             {
                 if (call == 1)
                 {
-                    var sse = "data: " + Wire.Text(new
+                    var sse = "data: " + TestWire.Text(new
                     {
                         choices = new[]
                         {
@@ -241,7 +241,7 @@ public sealed class ContextBudgetAndRecoveryTests
                 }
                 if (call == 2)
                 {
-                    var sse = "data: " + Wire.Text(new
+                    var sse = "data: " + TestWire.Text(new
                     {
                         choices = new[]
                         {
@@ -307,7 +307,7 @@ public sealed class ContextBudgetAndRecoveryTests
             File.WriteAllText(Path.Combine(projectDir, "AGENTS.md"),
                 "# Rules\n" + string.Concat(Enumerable.Repeat("- keep every line as it was\n", 40)) + "- END_OF_PINNED_RULES\n",
                 new UTF8Encoding(false));
-            var plan = "data: " + Wire.Text(new
+            var plan = "data: " + TestWire.Text(new
             {
                 choices = new[]
                 {
@@ -324,7 +324,7 @@ public sealed class ContextBudgetAndRecoveryTests
                                     function = new
                                     {
                                         name = ProjectPlan.Tool,
-                                        arguments = Wire.Text(new
+                                        arguments = TestWire.Text(new
                                         {
                                             goal = "整理说明", criteria = new[] { "完成整理" }, outOfScope = Array.Empty<string>(),
                                             plannedFiles = new[] { "a.txt" }, verifyCommands = Array.Empty<string>()
@@ -403,13 +403,13 @@ public sealed class ContextBudgetAndRecoveryTests
                 action = "save",
                 route = "small",
                 profile = new { kind = "openai-compatible", baseURL = "http://127.0.0.1:1/v1", models = new[] { new { id = "m", contextWindow = 64_000, maxTokens = 32_000 } } }
-            }, Wire.Json));
+            }, TestWire.Json));
             hub.Update(JsonSerializer.SerializeToElement(new
             {
                 action = "save",
                 route = "wide",
                 profile = new { kind = "openai-compatible", baseURL = "http://127.0.0.1:2/v1", models = new[] { new { id = "m", contextWindow = 128_000, maxTokens = 64_000 } } }
-            }, Wire.Json));
+            }, TestWire.Json));
             hub.Update(JsonSerializer.SerializeToElement(new
             {
                 action = "group",
@@ -420,7 +420,7 @@ public sealed class ContextBudgetAndRecoveryTests
                     strategy = "order",
                     sources = new[] { new { provider = "small", model = "m" }, new { provider = "wide", model = "m" } }
                 }
-            }, Wire.Json));
+            }, TestWire.Json));
 
             var wide = (RouteModel)hub.Find("wide/m")!;
             var small = (RouteModel)hub.Find("small/m")!;
@@ -706,7 +706,7 @@ public sealed class ContextBudgetAndRecoveryTests
             {
                 if (call == 1)
                 {
-                    var sse = "data: " + Wire.Text(new
+                    var sse = "data: " + TestWire.Text(new
                     {
                         choices = new[]
                         {
@@ -729,7 +729,7 @@ public sealed class ContextBudgetAndRecoveryTests
                 }
                 if (call == 2)
                 {
-                    var sse = "data: " + Wire.Text(new
+                    var sse = "data: " + TestWire.Text(new
                     {
                         choices = new[]
                         {
