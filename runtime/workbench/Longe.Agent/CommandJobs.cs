@@ -105,7 +105,7 @@ public sealed partial class AgentDesk
             var until = Now + Dialogue.Patience;
             var follow = action with { ContinueInBackground=true, RunningScope=run.Scope,
                 Subject="前台已超时，是否继续在后台跑？" };
-            var grantId=Wire.Digest(new {job.Id,key,follow,job.Grant.Revision,until});
+            var grantId=Wire.Digest(new ActionGrantIdPayload(job.Id,key,follow,job.Grant.Revision,until));
             var provenance=ApprovalVerifier.CreateProvenance(binding,job.Session,job.Grant,
                 job.Snapshot,grantId,action.Tool,job.Step,call.Id,null,action.Tool,
                 job.Snapshot.RuntimeVersion,Contracts.ToolSchemaDigest(action.Tool),null,until);
@@ -240,7 +240,7 @@ public sealed partial class AgentDesk
             if (input.ResourceId==null || !job.Commands.TryGetValue(input.ResourceId,out var entry)) throw new DeskError("STALE");
             if (!entry.Run.Result.IsCompleted) { entry.Status="正在停止"; _=entry.Run.StopAsync(); }
         }
-        return new { commands=job.Commands.Values.Select(c=>new { resourceId=c.Id,c.Command,c.Started,
-            status=c.Status,scope=CommandRuntime.Label(c.Run.Scope),running=!c.Run.Result.IsCompleted }).ToArray() };
+        return new BackgroundListView(job.Commands.Values.Select(c=>new BackgroundCommandView(c.Id,c.Command,c.Started,
+            c.Status,CommandRuntime.Label(c.Run.Scope),!c.Run.Result.IsCompleted)).ToArray());
     }
 }

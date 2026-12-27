@@ -149,7 +149,7 @@ public sealed class WebTests
     }
 
     private static Func<Turn, Completion> Use(string name, object input) => turn =>
-        new("", [new ToolCall("call" + turn.Messages.Length, name, Wire.Text(input))], new(1, 1));
+        new("", [new ToolCall("call" + turn.Messages.Length, name, TestWire.Text(input))], new(1, 1));
     private static Completion Say(Turn _) => new("完成", [], new(1, 1));
     private static Func<Turn, Completion> Search() => Use(WebTools.Search, new { query = "版本 & 文档" });
     private static Func<Turn, Completion> Read() => Use(WebTools.Fetch, new { url = Page });
@@ -197,7 +197,7 @@ public sealed class WebTests
                     Assert.Equal(Secret, request.Headers.GetValues("X-Subscription-Token").Single());
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                     {
-                        Content = new StringContent(Wire.Text(new { web = new { results = new[] {
+                        Content = new StringContent(TestWire.Text(new { web = new { results = new[] {
                             new { title = "公开<b>文档</b>", url = Page, description = "链接" } } } }), Encoding.UTF8, "application/json")
                     });
                 }
@@ -351,10 +351,10 @@ public sealed class WebTests
     public void UnknownHeadersAndExtraParametersAreNeverPartOfTheCatalog()
     {
         Assert.False(WebTools.TryParse(new ToolCall("a", WebTools.Fetch,
-            Wire.Text(new { url = Page, headers = new { Cookie = "untrusted" } })), out _));
+            TestWire.Text(new { url = Page, headers = new { Cookie = "untrusted" } })), out _));
         Assert.False(WebTools.TryParse(new ToolCall("a", WebTools.Search,
-            Wire.Text(new { query = "text", secret = "untrusted" })), out _));
-        Assert.False(WebTools.TryParse(new ToolCall("a", WebTools.Search, Wire.Text(new { query = "one\ntwo" })), out _));
+            TestWire.Text(new { query = "text", secret = "untrusted" })), out _));
+        Assert.False(WebTools.TryParse(new ToolCall("a", WebTools.Search, TestWire.Text(new { query = "one\ntwo" })), out _));
     }
 
     [Fact]
@@ -594,7 +594,7 @@ public sealed class WebTests
         {
             Assert.Contains(value, history);
             Assert.All(sent, wire => Assert.DoesNotContain(value, wire));
-            Assert.All(model.Turns, turn => Assert.DoesNotContain(value, Wire.Text(turn)));
+            Assert.All(model.Turns, turn => Assert.DoesNotContain(value, TestWire.Text(turn)));
         }
         using var handler = WebReader.PinnedHandler(Public, 443, () => { });
         Assert.Null(handler.ActivityHeadersPropagator);
@@ -648,6 +648,49 @@ public sealed class WebTests
         Assert.True(review.GetProperty("once").GetBoolean());
         s.T.Decide(review, false); await s.T.Wait();
         Assert.Single(s.Sent);
+    }
+
+    [Fact]
+    public void StrictPayloadsPreserveCredentialScopeAndReviewDigest()
+    {
+        const string folder = "synthetic", service = "ai.longe.workbench.web-search";
+        var config = new WebConfiguration(Endpoint, Wire.Id());
+        Assert.Equal(TestWire.Digest(new { folder, service }), Wire.Digest(new WebKeyScope(folder, service)));
+        Assert.Equal(TestWire.Digest(new { folder, service, config.Endpoint, config.Revision }),
+            Wire.Digest(new WebKeyScope(folder, service, config.Endpoint, config.Revision)));
+        var review = new WebReview(new(WebTools.Fetch, Page), WebDecision.AskOnce, Endpoint);
+        var until = new DateTimeOffset(2026, 12, 1, 1, 2, 3, TimeSpan.Zero);
+        const string key = "one", id = "test", permission = "test-grant";
+        Assert.Equal(TestWire.Digest(new { id, key, review, config.Revision, permission, until }),
+            Wire.Digest(new WebApprovalPayload(id, key, review, config.Revision, permission, until)));
+        Assert.Equal(config, JsonSerializer.Deserialize(Wire.Text(config), AgentJsonContext.Strict.WebConfiguration));
+        Assert.Contains("\"scope\":\"askOnce\"", Wire.Text(review));
+    }
+
+    [Theory]
+    [InlineData("Secret")]
+    [InlineData("Internal")]
+    public async Task ExistingWebGrantNeverCarriesPrivateModelMemoryToAnExternalService(string sensitivity)
+    {
+        await using var s = new Scene();
+        var model = new Scripted(Search(), Say, Search(), Say, Read(), Say);
+        await s.Init(model);
+        s.Update("save");
+        s.T.Send("公开查询"); s.T.Decide(await s.T.Wait("action"), true); await s.T.Wait();
+        Assert.Single(s.Sent);
+        const string marker = "PRIVATE_SYNTHETIC_WEB_PIN";
+        Assert.True(s.T.Call("memorySave", new { action="create", session=s.T.Id, content=marker,
+            category="context", scopeKind="global", sensitivityLevel=sensitivity, pinned=true }).GetProperty("ok").GetBoolean());
+        s.T.Send("使用本机的置顶材料");
+        await s.T.Wait();
+        Assert.Contains(model.Turns[2].Messages, line => line.Content.Contains(marker));
+        Assert.DoesNotContain(model.Turns[2].Tools, WebTools.Known);
+        Assert.DoesNotContain(WebTools.Guide, model.Turns[2].Messages[0].Content);
+        Assert.Single(s.Sent);
+        s.T.Send("后续查询"); await s.T.Wait();
+        Assert.Single(s.Sent);
+        Assert.All(model.Turns.Skip(2), t => Assert.DoesNotContain(t.Tools, WebTools.Known));
+        Assert.DoesNotContain(marker, TestWire.Text(s.Sent));
     }
 
     [Fact]

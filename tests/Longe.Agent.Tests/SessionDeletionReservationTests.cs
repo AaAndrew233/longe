@@ -48,7 +48,7 @@ public sealed class SessionDeletionReservationTests : IAsyncDisposable
     }
 
     private static JsonElement Call(AgentDesk desk, string op, object val, bool owner = false) =>
-        (JsonElement)desk.Invoke(op, JsonSerializer.SerializeToElement(val, Wire.Json), owner);
+        (JsonElement)desk.Invoke(op, JsonSerializer.SerializeToElement(val, TestWire.Json), owner);
 
     private static async Task<JsonElement> WaitIdle(AgentDesk desk, string sid)
     {

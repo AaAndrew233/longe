@@ -36,12 +36,9 @@ internal static class ContextMeasurement
         return default;
     }
 
-    private static string Digest(byte[] payload,Turn turn)=>Wire.Digest(new
-    {
-        version=1,wire=Wire.Hash(payload),
-        // Estimate() leaves image bytes off the wire. Bind the actual attachment identities too.
-        images=turn.Messages.SelectMany(l=>l.Files ?? []).Select(f=>f.Stamp.Digest)
-    });
+    // Estimate() leaves image bytes off the wire. Bind the actual attachment identities too.
+    private static string Digest(byte[] payload,Turn turn)=>Wire.Digest(new ContextPrefixPayload(
+        1,Wire.Hash(payload),turn.Messages.SelectMany(l=>l.Files ?? []).Select(f=>f.Stamp.Digest).ToArray()));
 
     internal static MeasuredContext Read(IModel model,Conversation session,Turn turn,int currentMessage,
         bool compacted=false,string? selection=null)
@@ -56,7 +53,7 @@ internal static class ContextMeasurement
         }
 
         var (whole,payload)=route.Estimate(turn);
-        var source=Wire.Digest(new {Selection=selection ?? model.Selection,route.RouteFingerprint,route.KeyRevision});
+        var source=Wire.Digest(new ContextRoutePayload(selection ?? model.Selection,route.RouteFingerprint,route.KeyRevision));
         var boundary=new ContextBoundary(source,Digest(payload,turn),turn.Messages.Length,whole);
         var last=Latest(session);
         var previous=last.Intent?.MeterBoundary;

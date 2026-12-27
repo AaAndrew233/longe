@@ -4,6 +4,15 @@ using Longe.LocalStorage;
 
 namespace Longe.Agent;
 
+// #258/#310. These payloads keep the original digest field order and spelling under source generation.
+internal sealed record WebKeyScope(string Folder, string Service, string? Endpoint = null, string? Revision = null);
+internal sealed record WebApprovalPayload(string Id, string Key, WebReview Review, string Revision, string Permission, DateTimeOffset Until);
+internal sealed record WebGrantView(string Session, string Permission, string Title, bool PerCall);
+internal sealed record WebSettingsView(bool Available, bool Configured, string? Endpoint, string Revision, WebGrantView[] Grants);
+internal sealed record WebReviewView(string Kind, string Decision, string Text, DateTimeOffset Until, string Model,
+    SourceStamp[] Sources, string Tool, string Value, string Service, bool Web, bool Once, AuthorizationProvenance? Provenance);
+internal sealed record WebResultPayload(string Trust, string Source, DateTimeOffset RetrievedAt, string Text);
+internal sealed record WebFailurePayload(string Error, string Message);
 internal sealed record WebConfiguration(string? Endpoint, string Revision);
 internal sealed record WebSettingsInput(string Action, string Revision, string? Endpoint = null,
     string? Secret = null, string? Session = null, string? Permission = null);
@@ -40,12 +49,12 @@ internal sealed class WebService
         vault = secrets ?? (place => OperatingSystem.IsLinux() ? new LinuxSecretService(place, ServiceName, "Longe · 搜索服务") :
             new DeviceKeychain(place, ServiceName));
         Reader = reader ?? new WebReader();
-        Available = vault(Wire.Digest(new { folder, service = ServiceName })).Available;
+        Available = vault(Wire.Digest(new WebKeyScope(folder, ServiceName))).Available;
         Config = new(null, Wire.Id());
         if (!File.Exists(SettingsFile)) return;
         try
         {
-            var loaded = JsonSerializer.Deserialize<WebConfiguration>(Wire.Read(SettingsFile, 16 * 1024), Wire.Json);
+            var loaded = JsonSerializer.Deserialize(Wire.Read(SettingsFile, 16 * 1024), AgentJsonContext.Strict.WebConfiguration);
             if (loaded != null && Wire.ValidId(loaded.Revision) &&
                 (loaded.Endpoint == null || WebTarget.TryParse(loaded.Endpoint, true, out _))) Config = loaded;
         }
@@ -56,7 +65,7 @@ internal sealed class WebService
     }
 
     private IDeviceSecret Key(WebConfiguration configuration) =>
-        vault(Wire.Digest(new { folder, service = ServiceName, configuration.Endpoint, configuration.Revision }));
+        vault(Wire.Digest(new WebKeyScope(folder, ServiceName, configuration.Endpoint, configuration.Revision)));
 
     internal void Disable(WebConfiguration failed)
     {
@@ -92,7 +101,7 @@ internal sealed class WebService
             // leave the old configuration disabled in memory and never write the key to a fallback file.
             if (Config.Endpoint != null) Key(Config).Clear();
             Config = new(null, Wire.Id());
-            Wire.Write(SettingsFile, JsonSerializer.SerializeToUtf8Bytes(next, Wire.Json));
+            Wire.Write(SettingsFile, JsonSerializer.SerializeToUtf8Bytes(next, AgentJsonContext.Strict.WebConfiguration));
             Config = next;
             missing = false;
         }

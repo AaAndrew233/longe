@@ -7,6 +7,8 @@ using Longe.LocalStorage;
 
 namespace Longe.Agent;
 
+public sealed record CommandEnvironmentView(string? Shell, string[] Inherited, string[] Added, string? Problem);
+
 // R-22, #306. Capture only the values used to construct a command. Never copy the ambient
 // process environment into the tool, the journal, or the read-only settings response.
 public static class CommandRuntime
@@ -24,13 +26,10 @@ public static class CommandRuntime
     internal static CommandEnvironment Environment => Snapshot.Value;
     public static void Initialize() => _ = Environment;
 
-    public static object Describe() => new
-    {
-        shell = Environment.Shell,
-        inherited = Environment.SearchPath.Where(p => p.Inherited).Select(p => p.Path),
-        added = Environment.SearchPath.Where(p => !p.Inherited).Select(p => p.Path),
-        problem = Unavailable(AccessMode.Ask)
-    };
+    public static CommandEnvironmentView Describe() => new(Environment.Shell,
+        Environment.SearchPath.Where(p => p.Inherited).Select(p => p.Path).ToArray(),
+        Environment.SearchPath.Where(p => !p.Inherited).Select(p => p.Path).ToArray(),
+        Unavailable(AccessMode.Ask));
 
     internal static string? Unavailable(AccessMode mode)
     {

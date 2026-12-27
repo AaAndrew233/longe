@@ -745,6 +745,10 @@ async function choose(next,{tutorial=false,exercise=false,projectSession,empty=f
     if(next&&!empty){
       preview=await call('snapshot',{session:target,after:0})
     }
+    // R-16. A poll that started while the preview was on its way may be for this same conversation. Its late answer
+    // would move the cursor past history the cleared view has yet to draw, and the conversation would stay blank.
+    clearTimeout(timer)
+    await refreshing
     clearTimeout(timer)
     // Reading other conversations stays possible. The unsaved text waits under its own conversation.
     if(dirty){

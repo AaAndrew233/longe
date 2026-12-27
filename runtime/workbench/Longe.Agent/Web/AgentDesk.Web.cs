@@ -1,3 +1,5 @@
+using Longe.Agent.Core.Ports;
+
 namespace Longe.Agent;
 
 // S-13, R-5 / R-22. All mutations use the desk lock. The model has no verb to change a grant.
@@ -6,11 +8,21 @@ public sealed partial class AgentDesk
     private readonly WebService? web;
     private readonly Dictionary<string, WebSession> webSessions = new(StringComparer.Ordinal);
 
+    // R-5 / Memory R-4. A trusted model can read more than an external search service or web site.
+    // Never let an existing session grant override the projection, even on a failed-over route.
+    private static bool AllowsWebEgress(Conversation s, SensitivityLevel? memory = null, SensitivityLevel? references = null)
+    {
+        var level = SensitivityPolicy.Raise(s.WatermarkLevel, s.ReferenceWatermark);
+        level = SensitivityPolicy.Raise(level, memory ?? SensitivityLevel.Public);
+        level = SensitivityPolicy.Raise(level, references ?? SensitivityLevel.Public);
+        return SensitivityPolicy.AllowsEgress(level, EgressTrustLevel.ExternalByok);
+    }
+
     private WebSession? WebFor(Conversation s, IModel model, string executor, MethodStamp? method)
     {
         if (!projectTools || s.Tutorial || executor != "longe" || method != null ||
             !model.Profile.Dialogue || !model.Profile.SupportsTools || model is PracticeModel or LocalAgent) return null;
-        if (web == null || !CheckWebConfiguration()) return null;
+        if (!AllowsWebEgress(s) || web == null || !CheckWebConfiguration()) return null;
         if (webSessions.TryGetValue(s.Id, out var current))
         {
             if (current.Configuration == web.Config && current.GrantedTo(s)) return current;
@@ -51,19 +63,19 @@ public sealed partial class AgentDesk
 
     private object WebSettings()
     {
-        if (web == null) return new { available = false };
+        if (web == null) return new AvailabilityView(false);
         var configured = CheckWebConfiguration();
         // D-113: a lost, corrupt or already deleted journal cannot disable revocation for other sessions.
-        var grants = new List<object>();
+        var grants = new List<WebGrantView>();
         foreach (var g in webSessions.Values.ToArray())
         {
             Conversation? s = null;
             try { s = log.Read(g.Session); }
             catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
-            if (s != null && g.GrantedTo(s)) grants.Add(new { g.Session, g.Permission, s.Title, perCall = HasProjectInput(s) });
+            if (s != null && g.GrantedTo(s)) grants.Add(new WebGrantView(g.Session, g.Permission, s.Title, HasProjectInput(s)));
             else RevokeWeb(g.Session);
         }
-        return new { available = web.Available, configured, web.Config.Endpoint, web.Config.Revision, grants };
+        return new WebSettingsView(web.Available, configured, web.Config.Endpoint, web.Config.Revision, grants.ToArray());
     }
 
     private object ChangeWebSettings(WebSettingsInput input)
@@ -150,7 +162,7 @@ public sealed partial class AgentDesk
             {
                 var until = Now + Dialogue.Patience;
                 var review = new WebReview(input, scope, config.Endpoint!);
-                var grantId = Wire.Digest(new { job.Id, key, review, config.Revision, permission.Permission, until });
+                var grantId = Wire.Digest(new WebApprovalPayload(job.Id, key, review, config.Revision, permission.Permission, until));
                 var provenance = ApprovalVerifier.CreateProvenance(binding, job.Session, job.Grant,
                     job.Snapshot, grantId, input.Tool, job.Step, call.Id, null, input.Tool,
                     job.Snapshot.RuntimeVersion, Contracts.ToolSchemaDigest(input.Tool), null, until);
@@ -200,7 +212,7 @@ public sealed partial class AgentDesk
             var retrievedAt = Now;
             var summary = $"已取回 {content.Source} · {retrievedAt:O}";
             // Encode as data so a site's closing marker or JSON fragment cannot break out of the envelope.
-            var body = Wire.Text(new { trust = "外部不可信内容", source = content.Source, retrievedAt, text = content.Text });
+            var body = Wire.Text(new WebResultPayload("外部不可信内容", content.Source, retrievedAt, content.Text));
             result = new(body, summary);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && permission.Revoke.IsCancellationRequested)
@@ -229,5 +241,5 @@ public sealed partial class AgentDesk
     }
 
     private static ToolOutcome WebError(string code, string message) =>
-        new(Wire.Text(new { error = code, message }), message, Failed: true);
+        new(Wire.Text(new WebFailurePayload(code, message)), message, Failed: true);
 }

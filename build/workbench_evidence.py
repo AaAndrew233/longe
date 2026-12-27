@@ -5,6 +5,7 @@ from base64 import b64decode
 from collections import Counter
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -16,6 +17,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def digest(path):
     return sha256(path.read_bytes()).hexdigest()
+
+
+def command_supervisor(folder):
+    """R-22. The sealed candidate also depends on the executable that owns each command group."""
+    helper = folder / "longe-command"
+    if helper.is_symlink() or not helper.is_file() or not os.access(helper, os.X_OK):
+        raise ValueError("Missing or non-executable command supervisor")
+    return digest(helper)
 
 
 def candidate():
@@ -36,6 +45,7 @@ def candidate():
         "catalogueSha256": digest(packages),
         "publisherKeySha256": sha256(b64decode(descriptor["publicKey"], validate=True)).hexdigest(),
         "sources": {key: lock[key] for key in ("legacy", "dsh")},
+        "commandSupervisorSha256": command_supervisor(folder),
         "components": {dll: digest(folder / dll) for dll in
                        ("Longe.Host.dll", "Longe.Core.dll", "Longe.Agent.dll", "Longe.Terminal.dll", "Cordis.dll", "Longe.LocalStorage.dll")},
     }
