@@ -3,7 +3,10 @@ using System.Globalization;
 using System.Text.Json;
 using Longe.Agent.Core.Memory;
 using Longe.Agent.Core.Ports;
+using Longe.Agent.Core.Security;
+using Longe.Worker.ControlPlane;
 using Longe.Worker.Policy;
+using Longe.Worker.Routines;
 using Microsoft.Data.Sqlite;
 
 namespace Longe.Worker.Storage;
@@ -362,6 +365,21 @@ public abstract partial class RelationalWorkerStore : IWorkerStore, IDisposable
         return list;
     }
 
+    // R-14. A profile may tighten after the HTTP preflight. Use the current write
+    // transaction so the policy and the entries (including snapshots and the receipt)
+    // have one order relative to a concurrent publish. Never reauthorize via a client flag.
+    private static async ValueTask EnsureSecretWriteAllowedAsync(
+        DbConnection conn, DbTransaction tx, WorkerSessionRecord session,
+        string? text, bool warningConfirmed, CancellationToken ct)
+    {
+        if (!CredentialPhishingScreener.ScreenOutboundShapes(text).IsBlocked) return;
+        var profile = await ReadProfileAsync(conn, tx, session.TenantId, session.ProfileId, ct).ConfigureAwait(false);
+        var mode = profile?.EffectivePhishingDefenseMode ??
+            (session.ProfileId == WorkerProfileService.DefaultProfileId ? PhishingDefenseMode.Off : PhishingDefenseMode.Block);
+        if (mode == PhishingDefenseMode.Off || (mode == PhishingDefenseMode.WarnConfirm && warningConfirmed)) return;
+        throw new AgentCoreException("SECRET_SHAPE_BLOCKED", "当前助手的防护策略已变更，疑似机密没有保存或发送。请脱敏后重试。");
+    }
+
     public async Task<WorkerSessionRecord> CreateSessionAsync(WorkerSessionRecord session, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(session);
@@ -372,6 +390,8 @@ public abstract partial class RelationalWorkerStore : IWorkerStore, IDisposable
             await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
             await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
             await EnsureAccountAcceptsWritesAsync(conn, tx, session.TenantId, session.AccountId, ct).ConfigureAwait(false);
+            await EnsureSecretWriteAllowedAsync(conn, tx, session, session.Title, false, ct).ConfigureAwait(false);
+            await EnsureSecretWriteAllowedAsync(conn, tx, session, session.DraftText, false, ct).ConfigureAwait(false);
             await using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
@@ -530,6 +550,7 @@ public abstract partial class RelationalWorkerStore : IWorkerStore, IDisposable
             if (expectedDraftVersion.HasValue && expectedDraftVersion.Value != existing.DraftVersion)
                 throw new AgentCoreException("STALE_DRAFT_VERSION", $"草稿版本冲突（期望 {expectedDraftVersion.Value}，当前 {existing.DraftVersion}）。");
 
+            await EnsureSecretWriteAllowedAsync(conn, tx, existing, draftText, false, ct).ConfigureAwait(false);
             var now = clock.GetUtcNow();
             var nextDraftVersion = existing.DraftVersion + 1;
             var nextAttachments = attachmentIds is not null ? [..attachmentIds] : existing.DraftAttachmentIds;
@@ -654,6 +675,7 @@ public abstract partial class RelationalWorkerStore : IWorkerStore, IDisposable
             var source = await ReadSessionByConnAsync(conn, sourceSessionId, ct, tx).ConfigureAwait(false)
                 ?? throw new AgentCoreException("NO_SESSION", "源会话不存在。");
             await EnsureAccountAcceptsWritesAsync(conn, tx, source.TenantId, source.AccountId, ct).ConfigureAwait(false);
+            await EnsureSecretWriteAllowedAsync(conn, tx, source, title, false, ct).ConfigureAwait(false);
             var sourceEntries = await ReadEntriesByConnAsync(conn, sourceSessionId, 0, ct, tx).ConfigureAwait(false);
             var maxSeq = sourceEntries.Count == 0 ? 0 : sourceEntries[^1].Seq;
             var effectiveThroughSeq = throughSeq ?? maxSeq;
@@ -947,6 +969,20 @@ public abstract partial class RelationalWorkerStore : IWorkerStore, IDisposable
                     session.OriginClientAppId != input.Expected.OriginClientAppId || session.AccountId != input.Expected.AccountId ||
                     session.Incognito != input.Expected.Incognito)
                     return new WorkerTurnCommitResult(false, [], lastSeq, prevHash, session.Revision, session.WatermarkLevel, "COMPACTION_CONFLICT");
+                await EnsureSecretWriteAllowedAsync(conn, tx, session, input.SnapshotJson, false, ct).ConfigureAwait(false);
+            }
+
+            foreach (var draft in drafts)
+            {
+                if (draft.Kind == "routine_result" && RoutineScreening.Inbound(draft.Content).IsBlocked &&
+                    await RequiresRoutineGuardAsync(conn, tx, session.TenantId, session.SessionId, ct).ConfigureAwait(false))
+                    throw new AgentCoreException("ROUTINE_OUTPUT_BLOCKED", CredentialPhishingScreener.InboundAssistantBlockReplacement);
+                if (draft.Kind is WorkerEntryKinds.TurnAccepted or WorkerEntryKinds.InterviewAnswer or
+                    WorkerEntryKinds.InterviewFreeText or "interview_answered" or "compaction_summary")
+                {
+                    var confirmed = newReceipt && draft.Kind == WorkerEntryKinds.TurnAccepted && draft.SecretWarningConfirmed;
+                    await EnsureSecretWriteAllowedAsync(conn, tx, session, draft.Content, confirmed, ct).ConfigureAwait(false);
+                }
             }
 
             var now = clock.GetUtcNow();
@@ -1448,11 +1484,11 @@ public abstract partial class RelationalWorkerStore : IWorkerStore, IDisposable
                 INSERT INTO decisions (
                     decision_id, session_id, tenant_id, origin_client_app_id, account_id, auth_generation,
                     tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                    idempotency_key, status, late_result_json, created_at_utc, updated_at_utc)
+                    idempotency_key, status, late_result_json, created_at_utc, updated_at_utc, screen_tool_reply)
                 VALUES (
                     @did, @sid, @tid, @cid, @aid, @gen,
                     @tool, @tref, @ever, @payload, @sha,
-                    @ikey, @status, @late, @created, @updated)
+                    @ikey, @status, @late, @created, @updated, @screenReply)
                 ON CONFLICT(decision_id) DO UPDATE SET
                     auth_generation = excluded.auth_generation,
                     tool_name = excluded.tool_name,
@@ -1464,7 +1500,8 @@ public abstract partial class RelationalWorkerStore : IWorkerStore, IDisposable
                     status = excluded.status,
                     late_result_json = excluded.late_result_json,
                     created_at_utc = excluded.created_at_utc,
-                    updated_at_utc = excluded.updated_at_utc
+                    updated_at_utc = excluded.updated_at_utc,
+                    screen_tool_reply = excluded.screen_tool_reply
                 WHERE decisions.session_id = excluded.session_id AND
                       decisions.tenant_id = excluded.tenant_id AND
                       decisions.origin_client_app_id = excluded.origin_client_app_id AND
@@ -1484,6 +1521,7 @@ public abstract partial class RelationalWorkerStore : IWorkerStore, IDisposable
             cmd.Bind("@ikey", decision.IdempotencyKey);
             cmd.Bind("@status", decision.Status);
             cmd.Bind("@late", (object?)decision.LateResultJson ?? DBNull.Value);
+            cmd.Bind("@screenReply", decision.ScreenToolReply ? 1 : 0);
             cmd.Bind("@created", decision.CreatedAtUtc);
             cmd.Bind("@updated", updatedAt);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -1503,7 +1541,7 @@ public abstract partial class RelationalWorkerStore : IWorkerStore, IDisposable
         cmd.CommandText = """
             SELECT decision_id, session_id, tenant_id, origin_client_app_id, account_id,
                    tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc
+                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc, screen_tool_reply
             FROM decisions
             WHERE decision_id = @did
             """;

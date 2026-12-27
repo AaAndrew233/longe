@@ -410,6 +410,8 @@ def worker():
          "trx;LogFileName=agent-core.trx", "--results-directory", str(OUT)])
     core = check_trx("agent-core.trx", 73)
     core_names = {r.attrib["testName"] for r in ET.parse(output("agent-core.trx")).findall(".//{*}UnitTestResult")}
+    if sum(".CredentialPhishingScreenerTests." in name for name in core_names) < 35:
+        raise ValueError("Missing R-14 screening cases")
     for case in ("ActiveWorkCompactorTests.R10_DerivedInputsCannotCreateSelectedSourceFacts",
                  "ProviderDefenseTests.CacheErrorsCannotBeSynthesizedByEchoedInputOrPartialGeneration",
                  "ProviderDefenseTests.TurnToolGateReturnsNewCopyAndStripsDisallowedAndDiscoveryTools"):
@@ -423,6 +425,18 @@ def worker():
         if not any(marker in name for name in names):
             raise ValueError(f"Missing worker case: {marker}")
     worker_evidence.check_robustness(names)
+    for marker, expected in (("ProfilePolicyGrading_", 1), ("OutboundSecretShape_", 1),
+                             ("SseSlidingWindow_", 1), ("TightenDuringModelCall_", 2),
+                             ("ToolOutputPhishing_", 2), ("PersonalMcpRawChinesePhishing_", 1),
+                             ("LegacySqliteProfileSchema_", 1), ("ProfileTightensAtWrite_", 9), ("CompactionDoesNotRevive", 3)):
+        if sum(".PhishingDefenseIntegrationTests.A22_" + marker in name for name in names) != expected:
+            raise ValueError("Missing Worker A-22 coverage for " + marker)
+    if sum(".RoutineHardeningTests.A22_RoutineDoesNotBypassDefense(" in name for name in names) != 11:
+        raise ValueError("Missing Worker A-22 scheduled routine checks")
+    if sum(".ConfirmationCardRaceTests.A22_ConfirmedWriteScreensReplyWithoutChangingOutcome(" in name for name in names) != 10:
+        raise ValueError("Missing Worker A-22 confirmation outcome checks")
+    if sum(".ToolResponseScreeningTests.InvalidUtf16DoesNotHideAdjacentFields(" in name for name in names) != 4:
+        raise ValueError("Missing Worker A-22 structured response checks")
     # #236. Keep the optional large-store probe buildable against production APIs on every host.
     run(["dotnet", "build", "tools/perf/Longe.PerfHarness", "--nologo", "-m:1"])
     # S-14 / A-18, A-19, A-20 & M11 Worker memory UI. Runs on the node_modules the browser lane installed.
@@ -432,8 +446,11 @@ def worker():
     embed = len(list(ET.parse(output("worker-embed.xml")).iter("testcase")))
     embed_names = {r.get("name", "") for r in ET.parse(output("worker-embed.xml")).iter("testcase")}
     worker_evidence.check_embed(embed_names)
-    if embed < 22:
-        raise ValueError("Missing Worker embed browser check")
+    denied = {"A-22 / " + reason + "后撤回凭据确认，隔离未发草稿" for reason in ("重连被拒", "快照被拒")}
+    denied.add("A-22 / 确认发送不替代服务端回执，错配后重试并在撤权时隔离草稿")
+    if embed < 26 or not denied.issubset(embed_names) or not any(
+            name.startswith("A-22 / phishing defense banners") for name in embed_names):
+        raise ValueError("Missing worker embed browser check")
     run(["node", "--test", "--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "worker-memory-m11.xml"), "tests/browser/worker-memory-m11.test.mjs"])
     run(["python3", "-B", "build/check-results.py", "worker-memory-m11.xml"])

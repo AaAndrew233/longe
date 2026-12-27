@@ -196,6 +196,10 @@ public static class WorkerApplication
             {
                 return await next(ctx).ConfigureAwait(false);
             }
+            catch (AgentCoreException ex) when (ex.Code == "SECRET_SHAPE_BLOCKED")
+            {
+                return Results.Json(new { errorCode = ex.Code, message = ex.Message }, CoreDigest.Json, statusCode: StatusCodes.Status400BadRequest);
+            }
             catch (AgentCoreException ex) when (ex.Code == SqliteWorkerStore.AccountInactiveCode)
             {
                 return Results.Json(new { errorCode = ex.Code, message = ex.Message }, CoreDigest.Json, statusCode: StatusCodes.Status401Unauthorized);
@@ -490,6 +494,8 @@ public static class WorkerApplication
                         if (!await SendAsync(evt.EventSeq, evt.EventType, evt.DataJson, evt).ConfigureAwait(false))
                             return;
                         lastSentSeq = evt.EventSeq;
+                        if (evt.EventSeq == subscription.CurrentHeadSeq && IsTerminalPhishingBlockEvent(evt.EventType, evt.DataJson))
+                            return;
                     }
                 }
 
@@ -504,6 +510,8 @@ public static class WorkerApplication
                         if (!await SendAsync(evt.EventSeq, evt.EventType, evt.DataJson, evt).ConfigureAwait(false))
                             return;
                         lastSentSeq = evt.EventSeq;
+                        if (IsTerminalPhishingBlockEvent(evt.EventType, evt.DataJson))
+                            return;
                     }
                     var remaining = a.ValidUntilUtc - clock.GetUtcNow();
                     if (remaining < TimeSpan.Zero || !await sessions.MayReadAsync(a.Principal!, id, ct).ConfigureAwait(false))
@@ -1971,6 +1979,24 @@ public static class WorkerApplication
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new { errorCode, message }, CoreDigest.Json);
         await ctx.Response.Body.WriteAsync(bytes, ct).ConfigureAwait(false);
         await ctx.Response.Body.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    // #237 / R-14 §3: Close the SSE stream immediately after flushing a terminal assistant phishing block.
+    private static bool IsTerminalPhishingBlockEvent(string eventType, string dataJson)
+    {
+        if (!string.Equals(eventType, "turn.phishingBlocked", StringComparison.Ordinal))
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(dataJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object &&
+                   doc.RootElement.TryGetProperty("terminal", out var el) &&
+                   el.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static async Task WriteSseFrameAsync(HttpResponse response, string epoch, long? id, string eventType, string dataJson, CancellationToken ct)

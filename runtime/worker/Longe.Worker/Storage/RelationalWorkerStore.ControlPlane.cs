@@ -2,7 +2,9 @@ using System.Data.Common;
 using Longe.Agent.Core;
 using System.Text.Json;
 using Longe.Agent.Core.Ports;
+using Longe.Agent.Core.Security;
 using Longe.Worker.Policy;
+using Microsoft.Data.Sqlite;
 
 namespace Longe.Worker.Storage;
 
@@ -292,7 +294,7 @@ public abstract partial class RelationalWorkerStore
         cmd.CommandText = """
             SELECT decision_id, session_id, tenant_id, origin_client_app_id, account_id,
                    tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc
+                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc, screen_tool_reply
             FROM decisions
             WHERE tenant_id = @tid AND account_id = @aid
             ORDER BY created_at_utc DESC, decision_id ASC
@@ -316,7 +318,7 @@ public abstract partial class RelationalWorkerStore
         cmd.CommandText = """
             SELECT decision_id, session_id, tenant_id, origin_client_app_id, account_id,
                    tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc
+                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc, screen_tool_reply
             FROM decisions
             WHERE session_id = @sid
             ORDER BY created_at_utc ASC, decision_id ASC
@@ -464,7 +466,7 @@ public abstract partial class RelationalWorkerStore
                 select.CommandText = """
                     SELECT decision_id, session_id, tenant_id, origin_client_app_id, account_id,
                            tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                           idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc
+                           idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc, screen_tool_reply
                     FROM decisions
                     WHERE tenant_id = @tid AND account_id = @aid AND status = 'unknown'
                     ORDER BY created_at_utc ASC, decision_id ASC
@@ -499,7 +501,7 @@ public abstract partial class RelationalWorkerStore
                 WHERE status = 'executing'
                 RETURNING decision_id, session_id, tenant_id, origin_client_app_id, account_id,
                           tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                          idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc
+                          idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc, screen_tool_reply
                 """;
             cmd.Bind("@now", clock.GetUtcNow());
             var changed = new List<WorkerDecisionRecord>();
@@ -848,14 +850,24 @@ public abstract partial class RelationalWorkerStore
     {
         await InitializeAsync(ct).ConfigureAwait(false);
         await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
+        return await ReadProfileAsync(conn, null, tenantId, profileId, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<WorkerAgentProfileRecord?> ReadProfileAsync(
+        DbConnection conn, DbTransaction? tx, string tenantId, string profileId, CancellationToken ct)
+    {
         await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = """
             SELECT tenant_id, profile_id, current_revision, layer1_prompt, white_label_vars_json,
                    always_on_skill_ids_json, allowed_model_aliases_json, enabled_tool_names_json,
-                   content_digest, updated_at_utc
+                   content_digest, updated_at_utc, phishing_defense_mode, external_zero_permission
             FROM agent_profiles
             WHERE tenant_id = @tid AND profile_id = @pid
             """;
+        // R-14. Another instance may publish a stricter policy meanwhile. Hold the row until this write commits.
+        if (tx is not null && conn is not SqliteConnection)
+            cmd.CommandText += " FOR SHARE";
         cmd.Bind("@tid", tenantId);
         cmd.Bind("@pid", profileId);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -872,7 +884,7 @@ public abstract partial class RelationalWorkerStore
         cmd.CommandText = """
             SELECT tenant_id, profile_id, current_revision, layer1_prompt, white_label_vars_json,
                    always_on_skill_ids_json, allowed_model_aliases_json, enabled_tool_names_json,
-                   content_digest, updated_at_utc
+                   content_digest, updated_at_utc, phishing_defense_mode, external_zero_permission
             FROM agent_profiles
             WHERE tenant_id = @tid
             ORDER BY profile_id ASC
@@ -897,7 +909,7 @@ public abstract partial class RelationalWorkerStore
         cmd.CommandText = """
             SELECT tenant_id, profile_id, revision, layer1_prompt, white_label_vars_json,
                    always_on_skill_ids_json, allowed_model_aliases_json, enabled_tool_names_json,
-                   content_digest, created_at_utc
+                   content_digest, created_at_utc, phishing_defense_mode, external_zero_permission
             FROM profile_revisions
             WHERE tenant_id = @tid AND profile_id = @pid AND revision = @rev
             """;
@@ -919,7 +931,7 @@ public abstract partial class RelationalWorkerStore
         cmd.CommandText = """
             SELECT tenant_id, profile_id, revision, layer1_prompt, white_label_vars_json,
                    always_on_skill_ids_json, allowed_model_aliases_json, enabled_tool_names_json,
-                   content_digest, created_at_utc
+                   content_digest, created_at_utc, phishing_defense_mode, external_zero_permission
             FROM profile_revisions
             WHERE tenant_id = @tid AND profile_id = @pid
             ORDER BY revision DESC
@@ -959,10 +971,10 @@ public abstract partial class RelationalWorkerStore
                     INSERT INTO profile_revisions (
                         tenant_id, profile_id, revision, layer1_prompt, white_label_vars_json,
                         always_on_skill_ids_json, allowed_model_aliases_json, enabled_tool_names_json,
-                        content_digest, created_at_utc)
+                        content_digest, phishing_defense_mode, external_zero_permission, created_at_utc)
                     VALUES (
                         @tid, @pid, @rev, @l1, @vars,
-                        @skills, @aliases, @tools, @digest, @created)
+                        @skills, @aliases, @tools, @digest, @pmode, @extzero, @created)
                     """;
                 insRev.Bind("@tid", revisionRecord.TenantId);
                 insRev.Bind("@pid", revisionRecord.ProfileId);
@@ -973,6 +985,8 @@ public abstract partial class RelationalWorkerStore
                 insRev.Bind("@aliases", aliasesJson);
                 insRev.Bind("@tools", toolsJson);
                 insRev.Bind("@digest", revisionRecord.ContentDigest);
+                insRev.Bind("@pmode", (int)revisionRecord.PhishingDefenseMode);
+                insRev.Bind("@extzero", revisionRecord.ExternalZeroPermission );
                 insRev.Bind("@created", revisionRecord.CreatedAtUtc);
                 await insRev.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
@@ -984,10 +998,10 @@ public abstract partial class RelationalWorkerStore
                     INSERT INTO agent_profiles (
                         tenant_id, profile_id, current_revision, layer1_prompt, white_label_vars_json,
                         always_on_skill_ids_json, allowed_model_aliases_json, enabled_tool_names_json,
-                        content_digest, updated_at_utc)
+                        content_digest, phishing_defense_mode, external_zero_permission, updated_at_utc)
                     VALUES (
                         @tid, @pid, @rev, @l1, @vars,
-                        @skills, @aliases, @tools, @digest, @updated)
+                        @skills, @aliases, @tools, @digest, @pmode, @extzero, @updated)
                     ON CONFLICT(tenant_id, profile_id) DO UPDATE SET
                         current_revision = excluded.current_revision,
                         layer1_prompt = excluded.layer1_prompt,
@@ -996,6 +1010,8 @@ public abstract partial class RelationalWorkerStore
                         allowed_model_aliases_json = excluded.allowed_model_aliases_json,
                         enabled_tool_names_json = excluded.enabled_tool_names_json,
                         content_digest = excluded.content_digest,
+                        phishing_defense_mode = excluded.phishing_defense_mode,
+                        external_zero_permission = excluded.external_zero_permission,
                         updated_at_utc = excluded.updated_at_utc
                     """;
                 upsert.Bind("@tid", profile.TenantId);
@@ -1007,6 +1023,8 @@ public abstract partial class RelationalWorkerStore
                 upsert.Bind("@aliases", aliasesJson);
                 upsert.Bind("@tools", toolsJson);
                 upsert.Bind("@digest", profile.ContentDigest);
+                upsert.Bind("@pmode", (int)profile.PhishingDefenseMode);
+                upsert.Bind("@extzero", profile.ExternalZeroPermission );
                 upsert.Bind("@updated", profile.UpdatedAtUtc);
                 await upsert.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
@@ -1368,6 +1386,39 @@ public abstract partial class RelationalWorkerStore
         await upgrade.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
+    // Databases written before #237 (R-14) added profile phishing-defense policy columns.
+    private protected static async Task UpgradeAgentProfilesAsync(DbConnection conn, CancellationToken ct)
+    {
+        await using var cards = conn.CreateCommand();
+        cards.CommandText = "SELECT COUNT(*) FROM pragma_table_info('decisions') WHERE name = 'screen_tool_reply'";
+        if ((long)(await cards.ExecuteScalarAsync(ct).ConfigureAwait(false))! == 0)
+        {
+            cards.CommandText = "ALTER TABLE decisions ADD COLUMN screen_tool_reply INTEGER NOT NULL DEFAULT 1";
+            await cards.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        foreach (var table in new[] { "agent_profiles", "profile_revisions" })
+        {
+            await using var probeMode = conn.CreateCommand();
+            probeMode.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = 'phishing_defense_mode'";
+            if ((long)(await probeMode.ExecuteScalarAsync(ct).ConfigureAwait(false))! == 0)
+            {
+                await using var alter = conn.CreateCommand();
+                alter.CommandText = $"ALTER TABLE {table} ADD COLUMN phishing_defense_mode INTEGER NOT NULL DEFAULT 0";
+                await alter.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+
+            await using var probeExt = conn.CreateCommand();
+            probeExt.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = 'external_zero_permission'";
+            if ((long)(await probeExt.ExecuteScalarAsync(ct).ConfigureAwait(false))! == 0)
+            {
+                await using var alter = conn.CreateCommand();
+                alter.CommandText = $"ALTER TABLE {table} ADD COLUMN external_zero_permission INTEGER NOT NULL DEFAULT 0";
+                await alter.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+        }
+    }
+
     // --- Readers ---
 
     private static WorkerDecisionRecord ReadDecision(DbDataReader reader) =>
@@ -1387,7 +1438,8 @@ public abstract partial class RelationalWorkerStore
             CreatedAtUtc: ReadUtc(reader, 12),
             AuthGeneration: reader.GetInt64(13),
             LateResultJson: reader.IsDBNull(14) ? null : reader.GetString(14),
-            UpdatedAtUtc: ReadUtc(reader, 15));
+            UpdatedAtUtc: ReadUtc(reader, 15))
+        { ScreenToolReply = reader.GetInt64(16) != 0 };
 
     private static WorkerSkillPackageRecord ReadSkillPackage(DbDataReader reader) =>
         new(
@@ -1426,7 +1478,9 @@ public abstract partial class RelationalWorkerStore
             AllowedModelAliases: JsonSerializer.Deserialize<string[]>(reader.GetString(6), CoreDigest.Json) ?? [],
             EnabledToolNames: JsonSerializer.Deserialize<string[]>(reader.GetString(7), CoreDigest.Json) ?? [],
             ContentDigest: reader.GetString(8),
-            UpdatedAtUtc: ReadUtc(reader, 9));
+            UpdatedAtUtc: ReadUtc(reader, 9),
+            PhishingDefenseMode: (PhishingDefenseMode)reader.GetInt32(10),
+            ExternalZeroPermission: reader.GetBoolean(11));
 
     private static WorkerProfileRevisionRecord ReadProfileRevision(DbDataReader reader) =>
         new(
@@ -1440,7 +1494,9 @@ public abstract partial class RelationalWorkerStore
             AllowedModelAliases: JsonSerializer.Deserialize<string[]>(reader.GetString(6), CoreDigest.Json) ?? [],
             EnabledToolNames: JsonSerializer.Deserialize<string[]>(reader.GetString(7), CoreDigest.Json) ?? [],
             ContentDigest: reader.GetString(8),
-            CreatedAtUtc: ReadUtc(reader, 9));
+            CreatedAtUtc: ReadUtc(reader, 9),
+            PhishingDefenseMode: (PhishingDefenseMode)reader.GetInt32(10),
+            ExternalZeroPermission: reader.GetBoolean(11));
 
     private static WorkerModelProviderRecord ReadModelProvider(DbDataReader reader) =>
         new(
