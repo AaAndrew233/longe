@@ -169,6 +169,23 @@ public sealed partial class AgentDesk : IAsyncDisposable
         checkpointSummarizer=summarizer;
         RestoreProjectRoots();
         RestoreSuggestions();
+        RecoverPendingDeletionsOnBoot();
+    }
+
+    // D-113, R-12 (#303). Automatically finishes any *.deleting crash residuals on startup when
+    // no other live writer holds writer.lock. Does nothing when the store has no *.deleting files.
+    private void RecoverPendingDeletionsOnBoot()
+    {
+        try
+        {
+            if (!Directory.Exists(log.DirectoryPath)) return;
+            if (!Directory.EnumerateFiles(log.DirectoryPath, "*.deleting").Any()) return;
+            log.CompletePendingDeletions();
+        }
+        catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException)
+        {
+            // Another live writer owns the partition or storage is read-only/paused; leave untouched.
+        }
     }
 
     public static string? Export(string store,string identity,IReadOnlyList<string>? owners=null)
@@ -359,6 +376,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
         if (request.Agent!=null && request.Agent is not ("longe" or "liupei") &&
             (request.Tutorial || Local(request.Agent)==null)) throw new DeskError("BAD_INPUT");
         var sessionId=Wire.RequireId(request.Session);
+        if (log.IsDeletionReserved(sessionId) || (source!=null && log.IsDeletionReserved(source.Id)))
+            throw new DeskError("DELETING");
         var existed=log.Exists(sessionId);
         string? seat=null;
         // A repeated create finds its conversation already seated.

@@ -251,6 +251,7 @@ public sealed partial class AgentDesk
     private object Compress(SessionVersion input)
     {
         var s=log.Read(input.Session);
+        if (log.IsDeletionReserved(s.Id)) throw new DeskError("DELETING");
         Fresh(s,input.Expected);
         Idle(s);
         var view=View(s);

@@ -603,6 +603,74 @@ internal sealed class ArtifactStore(string root, string identity, IReadOnlyList<
         }
     }
 
+    // D-113 (#303). Enumerates artifact IDs whose .meta belongs to the given session.
+    internal string[] ListSessionArtifactIds(string sessionId)
+    {
+        Wire.RequireId(sessionId);
+        if (!Directory.Exists(directory)) return [];
+        var list = new List<string>();
+        foreach (var path in Directory.EnumerateFiles(directory, "*.meta"))
+        {
+            try
+            {
+                if (LocalPathProbe.InspectKind(path) != LocalPathEntryKind.RegularFile) continue;
+                var m = JsonSerializer.Deserialize<Meta>(Wire.Read(path, 8192), Wire.Json);
+                if (m != null && string.Equals(m.SessionId, sessionId, StringComparison.Ordinal) &&
+                    Wire.ValidId(m.ArtifactId))
+                    list.Add(m.ArtifactId);
+            }
+            catch { }
+        }
+        return list.Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    // D-113 (#303). Permanently deletes an artifact exclusive to a deleted session (.meta, .cleaned,
+    // and content-addressed .blob only when no remaining uncleaned .meta references that digest).
+    internal bool DeleteExclusiveArtifact(string artifactId)
+    {
+        Wire.RequireId(artifactId);
+        var metaPath = MetaPath(artifactId);
+        var cleanedPath = CleanedPath(artifactId);
+        string? digestToDrop = null;
+        var removed = false;
+        if (LocalPathProbe.InspectKind(metaPath) == LocalPathEntryKind.RegularFile)
+        {
+            try
+            {
+                var meta = JsonSerializer.Deserialize<Meta>(Wire.Read(metaPath, 8192), Wire.Json);
+                digestToDrop = meta?.Digest;
+            }
+            catch { }
+            OwnerOnlyPath.DeleteFile(metaPath, OwnerOnlyPath.CaptureFile(metaPath, false));
+            removed = true;
+        }
+        if (LocalPathProbe.InspectKind(cleanedPath) == LocalPathEntryKind.RegularFile)
+        {
+            OwnerOnlyPath.DeleteFile(cleanedPath, OwnerOnlyPath.CaptureFile(cleanedPath, false));
+            removed = true;
+        }
+        if (!string.IsNullOrEmpty(digestToDrop))
+        {
+            var stillReferenced = Directory.Exists(directory) && Directory.EnumerateFiles(directory, "*.meta")
+                .Any(path =>
+                {
+                    try
+                    {
+                        var m = JsonSerializer.Deserialize<Meta>(Wire.Read(path, 8192), Wire.Json);
+                        return m != null && !m.Cleaned && m.Digest == digestToDrop;
+                    }
+                    catch { return true; }
+                });
+            if (!stillReferenced)
+            {
+                var blob = BlobPath(digestToDrop);
+                if (LocalPathProbe.InspectKind(blob) == LocalPathEntryKind.RegularFile)
+                    OwnerOnlyPath.DeleteFile(blob, OwnerOnlyPath.CaptureFile(blob, false));
+            }
+        }
+        return removed;
+    }
+
     internal (ArtifactRef Reference, string Text) ResolveCommandOutput(
         Conversation session, AccessGrant grant, string artifactId, bool requireWritableSession = true)
     {

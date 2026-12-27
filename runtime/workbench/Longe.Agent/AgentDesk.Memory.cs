@@ -303,7 +303,7 @@ public sealed partial class AgentDesk
         string[] sessionIds;
         lock (sync)
         {
-            sessionIds = log.List();
+            sessionIds = log.List().Where(id => !log.IsDeletionReserved(id)).ToArray();
         }
 
         // Read past session journals outside `sync` using a read-only Journal instance so disk I/O
