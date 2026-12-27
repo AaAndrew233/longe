@@ -10,6 +10,7 @@ public enum ControlPipeError: Error, Sendable, Equatable {
     case closed
     case frameTooLarge
     case hostError(String)
+    case timedOut
 }
 
 public struct PipeFrame: Codable, Sendable {
@@ -39,6 +40,8 @@ public struct PipeFrame: Codable, Sendable {
 /// environment whitelist and exactly two inherited anonymous pipes (Host->Shell, Shell->Host + EOF).
 public final class ControlPipeClient: @unchecked Sendable {
     public static let maxFrameBytes = 64 * 1024
+    /// R-70: a Host that no longer answers must not hold the quit dialog or the Force Quit button.
+    static let quitRequestSeconds: TimeInterval = 3
 
     private let lock = NSLock()
     private let writeLock = NSLock()
@@ -46,8 +49,11 @@ public final class ControlPipeClient: @unchecked Sendable {
     private var readFd: Int32 = -1
     private var writeFd: Int32 = -1
     private var pending: [String: CheckedContinuation<[String: Any], Error>] = [:]
-    private var closed = false
-    private var readThread: Thread?
+    private var closed = true
+    /// Bumped by every launch, so a reader left over from an earlier Host never touches the new one.
+    private var generation = 0
+    /// The reader owns `readFd` once started; closing it elsewhere could hit a reused descriptor.
+    private var readerRunning = false
 
     public var onPickerRequest: (@Sendable (_ prompt: String) async -> String)?
     public var onHostExited: (@Sendable (_ status: Int32) -> Void)?
@@ -62,6 +68,8 @@ public final class ControlPipeClient: @unchecked Sendable {
         inheritedEnv: [String: String] = ProcessInfo.processInfo.environment,
         expectedVersion: String = ShellConstants.expectedHostVersion
     ) throws -> HandoffInfo {
+        // One Host at a time. A restart after an exit or a failed start begins from a clean state.
+        stop()
         var hostToShell: [Int32] = [0, 0]
         var shellToHost: [Int32] = [0, 0]
         guard pipe(&hostToShell) == 0 else {
@@ -86,11 +94,23 @@ public final class ControlPipeClient: @unchecked Sendable {
         posix_spawn_file_actions_init(&fileActions)
         defer { posix_spawn_file_actions_destroy(&fileActions) }
 
+        // Move the child's ends out of 0...4 first. When either lands on 3 or 4, mapping one end
+        // would overwrite or close the other.
+        let childWriteHigh = fcntl(childWrite, F_DUPFD_CLOEXEC, 10)
+        let childReadHigh = fcntl(childRead, F_DUPFD_CLOEXEC, 10)
+        let dupErrno = errno
+        Darwin.close(childWrite)
+        Darwin.close(childRead)
+        guard childWriteHigh >= 0, childReadHigh >= 0 else {
+            for fd in [parentRead, parentWrite, childWriteHigh, childReadHigh] where fd >= 0 { Darwin.close(fd) }
+            throw ControlPipeError.spawnFailed(dupErrno)
+        }
+        // A Host that already exited must surface as a write error, not as SIGPIPE killing the shell.
+        _ = fcntl(parentWrite, F_SETNOSIGPIPE, 1)
+
         // Map child pipe ends explicitly onto FD 3 (Host->Shell) and FD 4 (Shell->Host).
-        posix_spawn_file_actions_adddup2(&fileActions, childWrite, 3)
-        posix_spawn_file_actions_adddup2(&fileActions, childRead, 4)
-        posix_spawn_file_actions_addclose(&fileActions, childWrite)
-        posix_spawn_file_actions_addclose(&fileActions, childRead)
+        posix_spawn_file_actions_adddup2(&fileActions, childWriteHigh, 3)
+        posix_spawn_file_actions_adddup2(&fileActions, childReadHigh, 4)
         posix_spawn_file_actions_addopen(&fileActions, 0, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_addopen(&fileActions, 1, "/dev/null", O_WRONLY, 0)
 
@@ -100,8 +120,6 @@ public final class ControlPipeClient: @unchecked Sendable {
         // Close every other inherited descriptor so Host receives strictly FDs 0, 1, 2, 3, 4.
         posix_spawnattr_setflags(&spawnAttrs, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT))
         posix_spawn_file_actions_addinherit_np(&fileActions, 2)
-        posix_spawn_file_actions_addinherit_np(&fileActions, 3)
-        posix_spawn_file_actions_addinherit_np(&fileActions, 4)
 
         let fullArgs = [executablePath] + arguments + ["--production", "--shell-pipe", "--pipe-out", "3", "--pipe-in", "4"]
         let cArgs = fullArgs.map { strdup($0) } + [nil]
@@ -113,8 +131,8 @@ public final class ControlPipeClient: @unchecked Sendable {
 
         var pid: pid_t = -1
         let rc = posix_spawn(&pid, executablePath, &fileActions, &spawnAttrs, cArgs, cEnv)
-        Darwin.close(childWrite)
-        Darwin.close(childRead)
+        Darwin.close(childWriteHigh)
+        Darwin.close(childReadHigh)
 
         guard rc == 0 else {
             Darwin.close(parentRead)
@@ -123,6 +141,9 @@ public final class ControlPipeClient: @unchecked Sendable {
         }
 
         lock.lock()
+        generation += 1
+        closed = false
+        readerRunning = false
         self.childPid = pid
         self.readFd = parentRead
         self.writeFd = parentWrite
@@ -130,10 +151,7 @@ public final class ControlPipeClient: @unchecked Sendable {
 
         // Read the single startup line (handoff or startup.error).
         guard let firstLine = readLineSync(fd: parentRead) else {
-            var status: Int32 = 0
-            waitpid(pid, &status, 0)
-            stop()
-            throw ControlPipeError.hostExitedBeforeHandoff(code: status)
+            throw ControlPipeError.hostExitedBeforeHandoff(code: stop())
         }
 
         guard let obj = try? JSONSerialization.jsonObject(with: firstLine) as? [String: Any] else {
@@ -168,7 +186,8 @@ public final class ControlPipeClient: @unchecked Sendable {
         return HandoffInfo(port: port, instance: instance, version: version, ticket: ticket)
     }
 
-    public func request(_ method: String, params: [String: Any]? = nil) async throws -> [String: Any] {
+    public func request(_ method: String, params: [String: Any]? = nil,
+                        timeout: TimeInterval? = nil) async throws -> [String: Any] {
         let id = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         return try await withCheckedThrowingContinuation { cont in
             lock.lock()
@@ -179,18 +198,26 @@ public final class ControlPipeClient: @unchecked Sendable {
             }
             pending[id] = cont
             lock.unlock()
+            if let timeout {
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
+                    self?.takeWaiter(id)?.resume(throwing: ControlPipeError.timedOut)
+                }
+            }
 
             var frame: [String: Any] = ["id": id, "kind": "request", "method": method]
             if let params { frame["params"] = params }
             do {
                 try writeFrame(frame)
             } catch {
-                lock.lock()
-                let waiter = pending.removeValue(forKey: id)
-                lock.unlock()
-                waiter?.resume(throwing: error)
+                takeWaiter(id)?.resume(throwing: error)
             }
         }
+    }
+
+    private func takeWaiter(_ id: String) -> CheckedContinuation<[String: Any], Error>? {
+        lock.lock()
+        defer { lock.unlock() }
+        return pending.removeValue(forKey: id)
     }
 
     public func requestTicket() async throws -> String {
@@ -206,25 +233,28 @@ public final class ControlPipeClient: @unchecked Sendable {
     }
 
     public func requestTasksStatus() async throws -> [String: Any] {
-        try await request("tasks.status")
+        try await request("tasks.status", timeout: Self.quitRequestSeconds)
     }
 
     public func requestStopAllTasks(reason: String = "SHUTDOWN") async throws -> [String: Any] {
-        try await request("tasks.stop", params: ["reason": reason])
+        try await request("tasks.stop", params: ["reason": reason], timeout: Self.quitRequestSeconds)
     }
 
     public func requestShutdown(reason: String = "quit") async {
-        _ = try? await request("host.shutdown", params: ["reason": reason])
+        _ = try? await request("host.shutdown", params: ["reason": reason], timeout: Self.quitRequestSeconds)
     }
 
-    public func stop() {
+    /// Returns the wait status of the Host it reaped, or 0 when there was nothing left to stop.
+    @discardableResult
+    public func stop() -> Int32 {
         lock.lock()
         if closed {
             lock.unlock()
-            return
+            return 0
         }
         closed = true
-        let rfd = readFd
+        // A running reader closes its own descriptor when the exiting Host sends EOF.
+        let rfd = readerRunning ? -1 : readFd
         let wfd = writeFd
         let pid = childPid
         readFd = -1
@@ -239,16 +269,18 @@ public final class ControlPipeClient: @unchecked Sendable {
         }
         if wfd >= 0 { Darwin.close(wfd) }
         if rfd >= 0 { Darwin.close(rfd) }
-        if pid > 0 {
-            var status: Int32 = 0
-            // Give Host bounded time to exit gracefully on EOF before reaping (never kill eagerly before EOF).
+        guard pid > 0 else { return 0 }
+        var status: Int32 = 0
+        // Give Host bounded time to exit gracefully on EOF before reaping (never kill eagerly before EOF).
+        for signal in [SIGTERM, SIGKILL] {
             for _ in 0..<50 {
-                if waitpid(pid, &status, WNOHANG) != 0 { return }
+                if waitpid(pid, &status, WNOHANG) != 0 { return status }
                 usleep(50_000)
             }
-            kill(pid, SIGTERM)
-            waitpid(pid, &status, 0)
+            kill(pid, signal)
         }
+        waitpid(pid, &status, 0)
+        return status
     }
 
     public func writeFrame(_ obj: [String: Any]) throws {
@@ -294,26 +326,25 @@ public final class ControlPipeClient: @unchecked Sendable {
     }
 
     private func startReaderLoop() {
-        let thread = Thread { [weak self] in
-            self?.runReaderLoop()
+        lock.lock()
+        let fd = readFd
+        let current = generation
+        readerRunning = fd >= 0
+        lock.unlock()
+        guard fd >= 0 else { return }
+        let thread = Thread { [self] in
+            runReaderLoop(fd: fd, generation: current)
         }
         thread.name = "ai.longe.shell.pipe-reader"
-        readThread = thread
         thread.start()
     }
 
-    private func runReaderLoop() {
+    private func runReaderLoop(fd: Int32, generation current: Int) {
         var chunk = [UInt8](repeating: 0, count: 8192)
         var line = Data()
         var discarding = false
 
         while true {
-            lock.lock()
-            let fd = readFd
-            let isClosed = closed
-            lock.unlock()
-            if isClosed || fd < 0 { break }
-
             let n = Darwin.read(fd, &chunk, chunk.count)
             if n == 0 { break }
             if n < 0 {
@@ -344,11 +375,20 @@ public final class ControlPipeClient: @unchecked Sendable {
         }
 
         // Host closed its write pipe (exited or crashed). Reap and notify UI without wiping drafts.
+        Darwin.close(fd)
         lock.lock()
-        let wasClosed = closed
+        guard generation == current, !closed else {
+            // `stop()` already took over, or a newer Host is running.
+            lock.unlock()
+            return
+        }
         closed = true
         let pid = childPid
+        let wfd = writeFd
         childPid = -1
+        readFd = -1
+        writeFd = -1
+        readerRunning = false
         let waiters = pending
         pending.removeAll()
         lock.unlock()
@@ -356,13 +396,12 @@ public final class ControlPipeClient: @unchecked Sendable {
         for (_, waiter) in waiters {
             waiter.resume(throwing: ControlPipeError.closed)
         }
+        if wfd >= 0 { Darwin.close(wfd) }
         var status: Int32 = 0
         if pid > 0 {
             waitpid(pid, &status, 0)
         }
-        if !wasClosed {
-            onHostExited?(status)
-        }
+        onHostExited?(status)
     }
 
     private func handleFrame(_ data: Data) {
@@ -373,10 +412,7 @@ public final class ControlPipeClient: @unchecked Sendable {
         }
         switch kind {
         case "response":
-            lock.lock()
-            let waiter = pending.removeValue(forKey: id)
-            lock.unlock()
-            guard let waiter else { return }
+            guard let waiter = takeWaiter(id) else { return }
             if (obj["ok"] as? Bool) == true {
                 waiter.resume(returning: obj["result"] as? [String: Any] ?? [:])
             } else {

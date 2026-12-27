@@ -23,7 +23,7 @@
 | M9 | Agent 协作与狗粮闭环 | 进行中 | 待拆分 |
 | M10 | Longe Worker 服务端运行时 | 进行中 | 14 / 15 |
 | M11 | 统一记忆系统 | 进行中 | 10 / 10 |
-| M12 | 原生桌面外壳、二期 NativeAOT 与性能基线 | 进行中 | 4 / 4 |
+| M12 | 原生桌面外壳、二期 NativeAOT 与性能基线 | 进行中 | 9 / 11 |
 | M13 | 团队主机与端到端远程接入 | 进行中 | 17 / 17 |
 | M14 | 选择性对齐 DeepSeek Harness v0.4 | 进行中 | 待拆分 |
 
@@ -591,6 +591,13 @@
 | S-60 外壳双匿名管道交接与全双工控制 | 完成 | #238　A-107。双匿名管道交接、并发交错不死锁、超长帧拒收、越权拒收、父管道 EOF 优雅停机与子终端 `FD_CLOEXEC` inode 核验已在 Debug 与 R2R 产物验证。 |
 | S-61 偏好全量迁出 `localStorage` 与首帧主题衔接 | 完成 | #238　A-108。栏位/栏宽与右侧栏宽度已全量迁入宿主档案。Chromium 核过全新存储恢复、旧版本写入拒收、重读失败回退和注入主题的首屏。原生窗口的显示另在 P1 验证。 |
 | S-62 生产守卫与终端补全不被误杀 | 完成 | #238　A-109。生产守卫负例和终端补全在进程入口验收。正式签名包的证书链另验。 |
+| S-63 快首帧、单实例与双路径冷启应用管理 | 完成 | #240　A-110。`desktop/macos/` 纯 SwiftPM 工程、零 JIT entitlements、`ai.longe.desktop`、`macOS 14.0`（低版本标注未验证）、快首帧（74.74–95.36 ms）、单实例与 A-34 双路径已测通。 |
+| S-64 不落盘 WebKit 存储、导航闸与独立内容世界桥 | 完成 | #240　A-111。共用 `WKWebsiteDataStore.nonPersistent()`、全框架 `NavigationGate` 与独立 `WKContentWorld` 五能力隔离桥已在真机 WKWebView 自测全部为 `true`。 |
+| S-65 原生面板、沙箱拖拽与离线恢复页四列导出 | 完成 | #240　A-112。原生文件/保存/`NSOpenPanel`、访达 `srcdoc` `DataTransfer.files` 兼容、离线恢复页（`DESIGN.md` 亮暗令牌与 `#225` 公开四列 `freeze` 导出）及退出保留页面已验。 |
+| S-66 会话提前无感续期 | 完成 | #240　A-113。压缩 TTL 调度器单测与 `wiring.js` `renewSession()` / `terminal.js` `renewStream()` 零 `401` 换证续租测试通过，性能对照见 `docs/perf/p1-macos-shell-perf.md`。 |
+| S-67 S-10 原生独立窗口与可靠视图关闭 | 完成 | #241　A-114。`DetachedWindowManager`、`webViewDidClose` 与 `windowWillClose` 管道直发 `view.close` 及仅存位置布局存储通过 Swift Testing 与自测。 |
+| S-68 关窗留 Dock、退出确认与 D-103 两条退出边界 | 进行中 | #241　A-115。状态机与请求超时有单测。读不到任务状态按「未知」列出，不当作空闲。真实注销、关机未验证。 |
+| S-69 由里到外签名、Sparkle 2 更新门禁与本地更新/撤回演练 | 进行中 | #241　A-116、A-117。装配与临时签名、更新清单门禁有单测。Sparkle 框架还没接入，两个开关只存选择。正式签名、公证、真实更新与撤回未验证。 |
 
 ### host/F-17　个人桌面远端接入
 
