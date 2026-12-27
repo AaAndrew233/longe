@@ -29,6 +29,7 @@ import sys
 import tempfile
 import time
 
+from wiring_parity import exercise_wiring
 from pipe_parity import failure_paths, is_key, measure, production, require, session_contract
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -318,12 +319,12 @@ def http_call(port: int, method: str, path: str, headers: dict[str, str] | None 
     return status, nh, data
 
 
-def ws_exchange(port: int, origin: str | None, messages: list[dict]) -> tuple[int, list[dict | None]]:
+def ws_exchange(port: int, origin: str | None, messages: list[dict], *, peer=None) -> tuple[int, list[dict | None]]:
     with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
-        return ws_frames(sock, port, origin, messages)
+        return ws_frames(sock, port, origin, messages, peer=peer)
 
 
-def ws_frames(sock, port: int, origin: str | None, messages: list[dict]):
+def ws_frames(sock, port: int, origin: str | None, messages: list[dict], *, peer=None):
 
     key = base64.b64encode(os.urandom(16)).decode("ascii")
     req_lines = [
@@ -413,6 +414,8 @@ def ws_frames(sock, port: int, origin: str | None, messages: list[dict]):
         for msg in messages:
             send_text(json.dumps(msg))
             frames.append(recv_frame())
+        if peer is not None:
+            peer(lambda message: send_text(json.dumps(message)), recv_frame)
     finally:
         sock.close()
     return status, frames
@@ -593,6 +596,8 @@ def exercise_host(port: int, owner: str, routes: list[tuple[str, str, str]], hom
     st_u, hdrs_u, body_u = http_call(port, "GET", "/api/state")
     require(st_u == 401 and json.loads(body_u)["code"] == "UNAUTHORIZED", "unauthorized state")
     results["UNAUTH GET /api/state"] = {"status": st_u, "headers": hdrs_u, "json": norm_json(json.loads(body_u))}
+    results["GET /api/wiring/follow"]["twoWay"] = exercise_wiring(
+        ROOT, port, ui_headers, session, http_call, ws_exchange)
     return results
 
 
