@@ -160,7 +160,7 @@ public sealed class MemoryLifetimeTests
         var plan = new ConsolidationBatchCommit("batch-stale", a with { MemoryId = "merged-stale" }, [first, second], DateTimeOffset.UtcNow,
             [new(first, a.ContentSha256) { Original = a }, new(second, b.ContentSha256) { Original = b }]);
         var raised = Assert.IsType<MemoryRecord>(await store.UpdateMemoryAsync(
-            b with { SensitivityLevel = SensitivityLevel.Secret, UpdatedAtUtc = b.UpdatedAtUtc.AddTicks(1) }));
+            b with { SensitivityLevel = SensitivityLevel.Secret, UpdatedAtUtc = b.UpdatedAtUtc.AddMilliseconds(1) }));
         Assert.Equal(b.ContentSha256, raised.ContentSha256);
         Assert.False(await store.CommitConsolidationBatchesAsync([plan]));
         Assert.Null(await store.GetMemoryByIdAsync("merged-stale"));
