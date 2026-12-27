@@ -870,10 +870,10 @@ test('A-29 / reconnect from both desktop entries without replaying writes or los
     assert.match(await expired.locator('#opening').innerText(),/正在打开/)
   } finally {catalogue.resolve()}
   await expired.locator('#surface iframe').waitFor()
-  // The workbench once, and what else came with this Longe once (S-46).
+  // The workbench once, and what else came with this Longe once (S-46: skill library and Shiye Notes).
   const settled=()=>run('./lg','api','state').applications.filter(item=>item.installation.state==='active').map(item=>item.key).sort()
-  for (let i=0; settled().length<2; i++) {
-    assert.ok(i<100,'The other bundled application did not come up')
+  for (let i=0; settled().length<3; i++) {
+    assert.ok(i<100,'The other bundled applications did not come up')
     await expired.waitForTimeout(100)
   }
   assert.equal(exchanges,1)

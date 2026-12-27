@@ -96,6 +96,14 @@ internal sealed record TrialStampPayload(string Key, Command Change, Draft Copy)
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(JsonElement))]
 [JsonSerializable(typeof(RemoteAccessState))]
+[JsonSerializable(typeof(LegacyShiyeBookSummary))]
+[JsonSerializable(typeof(LegacyShiyeSourceView))]
+[JsonSerializable(typeof(ShiyeMigrationTargetView))]
+[JsonSerializable(typeof(ShiyeMigrationStatusView))]
+[JsonSerializable(typeof(ShiyeMigrateRequest))]
+[JsonSerializable(typeof(ShiyeMigrateResult))]
+[JsonSerializable(typeof(MigrateBookPayload))]
+[JsonSerializable(typeof(MigrateNotePayload))]
 internal sealed partial class CoreJsonContext : JsonSerializerContext
 {
     private static CoreJsonContext? strictInstance;

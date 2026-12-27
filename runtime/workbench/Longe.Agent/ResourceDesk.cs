@@ -61,8 +61,15 @@ public sealed partial class AgentDesk
         Wire.Digest(new ResourceChoiceDigest(s.Id, s.Seq, s.Executor, s.Model, Resolve(s)?.Profile, p));
 
 
-    private IReadOnlyList<ExternalResourceProvider> WiredResourceProviders() =>
-        binding.ExternalResources?.ListProviders() ?? [];
+    private IReadOnlyList<ExternalResourceProvider> WiredResourceProviders()
+    {
+        var raw = binding.ExternalResources?.ListProviders();
+        if (raw is not { Count: > 0 }) return [];
+        if (raw.Count == 1) return raw;
+        var sorted = raw.ToArray();
+        Array.Sort(sorted, ResourceGrantPolicy.CompareProviders);
+        return sorted;
+    }
 
     private ExternalResourceProvider? LiveProviderFor(string appIdentity, string? appKey = null) =>
         WiredResourceProviders().FirstOrDefault(p =>
@@ -188,7 +195,7 @@ public sealed partial class AgentDesk
         return new ResourceChoicesView(s.Id, s.Executor, model?.Profile.External ?? false,
             model?.Profile.Label ?? s.Model, providers.Select(p => new ProviderChoiceView(
                 p.AppKey, p.AppIdentity, p.AppName, p.Publisher, p.AppGeneration,
-                p.InterfaceId, p.StatusCode, p.Usable, p.ProviderUp, ChoiceStamp(s, p))).ToArray());
+                p.InterfaceId, p.StatusCode, p.Usable, p.ProviderUp, ChoiceStamp(s, p), p.HasWorker, p.IsBundled)).ToArray());
     }
 
     // Trusted Host UI: fetch container list from one wired provider (NEVER exposed to sandbox or Agent).
@@ -230,7 +237,8 @@ public sealed partial class AgentDesk
             resourceChoices[choice] = new(s.Id, stamp, Now.AddMinutes(30), names);
             return new ResourceContainersView(new ProviderChoiceView(
                 provider.AppKey, provider.AppIdentity, provider.AppName, provider.Publisher,
-                provider.AppGeneration, provider.InterfaceId, provider.StatusCode, provider.Usable),
+                provider.AppGeneration, provider.InterfaceId, provider.StatusCode, provider.Usable,
+                provider.ProviderUp, null, provider.HasWorker, provider.IsBundled),
                 containers.Select(c => c with { Name = names[c.Id] }).ToArray(), choice);
         }
     }
@@ -424,7 +432,7 @@ public sealed partial class AgentDesk
                     ? provider.StatusCode
                     : ResourceGrantTools.DescribeDenied(verdictCheck);
                 var message = code == "PROVIDER_STOPPED"
-                    ? "提供该资料的应用页面尚未打开，已拒绝读取。"
+                    ? (provider?.HasWorker == true ? "提供该资料的应用后台程序暂不可用，已拒绝读取。" : "提供该资料的应用页面尚未打开，已拒绝读取。")
                     : ResourceGrantTools.DescribeChinese(verdictCheck);
                 return (Wire.Text(new ResourceReadFailure(false, code, message)), [], true);
             }
@@ -481,7 +489,7 @@ public sealed partial class AgentDesk
         {
             return (Wire.Text(new ResourceReadFailure(false, err.Code, err.Code is "WIRING_ENDED" or "REVOKED"
                 ? "授权或应用版本在读取期间已变化，结果未交付。" : err.Code == "PROVIDER_STOPPED"
-                ? "提供方页面未打开，已拒绝读取。" : "读取失败。")), [], true);
+                ? (provider?.HasWorker == true ? "提供方后台程序暂不可用，已拒绝读取。" : "提供方页面未打开，已拒绝读取。") : "读取失败。")), [], true);
         }
         catch (OperationCanceledException)
         {

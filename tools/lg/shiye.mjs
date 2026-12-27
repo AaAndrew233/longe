@@ -5,9 +5,11 @@ import { join } from 'node:path'
 import { home, root } from './client.mjs'
 import { pack } from './local.mjs'
 
-// M6 #136, D-105. Synthetic Shiye Notes package and multi-book seed data in a fresh temp folder.
-// Includes two identically named notebooks ("山谷书店") with distinct opaque bookIds and an
-// unrelated notebook ("秋日手札") so isolation, rename resilience and zero-leak checks are reproducible.
+// M6 #136, D-105, M15 #332. Synthetic Shiye Notes seed data and legacy-identity pure-page fixture package.
+// Bundled Shiye (apps/shiye) now ships with Longe using Longe.Shiye.Worker & private directory storage.
+// This seed command builds a legacy-identity pure-page Shiye package (tests/applications/legacy-shiye)
+// plus multi-book data (two same-name "山谷书店" + "秋日手札") and a 1-char corrupted draft sample for
+// testing migration, idempotency, corruption interception, and dual-Shiye pointer resolution.
 export function shiyeSeedData() {
   return {
     schema: 1,
@@ -71,25 +73,32 @@ export function shiyeSeedData() {
 export function shiyeSeed() {
   const folder = mkdtempSync(join(tmpdir(), 'longe-shiye-'))
   try {
-    const appDir = join(root, 'apps', 'shiye')
+    const legacyDir = join(root, 'tests', 'applications', 'legacy-shiye')
     const stage = join(folder, 'stage')
     mkdirSync(stage, { recursive: true, mode: 0o700 })
-    copyFileSync(join(appDir, 'longe-plugin.json'), join(stage, 'longe-plugin.json'))
-    copyFileSync(join(appDir, 'shiye.html'), join(stage, 'shiye.html'))
-    const pkgFile = join(folder, 'shiye-1.0.0.longe')
+    copyFileSync(join(legacyDir, 'longe-plugin.json'), join(stage, 'longe-plugin.json'))
+    copyFileSync(join(legacyDir, 'shiye.html'), join(stage, 'shiye.html'))
+    const pkgFile = join(folder, 'legacy-shiye-1.0.0.longe')
     const packed = pack(stage, pkgFile)
     rmSync(stage, { recursive: true, force: true })
     const data = shiyeSeedData()
+    const rawJson = JSON.stringify(data, null, 2) + '\n'
     const seedFile = join(folder, 'shiye-seed-books.json')
-    writeFileSync(seedFile, JSON.stringify(data, null, 2) + '\n')
+    writeFileSync(seedFile, rawJson)
+    // One-character corrupted sample for R-9 migration corruption interception tests.
+    const corruptedSeedFile = join(folder, 'shiye-corrupted-draft.json')
+    writeFileSync(corruptedSeedFile, rawJson.replace('"books":', '"bookx":'))
     const publisher = createHash('sha256').update(readFileSync(join(home, 'author.spki'))).digest('hex')
     return {
       folder,
       publisher,
+      bundled: true,
+      workerProcess: true,
       package: packed.file,
+      legacyPackage: packed.file,
       seedFile,
+      corruptedSeedFile,
       interface: 'longe.resource.read@1',
-      workerProcess: false,
       books: data.books.map(b => ({ id: b.id, name: b.name, noteCount: b.notes.length })),
       sentinels: {
         authorizedBookId: 'bk_valley_alpha001',

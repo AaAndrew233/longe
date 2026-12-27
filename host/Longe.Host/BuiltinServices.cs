@@ -34,7 +34,9 @@ internal sealed class BuiltinServices : IApplicationServices
     private static readonly Supply[] Supplies=
     [
         // D-78. The skill library.
-        new(()=>Resource("Longe.SkillLibraryCatalog"),()=>Resource("Longe.SkillLibraryProgram"),()=>Resource("Longe.RetiredSkillLibraryIdentities"),ApplicationCenter.LibraryInterface)
+        new(()=>Resource("Longe.SkillLibraryCatalog"),()=>Resource("Longe.SkillLibraryProgram"),()=>Resource("Longe.RetiredSkillLibraryIdentities"),ApplicationCenter.LibraryInterface),
+        // M15-5 (#332), D-116. Shiye Notes with worker & private directory, default wired to workbench for longe.resource.read@1.
+        new(()=>Resource("Longe.ShiyeCatalog"),()=>Resource("Longe.ShiyeProgram"),()=>Resource("Longe.RetiredShiyeIdentities"),Admission.ResourceReadInterface)
     ];
 
     private readonly string homeDir;

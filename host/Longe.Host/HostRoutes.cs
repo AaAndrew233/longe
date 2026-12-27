@@ -165,6 +165,7 @@ internal static class HostRoutes
             Results.Json(new TextPayload(center.Export(key).Text), HostJsonContext.Strict.TextPayload));
         app.MapGet("/api/previous", () =>
             Results.Json(new TextPayload(center.PreviousContent().Text), HostJsonContext.Strict.TextPayload));
+        MapShiyeMigration(app, center);
 
         // S-10 / R-15. Host-tracked system views. Registering metadata leaves the view pending until
         // the detached window redeems its one-time ticket and attaches; closing revokes unused tickets.
@@ -193,6 +194,21 @@ internal static class HostRoutes
             if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED", 403);
             access.RevokeViewTickets(viewId);
             return Results.Json(center.CloseView(viewId, input?.Reason), HostJsonContext.Strict.ViewSummary);
+        });
+    }
+
+    // M15 #332, Shiye R-9. Trusted owner-only cross-identity migration from legacy pure-page Shiye to bundled Shiye.
+    internal static void MapShiyeMigration(WebApplication app, ApplicationCenter center)
+    {
+        app.MapGet("/api/shiye/migration", (HttpRequest request) =>
+        {
+            if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED", 403);
+            return Results.Json(center.ShiyeMigrationStatus(), HostJsonContext.Strict.ShiyeMigrationStatusView);
+        });
+        app.MapPost("/api/shiye/migrate", async (ShiyeMigrateRequest input, HttpRequest request, CancellationToken token) =>
+        {
+            if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED", 403);
+            return Results.Json(await center.MigrateLegacyShiyeAsync(input, token), HostJsonContext.Strict.ShiyeMigrateResult);
         });
     }
 }

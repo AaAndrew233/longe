@@ -37,9 +37,10 @@ public sealed record WiringRequest(long Id, string Interface, string Operation, 
 /// <summary>R-36, T-45. For a user of several providers: an opaque handle, never who is behind it.</summary>
 public sealed record WiringConnection(string Connection, bool Usable);
 
-/// <summary>M6 #136, R-4, D-105. Wired provider snapshot for <c>longe.resource.read@1</c> on the Host side.</summary>
+/// <summary>M6 #136, R-4, D-105, M15 #332. Wired provider snapshot for <c>longe.resource.read@1</c> on the Host side.</summary>
 public sealed record ResourceProviderInfo(string AppKey, string AppIdentity, string AppName, string Publisher,
-    long AppGeneration, string ProviderDigest, string InterfaceId, string StatusCode, bool Usable, bool ProviderUp);
+    long AppGeneration, string ProviderDigest, string InterfaceId, string StatusCode, bool Usable, bool ProviderUp,
+    bool HasWorker = false, bool IsBundled = false);
 
 /// <summary>R-31, R-36. One open page of one generation. Ends with the page, its window or its generation.</summary>
 public sealed class WiringPage
@@ -573,14 +574,32 @@ public sealed partial class ApplicationCenter
         catch (Exception error) when (error is JsonException or InvalidOperationException) { return false; }
     }
 
-    /// <summary>M6 #136, R-4, D-105. Providers wired to <paramref name="userKey"/> for <c>longe.resource.read@1</c>.</summary>
+    /// <summary>M15 #332, Shiye T-11 / R-8. Deterministic provider priority independent of startup or consent order:
+    /// bundled <c>ai.longe.shiye</c> first, then other bundled providers, then external <c>ai.longe.shiye</c>,
+    /// then other external providers, tie-broken by ordinal <c>AppIdentity</c>.</summary>
+    public static int CompareResourceProviders(ResourceProviderInfo a, ResourceProviderInfo b)
+    {
+        static int Rank(ResourceProviderInfo p)
+        {
+            var pkg = p.AppIdentity.Split('@')[0];
+            if (p.IsBundled && pkg == "ai.longe.shiye") return 0;
+            if (p.IsBundled) return 1;
+            if (pkg == "ai.longe.shiye") return 2;
+            return 3;
+        }
+        var cmp = Rank(a).CompareTo(Rank(b));
+        return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(a.AppIdentity, b.AppIdentity);
+    }
+
+    /// <summary>M6 #136, R-4, D-105, M15 #332. Providers wired to <paramref name="userKey"/> for <c>longe.resource.read@1</c>,
+    /// sorted deterministically (bundled Shiye first, never dependent on startup or wiring order).</summary>
     public ResourceProviderInfo[] ResourceProviders(string userKey)
     {
         if (IsUnavailable || !IsKey(userKey)) return [];
         lock (crossApp)
         {
             if (wiring == null || !slots.TryGetValue(userKey,out var userSlot)) return [];
-            var user = Side(userSlot.Label.Identity,provider:false);
+            var user = userSlot.Service.WiringNode(serving:true);
             var list = new List<ResourceProviderInfo>();
             foreach (var c in wiring.Consents.Where(x => x.User == user.Id && x.Interface == Admission.ResourceReadInterface))
             {
@@ -588,8 +607,12 @@ public sealed partial class ApplicationCenter
                 if (!Wiring.Live(user,provider,c)) continue;
                 var status = Wiring.Status(user,provider,c);
                 var party = Party(c.Provider,provider.Revision);
+                var providerKey = Key(c.Provider);
+                var hasWorker = slots.TryGetValue(providerKey,out var providerSlot) &&
+                    providerSlot.Worker.Current(provider.Generation) != null;
+                var isBundled = Included(c.Provider) != null;
                 list.Add(new ResourceProviderInfo(
-                    Key(c.Provider),
+                    providerKey,
                     c.Provider,
                     party.Name,
                     party.Publisher,
@@ -601,15 +624,19 @@ public sealed partial class ApplicationCenter
                     c.Interface,
                     Refusal(status,provider),
                     status == WiringStatus.Usable,
-                    provider.Up));
+                    provider.Up,
+                    hasWorker,
+                    isBundled));
             }
+            list.Sort(CompareResourceProviders);
             return list.ToArray();
         }
     }
 
-    /// <summary>M6 #136, R-3, R-4, R-6, D-92 §4. Host-trusted read-only wiring invocation for
-    /// <c>longe.resource.read@1</c>. Never auto-launches a stopped provider page (returns PROVIDER_STOPPED),
-    /// and drops any late answer if revocation, wiring change or generation change occurred while in flight.</summary>
+    /// <summary>M6 #136, M15 #332, R-3, R-4, R-6, Host R-39. Host-trusted read-only wiring invocation for
+    /// <c>longe.resource.read@1</c>. Dispatches to the provider's worker when it brings one (window open or closed),
+    /// never auto-launches a closed pure-page provider (returns PROVIDER_STOPPED), and drops any late answer if
+    /// revocation, wiring change or generation change occurred while in flight.</summary>
     public async Task<JsonElement> CallResourceWiringAsync(string userKey, long userGeneration, string providerKey,
         string operation, JsonElement input, Func<bool>? stillAllowed = null, CancellationToken token = default)
     {
@@ -635,16 +662,31 @@ public sealed partial class ApplicationCenter
             if (flights.Values.Count(f => f.Caller == null && f.User == userNode.Id) >= MaxFlights)
                 throw new HostError("UNAVAILABLE",429);
             if (!provider.Up) throw new HostError("PROVIDER_STOPPED",409);
-            var callee = ReadyPage(providerKey,provider.Generation) ?? throw new HostError("PROVIDER_STOPPED",409);
-            var structure = callee.Lease.Provides.FirstOrDefault(p => p.Interface == Admission.ResourceReadInterface)?
+            var worker = Worker(providerKey,provider.Generation);
+            WiringPage? callee = null;
+            AppLease providerLease;
+            if (worker is { } w)
+            {
+                providerLease = w.Lease;
+            }
+            else
+            {
+                callee = ReadyPage(providerKey,provider.Generation) ?? throw new HostError("PROVIDER_STOPPED",409);
+                providerLease = callee.Lease;
+            }
+            var structure = providerLease.Provides.FirstOrDefault(p => p.Interface == Admission.ResourceReadInterface)?
                 .Operations.FirstOrDefault(o => o.Name == operation)
                 ?? throw new HostError("INTERFACE_NOT_DECLARED",400);
             if (structure.Effect != "read") throw new HostError("DENIED",403);
-            if (!Shaped(input,structure.Input)) throw new HostError("BAD_INPUT",400);
+            if (!Shaped(input,structure.Input) || (worker != null && !Written(input))) throw new HostError("BAD_INPUT",400);
             var call = new WiringCall(consent,userNode.Generation,provider.Generation);
-            flight = new Flight(++flightSequence,userNode.Id,null,callee,null,call,Admission.ResourceReadInterface,structure,stillAllowed);
+            flight = new Flight(++flightSequence,userNode.Id,null,callee,worker?.Worker,call,Admission.ResourceReadInterface,structure,stillAllowed);
             flights.Add(flight.Id,flight);
-            callee.Deliver(new WiringRequest(flight.Id,Admission.ResourceReadInterface,operation,input.Clone()));
+            if (worker is { } target)
+                target.Worker.Call(Admission.ResourceReadInterface,operation,input.Clone(),WiringLimit,
+                    (end,output) => AnswerWorker(flight,end,output));
+            else
+                callee!.Deliver(new WiringRequest(flight.Id,Admission.ResourceReadInterface,operation,input.Clone()));
         }
         try
         {
