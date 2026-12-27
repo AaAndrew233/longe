@@ -159,12 +159,12 @@ public sealed class ModelGroupTests
     private sealed class Endpoint : IAsyncDisposable
     {
         private readonly HttpListener server;
-        // Close() can fail the pending accept before IsListening turns false. Decide by our own intent.
-        private volatile bool closing;
         private readonly Task loop;
         internal readonly Uri Base;
         internal int Status=200;
         internal bool AbortMidStream;
+        // IsListening may still be true when Close cancels the pending accept, so the loop needs its own flag.
+        private volatile bool closing;
         internal readonly ConcurrentQueue<string> Seen=new();
         internal Endpoint(string answer)
         {
@@ -195,10 +195,10 @@ public sealed class ModelGroupTests
                             "\n\ndata: [DONE]\n\n"));
                     }
                 }
-                catch (Exception ex) when ((closing || !server.IsListening) && ex is HttpListenerException or ObjectDisposedException) { }
+                catch (Exception ex) when (closing && ex is (HttpListenerException or ObjectDisposedException)) { }
             });
         }
-        public async ValueTask DisposeAsync() { closing = true; try { server.Close(); } catch (HttpListenerException) { } await loop; }
+        public async ValueTask DisposeAsync() { closing=true; try { server.Close(); } catch (HttpListenerException) { } await loop; }
     }
 
     private static async Task<TestSession> Desk(Endpoint a,Endpoint b)
