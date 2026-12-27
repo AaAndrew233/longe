@@ -476,7 +476,7 @@ test('S-20 S-21 / a skill belongs to one submission even if its reply is lost',
   await input.fill('请挑出这条规则的漏洞。')
   await input.press('Enter')
   await desk.locator('[data-kind=accepted]').nth(3).waitFor()
-  assert.equal(await chip.isVisible(),false)
+  await chip.waitFor({ state: 'hidden' })
   assert.deepEqual(submissions,['longe-verify-result',null,null,'longe-find-holes'])
   await desk.locator('[data-kind=answer]').nth(3).waitFor()
   const notes=await desk.locator('#record .skillNote').allTextContents()
