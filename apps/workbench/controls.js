@@ -296,7 +296,8 @@ function commands(){
   ]
 }
 let pickIndex=0,choices=[],optionNodes=[],suggestDismissedValue=null
-function closeSuggestions(dismiss=false){
+function closeSuggestions(dismiss=false,redraw=false){
+  if(!redraw)forgetLibrary()
   if(dismiss)suggestDismissedValue=input.value
   $('suggestions').hidden=true
   $('suggestions').replaceChildren()
@@ -359,17 +360,18 @@ function noteChoices(rawTerm){
 }
 function suggestions(update){
   const menu=$('suggestions'),held=update===true&&pickIndex?optionNodes[pickIndex]?.textContent:null
-  closeSuggestions()
-  if(composing||aborted||input.readOnly||pending||input.selectionStart!==input.selectionEnd)return
+  closeSuggestions(false,true)
+  if(composing||aborted||input.readOnly||pending||input.selectionStart!==input.selectionEnd)return forgetLibrary()
   const end=input.selectionStart,prior=input.value.slice(0,end)
   const command=prior.match(/^\s*\/([^\s@]{0,120})$/u)
   const trigger=command?{sign:'/',term:command[1],lead:1}:atTrigger(prior)
+  if(trigger?.sign!=='/')forgetLibrary()
   if(!trigger){noteRefState=null;return}
   if(!update&&trigger.sign==='@'&&trigger.term.toLocaleLowerCase().startsWith('note:'))noteRefState=null
   menu.classList.toggle('slash',trigger.sign==='/')
   const term=trigger.term.toLocaleLowerCase(),start=end-trigger.term.length-trigger.lead
   const revision=input.value
-  const addOption=({display,subtitle,action})=>{
+  const addOption=({display,subtitle,action,source})=>{
     const i=choices.length
     const run=guard(async drill=>{
       closeSuggestions()
@@ -380,6 +382,10 @@ function suggestions(update){
     const choice=button(display,run)
     choice.id='choice-'+i;choice.setAttribute('role','option');choice.tabIndex=-1
     choice.replaceChildren(node('span',display),node('small',subtitle))
+    if(source){
+      choice.title=source+' · '+display
+      choice.classList.add('fromLibrary')
+    }
     choice.onpointerdown=e=>e.preventDefault()
     menu.append(choice)
     optionNodes.push(choice)
@@ -387,6 +393,7 @@ function suggestions(update){
   }
   if(trigger.sign==='/'){
     if(!catalog)loadSkills().then(()=>{if(!aborted&&document.activeElement===input&&suggestDismissedValue!==input.value)suggestions(true)}).catch(()=>{})
+    const library=slashLibrary()
     const query=term==='files'?'file':term
     const rank=(key,label,desc)=>{
       if(!query)return 1
@@ -404,6 +411,12 @@ function suggestions(update){
         score:rank(item.id,item.label,item.description),
         action:()=>{pick(item);input.focus({preventScroll:true})}
       }))}]:[]),
+      {heading:'技能库',items:(library?.items||[]).map(item=>{
+        const source='技能库 · '+(item.version||'未标版本')
+        return {display:'/'+item.label,source,subtitle:source+' · '+skillSummary(item),
+          score:rank(item.label,item.label,item.description),
+          action:()=>{pick(item);input.focus({preventScroll:true})}}
+      })},
       {heading:'指令',items:commands().map(([name,subtitle,action])=>({
         display:'/'+name,subtitle,
         score:rank(name,name==='file'?'files':'',subtitle),
@@ -423,7 +436,12 @@ function suggestions(update){
       }
       if(total>=30)break
     }
-    if(!choices.length)return
+    if(library?.loading){
+      const waiting=node('div','正在读取技能库…','suggestHead')
+      waiting.setAttribute('role','status')
+      menu.append(waiting)
+    }
+    if(!choices.length){menu.hidden=!library?.loading;return}
   }else if(term.startsWith('note:')){
     const match=noteChoices(trigger.term).slice(0,30)
     if(!match.length)return

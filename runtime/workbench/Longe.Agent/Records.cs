@@ -28,6 +28,7 @@ public sealed record DeskBinding(string Identity, string Store, long Generation,
     public Func<string?>? Steward { get; init; }
     // M6 #136, D-105. Host-trusted bridge for longe.resource.read@1 wired providers.
     public IExternalResourceBridge? ExternalResources { get; init; }
+    public ILibrarySource? LibrarySource { get; init; }
     // #228, Host R-56..R-59. Optional structured reference resolver, extension registry, and model sensitivity cap.
     public ReferenceRegistry? ReferenceRegistry { get; init; }
     public Func<ParsedReference, (ReferenceAccessContext Context, ReferenceTargetObject Target)?>? ReferenceResolver { get; init; }
