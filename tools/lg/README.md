@@ -15,7 +15,8 @@
 | 当前为什么不允许升级 | `./lg why upgrade` 或 `./lg why upgrade dev.longe.notes` |
 | 一款应用调用另一款为什么被拒 | `./lg why call` 或 `./lg why call dev.longe.wired.tasks`。只读，不能确认或撤回接线。 |
 | 一款应用的后台程序为什么不答复 | `./lg why worker` 或 `./lg why worker <应用 ID>`。只读，不会拉起它，也不能重试。 |
-| 解释包错误 | `./lg code BAD_PACKAGE` |
+| 一次应用联网代发请求为何被拒 | `./lg why request`、`./lg why request <应用 ID>` 或 `./lg why request <应用 ID> <目的地编号>`。只读，返回脱敏诊断与清单声明的目的地，不重发请求。 |
+| 解释包错误 | `./lg code BAD_PACKAGE` 或 `./lg code NETWORK_REDIRECT_REFUSED` 等联网错误码 |
 | 预览或制作两个测试包，不安装 | `./lg data seed` 或 `./lg data seed --write`。开发者模式默认打开，关掉后答复 `DENIED`。 |
 | 创建会议室合成项目 | 先预览 `./lg data seed meeting 0`，确认后加 `--write`。可用 0 至 4294967295 作为种子，0 对应 10:00。每次只在全新临时目录生成正常、零间隔、缺决议和材料干扰四种情形。返回待选材料及目标，不安装、不启动、不发模型请求。 |
 | 重建一份 M3 合成样本 | 先预览 `./lg data seed m3 meeting-grid`，确认后加 `--write`。样本名取自 [M3 样本](../../tests/m3/samples.json)：`meeting-grid`、`same-name-workspaces`、`v7-to-v8`、`approval-orders`、`skill-versions`、`broken-tutorial`。每次在全新临时目录写出完整清单 `sample.json` 和初始文件，返回独立预期，不安装、不启动、不发模型请求。 |
@@ -24,6 +25,7 @@
 | 生成 M4 准入与依赖样例 | 先预览 `./lg data seed m4`，确认后加 `--write`，开发者模式要开着。在全新临时目录签出随记 1.0.0、依赖它的待办、同版本另一份随记和随记 2.0.0 四个包，另写带主题、旧写法和契约版本不符的三个文件夹，打包它们会被拒。接线的样例有十二个包：开放接口的随记（另有不多要什么的 1.1.0 和撤掉接口的 2.0.0），要用它的待办和读书笔记，多用一项操作的待办，可以同时接几款的摘要，会接替随记的便签（另有试运行会失败的一份和没写接替的一份），自己带着这一块的书桌和接替它的书架。返回每项预期的动作或拒绝代码，不安装、不启动。 |
 | 生成案头与本机 Agent 样例 | 先预览 `./lg data seed desk`，确认后加 `--write`，开发者模式要开着。在全新临时目录签出比随带的旧一版的待办（货架上给「更新」）、改过一处的一版和试运行会失败的一版，另写 Codex 和 Claude Code 的离线替身，不联网，也不用账号。把返回的 `start.PATH` 放在最前面再启动 Longe，就能演示交给本机 Agent。在替身旁边写 `codex.mode`，内容用 `login`、`old` 或 `slow`，可以看没登录、版本太旧和做到一半的样子。返回的 `say` 是三句同类的话，各开一段会话说一遍，案头会提一次。不安装、不启动。 |
 | 生成拾页笔记合成样例 | 先预览 `./lg data seed shiye`，确认后加 `--write`。在全新临时目录签出纯页面签名应用 `shiye-1.0.0.longe`（使用正式接口 `longe.resource.read@1`，无工作进程）并生成 `shiye-seed-books.json`（含两本同名《山谷书店》与一本《秋日手札》及哨兵编号）。不安装、不启动。 |
+| 生成应用联网与本机假服务样例 | 先预览 `./lg data seed network`，确认后加 `--write`，开发者模式要开着。在全新临时目录签出带 `network` 目的地的 `network-reader-1.0.0.longe`、扩大范围触发重确认的 `network-reader-1.1.0.longe`，并写出带回环目的地的 `mock-loopback-app/` 文件夹与可本地运行的零依赖假服务脚本 `mock-server.mjs`。不安装、不启动、不发外网请求。 |
 | 生成技能库样例 | 先预览 `./lg data seed skills`，确认后加 `--write`。在全新临时目录写出能导入的「写周报」、改过以后的同一份、另一份同名的和「评审清单」，再加十一份各有一处毛病、应当拒收的文件夹。把 `samples` 里的路径粘贴进技能库的「发现」，页面应出现同一项的 `says`。试更新时先导入 `update.of`，再把它的内容换成 `update.with` 的，然后点「检查更新」。不读写 `~/.claude/skills` 这类用户目录，不安装、不启动、不发模型请求。 |
 | 预览或制作开发包 | `./lg pack <目录> <输出文件>`，确认后加 `--write`。开发者模式打开时才签名，与应用管理的打包用同一把本机开发密钥、同一套判定，被拒时 `result.detail` 逐项给出原因。见[本机契约](../../docs/local-package.md)。 |
 | 启动和停止 | `./lg up --write`、`./lg down --write`。`down` 等应用的后台程序也都退出了才答复已停止，正常几秒内。 |

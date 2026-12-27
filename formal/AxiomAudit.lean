@@ -227,6 +227,14 @@ import Formal
 #print axioms Formal.Admission.without_worker_unchanged
 #print axioms Formal.Admission.pack_never_worker
 #print axioms Formal.Admission.pack_rejects_what_install_rejects
+#print axioms Formal.Admission.accepted_network_formed
+#print axioms Formal.Admission.bundled_never_loopback
+#print axioms Formal.Admission.loopback_requires_dev_local_allowlist
+#print axioms Formal.Admission.widened_network_requires_reconfirm
+#print axioms Formal.Admission.unwidened_network_no_reconfirm
+#print axioms Formal.Admission.added_dest_is_widened
+#print axioms Formal.Admission.added_method_is_widened
+#print axioms Formal.Admission.widened_path_is_widened
 #print axioms Formal.Dependencies.setApp_any
 #print axioms Formal.Dependencies.turnOn_id
 #print axioms Formal.Dependencies.turnOff_id
@@ -744,3 +752,32 @@ import Formal
 #print axioms Formal.SessionDeletion.shutdown_leaves_no_dangling_reservation
 #print axioms Formal.SessionDeletion.shared_attachment_never_deleted
 #print axioms Formal.SessionDeletion.attachment_deleted_iff_exclusive
+
+-- M15-3 (#330) Application Network Proxy (R-79..R-81)
+#print axioms Formal.AppNetwork.worker_never_admitted
+#print axioms Formal.AppNetwork.trial_never_admitted
+#print axioms Formal.AppNetwork.admitted_origin_in_manifest
+#print axioms Formal.AppNetwork.undeclared_dest_never_admitted
+#print axioms Formal.AppNetwork.admitted_path_and_method_whitelisted
+#print axioms Formal.AppNetwork.invalid_path_never_admitted
+#print axioms Formal.AppNetwork.unlisted_method_never_admitted
+#print axioms Formal.AppNetwork.over_request_limit_never_admitted
+#print axioms Formal.AppNetwork.rate_limited_never_admitted
+#print axioms Formal.AppNetwork.loopback_never_uses_proxy
+#print axioms Formal.AppNetwork.proxy_failure_never_downgrades
+#print axioms Formal.AppNetwork.direct_nonpublic_never_sends
+#print axioms Formal.AppNetwork.invalid_cert_never_sends_https
+#print axioms Formal.AppNetwork.redirect_never_followed
+#print axioms Formal.AppNetwork.redirect_rejects_with_code
+#print axioms Formal.AppNetwork.over_response_limit_never_delivered
+#print axioms Formal.AppNetwork.set_cookie_never_delivered
+#print axioms Formal.AppNetwork.not_active_never_starts
+#print axioms Formal.AppNetwork.stale_gen_never_starts
+#print axioms Formal.AppNetwork.not_active_never_delivers
+#print axioms Formal.AppNetwork.step_preserves_wellFormed
+#print axioms Formal.AppNetwork.run_preserves_wellFormed
+#print axioms Formal.AppNetwork.disable_cancels_all_inflight
+#print axioms Formal.AppNetwork.repair_cancels_all_inflight
+#print axioms Formal.AppNetwork.uninstall_cancels_all_inflight
+#print axioms Formal.AppNetwork.generation_change_cancels_all_inflight
+#print axioms Formal.AppNetwork.stale_inflight_never_delivers

@@ -57,6 +57,7 @@ const SEARCH_CATALOG = [
   { id: 'tab-apps', tab: 'apps', title: '应用管理与签名包', section: '应用管理', keywords: '应用 管理 安装 卸载 停用 启用 重装 导出 随附 app package' },
   { id: 'wirings', tab: 'apps', title: '应用之间的接线', section: '应用管理', keywords: '接线 接口 提供方 使用方 撤回 更换 接替 确认 wiring' },
   { id: 'developer-mode', tab: 'apps', title: '开发者模式', section: '应用管理', keywords: '开发者 开发者模式 打包 本机开发者 试验接口 developer pack' },
+  { id: 'developer-loopback', tab: 'apps', title: '本机假服务回环来源', section: '应用管理', keywords: '联网 回环 loopback localhost 127.0.0.1 假服务 开发者模式 network' },
   { id: 'remote-access', tab: 'apps', title: '个人远端接入', section: '应用管理', keywords: '远端 远程 隧道 配对 吊销 紧急断开 relay remote' },
   { id: 'help-cover', tab: 'help', helpTopic: 'cover', title: '帮助与教程简介', section: '帮助与教程', keywords: '帮助 教程 文档 说明书 指南 help tutorial manual' },
   { id: 'help-start', tab: 'help', helpTopic: 'start', title: '第一次使用 Longe', section: '帮助与教程', keywords: '入门 新手 安装 签名包 添加应用 start' },
@@ -1590,19 +1591,65 @@ export function createSettingsPage(ctx) {
     return [section('接线', body, { desc: '哪款应用用哪款应用的接口。在这里确认过，才能互相调用。' })]
   }
 
-  // S-19, R-22. The owner's switch for developer mode. It opens the same trusted dialogs as the
-  // main 应用管理; the switch itself never flips until the Host has switched.
+  // S-19, R-22, R-77. The owner's switch for developer mode and per-origin loopback allowlist.
   function developerSection() {
     const mode = ctx.developerState()
+    const paused = ctx.isBusy() || !!ctx.getStorage()?.admissionPaused
     const toggle = node('button', null, 'uiSwitch')
     toggle.type = 'button'
     toggle.setAttribute('role', 'switch')
     toggle.setAttribute('aria-checked', String(mode.enabled))
     toggle.setAttribute('aria-label', '开发者模式')
     toggle.append(node('span'))
-    toggle.disabled = ctx.isBusy() || !!ctx.getStorage()?.admissionPaused
+    toggle.disabled = paused
     toggle.onclick = () => ctx.toggleDeveloper()
-    return section('', card(row({ id: 'developer-mode', title: '开发者模式', hint: ctx.developerHint(), control: toggle })))
+    const items = [row({ id: 'developer-mode', title: '开发者模式', hint: ctx.developerHint(), control: toggle })]
+    if (mode.enabled && ctx.loopbackState && ctx.setLoopbackOrigin) {
+      const lb = ctx.loopbackState()
+      const origins = lb?.origins || []
+      const controls = node('div', null, 'spLoopbackBox')
+      const input = node('input', null, 'spLoopbackInput mono')
+      input.type = 'text'
+      input.placeholder = 'http://127.0.0.1:17399'
+      input.setAttribute('aria-label', '本机回环来源')
+      input.disabled = paused
+      const addBtn = actionBtn('允许', async () => {
+        const val = input.value.trim()
+        if (!val) return
+        try {
+          await ctx.setLoopbackOrigin(val, true)
+          input.value = ''
+        } catch (err) {
+          appsNotice = err?.message || '来源格式有误，需为 http(s)://127.0.0.1:端口 或 localhost:端口。'
+          appsNoticeBad = true
+          paintAppsNotice()
+        }
+      }, 'secondary')
+      addBtn.disabled = paused
+      const form = node('div', null, 'spLoopbackForm')
+      form.append(input, addBtn)
+      controls.append(form)
+      if (origins.length) {
+        const list = node('ul', null, 'relations')
+        for (const origin of origins) {
+          const li = node('li', null, 'relation')
+          li.append(node('span', origin, 'mono'))
+          const rm = actionBtn('移除', () => ctx.setLoopbackOrigin(origin, false).catch(() => {}), 'secondary')
+          rm.disabled = paused
+          li.append(rm)
+          list.append(li)
+        }
+        controls.append(list)
+      }
+      items.push(row({
+        id: 'developer-loopback',
+        title: '本机假服务回环来源',
+        hint: '仅本机开发密钥签名的包可访问这里逐个允许的回环地址；不经系统代理，正式发布包一律拒绝。',
+        control: controls,
+        wrap: true
+      }))
+    }
+    return section('', card(...items))
   }
 
   function helpPracticeBridge() {

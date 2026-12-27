@@ -260,6 +260,16 @@ public sealed partial class HostService(string home, PackageSource source, IStar
         lock (gate) return RequireActive(Required());
     }
 
+    // R-78. Declared network destinations of the currently installed active/disabled package.
+    internal IReadOnlyList<NetworkDestination> ActiveNetwork()
+    {
+        lock (gate)
+        {
+            var r = Snapshot();
+            return r == null ? [] : Installed(r)?.Application?.Network ?? [];
+        }
+    }
+
     // R-48. The verified package on record, enabled or not, with developer mode on or closed. Reading it runs nothing.
     internal VerifiedPackage OnRecord()
     {

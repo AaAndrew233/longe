@@ -6,8 +6,8 @@
 
 | 指标 | 数量 |
 | --- | ---: |
-| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 152 |
-| 已配 `// route:` 契约注解 | 152 |
+| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 156 |
+| 已配 `// route:` 契约注解 | 156 |
 | 未覆盖实时路由 | 0 |
 | 过期注解（代码已移除） | 0 |
 | `/api/wiring/follow` WebSocket 帧协议条目 | 12 |
@@ -51,6 +51,10 @@
 | `GET` | `/api/export/{key}` | Host & Apps | `covered` |
 | `GET` | `/api/files/{key}` | Host & Apps | `covered` |
 | `GET` | `/api/history/{key}` | Host & Apps | `covered` |
+| `GET` | `/api/network/diagnostics` | Host & Apps | `covered` |
+| `GET` | `/api/network/loopback` | Host & Apps | `covered` |
+| `POST` | `/api/network/loopback` | Host & Apps | `covered` |
+| `POST` | `/api/network/request` | Host & Apps | `covered` |
 | `GET` | `/api/open/{key}` | Host & Apps | `covered` |
 | `POST` | `/api/picker` | Host & Apps | `covered` |
 | `GET` | `/api/preferences` | Preferences & Rail | `covered` |

@@ -33,9 +33,21 @@ public sealed class AdmissionFormalVectorTests
         _ => throw new InvalidDataException(name)
     };
 
+    private static NetworkDestination ParseDest(JsonElement el) =>
+        new(el.GetProperty("id").GetString()!,
+            el.GetProperty("origin").GetString()!,
+            el.GetProperty("paths").EnumerateArray().Select(e => e.GetString()!).ToArray(),
+            el.GetProperty("methods").EnumerateArray().Select(e => e.GetString()!).ToArray());
+
+    private static NetworkDestination[] Dests(FormalVector v, string key) =>
+        v.Get(key).EnumerateArray().Select(ParseDest).ToArray();
+
     private static HostFacts Host(FormalVector v) =>
         new(v.GetBoolean("mode"), Strings(v, "registered"), Strings(v, "contracts").Select(ParseContract).ToArray())
-            { Interfaces = Strings(v, "interfaces") };
+        {
+            Interfaces = Strings(v, "interfaces"),
+            LoopbackOrigins = Strings(v, "loopbackOrigins"),
+        };
 
     private static PackageFacts Facts(FormalVector v, bool withSigner = true) =>
         new(withSigner && v.GetBoolean("envelope"), withSigner ? SignerOf(v.GetString("signer")) : Signer.Unknown,
@@ -43,7 +55,8 @@ public sealed class AdmissionFormalVectorTests
             v.GetString("contract"), Strings(v, "capabilities"), Strings(v, "experimental"))
         {
             Provides = Strings(v, "provides"), Consumes = Strings(v, "consumes"), Supersedes = Strings(v, "supersedes"),
-            Worker = v.GetBoolean("worker")
+            Worker = v.GetBoolean("worker"),
+            Network = Dests(v, "network"),
         };
 
     private static string Text(AdmissionVerdict verdict) =>
@@ -83,6 +96,11 @@ public sealed class AdmissionFormalVectorTests
                 var updated = Admission.Update(Host(v), ParseContract(v.GetString("current")), Facts(v));
                 Assert.Equal(Expected(), updated.Accepted is { } u ? "accept:" + u.Version : updated.Code);
                 break;
+            case "updateNetwork":
+                var netUpdated = Admission.UpdateNetwork(Host(v), ParseContract(v.GetString("current")),
+                    Dests(v, "currentNetwork"), Facts(v), v.GetBoolean("networkReconfirmed"));
+                Assert.Equal(Expected(), netUpdated.Accepted is { } nu ? "accept:" + nu.Version : netUpdated.Code);
+                break;
             case "reinstall":
                 var retained = v.Get("retained");
                 var again = Admission.Reinstall(Host(v), retained.ValueKind == System.Text.Json.JsonValueKind.Null ? null : retained.GetInt32(),
@@ -103,6 +121,6 @@ public sealed class AdmissionFormalVectorTests
     public void EveryOpIsReplayed()
     {
         var ops = FormalVectors.All(FileName).Select(v => v.Op).Distinct().ToArray();
-        Assert.Equal(new[] { "range", "select", "caps", "interface", "inspect", "update", "reinstall", "pack" }, ops);
+        Assert.Equal(new[] { "range", "select", "caps", "interface", "inspect", "update", "updateNetwork", "reinstall", "pack" }, ops);
     }
 }

@@ -154,6 +154,8 @@ def unit():
         raise ValueError("Missing ROUTES.md EndpointDataSource contract gate")
     if sum(name.startswith("Longe.Host.Tests.JsonContractTests.") for name in names) < 9:
         raise ValueError("Missing generated JSON compatibility cases")
+    if sum(name.startswith("Longe.Host.Tests.AppNetworkTests.") for name in names) < 11:
+        raise ValueError("Missing M15 #330 application network egress cases")
     return {"passed": passed, "injectionCases": len(binding), "crossEndCases": len(cross_end),
             "nestedCases": len(nested), "viewCases": len(views), "handoff": sorted(required),
             "takenFromReuse": ported, "wired": wired, "backgroundPrograms": len(programs), "bundled": len(bundled)}
@@ -286,8 +288,9 @@ def formal():
     if len(reins_cases) != 1422 or len(reins_replays) != len(reins_cases) or len(set(reins_replays)) != len(reins_cases):
         raise ValueError("Incomplete or duplicate liupei reins replay")
     m4 = {}
-    # Host F-12 (D-99) is checked with them: it widens the same admission and answers the same wirings.
-    for file, cls, expected in (("admission-vectors.json", "AdmissionFormalVectorTests", 660),
+    # Host F-12 (D-99) and M15 #330 (R-77..R-81) are checked with them: they widen admission and add app network egress.
+    for file, cls, expected in (("admission-vectors.json", "AdmissionFormalVectorTests", 692),
+                                ("app-network-vectors.json", "AppNetworkFormalVectorTests", 87),
                                 ("memory-selection-vectors.json", "MemorySelectionFormalVectorTests", 40),
                                 ("dependencies-vectors.json", "DependenciesFormalVectorTests", 459),
                                 ("developer-mode-vectors.json", "DeveloperModeFormalVectorTests", 158),
@@ -609,6 +612,13 @@ def browser():
     run(["python3","-B","build/check-results.py","remote-access.xml"])
     if len(list(ET.parse(output("remote-access.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing remote access UI checks")
+    # Host F-18 / S-73..S-75 / R-77..R-81 (M15 #330). App network allowlist, window.Longe.request, preview/detail/reconfirm.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "app-network.xml"),"tests/browser/app-network.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","app-network.xml"])
+    if len(list(ET.parse(output("app-network.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing M15 #330 app-network browser checks")
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
                  "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
                  "agent-liupei-agent-1024","agent-liupei-agent-702",

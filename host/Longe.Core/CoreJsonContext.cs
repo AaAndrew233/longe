@@ -96,6 +96,19 @@ internal sealed record TrialStampPayload(string Key, Command Change, Draft Copy)
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(JsonElement))]
 [JsonSerializable(typeof(RemoteAccessState))]
+[JsonSerializable(typeof(NetworkDestination))]
+[JsonSerializable(typeof(NetworkDestination[]))]
+[JsonSerializable(typeof(WidenedPathItem))]
+[JsonSerializable(typeof(WidenedMethodItem))]
+[JsonSerializable(typeof(NetworkWidening))]
+[JsonSerializable(typeof(AppNetworkRequest))]
+[JsonSerializable(typeof(AppNetworkResponse))]
+[JsonSerializable(typeof(NetworkDiagnosticRecord))]
+[JsonSerializable(typeof(NetworkDiagnosticsView))]
+[JsonSerializable(typeof(LoopbackAllowlistView))]
+[JsonSerializable(typeof(LoopbackAllowlistChange))]
+[JsonSerializable(typeof(AppNetworkLoopbackRecord))]
+[JsonSerializable(typeof(Dictionary<string, string>))]
 internal sealed partial class CoreJsonContext : JsonSerializerContext
 {
     private static CoreJsonContext? strictInstance;
