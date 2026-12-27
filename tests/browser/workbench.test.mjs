@@ -171,6 +171,7 @@ async function loopbackModel(t){
       return
     }
     let body=''
+    req.setEncoding('utf8')
     req.on('data',d=>{body+=d})
     req.on('end',()=>{
       bodies.push(JSON.parse(body||'{}'))
@@ -4119,6 +4120,7 @@ test('D-35 S-37 / configure providers, build a route, choose beside the composer
       return
     }
     let text=''
+    req.setEncoding('utf8')
     req.on('data',d=>{text+=d}).on('end',()=>{
       const {model}=JSON.parse(text)
       asked.push(model)
