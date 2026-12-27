@@ -48,5 +48,5 @@ internal static class ContextMeter
     }
 
     internal static bool Fits(int input,int maxInput,int reserve,int capacity)=>
-        input>=0 && input<=maxInput && (long)input+reserve<=capacity;
+        ContextBudgetCore.EvaluateProfile(capacity,reserve,maxInput,false,input).Fits;
 }
