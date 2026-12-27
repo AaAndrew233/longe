@@ -3,7 +3,7 @@ import LongeShellCore
 
 /// Drives ControlPipeClient against a real child. Shared by `swift test` and the swiftc fallback runner.
 enum PipeProbe {
-    static func run(_ check: (Bool, String) -> Void) async throws {
+    static func run(_ check: @Sendable (Bool, String) -> Void) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("longe-pipe-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

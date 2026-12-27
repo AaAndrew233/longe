@@ -7,6 +7,7 @@
   - 代码目录（`MacOS/`、`Helpers/`、`Frameworks/`）严格只放 Mach-O，托管程序集与静态资源放 `Resources/runtime/`、`Resources/web/`、`Resources/bundled-apps/`（避免签名落扩展属性导致 Sparkle 增量补丁拒收）。
   - 按文件魔数识别全部 Mach-O（含 `libe_sqlite3.dylib` 与随附运行时 dylib），由里到外逐个签名：先 `Frameworks/`，再 `Resources/runtime/`，再 `Helpers/longe-host`，再 `MacOS/Longe`，最后整个 `Longe.app`。
   - SDK 自带的启动器默认在自己旁边找 `Longe.Host.dll`。装配时把里面的路径改为 `../Resources/runtime/Longe.Host.dll`，再签名。
+  - 临时签名没有 Team ID，系统的库校验会拒绝包内所有动态库。所以只在临时签名时，Host 多带一项 `disable-library-validation`，外壳不启用强化运行时。正式签名不变。
   - 检查 `Info.plist` 钉住 Sparkle ≥ `2.9.6`、`SUVerifyUpdateBeforeExtraction=true`、`SURequireSignedFeed=true`、`SUEnableSystemProfiling=false`。
   - 本机无有效 Developer ID 证书时（`0 valid identities found`）显式使用 ad-hoc 签名（`-`），Apple Developer ID 签名与公证必须如实记入 `outsideScope`，绝不伪造回执。
 - `generate_appcast.py`：

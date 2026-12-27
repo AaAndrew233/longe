@@ -8,12 +8,13 @@
 
 - `DetachedWindowManager`：仅放行当前回环端口 `/apps?view=<id>#ticket=...`；共用单一 `WKWebsiteDataStore.nonPersistent()` 实例；同时接管 `webViewDidClose` 与红灯/`Cmd+W` `windowWillClose` 经控制管道幂等发送 `view.close`；`DetachedLayoutStore` 严格只持久化位置/尺寸，不含正文、代次或票据。
 - `QuitCoordinator`：显式枚举状态机覆盖全部 6 条路径（关最后一窗留 Dock 保 Host、空闲 `Cmd+Q` 直接合作式退出、繁忙 `Cmd+Q` 取消、更新重启等待合作式停止、超过 10 秒有界等待后开放显式「强制退出」逃生阀令下次启动按 `Journal.Recover` 落 `interrupt`、系统注销/关机跳过模态直接有序停机落盘）。
-- `LongeShellCoreTests`：**8/8 suites PASSED**；实机 `WKWebView` `--self-test-report` 全部标志 `true`（`t0ToT1Ms: 69.44 ms`）。
+- `LongeShellCoreTests`：初次 8/8；复核后 10 项全过，含真实子进程的描述符 3、4、重启与无响应 Host；实机 `WKWebView` `--self-test-report` 全部标志 `true`（`t0ToT1Ms: 69.44 ms`）。
 
 ## 2. P3 应用包由里到外签名与 D-99 / `libe_sqlite3.dylib` 校验
 
 - `deploy/macos/assemble_and_sign.py`：严格校验 `MacOS/`、`Helpers/`、`Frameworks/` 仅含 Mach-O；按魔数识别全部 Mach-O（含 `osx-arm64/native/libe_sqlite3.dylib`）；**不使用 `--deep`**，严格按 `Frameworks/` → `Resources/runtime/` → `Helpers/longe-host`（仅 `com.apple.security.cs.allow-jit`，固定标识 `ai.longe.desktop.host`）→ `MacOS/Longe`（零 entitlements）→ 外层 `Longe.app` 顺序签名。
 - 实测结果：`codesign --verify --deep --strict` 通过；`MacOS/Longe` 无 `allow-jit`；`Helpers/longe-host` 仅含 `com.apple.security.cs.allow-jit` 且 Hardened Runtime 下可正常执行（模拟 D-99 工作进程启动）。
+- 复核（2026-12-27，macOS arm64，Swift 6.4）：真实 `dotnet publish` 产物装配后，`Helpers/longe-host` 能加载 `Resources/runtime/` 并运行 `_ suggest`。此前两处问题会让它起不来：启动器在自己旁边找 `Longe.Host.dll`；临时签名没有 Team ID，库校验拒绝 `libhostfxr.dylib`。前者装配时改写路径，后者只在临时签名时放开库校验。未用打包外壳打开正式档案。
 - 证书现状：`security find-identity -v -p codesigning` 返回 **`0 valid identities found`**，故本机采用显式 ad-hoc（`-`）签名演练；未新建或吊销证书、未提交私钥。
 
 ## 3. Sparkle 2 本地 `127.0.0.1` 升级与坏版撤回演练（D-21）

@@ -67,6 +67,10 @@ await new Promise(r => setTimeout(r, 20))
 assert.equal(sockets.length, 1)
 assert.equal(sockets[0].sent[0].session, 'a'.repeat(64))
 
+// A sent call cannot be answered on the closed connection, so it must settle.
+const sent = page.call('longe.test@1', 'read')
+const settled = sent.then(() => 'answered', error => error.code)
+
 // Proactive renewal swaps onto token2 cleanly with re-announced attend and zero errors.
 token = 'b'.repeat(64)
 wiring.renewSession()
@@ -76,6 +80,15 @@ assert.equal(sockets[0].closed, true)
 assert.equal(sockets[1].sent[0].op, 'hello')
 assert.equal(sockets[1].sent[0].session, 'b'.repeat(64))
 assert.equal(sockets[1].sent[1].op, 'attend')
+assert.equal(await Promise.race([settled, new Promise(r => setTimeout(r, 200, 'hung'))]), 'OFFLINE')
+
+// A call made before the new connection is ready is still sent once.
+wiring.renewSession()
+const queued = page.call('longe.test@1', 'read')
+queued.catch(() => {})
+wiring.renewSession()
+await new Promise(r => setTimeout(r, 20))
+assert.equal(sockets.at(-1).sent.filter(message => message.op === 'call').length, 1)
 page.leave()
 """
         proc = subprocess.run(

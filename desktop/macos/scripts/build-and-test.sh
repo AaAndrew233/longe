@@ -145,7 +145,7 @@ struct TestRunner {
         expect(q6.completePowerOff() == .readyToTerminate(mode: .powerOffGraceful), "poweroff completes gracefully")
 
         // 9. Real child process: descriptors 3 and 4, restart, and a Host that never answers.
-        try await PipeProbe.run { cond, msg in expect(cond, msg) }
+        try await PipeProbe.run { @Sendable cond, msg in expect(cond, msg) }
         expect(QuitCoordinator.parseTasksStatus(nil).tasks == [QuitCoordinator.unknownStatus], "unknown is not idle")
         expect(QuitCoordinator.isSystemPowerOff(quitReason: 0x7368_7574) && !QuitCoordinator.isSystemPowerOff(quitReason: nil), "quit reason")
 

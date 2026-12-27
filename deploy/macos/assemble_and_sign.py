@@ -20,6 +20,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 
 
 MACHO_MAGICS = {
@@ -123,10 +124,10 @@ def codesign_item(target: Path, identity: str, entitlements: Path | None, harden
     cmd = ["codesign", "--force", "--sign", identity]
     if identifier:
         cmd += ["--identifier", identifier]
-    if hardened and identity != "-":
-        cmd += ["--options", "runtime", "--timestamp"]
-    elif hardened:
+    if hardened:
         cmd += ["--options", "runtime"]
+        if identity != "-":
+            cmd.append("--timestamp")
     if entitlements is not None:
         cmd += ["--entitlements", str(entitlements)]
     cmd.append(str(target))
@@ -199,17 +200,29 @@ def assemble(
             codesign_item(item, identity, entitlements=None, hardened=True)
             signed_order.append(str(item.relative_to(out_app)))
     # 3. Helpers/longe-host (minimal allow-jit, fixed identifier for keychain continuity).
-    codesign_item(host_dest, identity, entitlements=host_entitlements, hardened=True, identifier="ai.longe.desktop.host")
+    # Ad-hoc code has no Team ID, so library validation would refuse libhostfxr and every other
+    # bundled dylib. Local drills lift only that check; the released entitlements stay as they are.
+    ad_hoc = identity == "-"
+    with tempfile.TemporaryDirectory() as td:
+        entitlements = host_entitlements
+        if ad_hoc:
+            with host_entitlements.open("rb") as f:
+                merged = plistlib.load(f)
+            merged["com.apple.security.cs.disable-library-validation"] = True
+            entitlements = Path(td) / "host-adhoc.entitlements"
+            entitlements.write_bytes(plistlib.dumps(merged))
+        codesign_item(host_dest, identity, entitlements=entitlements, hardened=True, identifier="ai.longe.desktop.host")
     signed_order.append(str(host_dest.relative_to(out_app)))
     # 4. MacOS/Longe (zero entitlements).
     with shell_entitlements.open("rb") as f:
         shell_ent_data = plistlib.load(f)
     if shell_ent_data:
         raise ValueError("Shell entitlements must remain empty (zero JIT entitlements)")
-    codesign_item(shell_dest, identity, entitlements=None, hardened=True, identifier="ai.longe.desktop")
+    # Same limit for the shell, which must keep zero entitlements: no hardened runtime when ad-hoc.
+    codesign_item(shell_dest, identity, entitlements=None, hardened=not ad_hoc, identifier="ai.longe.desktop")
     signed_order.append(str(shell_dest.relative_to(out_app)))
     # 5. Outer Longe.app bundle.
-    codesign_item(out_app, identity, entitlements=None, hardened=True, identifier="ai.longe.desktop")
+    codesign_item(out_app, identity, entitlements=None, hardened=not ad_hoc, identifier="ai.longe.desktop")
     signed_order.append(".")
 
     verify = subprocess.run(["codesign", "--verify", "--deep", "--strict", str(out_app)], capture_output=True, text=True)

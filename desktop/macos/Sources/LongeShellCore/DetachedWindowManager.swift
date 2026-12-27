@@ -111,6 +111,8 @@ public final class DetachedWindowManager: NSObject, NSWindowDelegate {
         super.init()
     }
 
+    /// Every detached page holds a session of its own, so renewal has to reach each of them.
+    var openWebViews: [WKWebView] { entriesByViewId.values.map(\.webView) }
     public var openCount: Int { entriesByViewId.count }
     public var openViewIds: [String] { Array(entriesByViewId.keys).sorted() }
 

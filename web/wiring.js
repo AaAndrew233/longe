@@ -173,6 +173,15 @@ export function createWiring({ session, ended, open = url => new WebSocket(url),
       prior.onopen = prior.onmessage = prior.onclose = null
       try { prior.close() } catch { /* already closed */ }
     }
+    // A sent call loses its answer with the old connection. Unsent ones stay queued for the next hello.
+    for (const page of pages.values()) {
+      const unsent = new Set(page.waiting.map(message => message.id))
+      for (const [id, call] of [...page.calls]) {
+        if (unsent.has(id)) continue
+        page.calls.delete(id)
+        call.reject(refusal('OFFLINE', call.name))
+      }
+    }
     if (timer != null) { clock.clearTimeout?.(timer); timer = null }
     attempts = 0
     connect()

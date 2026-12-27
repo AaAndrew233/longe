@@ -435,45 +435,40 @@ public final class AppController: NSObject, NSApplicationDelegate, NSWindowDeleg
         let entryArg = entryMode == .apps ? ["--entry", "apps"] : ["--entry", "home"]
         let client = self.pipeClient
         hostStarting = true
-        Task.detached { [weak self] in
-            defer { Task { @MainActor [weak self] in self?.hostStarting = false } }
+        // launch() blocks until the handoff, so it runs off the main actor; its outcome is handled here.
+        let launching = Task.detached { try client.launch(executablePath: hostBin, arguments: entryArg) }
+        Task { @MainActor [weak self] in
+            let outcome = await launching.result
+            guard let self else { return }
+            self.hostStarting = false
             do {
-                let handoff = try client.launch(executablePath: hostBin, arguments: entryArg)
-                await MainActor.run {
-                    guard let self else { return }
-                    self.t2HandoffNs = DispatchTime.now().uptimeNanoseconds
-                    self.hostRunning = true
-                    self.showingRecoveryPage = false
-                    self.activeHandoff = handoff
-                    self.navigationGate.setPort(handoff.port)
-                    self.record([.hostBoot, .pipeHandoff], verdict: .ok)
-                    self.removeExitBanner()
-                    self.webView?.load(URLRequest(url: self.entryMode.pageURL(port: handoff.port, ticket: handoff.ticket)))
-                    self.scheduleNextRenewal(ttlSeconds: self.testCompressedTTL ?? (8 * 60 * 60))
-                }
+                let handoff = try outcome.get()
+                self.t2HandoffNs = DispatchTime.now().uptimeNanoseconds
+                self.hostRunning = true
+                self.showingRecoveryPage = false
+                self.activeHandoff = handoff
+                self.navigationGate.setPort(handoff.port)
+                self.record([.hostBoot, .pipeHandoff], verdict: .ok)
+                self.removeExitBanner()
+                self.webView?.load(URLRequest(url: self.entryMode.pageURL(port: handoff.port, ticket: handoff.ticket)))
+                self.scheduleNextRenewal(ttlSeconds: self.testCompressedTTL ?? (8 * 60 * 60))
             } catch let err as ControlPipeError {
-                await MainActor.run {
-                    guard let self else { return }
-                    let diag: StartupDiagnostic
-                    switch err {
-                    case .startupFailed(let d):
-                        diag = d
-                    case .versionMismatch(let expected, let actual):
-                        diag = StartupDiagnostic(code: "VERSION_MISMATCH", readOnly: true, summary: "外壳版本 \(expected) 与服务版本 \(actual) 不一致。")
-                    case .hostExitedBeforeHandoff(let code):
-                        diag = StartupDiagnostic(code: "UNAVAILABLE", readOnly: true, summary: "本地服务在就绪前退出（状态 \(code)）。")
-                    case .spawnFailed(let code):
-                        diag = StartupDiagnostic(code: "UNAVAILABLE", readOnly: true, summary: "无法拉起本地服务（errno \(code)）。")
-                    default:
-                        diag = StartupDiagnostic(code: "UNAVAILABLE", readOnly: true, summary: "本地服务交接失败。")
-                    }
-                    self.showRecoveryPage(diag)
+                let diag: StartupDiagnostic
+                switch err {
+                case .startupFailed(let d):
+                    diag = d
+                case .versionMismatch(let expected, let actual):
+                    diag = StartupDiagnostic(code: "VERSION_MISMATCH", readOnly: true, summary: "外壳版本 \(expected) 与服务版本 \(actual) 不一致。")
+                case .hostExitedBeforeHandoff(let code):
+                    diag = StartupDiagnostic(code: "UNAVAILABLE", readOnly: true, summary: "本地服务在就绪前退出（状态 \(code)）。")
+                case .spawnFailed(let code):
+                    diag = StartupDiagnostic(code: "UNAVAILABLE", readOnly: true, summary: "无法拉起本地服务（errno \(code)）。")
+                default:
+                    diag = StartupDiagnostic(code: "UNAVAILABLE", readOnly: true, summary: "本地服务交接失败。")
                 }
+                self.showRecoveryPage(diag)
             } catch {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.showRecoveryPage(StartupDiagnostic(code: "UNAVAILABLE", readOnly: true, summary: "本地服务启动异常。"))
-                }
+                self.showRecoveryPage(StartupDiagnostic(code: "UNAVAILABLE", readOnly: true, summary: "本地服务启动异常。"))
             }
         }
     }
@@ -553,16 +548,19 @@ public final class AppController: NSObject, NSApplicationDelegate, NSWindowDeleg
     private func renewSession(trigger: String) async {
         guard hostRunning, renewalScheduler.beginRenewal() else { return }
         do {
-            let ticket = try await pipeClient.requestTicket()
-            guard let js = BridgeGate.dispatchEventJS(
-                capability: .session,
-                action: "renew",
-                payload: ["ticket": ticket, "trigger": trigger]
-            ) else {
-                _ = renewalScheduler.markFailed(previousAttempts: 0)
-                return
+            // A ticket works once, so each window gets its own.
+            for page in [webView].compactMap({ $0 }) + detachedWindows.openWebViews {
+                let ticket = try await pipeClient.requestTicket()
+                guard let js = BridgeGate.dispatchEventJS(
+                    capability: .session,
+                    action: "renew",
+                    payload: ["ticket": ticket, "trigger": trigger]
+                ) else {
+                    _ = renewalScheduler.markFailed(previousAttempts: 0)
+                    return
+                }
+                _ = try? await page.evaluateJavaScript(js)
             }
-            _ = try? await webView?.evaluateJavaScript(js)
             renewalFailures = 0
             record([.sessionRenew], verdict: .ok)
             scheduleNextRenewal(ttlSeconds: testCompressedTTL ?? (8 * 60 * 60))
