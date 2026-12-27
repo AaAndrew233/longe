@@ -2079,7 +2079,7 @@
       let resp;
       try {
         resp = await apiJson(sessionPath(sessionId, '/turns'), { json: { requestId: sendKey, expectedSeq: pendingRequest.expectedSeq, ...body } });
-        if (resp.requestId !== sendKey || !Number.isSafeInteger(resp.acceptedSeq) || resp.acceptedSeq < 1)
+        if (resp?.requestId !== sendKey || !Number.isSafeInteger(resp.acceptedSeq) || resp.acceptedSeq < 1)
           throw new TypeError('missing receipt');
       } catch (sendErr) {
         // An earlier SSE event or a verified snapshot can settle this request even if HTTP never replies.
@@ -2089,6 +2089,12 @@
         // Changing the visible session or rebuilding the DOM must not retain
         // a refused request identity or a copy of its rejected body.
         if (!uncertain) unsettledBySession.delete(sessionId);
+        // The write may be the first operation to learn the session is no longer visible.
+        // BYOK_NOT_FOUND and PROFILE_NOT_FOUND are different: the history is still readable.
+        if (sendErr?.status === 404 && sendErr.code === 'NOT_FOUND') {
+          detachUnreadableSession(sessionId);
+          return;
+        }
         if (ledger && activeSessionId === sessionId) {
           const outcome = ledger.reconcilePendingFailure(sendKey, uncertain ? 'unsure' : (sendErr?.code || 'REJECTED'));
           const pendingNode = el.timeline.querySelector(`.msg[data-send-key="${CSS.escape(sendKey)}"]`);

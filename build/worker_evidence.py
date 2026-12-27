@@ -37,6 +37,7 @@ def check_embed(names):
         "A-21 / a denied reconnect removes the old transcript and leaves typed text untouched",
         "A-21 / 重连游标过期后拒读快照，撤下旧历史并隔离输入",
         "A-21 / 提交序号冲突后拒读快照，撤下旧历史并隔离输入",
+        "A-21 / 提交时会话已不可见，隔离草稿且区分个人模型或配置缺失",
         "A-21 / #235 ThreadStateLedger survives iframe remount, SSE drop, and concurrent stale snapshot without losing or duplicating messages",
     }
     missing = required.difference(names)
