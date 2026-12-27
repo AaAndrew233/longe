@@ -83,6 +83,8 @@ public sealed partial class AgentDesk
                 Cancel(job,reason);
             foreach (var run in activeColdReviews.Values.Where(r=>r.ModelId.StartsWith(prefix,StringComparison.Ordinal)).ToArray())
                 run.Cancel.Cancel();
+            foreach (var run in consolidations.Values.Where(r=>r.Model is RouteModel m && m.Route==route).ToArray())
+                run.Revoke();
             groupsBefore.UnionWith(providers.GroupsUsing(route));
             foreach (var view in access.Values.Where(x=>x.Grant.Model.StartsWith(prefix,StringComparison.Ordinal) ||
                 groupsBefore.Contains(x.Grant.Model))) view.WithdrawExternal();
@@ -91,6 +93,7 @@ public sealed partial class AgentDesk
         {
             var gid=ModelGroup.Prefix+removedGroup;
             foreach (var job in active.Values.Where(x=>x.Model.Selection==gid)) Cancel(job,"REVOKED");
+            foreach (var run in consolidations.Values.Where(r=>r.Selection==gid).ToArray()) run.Revoke();
             foreach (var view in access.Values.Where(x=>x.Grant.Model==gid)) view.WithdrawExternal();
         }
         // D-35. Choosing a group confirmed the addresses it could reach then. A new one needs a new choice.
@@ -202,6 +205,7 @@ public sealed partial class AgentDesk
         log.Append(s,new Note("grant","已选择材料",Workspace:grant.Workspace,Model:s.Model,
             Project:Path.GetFileName(selected.Root),Links:s.Tutorial ? null : ProjectLinks(selected),
             Sources:grant.Materials.Select(m=>m.Source).ToArray(),Step:grant.Revision));
+        CancelConsolidation(s.Id);
         view.ApplyGrant(grant,s.Seq,clearHandoffIfHadMaterials:true);
         if (s.Tutorial) RememberTutorialWorkspace(s.Workspace,selected.Root);
         else Remember(s.Workspace,selected.Root);
@@ -214,6 +218,7 @@ public sealed partial class AgentDesk
         var view=View(s);
         var forgotten=ForgetRoot(s.Workspace);
         CancelColdReview(s.Id);
+        CancelConsolidation(s.Id);
         CancelHostVerify(s.Id);
         ClearUploadsForSession(s.Id);
         Forget(s.Id);
@@ -352,6 +357,7 @@ public sealed partial class AgentDesk
             if (input.SetReasoningEffort) providers?.Remember(input.Model,input.ReasoningEffort);
             else providers?.Remember(input.Model);
         }
+        CancelConsolidation(s.Id);
         view.ApplyRoute(grant,s.Seq,references);
         if (model is GroupModel && input.Model!=previousModel) freshGroups.Add(s.Id);
         else if (input.Model!=previousModel) freshGroups.Remove(s.Id);
@@ -610,6 +616,7 @@ public sealed partial class AgentDesk
                     ? PinnedInstructions.Discover(execProject.Root,execUserDir,resolvedMaxIn)
                     : null;
             }
+            RequireMemoryEgress(s,execModel);
             execFingerprint=Wire.Digest(new {s.Id,execReqId,decision=wait.Id,digest=wait.ProjectPlanDigest,nextMode,s.Model});
             execJob=new Job(s,Wire.Id(),job.Grant,execModel,execSnapshot,execText,write:false,editor.Revision,
                 project:execProject,executor:"longe",pinnedInstructions:execPinned,activePlan:acceptedPlanRecord);
@@ -692,10 +699,11 @@ public sealed partial class AgentDesk
                     log.Append(s,new Note("access","访问权限改为"+nextLabel,Code:nextCode));
                     (execModel as GroupTask)?.Commit();
                     if (execSummary!=null) Summarize(s,execSummary);
-                    log.Append(s,new Note("accepted",execText!,execJob!.Id,JobState.Accepted,execReqId,execFingerprint,
+                    var accepted=log.Append(s,new Note("accepted",execText!,execJob!.Id,JobState.Accepted,execReqId,execFingerprint,
                         Model:s.Model,Sources:job.Grant.Materials.Select(m=>m.Source).ToArray(),
                         Generation:binding.Generation,Capability:execJob.Snapshot.ToStamp(),
                         ProjectPlan:acceptedPlanRecord));
+                    execJob.AcceptedUserSeq=accepted.Seq;
                     if (execJob.PinnedInstructions!=null) lockedInstructions[s.Id]=execJob.PinnedInstructions;
                     else lockedInstructions.Remove(s.Id);
                     freshGroups.Remove(s.Id);

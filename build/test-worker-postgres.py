@@ -13,7 +13,8 @@ from worker_evidence import RACE_CASES, check_robustness
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = ["PostgresWorkflowTests", "M10RobustnessTests", "ProfileAndAccountAuthorityTests",
            "PersonalMemoryClientIsolationTests", "PersonalMemoryProvenanceTests", "AccountLifecycleTests",
-           "CrossClientSessionReadSwitchTests", "MemoryInjectionAndColdReviewTests"]
+           "CrossClientSessionReadSwitchTests", "MemoryInjectionAndColdReviewTests",
+           "MemoryLifetimeTests", "MemoryEmbeddingQueueTests", "MemorySelectionTests"]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--quick", action="store_true", help="Run the database and A-21 probes only")
 args = parser.parse_args()

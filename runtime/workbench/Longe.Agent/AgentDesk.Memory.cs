@@ -112,10 +112,15 @@ public sealed partial class AgentDesk
         model.Profile.Dialogue &&
         LocalAgents.Seat(s.Model) == null;
 
-    private MemoryProjectionResult? ProjectMemoryForJob(
-        Job job,
-        IReadOnlyList<MemorySnapshotRecord>? priorSnapshotsOverride = null,
-        SensitivityLevel? sessionWatermarkOverride = null)
+    private static bool AllowsMemoryEgress(Conversation session, IModel model) =>
+        SensitivityPolicy.AllowsEgress(session.WatermarkLevel, DesktopEgressTrustMapper.MaxAllowedSensitivity(model));
+
+    private static void RequireMemoryEgress(Conversation session, IModel model)
+    {
+        if (!AllowsMemoryEgress(session, model)) throw new DeskError("WATERMARK_EXCEEDED");
+    }
+
+    private MemoryProjectionResult? ProjectMemoryForJob(Job job)
     {
         var s = job.Session;
         if (job.Executor != "longe" || s.Tutorial || s.Incognito || LocalAgents.Seat(s.Model) != null)
@@ -132,50 +137,27 @@ public sealed partial class AgentDesk
             ActorPartition: partition,
             Mode: MemoryInjectionMode.NormalTurn,
             SessionIncognito: s.Incognito,
+            // Prepare may already be planning against the next summary while
+            // the durable sequence still points at an older compaction.
+            PlannedCompactionSummarySeq: job.PreTurnHistoryRows.FirstOrDefault() is { Kind: "summary" } summary
+                ? summary.Seq : null,
             CurrentTurnQuery: job.Question,
             EffectiveMaxInputBytes: effectiveMaxInput,
             TargetModelMaxLevel: targetMaxLevel,
-            PriorSnapshots: priorSnapshotsOverride ?? s.MemorySnapshots,
+            PriorSnapshots: s.MemorySnapshots,
             LastCompactionSummarySeq: s.LastSummarySeq,
             AsOfUtc: Now,
-            SessionWatermark: sessionWatermarkOverride ?? s.WatermarkLevel)).GetAwaiter().GetResult();
+            SessionWatermark: s.WatermarkLevel)).GetAwaiter().GetResult();
     }
 
-    private void ReprojectMemoryOnHandover(Job job)
+    // Reapply eviction and trust to the actual source at dispatch. Regenerate
+    // only history and the current question, never discard the in-turn suffix.
+    private void RefreshMemoryForDispatch(Job job)
     {
-        var s = job.Session;
-        if (job.Executor != "longe" || s.Tutorial || s.Incognito || LocalAgents.Seat(s.Model) != null)
-            return;
-
-        var newTargetMax = DesktopEgressTrustMapper.MaxAllowedSensitivity(job.Model);
-        var midTurnProgress = job.Messages.Count > job.HistoryPrefixCount;
-        var effectiveWatermark = midTurnProgress ? s.WatermarkLevel : job.PreTurnWatermark;
-
-        // D-107 #1: Reject failover to a lower-trust source once prior turns or mid-turn steps already carry higher sensitivity.
-        if (effectiveWatermark > newTargetMax)
-            throw new DeskError("WATERMARK_EXCEEDED");
-
         if (job.MemoryProjection is null) return;
-
-        // Rebuild ONLY the prefix [0..HistoryPrefixCount) from PreTurnHistoryRows + snapshots <= TurnStartSeq,
-        // preserving any in-turn assistant/tool messages [HistoryPrefixCount..] and never duplicating job.Question.
-        var suffix = job.Messages.Skip(job.HistoryPrefixCount).ToList();
-        var preTurnSnapshots = s.MemorySnapshots.Where(snap => snap.SequenceNumber <= job.TurnStartSeq).ToArray();
-        job.MemoryProjection = ProjectMemoryForJob(job, preTurnSnapshots, effectiveWatermark);
-
-        job.Messages.Clear();
-        job.Messages.AddRange(BuildHistoryLinesWithMemorySnapshots(
-            job.PreTurnHistoryRows,
-            job.MemoryProjection,
-            job.Question,
-            job.Files,
-            tagSourceSeq: job.MemoryToolsEnabled,
-            currentAcceptedSeq: job.AcceptedUserSeq,
-            session: s));
-        InsertReferences(job);
-        Materialize(job);
-        job.HistoryPrefixCount = job.Messages.Count;
-        if (suffix.Count > 0) job.Messages.AddRange(suffix);
+        var suffix = job.Messages.Skip(job.HistoryPrefixCount).ToArray();
+        SetHistory(job, job.PreTurnHistoryRows);
+        job.Messages.AddRange(suffix);
     }
 
     private static bool IsGenuineUserTypedEntry(Conversation? session, long seq)
@@ -265,6 +247,7 @@ public sealed partial class AgentDesk
                 Task: job.Id,
                 Generation: binding.Generation,
                 Watermark: proj.HighestInjectedSensitivity,
+                MemoryAnchorSeq: job.AcceptedUserSeq,
                 MemorySnapshot: proj.NewPinnedSnapshotRefs.ToArray()));
             watermarkPersisted = true;
         }
@@ -276,6 +259,7 @@ public sealed partial class AgentDesk
                 Task: job.Id,
                 Generation: binding.Generation,
                 Watermark: proj.HighestInjectedSensitivity,
+                MemoryAnchorSeq: job.AcceptedUserSeq,
                 MemorySnapshot: proj.NewRecallSnapshotRefs.ToArray()));
             watermarkPersisted = true;
         }
@@ -289,8 +273,9 @@ public sealed partial class AgentDesk
                 Watermark: proj.HighestInjectedSensitivity));
         }
 
-        if (proj.SkippedHighSensitivityCount > 0)
+        if (proj.SkippedHighSensitivityCount > 0 && proj.SkippedHighSensitivityCount != job.MemorySkipCount)
         {
+            job.MemorySkipCount = proj.SkippedHighSensitivityCount;
             log.Append(s, new Note(
                 "memoryNotice",
                 Text: $"本次因当前模型信任级别限制，少带了 {proj.SkippedHighSensitivityCount} 条较高敏感级别的记忆。",
@@ -769,6 +754,8 @@ public sealed partial class AgentDesk
                 if (string.IsNullOrWhiteSpace(input.MemoryId)) throw new DeskError("BAD_INPUT");
                 var existing = Memory.Store.GetMemoryByIdAsync(input.MemoryId).GetAwaiter().GetResult()
                     ?? throw new DeskError("NO_SESSION");
+                if (existing.Status != MemoryLifecycleStatus.Active)
+                    return new { ok = false, errorCode = "MEMORY_ARCHIVED", error = "归档记忆只读，请先还原整理批次。" };
                 var nextContent = input.Content != null ? Wire.Plain(input.Content, 8000).Trim() : existing.Content;
                 var nextCategory = input.Category != null
                     ? DesktopMemoryTools.ParseCategory(input.Category, existing.Category)
@@ -818,7 +805,8 @@ public sealed partial class AgentDesk
                 };
                 if (updated.Pinned && WouldExceedPinnedBudget(activePartition, updated))
                     return new { ok = false, errorCode = "PINNED_BUDGET_EXCEEDED", error = "置顶核心记忆超出 2 KiB 上限，请取消其他置顶或精简内容后再置顶。" };
-                Memory.Store.UpdateMemoryAsync(updated).GetAwaiter().GetResult();
+                if (Memory.Store.UpdateMemoryAsync(updated, expectedUpdatedAt: existing.UpdatedAtUtc).GetAwaiter().GetResult() is null)
+                    return new { ok = false, errorCode = "MEMORY_CHANGED", error = "记忆已更改，请刷新后重试。" };
                 return new { ok = true, memory = FormatMemoryDto(updated) };
             }
 
@@ -950,52 +938,6 @@ public sealed partial class AgentDesk
                     exportedAtUtc = Now,
                     memories = all.Select(FormatMemoryDto).ToArray(),
                     candidates = candidates.Select(FormatCandidateDto).ToArray()
-                };
-            }
-
-            case "consolidate":
-            {
-                binding.Space.RequireChange();
-                // Purge expired 30-day soft archives opportunistically on user-initiated consolidation (R-7 §3).
-                Memory.Store.PurgeExpiredArchivesAsync(Now.AddDays(-MemoryPolicyDecisions.SoftArchiveRetentionDays)).GetAwaiter().GetResult();
-
-                var target = string.Equals(input.ScopeKind, "project", StringComparison.OrdinalIgnoreCase) &&
-                             !string.IsNullOrWhiteSpace(input.ScopeId)
-                    ? MemoryPartition.ForDesktopProject(DesktopMemoryEngine.LocalProfileId, input.ScopeId.Trim())
-                    : string.Equals(input.ScopeKind, "global", StringComparison.OrdinalIgnoreCase)
-                        ? MemoryPartition.ForDesktopGlobal(DesktopMemoryEngine.LocalProfileId)
-                        : activePartition;
-
-                // D-107 #5 / A-11: Phase 2 conflict consolidation runs ONLY on explicit user "整理记忆",
-                // gated strictly by the active dialogue model's EgressTrustLevel.
-                IModel? consolidationModel = s != null && !s.Tutorial && !s.Incognito ? Resolve(s) : null;
-                if (consolidationModel != null && (!consolidationModel.Profile.Dialogue || LocalAgents.Seat(consolidationModel.Selection) != null))
-                    consolidationModel = null;
-
-                var consolidator = consolidationModel != null
-                    ? Memory.CreateConsolidator(new DesktopMemoryClusterMerger(consolidationModel, s?.Id ?? "consolidate"))
-                    : Memory.Consolidator;
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-                var result = consolidator.ConsolidateAsync(new ConsolidationRequest(
-                    ActorPartition: target,
-                    TargetPartition: target,
-                    SessionIncognito: s?.Incognito ?? false,
-                    AllowModelAssistedMerge: consolidationModel != null,
-                    ConsolidatorModelMaxSensitivity: consolidationModel != null
-                        ? DesktopEgressTrustMapper.MaxAllowedSensitivity(consolidationModel)
-                        : SensitivityLevel.Public,
-                    AsOfUtc: Now), cts.Token).GetAwaiter().GetResult();
-                return new
-                {
-                    ok = result.Succeeded,
-                    batchId = result.BatchId,
-                    deduplicatedCount = result.DeduplicatedCount,
-                    mergedClusterCount = result.MergedClusterCount,
-                    expiredStatusReminderCount = result.ExpiredStatusReminderCount,
-                    expiredStatusMemoryIds = result.ExpiredStatusMemoryIds,
-                    skippedHighSensitivityClusterCount = result.SkippedHighSensitivityClusterCount,
-                    errorCode = result.ErrorCode,
-                    error = result.ErrorMessage
                 };
             }
 

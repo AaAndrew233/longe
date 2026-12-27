@@ -251,7 +251,7 @@ try
     {
         if (call.Operation=="noteReferences") return Results.Json(await center.NoteReferencesAsync(call,token));
         if (call.Operation=="submit") return Results.Json(await center.SubmitWithReferencesAsync(call,token));
-        return Results.Json(await center.InvokeAsync(call));
+        return Results.Json(await center.InvokeAsync(call,token));
     });
     app.MapPost("/api/authority",async (ServiceRequest call,HttpRequest request,CancellationToken token) =>
     {

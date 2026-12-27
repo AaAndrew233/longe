@@ -284,9 +284,11 @@ def formal():
     m4 = {}
     # Host F-12 (D-99) is checked with them: it widens the same admission and answers the same wirings.
     for file, cls, expected in (("admission-vectors.json", "AdmissionFormalVectorTests", 660),
+                                ("memory-selection-vectors.json", "MemorySelectionFormalVectorTests", 40),
                                 ("dependencies-vectors.json", "DependenciesFormalVectorTests", 459),
                                 ("developer-mode-vectors.json", "DeveloperModeFormalVectorTests", 158),
                                 ("local-agent-vectors.json", "LocalAgentFormalVectorTests", 376),
+                                ("memory-delivery-vectors.json", "MemoryDeliveryFormalVectorTests", 64),
                                 ("wiring-vectors.json", "WiringFormalVectorTests", 274),
                                 ("references-vectors.json", "ReferencesFormalVectorTests", 308),
                                 ("library-skill-vectors.json", "LibrarySkillFormalVectorTests", 40),
@@ -370,7 +372,7 @@ def formal():
     memory_policy = (ROOT / "formal/vectors/memory-policy-vectors.json").read_bytes()
     memory_policy_cases = json.loads(memory_policy)["vectors"]
     memory_policy_runs = [r.attrib["testName"] for r in cases if "MemoryPolicyFormalVectorTests.MatchesLean" in r.attrib["testName"]]
-    if len(memory_policy_cases) != 1107 or len(memory_policy_runs) != len(memory_policy_cases) or len(set(memory_policy_runs)) != len(memory_policy_cases):
+    if len(memory_policy_cases) != 1111 or len(memory_policy_runs) != len(memory_policy_cases) or len(set(memory_policy_runs)) != len(memory_policy_cases):
         raise ValueError("Incomplete or duplicate memory-policy replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)

@@ -489,6 +489,8 @@ internal sealed class BuiltinServices : IApplicationServices
         public Task<Func<object>> PrepareLibraryAsync(string operation,JsonElement input)=>bound.Desk.PrepareLibraryAsync(operation,input);
         public Task<string?> SuggestAsync(string grant,string line,CancellationToken token)=>bound.Desk.SuggestAsync(grant,line,token);
         public Task<object> UsageAsync(JsonElement input,CancellationToken token)=>bound.Desk.UsageAsync(input,token);
+        public Task<object> ConsolidateMemoryAsync(JsonElement input,CancellationToken token)=>
+            bound.Desk.ConsolidateMemoryAsync(input,token);
         public Task<object> ResourceContainersAsync(JsonElement input,CancellationToken token)=>bound.Desk.ResourceContainersHostAsync(input,token);
         public Task<object> NoteReferencesAsync(JsonElement input,CancellationToken token)=>bound.Desk.NoteReferencesAsync(input,token);
         public async Task<object> ResolveReferenceAsync(JsonElement input,CancellationToken token)=>await bound.Desk.ResolveReferenceAsync(input,token).ConfigureAwait(false);

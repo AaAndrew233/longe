@@ -115,8 +115,10 @@ public sealed partial class AgentDesk
         internal readonly bool MemoryToolsEnabled=memoryToolsEnabled;
         internal Longe.Agent.Core.Memory.MemoryProjectionResult? MemoryProjection;
         internal HistoryItem[] PreTurnHistoryRows=[];
-        internal long TurnStartSeq;
-        internal Longe.Agent.Core.Ports.SensitivityLevel PreTurnWatermark;
+        // The floor before a new attempt includes earlier steps of this turn.
+        // Never retain the lower admission value across a retry or handover.
+        internal Longe.Agent.Core.Ports.SensitivityLevel PreTurnWatermark => Session.WatermarkLevel;
+        internal int MemorySkipCount;
         internal long AcceptedUserSeq;
         internal int TurnProposalCount;
         internal bool TurnHadExternalOrToolOutput;
@@ -752,19 +754,17 @@ public sealed partial class AgentDesk
         }
     }
 
-    private void ApplyHandover(Job job)
+    private bool ApplyHandover(Job job)
     {
-        if ((job.Model as GroupTask)?.TakeNotice() is not { } handover) return;
+        if ((job.Model as GroupTask)?.TakeNotice() is not { } handover) return false;
         // R-10 / D-35. Another pre-authorized model in the group takes over: drop former private state and refresh snapshot.
         for (var i=0;i<job.Messages.Count;i++)
             if (job.Messages[i].PrivateReasoning!=null)
                 job.Messages[i]=job.Messages[i] with {PrivateReasoning=null};
         job.Snapshot=ResolveSnapshot(job.Model,job.Grant,job.Write,ReadEditor(),job.Method,job.Project,
             job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources);
-        // M11 R-1 §2 / R-4 §3 / D-107 #1: Re-evaluate desktop EgressTrustLevel & unified live eviction gate on failover
-        // without duplicating job.Question or wiping in-turn assistant/tool messages!
-        ReprojectMemoryOnHandover(job);
         log.Append(job.Session,new Note("retry",handover,job.Id,Code:"SOURCE_SWITCH",Generation:binding.Generation));
+        return true;
     }
 
     private async Task<GenerateOutcome> GenerateAsync(Job job,int round,Func<Turn>? isolatedTurn=null)
@@ -798,6 +798,15 @@ public sealed partial class AgentDesk
             long? started=null,firstText=null;
             long Elapsed()=>Math.Max(0,(long)time.GetElapsedTime(started!.Value).TotalMilliseconds);
             RequestTime? Measured()=>started==null ? null : new RequestTime(Elapsed(),firstText);
+            // Never persist an admission-time projection. Confirm exactly once,
+            // before partial output becomes visible or a tool reply can be used.
+            var observed=false;
+            void ObserveReply()
+            {
+                if (observed || isolatedTurn!=null) return;
+                observed=true;
+                CommitTurnMemorySnapshots(job.Session,job);
+            }
             void OnText(string text)
             {
                 lock (sync)
@@ -805,7 +814,11 @@ public sealed partial class AgentDesk
                     if (!observing || job.Step!=step || token.IsCancellationRequested || closed ||
                         job.Session.Phase!=JobState.Running) return;
                     if (job.Visible.Length+text.Length>128*1024) throw new ModelError("LIMIT");
-                    if (text.Length>0) firstText??=Elapsed();
+                    if (text.Length>0)
+                    {
+                        firstText??=Elapsed();
+                        ObserveReply();
+                    }
                     job.Visible.Append(text);
                     job.Frame++;
                 }
@@ -828,18 +841,12 @@ public sealed partial class AgentDesk
                             if (refreshed.ToolCatalogDigest!=job.Snapshot.ToolCatalogDigest)
                                 job.Snapshot=refreshed;
                         }
-                        ValidateModel(job.Model,job.Snapshot,job.Grant,job.Write,job.Session.Id,job.Id);
-                        if ((job.Model as GroupTask)?.TakeNotice() is { } checkedHandover)
-                        {
-                            // GroupTask.Check may have failed over during ValidateModel; scrub R-10 private state and refresh snapshot immediately.
-                            for (var i=0;i<job.Messages.Count;i++)
-                                if (job.Messages[i].PrivateReasoning!=null)
-                                    job.Messages[i]=job.Messages[i] with {PrivateReasoning=null};
-                            job.Snapshot=ResolveSnapshot(job.Model,job.Grant,job.Write,ReadEditor(),job.Method,job.Project,
-                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources);
-                            log.Append(job.Session,new Note("retry",checkedHandover,job.Id,Code:"SOURCE_SWITCH",Generation:binding.Generation));
-                            ValidateModel(job.Model,job.Snapshot,job.Grant,job.Write,job.Session.Id,job.Id);
-                        }
+                        // Check can itself switch sources. Bind capabilities, trust
+                        // and projection to the same concrete source before dispatch.
+                        do { ValidateModel(job.Model,job.Snapshot,job.Grant,job.Write,job.Session.Id,job.Id); }
+                        while (ApplyHandover(job));
+                        RequireMemoryEgress(job.Session,job.Model);
+                        if (isolatedTurn==null) RefreshMemoryForDispatch(job);
                         CheckReferences(job);
                         job.Step=step;
                         job.Visible.Clear();
@@ -865,8 +872,10 @@ public sealed partial class AgentDesk
                             Generation:binding.Generation,Capability:s.ToStamp()));
                         phase=AttemptPhase.IntentLogged;
                         Check(job);
+                        var projected=isolatedTurn==null ? job.MemoryProjection?.HighestInjectedSensitivity : null;
                         log.Append(job.Session,new Note("dispatch",Task:job.Id,Step:step,
-                            Generation:binding.Generation));
+                            Generation:binding.Generation,
+                            PendingMemoryLevel:projected>job.PreTurnWatermark ? projected : null));
                         started=time.GetTimestamp();
                         CheckResourceDelivery(job);
                         CheckReferences(job);
@@ -879,6 +888,7 @@ public sealed partial class AgentDesk
                 {
                     observing=false;
                     Check(job);
+                    ObserveReply();
                     CheckReferences(job);
                     Dictionary<string,string>? callErrors=null;
                     if (job.Executor=="longe" && job.Stage!=Stage.Propose && job.Model.Profile.Dialogue &&
@@ -928,6 +938,9 @@ public sealed partial class AgentDesk
                         automatic && job.Model.AllowRetry && attempt<=job.Model.MaxRetries,Random.Shared.NextDouble());
                     log.Append(job.Session,new Note("attemptFailed",visible,job.Id,
                         Code:err.Code,Step:step,Usage:reply?.Usage ?? err.Usage,Timing:Measured(),
+                        Delivery:observed ? MemoryDelivery.Received :
+                            phase!=AttemptPhase.Dispatched || ProviderHub.WasNotSent(err) ? MemoryDelivery.NotSent :
+                            err.Refused ? MemoryDelivery.Refused : MemoryDelivery.Uncertain,
                         Generation:binding.Generation));
                     binding.Trace.Mark(job.RearviewId,job.Model is LocalAgent ? "local_agent" : "provider",RearviewMark.Failed);
                     phase=AttemptPhase.Failed;
@@ -951,7 +964,7 @@ public sealed partial class AgentDesk
                     // record, and before the task's terminal record. Formal.Harness.react fixed.
                     if (phase is AttemptPhase.IntentLogged or AttemptPhase.Dispatched)
                     {
-                        var sent=phase==AttemptPhase.Dispatched;
+                        var sent=observed || phase==AttemptPhase.Dispatched && !ProviderHub.WasNotSent(failure);
                         phase=AttemptPhase.Abandoned;
                         Abandon(job,step,sent,reply,failure,Measured());
                     }
@@ -977,7 +990,7 @@ public sealed partial class AgentDesk
             var guarded=closed || View(s).Grant.Revision!=job.Grant.Revision;
             var text=Decisions.KeepsText(close,guarded) ? job.Visible.ToString() : "";
             var usage=reply?.Usage ?? (failure as ModelError)?.Usage;
-            log.Append(s,close switch
+            var terminal=close switch
             {
                 AttemptClose.NotStarted=>new Note("modelInterrupted",Task:job.Id,Step:step,Code:"MODEL_NOT_STARTED",
                     Generation:binding.Generation),
@@ -991,7 +1004,11 @@ public sealed partial class AgentDesk
                 _=>new Note("attemptFailed",text,job.Id,Step:step,Usage:usage,Timing:timing,
                     Generation:binding.Generation,
                     Code:failure switch { DeskError e=>e.Code, ModelError e=>e.Code, _=>"INTERRUPTED" }),
-            });
+            };
+            // Cancellation can race the HTTP rejection. A confirmed refusal is
+            // still evidence, even if Check(job) prevented normal settlement.
+            log.Append(s,failure is ModelError { Refused:true } && reply==null && job.Visible.Length==0
+                ? terminal with { Delivery=MemoryDelivery.Refused } : terminal);
         }
         catch (Exception e) when (e is not OutOfMemoryException) { s.MarkBroken(); }
         finally { job.Visible.Clear(); }

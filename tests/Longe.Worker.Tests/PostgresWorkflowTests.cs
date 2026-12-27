@@ -1,6 +1,7 @@
 #if LONGE_TEST_POSTGRES
 using System.Data.Common;
 using System.Net;
+using Longe.Agent.Core.Memory;
 using Longe.Agent.Core.Ports;
 using Longe.Worker.Storage;
 using Npgsql;
@@ -106,6 +107,41 @@ public sealed class PostgresWorkflowTests
         Assert.Equal(0, await Count("SELECT COUNT(*) FROM session_entries WHERE session_id=@sid"));
         Assert.Equal(0, await Count("SELECT COUNT(*) FROM session_requests WHERE session_id=@sid"));
         Assert.Null(await other.GetSessionByIdAsync(sid));
+    }
+
+    // Memory R-7 §3. A second instance is halfway through deletion while an embedding reply arrives here.
+    [Fact]
+    public async Task A11_LateVectorWaitsForAnotherInstanceAndNeverOutlivesTheMemory()
+    {
+        await using var s = await WorkerScenario.StartAsync();
+        var store = Assert.IsType<PostgresWorkerStoreAdapter>(s.Host.Store);
+        var now = DateTimeOffset.UtcNow;
+        const string text = "每周五生成测试报表";
+        var sha = MemoryContentDigest.ComputeSha256(text);
+        var memory = new MemoryRecord("race-memory", WorkerScenario.Tenant, "client-a", WorkerScenario.Account,
+            MemoryScopeKind.Global, "", MemoryCategory.Preference, text, sha, false, 0, "s", null,
+            SensitivityLevel.Public, false, "UTC", null, MemoryLifecycleStatus.Active, null, null, null,
+            MemoryTokenizer.BuildTokensText(text), now, now);
+        await store.UnifiedMemories.CreateMemoryAsync(memory);
+        await using var other = await store.ConnectionFactory.OpenConnectionAsync();
+        await using var deletion = await other.BeginTransactionAsync();
+        async Task Run(string sql)
+        {
+            await using var command = other.CreateCommand();
+            command.Transaction = deletion;
+            command.CommandText = sql;
+            await command.ExecuteNonQueryAsync();
+        }
+        await Run($"SELECT 1 FROM accounts WHERE tenant_id='{WorkerScenario.Tenant}' AND account_id='{WorkerScenario.Account}' FOR UPDATE");
+        await Run("DELETE FROM memory_vectors WHERE memory_id='race-memory'");
+        await Run("DELETE FROM memories WHERE memory_id='race-memory'");
+        var late = store.UnifiedMemories.UpsertVectorAsync(new MemoryVectorRecord("race-memory", "loop", "v1", 2, [1, 0], sha, now));
+        Assert.NotSame(late, await Task.WhenAny(late, Task.Delay(300)));
+        await deletion.CommitAsync();
+        await late;
+        await using var count = other.CreateCommand();
+        count.CommandText = "SELECT COUNT(*) FROM memory_vectors";
+        Assert.Equal(0L, await count.ExecuteScalarAsync());
     }
 }
 #endif
