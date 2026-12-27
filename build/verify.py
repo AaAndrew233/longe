@@ -1031,6 +1031,8 @@ result = {
     "steps": steps,
 }
 result["outsideScope"].extend(directory_exclusions().values())
+if sys.platform != "darwin":
+    result["outsideScope"].append("macOS app bundle signing order and entitlements (requires macOS)")
 if steps["cordis-runtime"]["ok"]:
     storage = steps["cordis-runtime"]["evidence"]["dotnet"]["storage"]
     if storage["procfd"] == "unmapped-proc-refused":

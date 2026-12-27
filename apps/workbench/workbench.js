@@ -421,25 +421,21 @@ function sync(initial){
   if(refreshing)return refreshing
   const selected=session
   const readVersion=version
-  // R-16. Reopening the same session also resets the ledger. Stale responses cannot
-  // consume the new view’s history, including empty deltas received during choose().
-  const viewFetch=ledger.beginSnapshotFetch()
-  const current=()=>!aborted&&session===selected&&ledger.isCurrentFetch(viewFetch)
   refreshing=(async()=>{
     let data=initial
     const replay=through===0
     while(true){
       const fetchMeta=ledger.beginSnapshotFetch()
       data=data||await call('snapshot',{session:selected,after:through})
-      if(!current())return
+      if(session!==selected||aborted)return
       // S-20, R-14. Ordinary chat needs no catalogue, even when replaying a long conversation.
       if(!catalog&&data.history.some(entry=>entry.item.skill)){
         await loadSkills().catch(()=>{})
-        if(!current())return
+        if(session!==selected||aborted)return
       }
       if(data.history.some(entry=>entry.item.skill?.provider)){
         const rows=await libraryRows(true).catch(()=>null)
-        if(!current())return
+        if(session!==selected||aborted)return
         libraryHistory=rows
       }
       // R-16. Keep the stream and draft revision paired with the server cursor.
@@ -473,9 +469,9 @@ function sync(initial){
     const change=[session,state.title,state.busy,state.pending,state.draftVersion,state.project,state.readOnly,state.archived,state.pinned].join('/')
     if(listed!==change){
       await list()
-      if(current())listed=change
+      listed=change
     }
-  })().catch(error=>{if(current())throw error}).finally(()=>{refreshing=null;schedule()})
+  })().finally(()=>{refreshing=null;schedule()})
   return refreshing
 }
 async function fresh(initial){await refreshing;await sync(initial)}
@@ -744,6 +740,10 @@ async function choose(next,{tutorial=false,exercise=false,projectSession,empty=f
     if(next&&!empty){
       preview=await call('snapshot',{session:target,after:0})
     }
+    // R-16. A poll that started while the preview was on its way may be for this same conversation. Its late answer
+    // would move the cursor past history the cleared view has yet to draw, and the conversation would stay blank.
+    clearTimeout(timer)
+    await refreshing
     clearTimeout(timer)
     // Reading other conversations stays possible. The unsaved text waits under its own conversation.
     if(dirty){

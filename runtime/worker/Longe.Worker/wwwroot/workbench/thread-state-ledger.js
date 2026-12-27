@@ -147,12 +147,6 @@ function createThreadStateLedger(options) {
     }
   }
 
-  // R-16. A view may reset to the very same session. Its old incremental response
-  // must not update the UI's cursor or draft even when it contains zero entries.
-  function isCurrentFetch(meta) {
-    return !lastReset || compareStamp(meta.startedAt, lastReset) > 0
-  }
-
   function upsertServerEntry(raw, epoch, writeStamp) {
     if (epoch < currentEpoch || !raw || typeof raw !== 'object') return null
     const seq = Number(raw.seq)
@@ -236,7 +230,7 @@ function createThreadStateLedger(options) {
       return getOrderedEntries()
     }
     const hasFetchStamp = !!m.startedAt && Number.isFinite(m.startedAt.t) && Number.isFinite(m.startedAt.n)
-    if (hasFetchStamp && !isCurrentFetch(m)) return getOrderedEntries()
+    if (lastReset && hasFetchStamp && compareStamp(m.startedAt, lastReset) <= 0) return getOrderedEntries()
     const isReset = m.reason === 'reset'
 
     if (isReset) {
@@ -531,7 +525,6 @@ function createThreadStateLedger(options) {
 
   return {
     beginSnapshotFetch,
-    isCurrentFetch,
     applySnapshot,
     upsertPending,
     setPendingState,
