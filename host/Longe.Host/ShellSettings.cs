@@ -27,6 +27,15 @@ internal sealed record ShellPreferences(
     string Steward="longe",
     // R-50. What the owner does not want to be reminded of again. Marks computed in the window, never a title.
     string[]? DeskPassed=null,
+    // R-63. Window layout geometry and right panel width migrated out of browser localStorage.
+    string LayoutNav="left",
+    string LayoutSide="right",
+    int? LayoutNavWidth=null,
+    int LayoutSideWidth=360,
+    int LayoutSideHeight=330,
+    bool LayoutRail=true,
+    bool LayoutTabs=true,
+    int RightPanelWidth=0,
     // D-108 (#273, #274). Advanced settings: degeneration guards (raise-only, non-disableable) and stream watchdog.
     int RepeatedCallThreshold=AgentGuardSettings.DefaultRepeatedCallThreshold,
     int ReasoningLoopMinSpan=AgentGuardSettings.DefaultReasoningLoopMinSpan,
@@ -62,6 +71,15 @@ internal sealed record ShellPreferencesPatch(
     string? Steward=null,
     bool StewardConfirmed=false,
     string? DeskPass=null,
+    string? LayoutNav=null,
+    string? LayoutSide=null,
+    int? LayoutNavWidth=null,
+    bool ClearLayoutNavWidth=false,
+    int? LayoutSideWidth=null,
+    int? LayoutSideHeight=null,
+    bool? LayoutRail=null,
+    bool? LayoutTabs=null,
+    int? RightPanelWidth=null,
     int? RepeatedCallThreshold=null,
     int? ReasoningLoopMinSpan=null,
     int? RunawayArgsWindow=null,
@@ -146,6 +164,14 @@ internal sealed class ShellSettings(string home)
                 nextSteward,
                 patch.DeskPass is not { } pass || current.DeskPassed?.Contains(pass)==true ? current.DeskPassed :
                     [..(current.DeskPassed ?? []).TakeLast(MaxPassed-1),pass],
+                patch.LayoutNav ?? current.LayoutNav,
+                patch.LayoutSide ?? current.LayoutSide,
+                patch.ClearLayoutNavWidth ? null : patch.LayoutNavWidth ?? current.LayoutNavWidth,
+                patch.LayoutSideWidth ?? current.LayoutSideWidth,
+                patch.LayoutSideHeight ?? current.LayoutSideHeight,
+                patch.LayoutRail ?? current.LayoutRail,
+                patch.LayoutTabs ?? current.LayoutTabs,
+                patch.RightPanelWidth ?? current.RightPanelWidth,
                 patch.RepeatedCallThreshold ?? current.RepeatedCallThreshold,
                 patch.ReasoningLoopMinSpan ?? current.ReasoningLoopMinSpan,
                 patch.RunawayArgsWindow ?? current.RunawayArgsWindow,
@@ -200,6 +226,9 @@ internal sealed class ShellSettings(string home)
         a.WorktreeQuietMinutes==b.WorktreeQuietMinutes &&
         a.DeskStyle==b.DeskStyle && a.DeskOpen==b.DeskOpen && a.DeskHints==b.DeskHints && a.Steward==b.Steward &&
         (a.DeskPassed ?? []).SequenceEqual(b.DeskPassed ?? []) &&
+        a.LayoutNav==b.LayoutNav && a.LayoutSide==b.LayoutSide && a.LayoutNavWidth==b.LayoutNavWidth &&
+        a.LayoutSideWidth==b.LayoutSideWidth && a.LayoutSideHeight==b.LayoutSideHeight &&
+        a.LayoutRail==b.LayoutRail && a.LayoutTabs==b.LayoutTabs && a.RightPanelWidth==b.RightPanelWidth &&
         a.LastCleanupAt==b.LastCleanupAt && a.LastCleanupBytes==b.LastCleanupBytes &&
         a.RepeatedCallThreshold==b.RepeatedCallThreshold && a.ReasoningLoopMinSpan==b.ReasoningLoopMinSpan &&
         a.RunawayArgsWindow==b.RunawayArgsWindow && a.StreamIdleTimeoutSeconds==b.StreamIdleTimeoutSeconds &&
@@ -213,6 +242,12 @@ internal sealed class ShellSettings(string home)
         value.WorktreeQuietMinutes is >=Longe.Agent.WorktreeAutoCleanup.MinQuietMinutes and <=Longe.Agent.WorktreeAutoCleanup.MaxQuietMinutes &&
         value.DeskStyle is "lacquer" or "water" or "scroll" or "stone" or "bamboo" &&
         value.Steward is "longe" or "codex" or "claude" or "pi" &&
+        value.LayoutNav is "left" or "right" &&
+        value.LayoutSide is "left" or "right" &&
+        value.LayoutNavWidth is null or (>=144 and <=1024) &&
+        value.LayoutSideWidth is >=144 and <=1024 &&
+        value.LayoutSideHeight is >=144 and <=1024 &&
+        value.RightPanelWidth is 0 or (>=240 and <=820) &&
         AgentGuardSettings.IsValid(value.RepeatedCallThreshold,value.ReasoningLoopMinSpan,
             value.RunawayArgsWindow,value.StreamIdleTimeoutSeconds,value.StreamAbsoluteTimeoutMinutes) &&
         (value.DeskPassed==null || value.DeskPassed.Length<=MaxPassed &&
