@@ -3171,7 +3171,7 @@ test('S-51 S-52 S-53 / a mention carries only a place, and a missing folder expl
 })
 
 // D-115. Exercise the signed app, owner-only actions and the local command supervisor together.
-test('S-9 S-41 / command working directory, pause, trusted continuation and background stop',
+test('S-9 / timed out command pauses, continues with consent and stops within the turn',
   {timeout:150000},async t=>{
   const {launch,errors,outside,temp}=await entry(t)
   const folder=join(temp,'命令项目'),child=join(folder,'中文 目录')
@@ -3218,6 +3218,55 @@ test('S-9 S-41 / command working directory, pause, trusted continuation and back
   await button(owner,'拒绝').click()
   await desk.locator('#record [data-kind=answer]').first().waitFor()
   await desk.locator('#backgroundJobs').waitFor({state:'hidden'})
+  assert.deepEqual(errors,[])
+  assert.deepEqual(outside,[])
+})
+
+// D-115, S-41. Verify the scope change against a real file outside both authorized roots.
+// Only the test owns this directory. Never write a marker in an existing user folder.
+test('S-41 / command environment and exactly one owner-approved exception', {timeout:120000},async t=>{
+  const {launch,errors,outside,temp}=await entry(t)
+  const project=join(temp,'命令审批')
+  mkdirSync(project)
+  const external=mkdtempSync(join(output,'scope-check-'))
+  t.after(()=>rmSync(external,{recursive:true,force:true}))
+  const marker=join(external,'receipt')
+  const command="echo once >> '"+marker.replaceAll("'","'\\''")+"'"
+  const escalationReason='向指定的测试目录写入一次回执'
+  const page=await launch(),desk=await openApp(page),owner=dialog(page)
+  await checkGeometry(page,1024,768)
+  const model=await loopbackModel(t)
+  model.tools.steps=[['run_command',{command}],['run_command',{command,escalationReason}],['run_command',{command}]]
+  await model.connect(page)
+  await button(page.locator('#projects'),'添加项目').click()
+  await owner.getByLabel('项目文件夹',{exact:true}).fill(project)
+  await button(owner,'添加项目').click()
+  await owner.waitFor({state:'hidden'})
+  await say(page,'动手核对写入范围',false)
+  const review=async label=>{
+    await desk.locator('#confirm:enabled').click()
+    await owner.getByRole('heading',{name:label,exact:true}).waitFor()
+    await owner.getByText('/bin/bash',{exact:true}).waitFor()
+    assert.equal(await owner.locator('.ownerCmd').innerText(),command)
+  }
+  await review('核对命令')
+  await owner.getByText('仅项目和系统临时目录',{exact:true}).waitFor()
+  await button(owner,'批准运行').click()
+  await owner.waitFor({state:'hidden'})
+  await review('申请放宽写入范围')
+  assert.equal(existsSync(marker),false)
+  await owner.getByText(escalationReason,{exact:true}).waitFor()
+  assert.equal(await button(owner,'完全访问并批准').count(),0)
+  await shot(page,'command-once')
+  await button(owner,'仅这一次放宽并运行').click()
+  await owner.waitFor({state:'hidden'})
+  await review('核对命令')
+  await owner.getByText('仅项目和系统临时目录',{exact:true}).waitFor()
+  assert.equal(await desk.locator('#mode').innerText(),'默认权限')
+  await button(owner,'批准运行').click()
+  await owner.waitFor({state:'hidden'})
+  await desk.locator('#record [data-kind=answer]').first().waitFor()
+  assert.equal(readFileSync(marker,'utf8'),'once\n')
   await page.locator('#openSettings').click()
   const settings=page.locator('#settingsPage')
   await settings.locator('#settingsTab-about').click()
