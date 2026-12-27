@@ -375,6 +375,9 @@ internal sealed class Journal(string root, string identity, TimeProvider clock,
         if (LocalPathProbe.InspectKind(events)==LocalPathEntryKind.RegularFile)
             OwnerOnlyPath.DeleteFile(events,OwnerOnlyPath.CaptureFile(events,false));
 
+        // The marker is the only thing that tells a restart to finish. The removals must be durable before it goes,
+        // or a power loss could bring files back with nothing left to say they were being deleted.
+        OwnerOnlyPath.SyncDirectory(directory);
         if (injectFaults) Fault?.Invoke("delete:beforeMarker");
         var marker=DeletingAt(id);
         if (LocalPathProbe.InspectKind(marker)==LocalPathEntryKind.RegularFile)
