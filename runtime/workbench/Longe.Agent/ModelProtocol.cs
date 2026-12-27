@@ -8,6 +8,7 @@ internal enum Stage { Answer, Plan, Propose }
 internal sealed record ModelProfile(string Id,string Label,string Destination,bool External,int Capacity,
     int Reserve,bool SupportsTools=true,int MaxInput=96*1024,bool Dialogue=false,bool Images=false,
     ModelCapabilities? Capabilities=null,string? ProtocolId=null,string? ProviderId=null,string? AdapterBuild=null,
+    int MaxImageDimension=Attachments.DefaultMaxImageDimension,
     bool DynamicOutputCeiling=false);
 internal sealed record ToolCall(string Id,string Name,string Arguments);
 internal sealed record Line(string Role,string Content,ToolCall[]? Calls=null,string? Correlation=null,

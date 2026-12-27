@@ -275,7 +275,7 @@ internal sealed class ProviderHub : IAsyncDisposable
     }
 
     /// <summary>Binds one source for a new task. The destination set is fixed from here on.</summary>
-    internal GroupTask Start(GroupModel chosen,string? last,int bytes,string? effort=null)
+    internal GroupTask Start(GroupModel chosen,string? last,int bytes,string? effort=null,int requiredImageDimension=0)
     {
         lock (gate)
         {
@@ -283,17 +283,18 @@ internal sealed class ProviderHub : IAsyncDisposable
             var sources=group.Sources.Where(s=>!s.Off)
                 .Select(s=>Source(s.Id,string.IsNullOrEmpty(effort) ? s.Effort ?? group.Effort ?? "" : effort))
                 .OfType<RouteModel>().ToArray();
-            var first=PickSource(group,sources,last,bytes,effort,out var commit,skipDisabled:true);
+            var first=PickSource(group,sources,last,bytes,effort,out var commit,skipDisabled:true,requiredImageDimension);
             // D-66: an already-bound session keeps working if every active source was later disabled, preferring its last source.
             if (first==null && !chosen.ForNew)
             {
-                if (last!=null && sources.FirstOrDefault(s=>s.Id==last && BlockOf(s)==null) is { } kept)
+                if (last!=null && sources.FirstOrDefault(s=>s.Id==last && BlockOf(s)==null &&
+                    (requiredImageDimension<=0 || (s.Profile.Images && (s.Profile.MaxImageDimension<=0 || requiredImageDimension<=s.Profile.MaxImageDimension)))) is { } kept)
                     first=kept;
                 else
-                    first=PickSource(group,sources,last,bytes,effort,out commit,skipDisabled:false);
+                    first=PickSource(group,sources,last,bytes,effort,out commit,skipDisabled:false,requiredImageDimension);
             }
             if (first==null) throw new DeskError("NO_SOURCE");
-            return new GroupTask(this,chosen.Group.ModelId,group,sources,first,effort,commit);
+            return new GroupTask(this,chosen.Group.ModelId,group,sources,first,effort,commit,requiredImageDimension);
         }
     }
 
@@ -304,22 +305,23 @@ internal sealed class ProviderHub : IAsyncDisposable
         return group.Hours.FirstOrDefault(h=>h.Covers(local)) is { } rule && settings.Group(rule.Group) is { } other ? other : group;
     }
 
-    internal RouteModel? Choose(ModelGroup group,IReadOnlyList<RouteModel> sources,string? last,int bytes,string? effort=null)
+    internal RouteModel? Choose(ModelGroup group,IReadOnlyList<RouteModel> sources,string? last,int bytes,
+        string? effort=null,int requiredImageDimension=0)
     {
         lock (gate)
         {
-            var picked=PickSource(group,sources,last,bytes,effort,out var commit,skipDisabled:true);
+            var picked=PickSource(group,sources,last,bytes,effort,out var commit,skipDisabled:true,requiredImageDimension);
             commit?.Invoke();
             return picked;
         }
     }
 
     private RouteModel? PickSource(ModelGroup group,IReadOnlyList<RouteModel> sources,string? last,int bytes,
-        string? effort,out Action? commit,bool skipDisabled=false)
+        string? effort,out Action? commit,bool skipDisabled=false,int requiredImageDimension=0)
     {
         commit=null;
         var memory=memories.TryGetValue(group.Id,out var m) ? m : memories[group.Id]=new();
-        var pick=GroupPicker.Pick(group,Facts(group,sources,bytes,effort,skipDisabled),memory,last);
+        var pick=GroupPicker.Pick(group,Facts(group,sources,bytes,effort,skipDisabled,requiredImageDimension),memory,last);
         if (pick.Index is not { } index) return null;
         var id=group.Sources[index].Id;
         commit=()=>
@@ -334,15 +336,19 @@ internal sealed class ProviderHub : IAsyncDisposable
         return sources.First(s=>s.Id==id);
     }
 
-    private SourceFacts[] Facts(ModelGroup group,IReadOnlyList<RouteModel> sources,int bytes,string? effort=null,bool skipDisabled=false)=>
+    private SourceFacts[] Facts(ModelGroup group,IReadOnlyList<RouteModel> sources,int bytes,string? effort=null,
+        bool skipDisabled=false,int requiredImageDimension=0)=>
         group.Sources.Select(s=>
     {
         if (sources.FirstOrDefault(x=>x.Id==s.Id) is not { } live) return new SourceFacts("unavailable");
         if (skipDisabled && IsDisabled(live)) return new SourceFacts("disabled");
         var known=health.GetValueOrDefault(s.Id);
         var wanted=string.IsNullOrEmpty(effort) ? s.Effort ?? group.Effort : effort;
+        // D-114 (#304): Check both context window capacity and single-side image limit for current message images.
+        var imageFit=requiredImageDimension<=0 ||
+            (live.Profile.Images && (live.Profile.MaxImageDimension<=0 || requiredImageDimension<=live.Profile.MaxImageDimension));
         return new SourceFacts(BlockOf(live),known?.Until,known?.Running ?? 0,known?.Failures ?? 0,
-            ContextBudgetCore.EvaluateProfile(live.Profile.Capacity,live.Profile.Reserve,
+            imageFit && ContextBudgetCore.EvaluateProfile(live.Profile.Capacity,live.Profile.Reserve,
                 live.Profile.MaxInput,live.Profile.DynamicOutputCeiling,bytes).Fits,
             wanted==null || live.SupportsEffort(wanted));
     }).ToArray();
@@ -545,7 +551,7 @@ internal sealed class ProviderHub : IAsyncDisposable
                         route=p.Route,label=p.Label,displayName=p.DisplayName,kind=ProviderDefaults.NameOf(p.Kind),api=p.Api,
                         baseUrl=p.EffectiveBaseUrl().AbsoluteUri,defaultBaseUrl=tmpl?.BaseUrl ?? ProviderDefaults.BaseUrlFor(p.Kind),
                         baseUrlEditable=p.Template==null || tmpl is {BaseUrlEditable:true} or {NeedsBaseUrl:true},
-                        maxRetries=p.MaxRetries,template=p.Template,suspended=p.Suspended,
+                        maxRetries=p.MaxRetries,defaultMaxImageDimension=p.DefaultMaxImageDimension,template=p.Template,suspended=p.Suspended,
                         egressTrustLevel=Longe.Agent.Memory.DesktopEgressTrustMapper.FormatWireTrust(
                             Longe.Agent.Memory.DesktopEgressTrustMapper.ResolveForProfile(p)),
                         isLoopback=p.EffectiveBaseUrl().IsLoopback,
@@ -559,7 +565,8 @@ internal sealed class ProviderHub : IAsyncDisposable
                         models=ModelCatalog.CatalogFor(p).Select(m=>new
                         {
                             id=p.Route+"/"+m.Id,model=m.Id,m.Name,m.Description,contextWindow=m.ContextTokens,
-                            maxTokens=m.MaxOutputTokens,input=m.InputModalities,reasoningEfforts=m.ReasoningEfforts,
+                            maxTokens=m.MaxOutputTokens,maxImageDimension=ModelCatalog.EffectiveMaxImageDimension(p,m),
+                            input=m.InputModalities,reasoningEfforts=m.ReasoningEfforts,
                             defaultReasoningEffort=m.DefaultReasoningEffort,defaultEnabled=m.DefaultEnabled,
                             visible=p.IsVisible(m),disabled=p.DisabledModels.Contains(m.Id),
                             // Kept as an alias for older trusted pages; new pages use visible and disabled separately.
@@ -570,7 +577,7 @@ internal sealed class ProviderHub : IAsyncDisposable
                 templates=ProviderTemplates.All.Select(t=>new
                 {
                     t.Id,t.Name,t.Api,baseUrl=t.BaseUrl,t.NeedsBaseUrl,t.BaseUrlEditable,t.RequiresApiKey,t.DocsUrl,t.RegionHint,
-                    models=t.Models.Count,added=settings.Profiles.ContainsKey(t.Id)
+                    t.DefaultMaxImageDimension,models=t.Models.Count,added=settings.Profiles.ContainsKey(t.Id)
                 }),
                 kinds=ProviderDefaults.All.Select(k=>new
                 {
@@ -817,6 +824,7 @@ internal sealed class ProviderHub : IAsyncDisposable
         if (m.ReasoningEfforts.Count>0) node["reasoningEfforts"]=new JsonArray(m.ReasoningEfforts.Select(x=>(JsonNode)x).ToArray());
         if (m.DefaultReasoningEffort!=null) node["defaultReasoningEffort"]=m.DefaultReasoningEffort;
         if (!m.DefaultEnabled) node["defaultEnabled"]=false;
+        if (m.MaxImageDimension is { } maxDim) node["maxImageDimension"]=maxDim;
         return node;
     }
 
@@ -1340,10 +1348,25 @@ internal sealed class RouteModel(ProviderHub hub,ProviderProfile route,ModelDesc
         ProtocolId:route.Api==Protocols.Messages ? "anthropic-messages-sse" : "openai-chat-completions-sse",
         ProviderId:route.Route,
         AdapterBuild:route.Kind.ToString().ToLowerInvariant()+"-1.0",
+        MaxImageDimension:ModelCatalog.EffectiveMaxImageDimension(route,model),
         DynamicOutputCeiling:true);
     public bool AllowRetry=>route.MaxRetries>0;
     public int MaxRetries=>route.MaxRetries;
     public void Check(string session,string? task)=>hub.Require(route,keyRevision);
+    public void Preflight(Turn turn)
+    {
+        // D-114 (#304): Defense-in-depth invariant — never dispatch an image exceeding this route's single-side limit.
+        var limit=Profile.MaxImageDimension;
+        if (limit<=0) return;
+        foreach (var f in turn.Messages.SelectMany(m=>m.Files ?? []))
+        {
+            if (f.Data is not {Length:>0} data) continue;
+            var (width,height)=Attachments.Measure(data);
+            if (Math.Max(width,height)>limit)
+                throw new DeskError("IMAGE_DIMENSION_LIMIT",
+                    Attachments.DimensionLimitMessage(f.Stamp.Name,width,height,Profile.Label,limit));
+        }
+    }
 
     internal WireCall Call(int? maxTokensOverride=null)=>new(route,model,ModelCatalog.WireId(route,model.Id),route.ResolveCompat(model.Id),
         Effort,maxTokensOverride ?? DeclaredCeiling);

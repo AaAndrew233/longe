@@ -599,7 +599,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var turnChecks=TurnChecksFor(s,orphan);
         return new
         {
-            session=s.Id,s.Seq,s.Title,s.Draft,s.DraftVersion,attachments=s.DraftFiles,erased=ErasedIn(s),images=model?.Images,s.Model,s.Tutorial,executor=Seated(s),
+            session=s.Id,s.Seq,s.Title,s.Draft,s.DraftVersion,attachments=s.DraftFiles,attachmentDimensions=DraftImageDimensions(s),erased=ErasedIn(s),images=model?.Images,maxImageDimension=model is {Images:true} ? model.MaxImageDimension : (int?)null,s.Model,s.Tutorial,executor=Seated(s),
             naming=Naming(chosen,s.Model,s.Effort),
             label=model?.Label ?? (s.Model=="" ? "选择模型" : "模型不可用"),
             destination=model?.Destination, external=model?.External,authorized=live && grant.External,
@@ -913,7 +913,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
                 Contracts.Tools(stage,grant,method,dialogue,activeProject,hasExtraGraph,executor,carriedPlan!=null,memoryToolsEnabled,extResources),
                 History(s,view),input.Text);
             model=providers!.Start(group,s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="modelIntent")?.Item.Model,
-                estimated,s.Effort);
+                estimated,s.Effort,MaxDraftImageDimension(files));
             snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,project,hasExtraGraph,executor,loading,carriedPlan!=null,memoryToolsEnabled,extResources);
             ValidateModel(model,snapshot,grant,input.Write,s.Id);
             if (executor=="longe" && !s.Tutorial && !s.Incognito &&

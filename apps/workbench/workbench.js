@@ -29,6 +29,7 @@ const causes={NO_TURN:'当前会话还没有已结束的轮次。',WORKSPACE:'�
   ATTACHMENT:'附件内容已损坏或丢失，请移除后重新添加。',ATTACHMENT_TYPE:'只支持 PNG、JPEG、WebP、GIF 图片和 UTF-8 文本文件。',
   ERASED:'附件内容已由用户删除。',
   ATTACHMENT_BROKEN:'内容为空或不完整，无法读取。',NO_IMAGES:'当前模型不支持图片，请换用支持图片的模型或移除图片。',
+  IMAGE_DIMENSION_LIMIT:'图片尺寸超出当前模型的单边像素上限。请先裁剪/缩小图片后再添加，或切换至支持更高分辨率上限的模型。',
   ATTACHMENT_LIMIT:'超出上限。图片 20 MB，文本 256 KB，每条消息最多 10 个附件，合计 16 MB。',
   FOLDER:'项目文件夹已移动或改变。请重新选择文件夹后再发送。',
   WORKTREE_CLEANED:'原隔离工作树已清理。为避免误写父项目主目录，请选择重建隔离工作树或确认切换目录。',
@@ -73,7 +74,8 @@ const stepLabels={accepted:'任务与来源',answer:'答复',plan:'拟定计划'
   memorySaved:'个人记忆直存',memoryProposed:'提交建议记住',memoryNotice:'记忆水位提示',
   pinned_memory_snapshot:'置顶记忆快照',memory_recall_snapshot:'动态召回快照'}
 const id=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')
-const msg=e=>causes[e?.message||e]||'无法确认结果。请保留当前输入，在应用管理中核对。'
+const msg=e=>e?.message==='IMAGE_DIMENSION_LIMIT'&&typeof e.detail==='string'&&e.detail?e.detail:
+  causes[e?.message||e]||'无法确认结果。请保留当前输入，在应用管理中核对。'
 function node(name,text,cls){
   const n=document.createElement(name)
   if(text!=null)n.textContent=text
@@ -238,7 +240,7 @@ function actions(){
   $('send').hidden=!!state.busy
   $('stop').hidden=!state.busy
   $('stop').disabled=!stoppable()
-  $('send').disabled=locked||spacePaused()||!!pending||conflict||(!input.value.trim()&&!draftFiles().length)||!!adding.length||imageRefused()||state.orphan||state.readOnly
+  $('send').disabled=locked||spacePaused()||!!pending||conflict||(!input.value.trim()&&!draftFiles().length)||!!adding.length||imageRefused()||oversizeImages().length>0||state.orphan||state.readOnly
   $('model').disabled=locked||spacePaused()||state.readOnly||state.busy||!!pending
   $('clearSkill').disabled=locked||state.readOnly||state.busy||!!pending
   if($('clearPlanCarry'))$('clearPlanCarry').disabled=locked||state.readOnly||state.busy||!!pending
@@ -582,7 +584,7 @@ async function settled(result){
   actions()
 }
 async function send(){
-  if(sending||presenting||opening||starting||pending||conflict||spacePaused()||!state||state.busy||adding.length||!input.value.trim()&&!draftFiles().length||imageRefused()||aborted||composing)return
+  if(sending||presenting||opening||starting||pending||conflict||spacePaused()||!state||state.busy||adding.length||!input.value.trim()&&!draftFiles().length||imageRefused()||oversizeImages().length>0||aborted||composing)return
   sending=true
   hide();actions()
   let delegatedToModelPicker=false

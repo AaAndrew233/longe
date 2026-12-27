@@ -6,9 +6,10 @@ using System.Text.Json.Serialization;
 
 namespace Longe.Agent;
 
-public sealed class DeskError(string code) : Exception(code)
+public sealed class DeskError(string code, string? detail = null) : Exception(code)
 {
     public string Code { get; } = code;
+    public string? Detail { get; } = detail;
 }
 
 // The strict JSON contract of the 六辔 tables and results, the same on the desktop and in Longe Worker.

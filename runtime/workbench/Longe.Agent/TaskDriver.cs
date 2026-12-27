@@ -214,9 +214,10 @@ public sealed partial class AgentDesk
     {
         job.PreTurnHistoryRows=rows;
         job.MemoryProjection=ProjectMemoryForJob(job);
+        var annotated=AnnotateOversizeHandoff(job.Session,job.Model.Profile,rows);
         job.Messages.Clear();
         job.Messages.AddRange(BuildHistoryLinesWithMemorySnapshots(
-            rows,job.MemoryProjection,job.Question,job.Files,
+            annotated,job.MemoryProjection,job.Question,job.Files,
             tagSourceSeq:job.MemoryToolsEnabled,currentAcceptedSeq:job.AcceptedUserSeq,session:job.Session));
         InsertReferences(job);
         Materialize(job);
