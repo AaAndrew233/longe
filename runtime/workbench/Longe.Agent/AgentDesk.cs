@@ -889,14 +889,12 @@ public sealed partial class AgentDesk : IAsyncDisposable
             var dialogue=executor!="liupei" && group.Profile.Dialogue && snapshot.Capabilities.ToolCalling.Availability != CapabilityAvailability.Unavailable;
             var activeProject=dialogue ? project : null;
             var extraStamps=hasExtraGraph ? graphInputs!.Values.Select(v=>v.Stamp).ToArray() : [];
-            var instructionTokens=Longe.Agent.Core.ContextBudgetCore.EstimateTextTokens(
-                Contracts.Instruction(stage,grant,skill,method,dialogue,activeProject,extraStamps,executor,carriedPlan,extResources));
-            var toolsTokens=Contracts.Tools(stage,grant,method,dialogue,activeProject,hasExtraGraph,executor,carriedPlan!=null,memoryToolsEnabled,extResources)
-                .Sum(name=>Longe.Agent.Core.ContextBudgetCore.EstimateTextTokens(Wire.Text(GoModel.Tool(name)))+24);
-            var historyTokens=History(s,view).Sum(r=>Longe.Agent.Core.ContextBudgetCore.EstimateRowTokens(r.Text));
-            var questionTokens=Longe.Agent.Core.ContextBudgetCore.EstimateRowTokens(input.Text);
+            var estimated=EstimateAdmissionTokens(
+                Contracts.Instruction(stage,grant,skill,method,dialogue,activeProject,extraStamps,executor,carriedPlan,extResources),
+                Contracts.Tools(stage,grant,method,dialogue,activeProject,hasExtraGraph,executor,carriedPlan!=null,memoryToolsEnabled,extResources),
+                History(s,view),input.Text);
             model=providers!.Start(group,s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="modelIntent")?.Item.Model,
-                checked(instructionTokens+toolsTokens+historyTokens+questionTokens+128),s.Effort);
+                estimated,s.Effort);
             snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,project,hasExtraGraph,executor,loading,carriedPlan!=null,memoryToolsEnabled,extResources);
             ValidateModel(model,snapshot,grant,input.Write,s.Id);
             if (executor=="longe" && !s.Tutorial && !s.Incognito &&

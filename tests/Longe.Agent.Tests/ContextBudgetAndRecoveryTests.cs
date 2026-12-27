@@ -55,7 +55,7 @@ public sealed class ContextBudgetAndRecoveryTests
                         await res.OutputStream.WriteAsync(bytes);
                     }
                 }
-                catch (Exception ex) when (!server.IsListening && ex is HttpListenerException or ObjectDisposedException) { }
+                catch (Exception ex) when (closing && ex is (HttpListenerException or ObjectDisposedException)) { }
             });
         }
 
@@ -286,6 +286,89 @@ public sealed class ContextBudgetAndRecoveryTests
             Assert.DoesNotContain("PREFIX_STABLE_ALPHA", sentBodies[2]);
             Assert.Contains("较早的工具结果已省略", sentBodies[2]);
             Assert.Contains("SECOND_CHUNK_BETA", sentBodies[2]);
+        }
+        finally
+        {
+            if (Directory.Exists(projectDir)) Directory.Delete(projectDir, true);
+        }
+    }
+
+    // An accepted plan starts its own task outside Submit. It must see the same window: the declared output ceiling
+    // is no longer half the window at most, so "capacity minus reserve" would leave the project instructions 150 bytes,
+    // and a route's sources are compared in tokens, so Chinese history does not count three times.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Issue299_AcceptedPlanTaskUsesTheSameBudgetAsSubmit(bool grouped)
+    {
+        var projectDir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "longe-299-plan-" + Wire.Id())).FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(projectDir, "AGENTS.md"),
+                "# Rules\n" + string.Concat(Enumerable.Repeat("- keep every line as it was\n", 40)) + "- END_OF_PINNED_RULES\n",
+                new UTF8Encoding(false));
+            var plan = "data: " + Wire.Text(new
+            {
+                choices = new[]
+                {
+                    new
+                    {
+                        index = 0,
+                        delta = new
+                        {
+                            tool_calls = new[]
+                            {
+                                new
+                                {
+                                    index = 0, id = "p1", type = "function",
+                                    function = new
+                                    {
+                                        name = ProjectPlan.Tool,
+                                        arguments = Wire.Text(new
+                                        {
+                                            goal = "整理说明", criteria = new[] { "完成整理" }, outOfScope = Array.Empty<string>(),
+                                            plannedFiles = new[] { "a.txt" }, verifyCommands = Array.Empty<string>()
+                                        })
+                                    }
+                                }
+                            }
+                        },
+                        finish_reason = "tool_calls"
+                    }
+                },
+                usage = new { prompt_tokens = 200, completion_tokens = 20 }
+            }) + "\n\ndata: [DONE]\n\n";
+            await using var provider = new ScriptedHttpProvider((call, _) =>
+                (200, call == 1 ? plan : ChatOkSse("done"), "text/event-stream"));
+            await using var t = await CreateProviderDesk(
+                provider, Protocols.Chat, contextWindow: 64_000, maxTokens: 63_000, projectTools: true);
+            if (grouped)
+            {
+                t.Call("provider", new
+                {
+                    action = "group",
+                    group = new { id = "g1", name = "Route", strategy = "order", sources = new[] { new { provider = "gw", model = "m1" } } }
+                }, true);
+                t.Route("group:g1", [], true);
+            }
+            t.Call("project", new { session = t.Id, expected = t.Seq, root = projectDir }, true);
+            t.Call("access", new { session = t.Id, expected = t.Seq, mode = "plan" }, true);
+
+            t.Send("请先规划。" + new string('说', 14_000));
+            var preview = await t.Wait("projectPlan");
+            Assert.Contains("END_OF_PINNED_RULES", provider.Bodies.ElementAt(0));
+            t.Call("decide", new
+            {
+                session = t.Id, task = t.Current, decision = preview.GetProperty("decision").GetString(),
+                approve = true, mode = "ask", expectedKind = "projectPlan",
+                planDigest = preview.GetProperty("digest").GetString(),
+                expectedSeq = preview.GetProperty("expectedSeq").GetInt64(),
+                permissionRevision = preview.GetProperty("permissionRevision").GetString(),
+                generation = preview.GetProperty("generation").GetInt64()
+            }, owner: true);
+            Assert.Equal("completed", (await t.Wait()).GetProperty("phase").GetString());
+            Assert.Equal(2, provider.Bodies.Count);
+            Assert.Contains("END_OF_PINNED_RULES", provider.Bodies.ElementAt(1));
         }
         finally
         {

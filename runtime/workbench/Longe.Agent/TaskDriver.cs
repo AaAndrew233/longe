@@ -233,6 +233,15 @@ public sealed partial class AgentDesk
     private static int? RetainWindowTokensOf(RuntimeCapabilitySnapshot? s)=>
         s is { External:true, ContextKnown:true } ? EffectiveMaxInputOf(s) : null;
 
+    // D-111 (#299). Group source selection happens before a Job exists, so it estimates the same parts of the
+    // request in tokens. Submit and an accepted plan's derived task share it; windows are never compared with bytes.
+    internal static int EstimateAdmissionTokens(string instruction,IEnumerable<string> tools,
+        IEnumerable<HistoryItem> history,string question)=>checked(
+        Longe.Agent.Core.ContextBudgetCore.EstimateTextTokens(instruction)+
+        tools.Sum(name=>Longe.Agent.Core.ContextBudgetCore.EstimateTextTokens(Wire.Text(GoModel.Tool(name)))+24)+
+        history.Sum(r=>Longe.Agent.Core.ContextBudgetCore.EstimateRowTokens(r.Text))+
+        Longe.Agent.Core.ContextBudgetCore.EstimateRowTokens(question)+128);
+
     private static bool Fits(Job job,Turn turn)=>
         EvaluateBudget(job.Snapshot,job.Model.Measure(turn)).Fits;
 
