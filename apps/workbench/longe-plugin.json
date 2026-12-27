@@ -27,6 +27,13 @@
         "readItem"
       ],
       "providers": "many"
+    },
+    {
+      "interface": "longe.note.capture@1",
+      "scope": [
+        "capture"
+      ],
+      "providers": "one"
     }
   ]
 }

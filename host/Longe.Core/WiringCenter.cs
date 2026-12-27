@@ -31,8 +31,9 @@ public sealed record LosingLine(WiringParty User, string Interface, WiringReason
 /// <summary>R-30. The owner's confirmation or withdrawal of one wiring, for the records shown to them.</summary>
 public sealed record WiringChange(string User, string Provider, string Interface, long UserRevision, long ProviderRevision);
 
-/// <summary>R-36. A call as its provider's page receives it. It does not say who is calling.</summary>
-public sealed record WiringRequest(long Id, string Interface, string Operation, JsonElement Input);
+/// <summary>R-36 (#333). A call as its provider's page receives it. <c>CallerIdentity</c> is filled by Longe Host
+/// from the verified calling application and cannot be modified or spoofed by the caller.</summary>
+public sealed record WiringRequest(long Id, string Interface, string Operation, JsonElement Input, string CallerIdentity = "");
 
 /// <summary>R-36, T-45. For a user of several providers: an opaque handle, never who is behind it.</summary>
 public sealed record WiringConnection(string Connection, bool Usable);
@@ -477,13 +478,20 @@ public sealed partial class ApplicationCenter
 
     // The last checks, then it is on its way. The caller holds the cross-application lock.
     private Flight Fly(WiringPage? page, string user, WiringPage? callee, AppWorker? worker, WiringCall? call, string name,
-        InterfaceOperation operation, JsonElement input)
+        InterfaceOperation operation, JsonElement input, bool callerTrustedProxy = false)
     {
+        if (name == Admission.NoteCaptureInterface && operation.Name == "capture")
+        {
+            if (input.ValueKind != JsonValueKind.Object) throw new HostError("BAD_INPUT",400);
+            if (Encoding.UTF8.GetByteCount(input.GetRawText()) > MaxBody)
+                throw new HostError("CAPTURE_TOO_LARGE",400);
+        }
         if (!Shaped(input,operation.Input) || worker != null && !Written(input)) throw new HostError("BAD_INPUT",400);
         // R-27. A worker writes its files itself, so a change is refused before it hears of it. A page saves
         // through Longe and is refused there.
         if (worker != null && operation.Effect == "write") storage?.Require(StorageWork.Change);
         if (flights.Values.Count(f => f.Caller == page) >= MaxFlights) throw new HostError("UNAVAILABLE",429);
+        var callerIdentity = call?.Consent.User ?? user;
         var flight = new Flight(++flightSequence,user,page,callee,worker,call,name,operation);
         flights.Add(flight.Id,flight);
         if (worker != null)
@@ -497,9 +505,11 @@ public sealed partial class ApplicationCenter
                 libraryBarrier++;
             }
             worker.Call(name.Length == 0 ? null : name,operation.Name,input.Clone(),WiringLimit,
-                (end,output) => AnswerWorker(flight,end,output));
+                (end,output) => AnswerWorker(flight,end,output),
+                callerIdentity:name.Length == 0 ? null : callerIdentity,
+                callerTrustedProxy:name.Length != 0 && callerTrustedProxy);
         }
-        else callee!.Deliver(new WiringRequest(flight.Id,name,operation.Name,input.Clone()));
+        else callee!.Deliver(new WiringRequest(flight.Id,name,operation.Name,input.Clone(),callerIdentity));
         return flight;
     }
 
@@ -522,6 +532,27 @@ public sealed partial class ApplicationCenter
         var user = Caller(page);
         if (page.Lease.Consumes.FirstOrDefault(c => c.Interface == name) is not { } use || !use.Scope.Contains(operation))
             throw new HostError("INTERFACE_NOT_DECLARED");
+        // M15 #333, Shiye R-11. Sandboxed app pages invoking longe.note.capture@1 may only write under their own
+        // verified callerIdentity prefix (or omit sourceKey for uncategorized). Proxying another provider's sourceKey
+        // is restricted exclusively to the Host-trusted bundled workbench capture path backed by authoritative turn provenance.
+        if (name == Admission.NoteCaptureInterface && operation == "capture")
+        {
+            if (input.ValueKind != JsonValueKind.Object) throw new HostError("BAD_INPUT",400);
+            if (Encoding.UTF8.GetByteCount(input.GetRawText()) > MaxBody)
+                throw new HostError("CAPTURE_TOO_LARGE",400);
+            if (input.TryGetProperty("sourceKey", out var skEl) && skEl.ValueKind != JsonValueKind.Null)
+            {
+                if (skEl.ValueKind != JsonValueKind.String) throw new HostError("BAD_INPUT",400);
+                var rawSk = skEl.GetString() ?? "";
+                if (rawSk.Length > 0)
+                {
+                    if (!Wiring.TryParseSourceKey(rawSk, out var providerId, out _))
+                        throw new HostError("BAD_INPUT",400);
+                    if (!string.Equals(providerId, user.Id, StringComparison.Ordinal))
+                        throw new HostError("DENIED",403);
+                }
+            }
+        }
         var ledger = wiring ?? throw new HostError("UNAVAILABLE",503);
         var consents = ledger.Consents.Where(c => c.User == user.Id && c.Interface == name)
             .Select(c => (Consent:c,Provider:Side(c.Provider,provider:true))).Where(x => Wiring.Live(user,x.Provider,x.Consent)).ToArray();
@@ -544,7 +575,8 @@ public sealed partial class ApplicationCenter
             // Several providers are wired and the application did not say which.
             if (consents.Length > 1) throw new HostError("BAD_INPUT",400);
             var (consent,provider) = consents[0];
-            call = Wiring.Begin(user,provider,ledger,consent) ??
+            var dispatch = Wiring.Dispatch(user,provider,ledger,consent,user.Id);
+            call = (dispatch == null ? null : Wiring.Begin(user,provider,ledger,consent)) ??
                 throw new HostError(Refusal(Wiring.Status(user,provider,consent),provider));
             if ((worker = Worker(Key(provider.Id),provider.Generation)) == null)
                 callee = ReadyPage(Key(provider.Id),provider.Generation) ?? throw new HostError("PROVIDER_STOPPED");
@@ -684,9 +716,9 @@ public sealed partial class ApplicationCenter
             flights.Add(flight.Id,flight);
             if (worker is { } target)
                 target.Worker.Call(Admission.ResourceReadInterface,operation,input.Clone(),WiringLimit,
-                    (end,output) => AnswerWorker(flight,end,output));
+                    (end,output) => AnswerWorker(flight,end,output),callerIdentity:userNode.Id);
             else
-                callee!.Deliver(new WiringRequest(flight.Id,Admission.ResourceReadInterface,operation,input.Clone()));
+                callee!.Deliver(new WiringRequest(flight.Id,Admission.ResourceReadInterface,operation,input.Clone(),userNode.Id));
         }
         try
         {

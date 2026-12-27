@@ -45,7 +45,30 @@ internal sealed record WiringMessage(
     string? Operation = null, string? Input = null, string? Connection = null, string? Output = null);
 internal sealed record WiringFrame(
     string Kind, string? Page = null, long? Id = null, string? Interface = null,
-    string? Operation = null, string? Input = null, string? Output = null, string? Error = null);
+    string? Operation = null, string? Input = null, string? Output = null, string? Error = null,
+    string? CallerIdentity = null);
+internal sealed record NoteCapturePrepareInput(string Session, long AnswerSeq);
+internal sealed record NoteCaptureSourceAppView(string ProviderIdentity, string AppName, string Publisher);
+internal sealed record NoteCapturePrepareResponse(
+    bool Ok,
+    bool TooLarge,
+    string ShiyeState,
+    string? ShiyeKey,
+    string ShiyeName,
+    string ShiyePublisher,
+    bool Incognito,
+    string TargetBookLabel,
+    string? SourceKey,
+    NoteCaptureSourceAppView[] UnsharedSources);
+internal sealed record NoteCaptureExecuteInput(
+    string Session,
+    long AnswerSeq,
+    bool ConfirmInstall = false,
+    bool ConfirmEnable = false,
+    bool ConfirmWire = false,
+    bool ConfirmUnsharedSources = false,
+    bool ConfirmIncognito = false);
+internal sealed record NoteCaptureExecuteResponse(string Status, string Pointer, string ShiyeKey);
 
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
@@ -161,6 +184,11 @@ internal sealed record WiringFrame(
 [JsonSerializable(typeof(UsageErrorPayload))]
 [JsonSerializable(typeof(WiringMessage))]
 [JsonSerializable(typeof(WiringFrame))]
+[JsonSerializable(typeof(NoteCapturePrepareInput))]
+[JsonSerializable(typeof(NoteCaptureSourceAppView))]
+[JsonSerializable(typeof(NoteCapturePrepareResponse))]
+[JsonSerializable(typeof(NoteCaptureExecuteInput))]
+[JsonSerializable(typeof(NoteCaptureExecuteResponse))]
 // Core DTOs flowing through Host HTTP endpoints
 [JsonSerializable(typeof(CenterView))]
 [JsonSerializable(typeof(StorageHealthSnapshot))]

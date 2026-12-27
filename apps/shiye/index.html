@@ -58,8 +58,16 @@
         <label class="metaLabel" for="bookNameInput">当前笔记本</label>
         <input id="bookNameInput" class="textInput" type="text" maxlength="48" aria-label="笔记本展示名">
         <span id="bookIdTag" class="idTag" title="不透明稳定编号，改名后不变"></span>
+        <span id="bookSourceTag" class="sourceTag" hidden title="来源书目键，用于自动归类；改名不影响归类"></span>
+        <button id="rebindSourceBtn" type="button" class="quiet" title="发布者换钥后手动关联新来源书目键">把这本关联到新来源</button>
         <span class="spacer"></span>
         <button id="deleteNoteBtn" type="button" class="danger" disabled>删除笔记</button>
+      </div>
+      <div id="rebindSourceForm" class="rebindBar" hidden>
+        <label class="metaLabel" for="rebindSourceInput">新来源书目键</label>
+        <input id="rebindSourceInput" class="textInput sourceInput" type="text" maxlength="320" placeholder="<提供方应用身份>/<容器编号>（留空则解除关联）" aria-label="新来源书目键">
+        <button id="confirmRebindBtn" type="button" class="primary">确认关联</button>
+        <button id="cancelRebindBtn" type="button">取消</button>
       </div>
       <div id="emptyEditor" class="emptyPane" style="margin:auto">
         <p id="emptyMessage">新建或选择一本笔记本开始写作。</p>

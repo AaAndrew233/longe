@@ -2156,7 +2156,7 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
           port.onmessage = ({data}) => {
             if (data.stopped === true) return stop()
             if (data.preferences?.theme) document.documentElement.dataset.theme = data.preferences.theme
-            if (data.selection || data.preferences || data.storage || data.legacyMigration) return deliver(data)
+            if (data.selection || data.preferences || data.storage || data.legacyMigration || data.noteCaptured) return deliver(data)
             if (data.request) return answer(port,data.request)
             const item = pending.get(data.id)
             if (!item) return
@@ -2181,13 +2181,14 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
           catch (error) { pending.delete(id); reject(error) }
         })
       }
-      // R-36. Another application's call, as far as this one may know it: which operation, with what input.
+      // R-36 (#333). Another application's call: operation, input, and Host-verified callerIdentity metadata.
       let handlers = null
       async function answer(port,request) {
         try {
           const table = Object.hasOwn(handlers ?? {},request.interface) ? handlers[request.interface] : {}
           if (!Object.hasOwn(table,request.operation)) throw new Error('INTERFACE_NOT_DECLARED')
-          const output = await table[request.operation](request.input)
+          const meta = Object.freeze({ callerIdentity:request.callerIdentity ?? null, interface:request.interface, operation:request.operation })
+          const output = await table[request.operation](request.input,meta)
           if (!lifetime.signal.aborted) port.postMessage({ answer:request.id,output:output === undefined ? null : output })
         } catch { if (!lifetime.signal.aborted) port.postMessage({ answer:request.id,failed:true }) }
       }
@@ -2236,6 +2237,8 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
         openProvider:key=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ openProvider:key }) }) },
         // M15 #332. Asks the trusted Host window to open the explicit cross-identity Shiye migration dialog.
         openShiyeMigration:()=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ openShiyeMigration:true }) }) },
+        // M15 #333. User-triggered one-click capture of one Workbench Q&A answer into Shiye Notes via trusted Host flow.
+        captureNote:(session,answerSeq)=>call('noteCapture',{session,answerSeq}),
         // S-27. Asks the Host window to check again or to show the details. It can change nothing else.
         storage:action=>call('storage',action),
         focus:()=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ focus:true }) }) },
@@ -2811,6 +2814,15 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
         }
         return
       }
+      if (operation==='noteCapture') {
+        if (target !== homePage() || target.expired) return reply({error:'DENIED'})
+        const session = data.text?.session, answerSeq = data.text?.answerSeq
+        if (typeof session !== 'string' || !/^[a-f0-9]{32}$/.test(session) || !Number.isSafeInteger(answerSeq) || answerSeq <= 0)
+          return reply({error:'BAD_INPUT'})
+        try { reply({value:await handleNoteCapture(session,answerSeq)}) }
+        catch (e) { reply({error:e.code || 'UNAVAILABLE', ...(typeof e.detail === 'string' && e.detail ? {detail:e.detail} : {})}) }
+        return
+      }
       if (operation==='service' || operation==='authority') {
         // Input events do not cross a frame boundary. Settle the rail when
         // the workbench starts work; initial reads and polling are not edits.
@@ -2897,6 +2909,114 @@ function acceptState(data) {
   wirings.outdated()
   draw()
 }
+// M15 #333, Shiye R-11..R-13, Workbench R-59.
+// Host-trusted one-click note capture from Workbench answers into bundled Shiye.
+// In-memory only: tracks which incognito sessions have already seen the first-time copy warning.
+const incognitoCaptureNotified = new Set()
+
+function confirmNoteCaptureDialog(prep, { needInstall, needEnable, needWire, needUnshared, needIncognitoNotice }) {
+  return new Promise(resolve => {
+    const dialogEl = el('modal')
+    if (dialogEl.open) { resolve(false); return }
+    let settled = false
+    const finish = ok => {
+      if (settled) return
+      settled = true
+      dialogEl.removeEventListener('close', onClose)
+      if (dialogEl.open) dialogEl.close()
+      resolve(ok)
+    }
+    const onClose = () => finish(false)
+    dialogEl.addEventListener('close', onClose)
+
+    const title = needInstall ? '装上拾页笔记并收进'
+      : needEnable ? '启用拾页笔记并收进'
+      : needWire ? '接上拾页笔记并收进'
+      : needUnshared ? '确认将其他应用材料存进拾页笔记'
+      : '无痕会话：收进拾页笔记'
+    const primaryLabel = needInstall ? '装上并收进'
+      : needEnable ? '启用并收进'
+      : needWire ? '接上并收进'
+      : '确认收进'
+
+    const content = []
+    if (needIncognitoNotice) {
+      content.push(node('p', '会在拾页留下这一条的副本。收进的内容不带指回本会话的指针，也不会在本会话日志或足迹中留下新痕迹。', 'warning'))
+    }
+    if (needUnshared) {
+      content.push(node('p', '本次回答用到了尚未授权给拾页笔记的其他应用材料。确认后将把下列应用的相关内容副本存进拾页笔记：', 'warning'))
+      const ul = node('ul', null, 'relations')
+      for (const src of prep.unsharedSources || []) {
+        const li = node('li')
+        li.append(node('strong', src.appName || src.providerIdentity),
+          node('div', `发布者：${src.publisher || '未知'}`, 'relationMeta'))
+        ul.append(li)
+      }
+      content.push(ul)
+    }
+    if (needInstall) {
+      content.push(node('p', `拾页笔记当前未安装。确认后将安装随附的「${prep.shiyeName || '拾页笔记'}」，建立 Agent 工作台到拾页的收进笔记接线（longe.note.capture@1），并立即收进这一条。`))
+    } else if (needEnable) {
+      content.push(node('p', `拾页笔记当前已停用。确认后将启用「${prep.shiyeName || '拾页笔记'}」，确认收进笔记接线，并立即收进这一条。`))
+    } else if (needWire) {
+      content.push(node('p', `Agent 工作台与「${prep.shiyeName || '拾页笔记'}」的收进笔记接线（longe.note.capture@1）尚未接上或已撤回。确认之前不会向拾页写入任何内容；点「接上并收进」后将建立接线并完成本次收取。`))
+    }
+    const metaRows = [
+      ['目标应用', `${prep.shiyeName || '拾页笔记'}${prep.shiyePublisher ? ' · ' + prep.shiyePublisher : ''}`],
+      ['归类笔记本', prep.targetBookLabel || '未归类']
+    ]
+    if (prep.sourceKey) metaRows.push(['来源书目键', prep.sourceKey])
+    content.push(rows(metaRows))
+
+    modal(title, content, [
+      button('取消', () => finish(false), 'secondary'),
+      button(primaryLabel, () => finish(true), 'primary')
+    ])
+  })
+}
+
+async function handleNoteCapture(session, answerSeq) {
+  const prep = await api('shiye/capture/prepare', { session, answerSeq })
+  if (prep.tooLarge) throw failure('CAPTURE_TOO_LARGE')
+  if (prep.shiyeState === 'storage_paused') throw failure('STORAGE_PAUSED')
+  if (prep.shiyeState === 'provider_stopped') throw failure('PROVIDER_STOPPED')
+  if (prep.shiyeState === 'unavailable') throw failure('UNAVAILABLE')
+
+  const needInstall = prep.shiyeState === 'not_installed'
+  const needEnable = prep.shiyeState === 'disabled'
+  const needWire = prep.shiyeState === 'wiring_missing' || prep.shiyeState === 'wiring_reconfirm'
+  const needUnshared = Array.isArray(prep.unsharedSources) && prep.unsharedSources.length > 0
+  const needIncognitoNotice = !!prep.incognito && !incognitoCaptureNotified.has(session)
+
+  if (needInstall || needEnable || needWire || needUnshared || needIncognitoNotice) {
+    const confirmed = await confirmNoteCaptureDialog(prep, {
+      needInstall, needEnable, needWire, needUnshared, needIncognitoNotice
+    })
+    if (!confirmed) return { cancelled: true }
+  }
+
+  const result = await api('shiye/capture', {
+    session,
+    answerSeq,
+    confirmInstall: needInstall,
+    confirmEnable: needEnable,
+    confirmWire: needWire || needInstall || needEnable,
+    confirmUnsharedSources: needUnshared,
+    confirmIncognito: !!prep.incognito
+  })
+  if (prep.incognito) incognitoCaptureNotified.add(session)
+  if (needInstall || needEnable || needWire) {
+    await refresh().catch(() => {})
+    wirings?.outdated?.()
+  }
+  for (const p of pages) {
+    if (!p.expired && p.port && p.key === result.shiyeKey) {
+      try { p.port.postMessage({ noteCaptured: { pointer: result.pointer } }) } catch {}
+    }
+  }
+  return result
+}
+
 // M15 #332, Shiye R-9. Host-trusted cross-identity migration UI. Only the Host window inspects legacy
 // pure-page Shiye drafts; the bundled Shiye iframe receives only a boolean availability flag.
 async function syncShiyeMigrationSignal(target) {
@@ -3086,6 +3206,7 @@ async function start() {
     await startDetachedWindow({
       viewId, api, getToken: () => token, message, failure, applicationDocument, wiring,
       present, dismissAuthority, changes, storage,
+      captureNote: (session, answerSeq) => handleNoteCapture(session, answerSeq),
       onUnauthorized: fn => { onUnauthorized = fn },
       getDark: () => dark,
       syncTheme(mode) {

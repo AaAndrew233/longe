@@ -20,6 +20,12 @@ const newNoteBtn = el('newNoteBtn')
 const bookBar = el('bookBar')
 const bookNameInput = el('bookNameInput')
 const bookIdTag = el('bookIdTag')
+const bookSourceTag = el('bookSourceTag')
+const rebindSourceBtn = el('rebindSourceBtn')
+const rebindSourceForm = el('rebindSourceForm')
+const rebindSourceInput = el('rebindSourceInput')
+const confirmRebindBtn = el('confirmRebindBtn')
+const cancelRebindBtn = el('cancelRebindBtn')
 const deleteNoteBtn = el('deleteNoteBtn')
 const emptyEditor = el('emptyEditor')
 const emptyMessage = el('emptyMessage')
@@ -48,6 +54,8 @@ const refusals = {
   corrupted: '私有目录索引或笔记本文件损坏，未覆盖原文件。请先到应用管理导出数据。',
   not_found: '找不到目标笔记本或笔记。',
   bad_id: '编号格式无效。',
+  bad_source_key: '来源书目键格式应为 <提供方应用身份>/<容器编号>。',
+  duplicate_source_key: '另一本笔记本已关联该来源书目键，请先解除原关联。',
   bad_chunk: '分段保存校验失败，请重试。',
   incomplete: '正文未传完整，已取消保存。',
   busy: '正在进行的保存过多，请稍后再试。'
@@ -135,7 +143,8 @@ function renderBooks() {
     btn.append(top)
     const sub = document.createElement('span')
     sub.className = 'rowSub'
-    sub.textContent = (nameCounts.get(b.name) > 1 ? '同名 #' : '#') + shortId(b.id)
+    const sourceBadge = b.sourceKey ? ' · 已关联来源' : (b.isUncategorized ? ' · 未归类' : '')
+    sub.textContent = (nameCounts.get(b.name) > 1 ? '同名 #' : '#') + shortId(b.id) + sourceBadge
     btn.append(sub)
     btn.onclick = () => selectBook(b.id)
     bookListEl.append(btn)
@@ -192,7 +201,18 @@ function renderEditor() {
   if (book) {
     if (document.activeElement !== bookNameInput && !bookNameDirty) bookNameInput.value = book.name
     bookIdTag.textContent = book.id
+    if (book.sourceKey) {
+      bookSourceTag.hidden = false
+      bookSourceTag.textContent = '来源 ' + book.sourceKey
+      bookSourceTag.title = '来源书目键：' + book.sourceKey + '（改名不影响自动归类）'
+    } else {
+      bookSourceTag.hidden = true
+      bookSourceTag.textContent = ''
+    }
+    rebindSourceBtn.disabled = busy
     deleteNoteBtn.disabled = !activeNote || busy
+  } else {
+    rebindSourceForm.hidden = true
   }
   if (!book || !activeNote) {
     editorBody.hidden = true
@@ -277,6 +297,7 @@ async function selectBook(bookId, preferNoteId = null) {
   activeNote = null
   bookNameDirty = false
   noteDirty = false
+  rebindSourceForm.hidden = true
   notes = []
   render()
   if (!bookId) return
@@ -508,6 +529,49 @@ noteBody.oninput = () => {
   saveBtn.disabled = busy
 }
 
+rebindSourceBtn.onclick = () => {
+  const book = currentBook()
+  if (!book || busy) return
+  rebindSourceForm.hidden = !rebindSourceForm.hidden
+  if (!rebindSourceForm.hidden) {
+    rebindSourceInput.value = book.sourceKey || ''
+    rebindSourceInput.focus()
+    rebindSourceInput.select()
+  }
+}
+
+cancelRebindBtn.onclick = () => {
+  rebindSourceForm.hidden = true
+}
+
+async function confirmRebindSource() {
+  const book = currentBook()
+  if (!book || busy) return
+  const nextSourceKey = rebindSourceInput.value.trim()
+  busy = true
+  setStatus('正在关联来源…')
+  render()
+  try {
+    const res = await ask('rebindSource', { bookId: book.id, sourceKey: nextSourceKey, revision })
+    revision = res.revision
+    rebindSourceForm.hidden = true
+    await fetchBooks()
+    busy = false
+    setStatus(nextSourceKey ? '已关联新来源' : '已解除来源关联', 'ok')
+    render()
+  } catch (err) {
+    busy = false
+    setStatus(explain(err), 'error')
+    render()
+  }
+}
+
+confirmRebindBtn.onclick = confirmRebindSource
+rebindSourceInput.onkeydown = e => {
+  if (e.key === 'Enter') { e.preventDefault(); confirmRebindSource() }
+  else if (e.key === 'Escape') rebindSourceForm.hidden = true
+}
+
 saveBtn.onclick = saveAll
 
 document.addEventListener('keydown', e => {
@@ -542,6 +606,11 @@ window.addEventListener('longe:workspace', ({ detail }) => {
     if (detail.legacyMigration.migrated) {
       reloadAll(selectedBookId, selectedNoteId)
     }
+  }
+  if (detail?.noteCaptured) {
+    const ptr = typeof detail.noteCaptured.pointer === 'string' ? detail.noteCaptured.pointer : ''
+    const match = ptr.match(/^longe:\/\/note\/([^/]+)\/([^/]+)$/)
+    reloadAll(match ? match[1] : selectedBookId, match ? match[2] : selectedNoteId)
   }
 })
 

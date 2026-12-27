@@ -1,3 +1,6 @@
+using System.Text;
+using System.Text.Json;
+using Longe.Agent;
 using Longe.Core;
 using Longe.Terminal;
 
@@ -22,7 +25,8 @@ internal static class HostRoutes
         RearviewLedger rearview,
         RemoteAccessStore remoteStore,
         RemoteTunnelService remoteTunnel,
-        Team.TeamWorkspace teams)
+        Team.TeamWorkspace teams,
+        Func<(AgentDesk? Desk, IDisposable? Lease)>? borrowDesk = null)
     {
         TerminalRoutes.Map(app, access, center, terminals, home: cleaner.Home, health);
         UsageRoutes.Map(app, center);
@@ -166,6 +170,7 @@ internal static class HostRoutes
         app.MapGet("/api/previous", () =>
             Results.Json(new TextPayload(center.PreviousContent().Text), HostJsonContext.Strict.TextPayload));
         MapShiyeMigration(app, center);
+        MapShiyeCapture(app, center, borrowDesk);
 
         // S-10 / R-15. Host-tracked system views. Registering metadata leaves the view pending until
         // the detached window redeems its one-time ticket and attaches; closing revokes unused tickets.
@@ -210,5 +215,128 @@ internal static class HostRoutes
             if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED", 403);
             return Results.Json(await center.MigrateLegacyShiyeAsync(input, token), HostJsonContext.Strict.ShiyeMigrateResult);
         });
+    }
+
+    // M15 #333, M15-8, M15-9, Shiye R-11..R-13, Workbench R-59.
+    // Trusted owner-only preparation and execution of one-click Q&A capture from bundled Workbench into bundled Shiye.
+    // Never trusts client-provided text or sourceKey; reads authoritative Q&A + material provenance from AgentDesk.
+    internal static void MapShiyeCapture(
+        WebApplication app,
+        ApplicationCenter center,
+        Func<(AgentDesk? Desk, IDisposable? Lease)>? borrowDesk)
+    {
+        static void Trusted(HttpRequest request)
+        {
+            if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED", 403);
+        }
+
+        static bool ValidSessionId(string? id) =>
+            id is { Length: 32 } && id.All(char.IsAsciiHexDigitLower);
+
+        app.MapPost("/api/shiye/capture/prepare", (NoteCapturePrepareInput input, HttpRequest request) =>
+        {
+            Trusted(request);
+            if (input == null || !ValidSessionId(input.Session) || input.AnswerSeq <= 0)
+                throw new HostError("BAD_INPUT", 400);
+            if (borrowDesk == null) throw new HostError("NO_APP", 409);
+            var (desk, lease) = borrowDesk();
+            if (desk == null) throw new HostError("NO_APP", 409);
+            using (lease)
+            {
+                PreparedNoteCapture prepared;
+                try { prepared = desk.PrepareNoteCapture(input.Session, input.AnswerSeq, center.BundledShiyeAppIdentity()); }
+                catch (DeskError err) { throw new HostError(err.Code, err.Code == "BAD_INPUT" ? 400 : 409); }
+
+                var shiye = center.ShiyeCaptureStatus();
+                var unshared = prepared.UnsharedSources.Select(src =>
+                {
+                    var (appName, publisher) = center.DescribeAppIdentity(src.ProviderIdentity);
+                    var displayName = !string.IsNullOrWhiteSpace(src.ProviderName) ? src.ProviderName : appName;
+                    return new NoteCaptureSourceAppView(src.ProviderIdentity, displayName, publisher);
+                }).ToArray();
+
+                var payload = BuildCapturePayload(prepared);
+                var payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payload, CoreJsonContext.Strict.NoteCapturePayload).Length;
+                var tooLarge = prepared.TooLarge || payloadBytes > 64 * 1024;
+
+                return Results.Json(new NoteCapturePrepareResponse(
+                    Ok: !tooLarge && shiye.State != "unavailable",
+                    TooLarge: tooLarge,
+                    ShiyeState: shiye.State,
+                    ShiyeKey: shiye.ShiyeKey,
+                    ShiyeName: shiye.ShiyeName,
+                    ShiyePublisher: shiye.ShiyePublisher,
+                    Incognito: prepared.Incognito,
+                    TargetBookLabel: string.IsNullOrWhiteSpace(prepared.BookTitle) ? "未归类" : prepared.BookTitle,
+                    SourceKey: prepared.SourceKey,
+                    UnsharedSources: unshared), HostJsonContext.Strict.NoteCapturePrepareResponse);
+            }
+        });
+
+        app.MapPost("/api/shiye/capture", async (NoteCaptureExecuteInput input, HttpRequest request, CancellationToken token) =>
+        {
+            Trusted(request);
+            if (input == null || !ValidSessionId(input.Session) || input.AnswerSeq <= 0)
+                throw new HostError("BAD_INPUT", 400);
+            if (borrowDesk == null) throw new HostError("NO_APP", 409);
+            PreparedNoteCapture prepared;
+            var (desk, lease) = borrowDesk();
+            if (desk == null) throw new HostError("NO_APP", 409);
+            using (lease)
+            {
+                try { prepared = desk.PrepareNoteCapture(input.Session, input.AnswerSeq, center.BundledShiyeAppIdentity()); }
+                catch (DeskError err) { throw new HostError(err.Code, err.Code == "BAD_INPUT" ? 400 : 409); }
+            }
+
+            var payload = BuildCapturePayload(prepared);
+            var payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payload, CoreJsonContext.Strict.NoteCapturePayload);
+            if (prepared.TooLarge || payloadBytes.Length > 64 * 1024)
+                throw new HostError("CAPTURE_TOO_LARGE", 400);
+
+            if (prepared.Incognito && !input.ConfirmIncognito)
+                throw new HostError("CONFIRM_REQUIRED", 409);
+            if (prepared.UnsharedSources.Length > 0 && !input.ConfirmUnsharedSources)
+                throw new HostError("CONFIRM_REQUIRED", 409);
+
+            var (wbKey, wbGen, shiyeKey) = await center.EnsureShiyeReadyForCaptureAsync(
+                input.ConfirmInstall, input.ConfirmEnable, input.ConfirmWire, token).ConfigureAwait(false);
+
+            using var doc = JsonDocument.Parse(payloadBytes);
+            var reply = await center.CallNoteCaptureWiringAsync(
+                wbKey, wbGen, shiyeKey, doc.RootElement.Clone(), incognito: prepared.Incognito, token).ConfigureAwait(false);
+
+            var status = reply.TryGetProperty("status", out var stEl) && stEl.ValueKind == JsonValueKind.String
+                ? stEl.GetString() ?? ""
+                : "";
+            if (status == "refused")
+            {
+                var refused = reply.TryGetProperty("refused", out var rEl) && rEl.ValueKind == JsonValueKind.String
+                    ? rEl.GetString() ?? ""
+                    : "";
+                throw refused switch
+                {
+                    "too_large" => new HostError("CAPTURE_TOO_LARGE", 400),
+                    "forbidden_source_key" or "denied" => new HostError("DENIED", 403),
+                    "bad_input" or "bad_source_key" => new HostError("BAD_INPUT", 400),
+                    _ => new HostError("PROVIDER_FAILED", 502)
+                };
+            }
+            var pointer = reply.TryGetProperty("pointer", out var ptrEl) && ptrEl.ValueKind == JsonValueKind.String
+                ? ptrEl.GetString() ?? ""
+                : "";
+            if (status is not ("created" or "existing" or "updated") || string.IsNullOrEmpty(pointer))
+                throw new HostError("PROVIDER_FAILED", 502);
+
+            return Results.Json(new NoteCaptureExecuteResponse(status, pointer, shiyeKey),
+                HostJsonContext.Strict.NoteCaptureExecuteResponse);
+        });
+
+        static NoteCapturePayload BuildCapturePayload(PreparedNoteCapture prepared) => new(
+            SourceKey: prepared.SourceKey,
+            BookTitle: prepared.BookTitle,
+            SourcePointers: prepared.SourcePointers.Length > 0 ? prepared.SourcePointers : null,
+            Entries: prepared.Entries.Select(e => new NoteCaptureEntryPayload(e.Role, e.Text)).ToArray(),
+            SessionPointer: prepared.SessionPointer,
+            DedupeKey: prepared.DedupeKey);
     }
 }

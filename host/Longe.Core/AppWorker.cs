@@ -24,7 +24,8 @@ internal sealed class AppWorker : IAsyncDisposable
 {
     private const string Folder = "private";
 
-    private sealed record Asked(string? Interface, string Operation, JsonElement Input, Action<WorkerEnd,JsonElement?> Done, Timer Expiry);
+    private sealed record Asked(string? Interface, string Operation, JsonElement Input, string? CallerIdentity,
+        bool CallerTrustedProxy, Action<WorkerEnd,JsonElement?> Done, Timer Expiry);
 
     private readonly Lock gate = new();
     private readonly string home;
@@ -107,14 +108,16 @@ internal sealed class AppWorker : IAsyncDisposable
                 new WorkerView(state.Run == null ? "idle" : "running",null);
     }
 
-    /// <summary>R-36, R-39. Asks the worker, starting it when needed. <c>done</c> runs exactly once, later, on
-    /// another thread and under no lock.</summary>
-    internal void Call(string? name, string operation, JsonElement input, TimeSpan limit, Action<WorkerEnd,JsonElement?> done)
+    /// <summary>R-36, R-39 (#333). Asks the worker, starting it when needed. <c>callerIdentity</c> is filled by
+    /// Longe Host for cross-application wiring calls and cannot be forged by caller input. <c>done</c> runs exactly
+    /// once, later, on another thread and under no lock.</summary>
+    internal void Call(string? name, string operation, JsonElement input, TimeSpan limit, Action<WorkerEnd,JsonElement?> done,
+        string? callerIdentity = null, bool callerTrustedProxy = false)
     {
         lock (gate)
         {
             var number = state.Calls;
-            asked.Add(number,new Asked(name,operation,input,done,After(limit,new WorkerEvent.Expire(number))));
+            asked.Add(number,new Asked(name,operation,input,callerIdentity,callerTrustedProxy,done,After(limit,new WorkerEvent.Expire(number))));
             Tell(new WorkerEvent.Call());
         }
     }
@@ -295,12 +298,13 @@ internal sealed class AppWorker : IAsyncDisposable
         Tell(new WorkerEvent.Exit(run),cause:cause);
     }
 
-    // R-39. It learns what is asked and, for another application, through which interface. Never who asks.
+    // R-36, R-39 (#333). Host fills callerIdentity (and trusted-proxy flag only for bundled workbench) on
+    // cross-application wiring calls; caller input can never override it.
     private byte[]? Line(long number)
     {
         lock (gate)
             return !asked.TryGetValue(number,out var call) ? null : JsonSerializer.SerializeToUtf8Bytes(
-                new WorkerCallMessage(number,call.Interface,call.Operation,call.Input),
+                new WorkerCallMessage(number,call.Interface,call.Operation,call.Input,call.CallerIdentity,call.CallerTrustedProxy),
                 CoreJsonContext.Strict.WorkerCallMessage);
     }
 
