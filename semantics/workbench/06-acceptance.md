@@ -13,6 +13,7 @@
 | S-7 / T07 | R-4、R-6、R-7 | [#21](https://github.com/xnoetic/longe/issues/21)、[#24](https://github.com/xnoetic/longe/issues/24)、[#28](https://github.com/xnoetic/longe/issues/28) | 在受理、写意图、发出、发布和投影窗口分别杀掉子进程并重开两次。另验回执写完后占用没有释放的情形 | 已结算结果保持。未发出有证据，已发出无证据显示未知。无第二次提交。同目标的新提案只凭有效回执继续 |
 | S-8 / T08 | R-3 | [#27](https://github.com/xnoetic/longe/issues/27) | 按字节切中文和工具参数，乱序、半段 JSON、无结束原因 | 不闭合时工具次数为零，内容标中断。用量帧不能单独证明成功 |
 | S-9 / T09 | R-3、R-7 | [#25](https://github.com/xnoetic/longe/issues/25) | 首帧前、流中、等审批和写后停止 | 仅一个终态。停止中收晚到完成仍等待终止。保留已发布回执 |
+| S-9 / T09 | R-3、R-22 | [#308](https://github.com/xnoetic/longe/issues/308) | 运行 `sleep 1000 &`，分别让主命令正常结束、失败、超时、停止和丢失宿主连接 | 命令组内子进程不再存活，无关进程仍在。正常结束与失败保留原退出码，不能把输出管道关闭当作进程已退出的证据 |
 | S-10 / T10 | R-3 | [#25](https://github.com/xnoetic/longe/issues/25) | 并行读倒序完成，旧步骤迟到、重名调用、非法参数 | 只接受同一执行身份的调用和结果，回送次序稳定，不重复执行 |
 | S-11 / T11 | R-5、R-10 | [#26](https://github.com/xnoetic/longe/issues/26) | 缩小容量、手动压缩、摘要更长、工具未闭合、压缩期间撤权 | 保留原件和工具对，不提交过期或无收益摘要。撤回内容及派生摘要不再发送 |
 | S-12 / T12 | R-8、R-10 | [#26](https://github.com/xnoetic/longe/issues/26)、[#27](https://github.com/xnoetic/longe/issues/27) | 重启后从 A 切到 B，拒绝一次，再限定交接，另测窗口过小 | 拒绝时零外发。确认后目的模型只收到所选内容，会话和已做的决定仍在 |
