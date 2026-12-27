@@ -111,7 +111,7 @@ public sealed partial class DesktopMemoryTests
             Call("route", new { session = sessionId, expected = seq, model = modelId, references = Array.Empty<long>(), external }, owner: true);
         }
 
-        internal async Task<JsonElement> SendAndWaitAsync(string sessionId, string text, string? executor = null)
+        internal async Task<JsonElement> SendAndWaitAsync(string sessionId, string text)
         {
             var snap = Call("snapshot", new { session = sessionId });
             var ver = snap.GetProperty("draftVersion").GetInt64();
@@ -125,7 +125,7 @@ public sealed partial class DesktopMemoryTests
                 snap.GetProperty("revision").GetString()!,
                 snap.GetProperty("model").GetString()!,
                 text,
-                false, Executor: executor);
+                false);
             Assert.Equal("accepted", Call("submit", req).GetProperty("state").GetString());
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -753,13 +753,13 @@ public sealed partial class DesktopMemoryTests
     private sealed class LoopbackLlmEndpoint : IAsyncDisposable
     {
         private readonly HttpListener server;
-        // Close() can fail the pending accept before IsListening turns false. Decide by our own intent.
-        private volatile bool closing;
         private readonly Task loop;
         internal int Status = 200;
         internal readonly ConcurrentQueue<string> Seen = new();
         internal string Base { get; }
 
+        // IsListening may still be true when Close cancels the pending accept, so the loop needs its own flag.
+        private volatile bool closing;
         internal LoopbackLlmEndpoint(string answer)
         {
             (server, var address) = LoopbackHttpFixture.Start();
@@ -782,7 +782,7 @@ public sealed partial class DesktopMemoryTests
                             "\n\ndata: [DONE]\n\n"));
                     }
                 }
-                catch (Exception ex) when ((closing || !server.IsListening) && ex is HttpListenerException or ObjectDisposedException) { }
+                catch (Exception ex) when (closing && ex is (HttpListenerException or ObjectDisposedException)) { }
             });
         }
 

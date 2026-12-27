@@ -845,7 +845,7 @@ def dsh_harness():
         run(["python3", "-B", "tests/workbench/reference/run.py"])
         source = output("dsh-source.xml")
         run(["python3", "-B", "build/check-results.py", source.name])
-        result["fullSourceComparison"] = {"original": 644, "shared": 14, "skipped": 0,
+        result["fullSourceComparison"] = {"original": 679, "shared": 14, "skipped": 0,
                                           "sha256": sha256(source.read_bytes()).hexdigest()}
     return result
 
