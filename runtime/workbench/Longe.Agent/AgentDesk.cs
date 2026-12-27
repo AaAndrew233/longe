@@ -957,7 +957,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
                 skills.Stamp(skill),Method:method,
             Attachments:files.Length==0 ? null : files,Generation:binding.Generation,
             Capability:snapshot.ToStamp(),Executor:executor=="longe" ? null : executor,MethodOptions:methodOptions,
-            ProjectPlan:carriedPlan,
+            ProjectPlan:carriedPlan,RuntimeContext:job.Clock,
             ReferencedUris:referencedUris.Length==0 ? null : referencedUris,
             ProjectInput:pinnedInstructions is { PinnedBlock.Length:>0 } ? true : null,
             ReferenceWatermark:raisedWatermark,Watermark:raisedWatermark));

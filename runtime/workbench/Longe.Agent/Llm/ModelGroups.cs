@@ -329,7 +329,8 @@ internal sealed class GroupTask : IModel
         var clean=turn.Messages.Any(m=>m.PrivateReasoning!=null) ?
             turn with {Messages=turn.Messages.Select(m=>m with {PrivateReasoning=null}).ToArray()} : turn;
         var bytes=model.Measure(clean);
-        return bytes>=0 && bytes<=model.Profile.MaxInput && (long)bytes+model.Profile.Reserve<=model.Profile.Capacity;
+        // R-10. A new source has no reusable input count. Keep the same reply reservation check.
+        return Core.ContextMeter.Fits(bytes,model.Profile.MaxInput,model.Profile.Reserve,model.Profile.Capacity);
     }
 
     /// <summary>The unrecorded hand-over, once. The caller drops the former model's private state (R-10).</summary>

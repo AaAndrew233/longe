@@ -11,6 +11,12 @@ import Formal
 #print axioms Formal.exhaustiveCard_prod
 #print axioms Formal.exhaustiveCard_bool
 #print axioms Formal.exhaustiveCard_option
+#print axioms Formal.ContextMeter.changed_discards_report
+#print axioms Formal.ContextMeter.missing_uses_whole
+#print axioms Formal.ContextMeter.anchored_counts_delta
+#print axioms Formal.ContextMeter.fits_preserves_reply
+#print axioms Formal.ContextMeter.compact_drops_old_clock
+#print axioms Formal.ContextMeter.no_command_no_platform
 #print axioms Formal.Host.removal_survives_boots
 #print axioms Formal.Host.disable_survives_boots
 #print axioms Formal.Host.agent_cannot_manage

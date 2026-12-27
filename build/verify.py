@@ -342,6 +342,12 @@ def formal():
     org_runs = [r.attrib["testName"] for r in cases if "SessionOrganizationFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(org_cases) != 140 or len(org_runs) != len(org_cases) or len(set(org_runs)) != len(org_cases):
         raise ValueError("Incomplete or duplicate session-organization replay")
+    # S-11, S-12 / R-10. All 64 validity combinations, four budget boundaries and 16 clock projections.
+    meter_bytes = (ROOT / "formal/vectors/context-meter-vectors.json").read_bytes()
+    meter_cases = json.loads(meter_bytes)["vectors"]
+    meter_runs = [r.attrib["testName"] for r in cases if "ContextMeterFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    if len(meter_cases) != 84 or len(meter_runs) != len(meter_cases) or len(set(meter_runs)) != len(meter_cases):
+        raise ValueError("Incomplete or duplicate context-meter replay")
     # #228 / R-56 / A-102: shared C#/JS reference parser parity vectors.
     run(["node", "--test", "--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "references-js.xml"), "tests/references.test.mjs"])
@@ -379,7 +385,7 @@ def formal():
         raise ValueError("Incomplete or duplicate memory-policy replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)
-                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + 3),
+                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + len(meter_cases) + 3),
             "collaboration":collab_vectors,
             "resourceGrantVectors":len(resource_grant_cases), "resourceGrantSha256":sha256(resource_grant).hexdigest(),
             "referencesJsParity": ref_js,
@@ -388,6 +394,7 @@ def formal():
             "memoryPolicyVectors":len(memory_policy_cases), "memoryPolicySha256":sha256(memory_policy).hexdigest(),
             "rearviewVectors":len(rearview_cases), "rearviewSha256":sha256(rearview).hexdigest(),
             "sessionOrganizationVectors":len(org_cases),
+            "contextMeterVectors":len(meter_cases), "contextMeterSha256":sha256(meter_bytes).hexdigest(),
             "sessionOrganizationSha256":sha256(org_bytes).hexdigest(),
             "hostVectors":count,
             "storageVectors":len(storage_inputs), "storageSha256":sha256(storage).hexdigest(),
