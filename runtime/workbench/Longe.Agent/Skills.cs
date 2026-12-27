@@ -38,7 +38,7 @@ internal sealed class SkillCatalog
         Skills=skills.OrderBy(s=>s.Id,StringComparer.Ordinal).ToArray();
         if (Skills.Select(s=>s.Id).Distinct(StringComparer.Ordinal).Count()!=Skills.Length)
             throw new InvalidDataException("Duplicate skill.");
-        Revision=Wire.Digest(new {generation,package,skills=Skills.Select(s=>new {s.Id,s.Version,s.Digest})});
+        Revision=Wire.Digest(new SkillCatalogDigestPayload(generation,package,Skills.Select(s=>new SkillCatalogDigestItem(s.Id,s.Version,s.Digest)).ToArray()));
     }
 
     internal SkillProfile? Resolve(SkillChoice? choice)=>choice==null || choice.Library!=null || choice.Catalog!=Revision ? null :
@@ -46,12 +46,10 @@ internal sealed class SkillCatalog
 
     internal SkillStamp Stamp(SkillProfile s)=>new(s.Id,s.Label,s.Version,s.Digest,Revision);
 
-    internal object Describe(LibraryOffer[]? library=null)=>new
-    {
-        catalog=Revision,library,
-        skills=Skills.Select(s=>new {id=s.Id,label=s.Label,version=s.Version,digest=s.Digest,
-            description=s.Description,outputs=s.Outputs})
-    };
+    internal object Describe(LibraryOffer[]? library=null)=>new SkillCatalogView(
+        Revision,
+        Skills.Select(s=>new SkillSummaryView(s.Id,s.Label,s.Version,s.Digest,
+            s.Description,s.Outputs)).ToArray(),library);
 
     private static SkillProfile[] LoadEmbedded()
     {

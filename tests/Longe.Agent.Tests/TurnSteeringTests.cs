@@ -115,7 +115,7 @@ public sealed class TurnSteeringTests
                 if (step == 1)
                 {
                     return Task.FromResult(new Completion("先跑工具",
-                        [new ToolCall("c-1", ProjectTools.Run, JsonSerializer.Serialize(new { command = cmd }, Wire.Json))],
+                        [new ToolCall("c-1", ProjectTools.Run, JsonSerializer.Serialize(new { command = cmd }, TestWire.Json))],
                         new(10, 5)));
                 }
                 return Task.FromResult(new Completion("已按插话整理为列表", [], new(12, 8)));
@@ -460,7 +460,7 @@ public sealed class TurnSteeringTests
             {
                 return Task.FromResult(new Completion("准备修改文件",
                     [new ToolCall("w-1", ProjectTools.WriteFile,
-                        JsonSerializer.Serialize(new { path = "src/new.txt", content = "created" }, Wire.Json))],
+                        JsonSerializer.Serialize(new { path = "src/new.txt", content = "created" }, TestWire.Json))],
                     new(10, 5)));
             }
             return Task.FromResult(new Completion("已处理完文件和补充要求", [], new(10, 5)));
@@ -630,7 +630,7 @@ public sealed class TurnSteeringTests
                         outOfScope = new[] { "不碰其他文件" },
                         plannedFiles = new[] { "src/app.txt" },
                         verifyCommands = new[] { "echo ok" }
-                    }, Wire.Json))],
+                    }, TestWire.Json))],
                     new(10, 5)));
             }
             return Task.FromResult(new Completion("完成", [], new(5, 5)));

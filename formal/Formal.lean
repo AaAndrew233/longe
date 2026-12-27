@@ -14,6 +14,8 @@ import Formal.Liupei
 import Formal.LiupeiVectors
 import Formal.Storage
 import Formal.StorageVectors
+import Formal.MemorySelection
+import Formal.MemorySelectionVectors
 import Formal.LiupeiReins
 import Formal.LiupeiReinsVectors
 import Formal.Admission
@@ -31,6 +33,8 @@ import Formal.WorkerIsolationVectors
 import Formal.WorkerConfig
 import Formal.WorkerConfigVectors
 import Formal.WorkerTaint
+import Formal.MemoryDelivery
+import Formal.MemoryDeliveryVectors
 import Formal.WorkerTaintVectors
 import Formal.WorkerLifecycle
 import Formal.WorkerLifecycleVectors
@@ -62,3 +66,7 @@ import Formal.LibrarySkill
 import Formal.LibrarySkillVectors
 import Formal.RemoteAccess
 import Formal.RemoteAccessVectors
+import Formal.ContextBudget
+import Formal.ContextBudgetVectors
+import Formal.SessionDeletion
+import Formal.SessionDeletionVectors
