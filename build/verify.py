@@ -920,6 +920,22 @@ def nativeaot_parity():
              "--jit-dll", str(jit_dir / "Longe.Host.dll"), "--aot-bin", str(aot_dir / "Longe.Host"),
              "--runs", "3", "--report", str(report_path)], timeout=300)
         report_path.replace(OUT / "route-parity.json")
+        # Exercise both sides of the resource bridge on the same builds as the transport probes.
+        # A successful denial sample for /api/authority cannot detect a broken positive reply.
+        browser_cases = {}
+        for mode in ("jit", "aot"):
+            name = f"shiye-{mode}.xml"
+            run(["node", "--test", "--test-concurrency=1", "--test-reporter=junit",
+                 "--test-reporter-destination=" + str(OUT / name),
+                 "tests/browser/shiye.test.mjs", "tests/browser/shiye-pointers.test.mjs"],
+                env=dict(os.environ, LONGE_TEST_PARITY_TREE=folder.name, LONGE_TEST_PARITY_MODE=mode),
+                timeout=410)
+            run(["python3", "-B", "build/check-results.py", name])
+            cases = [case.get("name", "") for case in ET.parse(output(name)).iter("testcase")]
+            if len(cases) != 2 or any(not case.endswith(f" [{mode}]") for case in cases) or \
+                    any(not any(case.startswith(issue) for case in cases) for issue in ("M6 #136 ", "M6 #229 ")):
+                raise ValueError(f"Incomplete resource grant coverage on {mode}")
+            browser_cases[mode] = len(cases)
     evidence = json.loads(output("route-parity.json").read_bytes())
     inventory = (ROOT / "contracts/ROUTES.md").read_text(encoding="utf-8")
     live = re.findall(r"^\| `[A-Z]+` \| `/[^`]*` \| [^|]+ \| `covered` \|$", inventory, re.M)
@@ -931,6 +947,7 @@ def nativeaot_parity():
         raise ValueError("Incomplete or failing JIT vs NativeAOT route parity")
     if sys.platform == "darwin":
         evidence["localLinkMap"] = symbols
+    evidence["resourceBrowserCases"] = browser_cases
     return evidence
 
 
