@@ -81,6 +81,7 @@
   let sessionSearchTimer = 0;
   let activeSessionId = null;
   let activeSessionDetail = null;
+  let detachedDraft = false;
   let viewSerial = 0;
   let viewAbort = new AbortController();
   let decisions = new Map();
@@ -93,10 +94,22 @@
   let cursorBySession = new Map();
   let streamConnection = 'idle';
   let turnStatus = '就绪';
-  let unsettled = null;
+  const unsettledBySession = new Map();
   let turnRunning = false;
   let streamingBubble = null;
   let streamingBuffer = '';
+  // #235 / #226: Single ledger reconciling snapshots, SSE deltas, and pending SendKey rows (reuse unsettled.requestId).
+  const ledger = typeof globalThis.createThreadStateLedger === 'function'
+    ? globalThis.createThreadStateLedger()
+    : null;
+  let activeServerEpoch = '';
+  let serverEpochToNum = new Map();
+  let nextLedgerEpoch = 0;
+  // Event positions count ephemeral frames. Entry positions count durable rows.
+  // Never let an entry number advance an SSE cursor (or the converse).
+  let seenEventSeq = 0;
+  let snapshotTicket = 0;
+  let appliedSnapshot = 0;
   let lastSavedMemoryId = null;
   let lastProposedCandidate = null;
   let openTab = null;
@@ -390,8 +403,10 @@
     sessionsSerial++;
     bootstrapped = false;
     sessions = [];
+    detachedDraft = false;
     drafts = new Map();
     cursorBySession = new Map();
+    unsettledBySession.clear();
     models = [];
     skillCatalog = emptySkillCatalog();
     sending = false;
@@ -733,7 +748,7 @@
     el.composerInput.disabled = !currentPrincipal || readOnly;
     el.executorSelect.disabled = !signedIn || readOnly;
     el.modelSelect.disabled = !signedIn || readOnly;
-    el.sendBtn.disabled = !writable || sending;
+    el.sendBtn.disabled = !writable || sending || detachedDraft;
     el.forkBtn.disabled = !writable || !activeSessionId;
     el.runColdReviewBtn.disabled = !writable || !activeSessionId;
     el.stopBtn.hidden = !turnRunning || readOnly;
@@ -889,7 +904,9 @@
       if (meta.childElementCount) btn.appendChild(meta);
       btn.addEventListener('click', () => {
         if (overlay) closeOverlay({ restoreFocus: true });
-        if (s.sessionId !== activeSessionId || !activeSessionDetail) selectSession(s.sessionId);
+        if (s.sessionId !== activeSessionId || !activeSessionDetail) {
+          leaveDetachedDraft(() => selectSession(s.sessionId));
+        }
       });
       return btn;
     }));
@@ -907,6 +924,11 @@
     decisions = new Map();
     streamingBubble = null;
     streamingBuffer = '';
+    activeServerEpoch = '';
+    serverEpochToNum = new Map();
+    nextLedgerEpoch = 0;
+    seenEventSeq = 0;
+    if (ledger) ledger.applySnapshot([], { reason: 'reset', eventEpoch: 0, headEventSeq: 0 });
     turnRunning = false;
     turnStatus = '就绪';
     el.crossClientBanner.hidden = true;
@@ -945,9 +967,46 @@
     }
   }
 
+  // R-1/R-2. A revoked conversation's unsent text belongs to the writer.
+  // Never forward it implicitly, even when Enter would normally create a session.
+  function explainDetachedDraft() {
+    setNote(el.composerNote, '这个会话已不能读取。草稿留在输入框，不会发送。', 'error');
+  }
+
+  function leaveDetachedDraft(next) {
+    if (!detachedDraft) return next();
+    explainDetachedDraft();
+    const actions = make('span', 'row-actions');
+    const epoch = principalEpoch, serial = viewSerial;
+    const valid = () => detachedDraft && actions.isConnected && epoch === principalEpoch &&
+      serial === viewSerial && isSignedIn();
+    const keep = makeButton('outline', '保留草稿', () => {
+      if (!valid()) return;
+      explainDetachedDraft();
+      el.composerInput.focus();
+    });
+    const discard = makeButton('outline', '放弃草稿并继续', () => {
+      if (!valid()) return;
+      el.composerInput.value = '';
+      detachedDraft = false;
+      updateSlashSkills();
+      setNote(el.composerNote, '');
+      applyControls();
+      next();
+    });
+    keep.dataset.needsAuth = discard.dataset.needsAuth = '';
+    actions.append(keep, discard);
+    el.composerNote.appendChild(actions);
+    keep.focus();
+  }
+
   async function selectSession(sessionId) {
+    if (detachedDraft) return;
     const keepComposer = !activeSessionId;
-    if (activeSessionId) drafts.set(activeSessionId, el.composerInput.value);
+    if (activeSessionId) {
+      drafts.set(activeSessionId, el.composerInput.value);
+      if (activeSessionId !== sessionId) selectSkill(null);
+    }
     leaveSession();
     activeSessionId = sessionId;
     if (!keepComposer) {
@@ -961,19 +1020,66 @@
     await loadActiveSession(keepComposer);
   }
 
+  function ledgerEpochFor(eventEpoch) {
+    if (!ledger) return 0;
+    if (!eventEpoch) return ledger.getCursor().epoch;
+    const key = String(eventEpoch);
+    if (!serverEpochToNum.has(key)) {
+      nextLedgerEpoch += 1;
+      serverEpochToNum.set(key, nextLedgerEpoch);
+    }
+    return serverEpochToNum.get(key);
+  }
+
+  // Only an authoritative session read can revoke a transcript. For example,
+  // a denied tool action by itself says nothing about permission to read it.
+  async function readSession(sessionId, signal) {
+    try {
+      return await apiJson(sessionPath(sessionId), { signal });
+    } catch (err) {
+      if (!signal.aborted && (err.status === 403 || err.status === 404))
+        detachUnreadableSession(sessionId);
+      throw err;
+    }
+  }
+
+  function detachUnreadableSession(sessionId) {
+    if (!sessionId || activeSessionId !== sessionId) return;
+    clearTimeout(sessionSearchTimer);
+    sessionsSerial++;
+    cursorBySession.delete(sessionId);
+    unsettledBySession.delete(sessionId);
+    drafts.delete(sessionId);
+    sessions = sessions.filter(s => s.sessionId !== sessionId);
+    leaveSession();
+    renderSessionList();
+    renderPlaceholder('这个会话已不能读取');
+    selectSkill(null);
+    detachedDraft = el.composerInput.value.length > 0;
+    updateSlashSkills();
+    if (detachedDraft) explainDetachedDraft();
+    else setNote(el.composerNote, '这个会话已不能读取', 'error');
+    applyControls();
+  }
+
+  function beginSessionSnapshot() {
+    return { ...ledger?.beginSnapshotFetch(), view: viewSerial, ticket: ++snapshotTicket };
+  }
+
   async function loadActiveSession(preserveExecutor = false) {
     const sessionId = activeSessionId;
     const serial = viewSerial;
     const { signal } = viewAbort;
+    const fetchMeta = beginSessionSnapshot();
     try {
       const [detail] = await Promise.all([
-        apiJson(sessionPath(sessionId), { signal }),
+        readSession(sessionId, signal),
         loadDecisions(sessionId, signal).catch(err => {
           if (isDropped(err)) throw err;
         })
       ]);
       if (serial !== viewSerial) return;
-      showSnapshot(detail);
+      if (!showSnapshot(detail, fetchMeta)) return;
       const last = (detail.entries || []).findLast(e => e.kind === 'turn_accepted' || e.kind === 'interview_answer');
       if (last) chooseExecutor(safeJsonParse(last.payloadJson)?.executor);
       else if (!preserveExecutor) chooseExecutor('longe');
@@ -984,11 +1090,59 @@
     }
   }
 
-  function showSnapshot(detail) {
+  // R-2: durable entries include invisible terminal and decision records.
+  // Never use a stream frame number as expectedSeq or fetch a newer head just to retry.
+  function durableHead() {
+    return Math.max(ledger?.getCursor().headSeq ?? 0, activeSessionDetail?.headSeq ?? 0);
+  }
+
+  function acceptFinalSeq(seq) {
+    if (activeSessionDetail && Number.isSafeInteger(seq) && seq > durableHead())
+      activeSessionDetail.headSeq = seq;
+  }
+
+  function showSnapshot(detail, fetchMeta) {
+    const summary = detail?.session;
+    if (!summary || summary.sessionId !== activeSessionId || fetchMeta.view !== viewSerial ||
+        fetchMeta.ticket <= appliedSnapshot || !Array.isArray(detail.entries)) return false;
+    const incomingEpoch = detail.eventEpoch;
+    const incomingHead = Number(detail.headEventSeq ?? 0);
+    const entryHead = Number(detail.headSeq ?? detail.entries.at(-1)?.seq ?? 0);
+    if (typeof incomingEpoch !== 'string' || !incomingEpoch ||
+        !Number.isSafeInteger(incomingHead) || incomingHead < 0 ||
+        !Number.isSafeInteger(entryHead) || entryHead < 0) return false;
+    const isReset = Boolean(activeServerEpoch && activeServerEpoch !== incomingEpoch);
+    // An old response must not change permissions, drafts or the resume URL either.
+    if ((isReset && serverEpochToNum.has(incomingEpoch)) ||
+        (!isReset && (incomingHead < seenEventSeq || entryHead < durableHead()))) return false;
+    const epochNum = ledgerEpochFor(incomingEpoch);
+    appliedSnapshot = fetchMeta.ticket;
     activeSessionDetail = detail;
-    const summary = detail.session;
-    // R-2: the cursor is the server's opaque `epoch:seq`; it is stored and sent back untouched.
-    if (detail.eventEpoch) cursorBySession.set(summary.sessionId, `${detail.eventEpoch}:${detail.headEventSeq || 0}`);
+    activeServerEpoch = incomingEpoch;
+    seenEventSeq = incomingHead;
+    cursorBySession.set(summary.sessionId, `${incomingEpoch}:${incomingHead}`);
+    if (ledger) {
+      const rows = (detail.entries || []).map(entry => ({
+        ...entry,
+        sendKey: entry.kind === 'turn_accepted' && entry.requestId ? entry.requestId : undefined
+      }));
+      ledger.applySnapshot(rows, {
+        reason: isReset ? 'reset' : undefined,
+        authoritative: true,
+        startedAt: fetchMeta?.startedAt,
+        eventEpoch: epochNum,
+        headEventSeq: entryHead
+      });
+      const live = ledger.getLiveState();
+      if (live.active && !detail.turnRunning && rows.some(row => row.seq > live.afterSeq &&
+          ['assistant_message', 'turn_stopped', 'turn_failed', 'interview_requested'].includes(row.kind))) {
+        ledger.clearLive();
+      }
+      const pending = unsettledBySession.get(summary.sessionId);
+      if (pending && ledger.getBySendKey(pending.requestId)?.status === 'accepted') {
+        settleDraft(summary.sessionId, pending);
+      }
+    }
     setWatermark(summary.watermarkLevel);
     el.crossClientBanner.hidden = !summary.readOnlyCrossClient;
     el.crossClientBannerText.textContent = summary.readOnlyCrossClient
@@ -996,6 +1150,7 @@
       : '';
     renderTimeline(detail);
     setTurn(Boolean(detail.turnRunning), detail.turnRunning ? '生成中…' : '就绪');
+    return true;
   }
 
   // --- Timeline ---
@@ -1030,15 +1185,22 @@
     box.querySelector('.msg-meta').replaceChildren(...parts);
   }
 
-  function appendMessageBubble(role, text, seq, label) {
-    const existing = seq && el.timeline.querySelector(`.msg[data-seq="${Number(seq)}"]`);
+  function appendMessageBubble(role, text, seq, label, sendKey) {
+    const existingBySendKey = sendKey && el.timeline.querySelector(`.msg[data-send-key="${CSS.escape(sendKey)}"]`);
+    const existingBySeq = seq && el.timeline.querySelector(`.msg[data-seq="${Number(seq)}"]`);
+    const existing = existingBySendKey || existingBySeq;
     if (existing) {
+      if (existingBySendKey && existingBySeq && existingBySendKey !== existingBySeq) existingBySeq.remove();
+      if (sendKey) existing.dataset.sendKey = sendKey;
+      if (seq) existing.dataset.seq = String(Number(seq));
+      setMessageMeta(existing, label || (role === 'user' ? '我' : 'Agent'), seq, label);
       const body = existing.querySelector('.msg-text');
       setMessageText(body, role, text);
       return { box: existing, body };
     }
     const box = make('article', `msg ${role}`);
     box.dataset.role = role;
+    if (sendKey) box.dataset.sendKey = sendKey;
     if (seq) box.dataset.seq = String(Number(seq));
     box.appendChild(make('div', 'msg-meta'));
     setMessageMeta(box, label || (role === 'user' ? '我' : 'Agent'), seq, label);
@@ -1069,18 +1231,29 @@
   }
 
   function renderTimeline(detail) {
+    const live = ledger ? ledger.getLiveState() : null;
     el.timeline.replaceChildren();
     el.chatPane.removeAttribute('data-empty');
     streamingBubble = null;
     streamingBuffer = '';
 
-    for (const entry of detail.entries || []) {
+    const entries = ledger
+      ? ledger.getOrderedEntries().map(rec => ({ ...rec.data, _ledgerStatus: rec.status, _sendKey: rec.sendKey }))
+      : (detail.entries || []);
+
+    for (const entry of entries) {
+      if (entry._ledgerStatus === 'pending' || entry._ledgerStatus === 'unsure') {
+        const label = entry._ledgerStatus === 'unsure' ? '我 · 待确认' : '我 · 发送中…';
+        const { box } = appendMessageBubble('user', displayUserText(entry.content), null, label, entry._sendKey);
+        box.dataset.status = entry._ledgerStatus;
+        continue;
+      }
       const data = safeJsonParse(entry.payloadJson) || {};
       switch (entry.kind) {
         case 'turn_accepted':
         case 'interview_answer':
         case 'interview_free_text':
-          appendMessageBubble('user', displayUserText(entry.content), entry.seq);
+          appendMessageBubble('user', displayUserText(entry.content), entry.seq, undefined, entry._sendKey || (entry.kind === 'turn_accepted' ? entry.requestId : undefined));
           break;
         case 'assistant_message':
           appendMessageBubble('assistant', entry.content, entry.seq);
@@ -1123,6 +1296,12 @@
     }
     for (const record of decisions.values()) {
       if (record.status === 'pending') appendDecisionCard(record);
+    }
+    if (live && live.active) {
+      streamingBuffer = live.text || '';
+      streamingBubble = appendMessageBubble('assistant', streamingBuffer);
+      streamingBubble.box.classList.add('streaming');
+      if (live.afterSeq) streamingBubble.box.dataset.afterSeq = String(Number(live.afterSeq) + 1);
     }
     if (!el.timeline.childElementCount) renderPlaceholder();
     scrollToEnd();
@@ -1236,9 +1415,12 @@
       for (const b of buttons) b.disabled = true;
       setNote(note, '');
       try {
-        await apiJson(sessionPath(sessionId, `/interviews/${encodeURIComponent(data.interviewId)}/answer`), {
+        const serial = viewSerial, epoch = activeServerEpoch;
+        const answered = await apiJson(sessionPath(sessionId, `/interviews/${encodeURIComponent(data.interviewId)}/answer`), {
           json: { selectedOptions, continueTurn: true, modelAlias: el.modelSelect.value || undefined }
         });
+        if (serial !== viewSerial || epoch !== activeServerEpoch || !card.isConnected) return;
+        acceptFinalSeq(answered.finalSeq);
         finishInterviewCard({ interviewId: data.interviewId, summaryText: selectedOptions.join('、') });
       } catch (err) {
         if (isDropped(err) || !card.isConnected) return;
@@ -1450,7 +1632,7 @@
 
   async function submitDecision(record, approved, actions, status) {
     const sessionId = activeSessionId;
-    const serial = viewSerial;
+    const serial = viewSerial, epoch = activeServerEpoch;
     actions.disabled = true;
     status.textContent = approved ? '正在提交批准…' : '正在提交拒绝…';
     let result;
@@ -1459,15 +1641,16 @@
         json: { approved, payloadSha256: record.payloadSha256, expectedVersion: record.expectedVersion || null }
       });
     } catch (err) {
-      if (isDropped(err) || serial !== viewSerial) return;
+      if (isDropped(err) || serial !== viewSerial || epoch !== activeServerEpoch) return;
       if (err.message === 'SIGNED_OUT') putDecision(record, `没有提交：${describeError(err)}`);
       else await refreshDecision(record.decisionId, `没有收到提交结果：${describeError(err)}`);
       return;
     }
-    if (serial !== viewSerial) return;
+    if (serial !== viewSerial || epoch !== activeServerEpoch) return;
 
     const { ok, body } = result;
     if (body.decision) {
+      acceptFinalSeq(body.finalSeq);
       putDecision(body.decision);
       if (body.reissuedDecision) {
         decisions.set(body.reissuedDecision.decisionId, body.reissuedDecision);
@@ -1510,11 +1693,11 @@
         if (resp.status === 400) {
           // The server no longer accepts this cursor: take a fresh snapshot instead of guessing one.
           resp.body?.cancel().catch(() => {});
-          showSnapshot(await apiJson(sessionPath(sessionId), { signal }));
+          const fetchMeta = beginSessionSnapshot();
+          showSnapshot(await readSession(sessionId, signal), fetchMeta);
         } else if (resp.status === 403 || resp.status === 404) {
-          sseController = null;
-          streamConnection = 'idle';
-          setNote(el.composerNote, '这个会话已不能读取', 'error');
+          resp.body?.cancel().catch(() => {});
+          detachUnreadableSession(sessionId);
           return;
         } else if (resp.ok && resp.body) {
           streamConnection = 'live';
@@ -1575,7 +1758,8 @@
     if (sessionId !== activeSessionId) return;
     if (event === 'snapshot.resync') {
       if (data.snapshot) {
-        showSnapshot(data.snapshot);
+        const fetchMeta = beginSessionSnapshot();
+        if (!showSnapshot(data.snapshot, fetchMeta)) return;
         // Card states may have moved while we were away.
         loadDecisions(sessionId, viewAbort.signal).then(() => {
           for (const record of [...decisions.values()]) {
@@ -1583,10 +1767,22 @@
           }
         }).catch(() => {});
       }
+      return;
+    }
+    if (id) {
+      const at = id.lastIndexOf(':');
+      const seq = Number(id.slice(at + 1));
+      if (at < 1 || activeServerEpoch !== id.slice(0, at) || !Number.isSafeInteger(seq) || seq <= seenEventSeq) return;
+      if (['turn.completed', 'turn.stopped', 'turn.failed', 'turn.reauthRequired',
+           'turn.confirmationRequired', 'turn.interviewRequired', 'interview.answered',
+           'decision.completed', 'decision.rejected', 'decision.versionConflict', 'routine.completed'].includes(event))
+        acceptFinalSeq(data.finalSeq);
+      handleSessionEvent(event, data);
+      seenEventSeq = seq;
+      cursorBySession.set(sessionId, id);
     } else {
       handleSessionEvent(event, data);
     }
-    if (id) cursorBySession.set(sessionId, id);
   }
 
   function finishStreaming(text, seq) {
@@ -1594,6 +1790,19 @@
     const buffered = streamingBuffer;
     streamingBubble = null;
     streamingBuffer = '';
+    if (ledger) {
+      if (seq && text) {
+        ledger.commitLive(seq, {
+          seq: Number(seq),
+          role: 'assistant',
+          kind: 'assistant_message',
+          content: text,
+          payloadJson: '{}'
+        }, { epoch: ledger.getCursor().epoch });
+      } else {
+        ledger.clearLive();
+      }
+    }
     if (seq && text && el.timeline.querySelector(`.msg[data-seq="${Number(seq)}"]`)) {
       bubble?.box.remove();
       return;
@@ -1617,6 +1826,13 @@
   function startStreaming(afterSeq) {
     streamingBuffer = '';
     streamingBubble = null;
+    if (ledger) {
+      ledger.writeLiveDelta('', {
+        mode: 'replace',
+        afterSeq: afterSeq ? Number(afterSeq) : 0,
+        epoch: ledger.getCursor().epoch
+      });
+    }
     streamingBubble = appendMessageBubble('assistant', '');
     streamingBubble.box.classList.add('streaming');
     if (afterSeq) streamingBubble.box.dataset.afterSeq = String(Number(afterSeq) + 1);
@@ -1636,6 +1852,7 @@
   function handleSessionEvent(event, data) {
     switch (event) {
       case 'turn.started':
+        acknowledgeMessage(activeSessionId, data.requestId, data.userSeq);
         startStreaming(data.userSeq);
         setTurn(true, '生成中…');
         if (data.watermark) setWatermark(data.watermark);
@@ -1644,6 +1861,9 @@
       case 'turn.delta':
         if (!streamingBubble) startStreaming();
         streamingBuffer += data.delta || '';
+        if (ledger) {
+          ledger.writeLiveDelta(data.delta || '', { epoch: ledger.getCursor().epoch });
+        }
         drawStreaming();
         break;
       case 'turn.tool':
@@ -1754,24 +1974,71 @@
   // --- Composer actions ---
 
   async function createNewSession() {
+    if (detachedDraft || !isSignedIn()) return null;
+    const epoch = principalEpoch, startingView = viewSerial;
     const created = await apiJson('/v1/sessions', {
       json: { title: `新对话 ${sessions.length + 1}`, incognito: el.incognitoToggle.checked }
     });
+    if (epoch !== principalEpoch || startingView !== viewSerial || !isSignedIn()) return null;
     el.sessionSearchInput.value = '';
     await loadSessions();
-    await selectSession(created.sessionId);
+    if (epoch !== principalEpoch || startingView !== viewSerial || !isSignedIn()) return null;
+    const loading = selectSession(created.sessionId);
+    const openedView = viewSerial;
+    await loading;
+    return epoch === principalEpoch && openedView === viewSerial && isSignedIn() &&
+      created.sessionId === activeSessionId && activeSessionDetail?.session.sessionId === created.sessionId &&
+      !isReadOnly() ? created.sessionId : null;
+  }
+
+  function settleDraft(sessionId, pending) {
+    if (unsettledBySession.get(sessionId) !== pending) return;
+    unsettledBySession.delete(sessionId);
+    if (drafts.get(sessionId) === pending.original) drafts.delete(sessionId);
+    if (activeSessionId === sessionId && el.composerInput.value === pending.original) {
+      el.composerInput.value = '';
+      selectSkill(null);
+      updateSlashSkills();
+      setNote(el.composerNote, '');
+    }
+  }
+
+  function acknowledgeMessage(sessionId, requestId, seq) {
+    const pending = unsettledBySession.get(sessionId);
+    if (!pending || pending.requestId !== requestId || !Number.isSafeInteger(seq) || seq <= 0) return false;
+    if (activeSessionId === sessionId) {
+      const known = ledger?.getBySendKey(requestId);
+      if (ledger && known?.status !== 'accepted' && !ledger.acceptPending(requestId, seq, {
+        seq, role: 'user', kind: 'turn_accepted', content: pending.text,
+        payloadJson: '{}', requestId
+      }, ledger.getCursor().epoch)) return false;
+      const bubble = appendMessageBubble('user', pending.text, known?.seq || seq, undefined, requestId);
+      delete bubble.box.dataset.status;
+    }
+    settleDraft(sessionId, pending);
+    return true;
   }
 
   async function submitMessage(evt) {
     evt.preventDefault();
-    const text = el.composerInput.value.trim();
+    const original = el.composerInput.value;
+    const text = original.trim();
     if (!text || sending || el.sendBtn.disabled) return;
     const epoch = principalEpoch;
+    let sendView = viewSerial;
     sending = true;
     setNote(el.composerNote, '');
     applyControls();
     try {
-      if (!activeSessionId) await createNewSession();
+      if (!activeSessionId) {
+        const choices = () => JSON.stringify([el.modelSelect.value, el.executorSelect.value,
+          selectedManualSkillId, selectedManualSkillId && skillCatalog.digest, el.incognitoToggle.checked]);
+        const originalChoices = choices();
+        const createdId = await createNewSession();
+        if (!createdId || activeSessionId !== createdId || epoch !== principalEpoch ||
+            el.composerInput.value !== original || choices() !== originalChoices) return;
+        sendView = viewSerial;
+      }
       const sessionId = activeSessionId;
       if (!sessionId) return;
       const body = {
@@ -1786,22 +2053,76 @@
         body.selectedSkillIds = [selectedManualSkillId];
       }
       // R-2 §1: the answer may have been lost after the server took the message, so sending the same thing again keeps its id.
+      // #235 / #226: reuse unsettled.requestId directly as ThreadStateLedger sendKey (no second persistence key).
       const key = JSON.stringify([sessionId, body]);
-      if (unsettled?.key !== key) unsettled = { key, requestId: `req_${Date.now()}_${Math.random().toString(16).slice(2, 10)}` };
-      const resp = await apiJson(sessionPath(sessionId, '/turns'), { json: { requestId: unsettled.requestId, ...body } });
-      unsettled = null;
-      // Only clear the draft AFTER it was accepted, and only where it was written.
-      if (activeSessionId !== sessionId) {
-        drafts.delete(sessionId);
-        return;
+      if (unsettledBySession.get(sessionId)?.key !== key) {
+        const expectedSeq = activeSessionDetail ? durableHead() : null;
+        if (!Number.isSafeInteger(expectedSeq) || expectedSeq < 0) throw new Error('尚未核实会话记录，请刷新后再试');
+        unsettledBySession.set(sessionId, { key, expectedSeq, requestId: 'req_' + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''), original, text });
       }
-      if (el.composerInput.value.trim() === text) el.composerInput.value = '';
-      selectSkill(null);
-      updateSlashSkills();
-      appendMessageBubble('user', text, resp.acceptedSeq);
+      const pendingRequest = unsettledBySession.get(sessionId);
+      const sendKey = pendingRequest.requestId;
+      if (ledger) {
+        // Before a receipt, the server may still refuse this text. Keep it in
+        // the editable draft, out of both the optimistic ledger and its DOM.
+        const awaiting = '等待服务端确认';
+        ledger.upsertPending(sendKey, {
+          role: 'user',
+          kind: 'turn_accepted',
+          content: awaiting,
+          payloadJson: '{}',
+          requestId: sendKey
+        });
+        const pending = appendMessageBubble('user', awaiting, null, '我 · 发送中…', sendKey);
+        pending.box.dataset.status = 'pending';
+      }
+      let resp;
+      try {
+        resp = await apiJson(sessionPath(sessionId, '/turns'), { json: { requestId: sendKey, expectedSeq: pendingRequest.expectedSeq, ...body } });
+        if (resp?.requestId !== sendKey || !Number.isSafeInteger(resp.acceptedSeq) || resp.acceptedSeq < 1)
+          throw new TypeError('missing receipt');
+      } catch (sendErr) {
+        // An earlier SSE event or a verified snapshot can settle this request even if HTTP never replies.
+        if (epoch !== principalEpoch || unsettledBySession.get(sessionId) !== pendingRequest) return;
+        const uncertain = sendErr instanceof TypeError || sendErr?.status >= 500 ||
+          ['OFFLINE', 'STORAGE'].includes(sendErr?.code);
+        // Changing the visible session or rebuilding the DOM must not retain
+        // a refused request identity or a copy of its rejected body.
+        if (!uncertain) unsettledBySession.delete(sessionId);
+        // The write may be the first operation to learn the session is no longer visible.
+        // BYOK_NOT_FOUND and PROFILE_NOT_FOUND are different: the history is still readable.
+        if (sendErr?.status === 404 && sendErr.code === 'NOT_FOUND') {
+          detachUnreadableSession(sessionId);
+          return;
+        }
+        if (ledger && activeSessionId === sessionId) {
+          const outcome = ledger.reconcilePendingFailure(sendKey, uncertain ? 'unsure' : (sendErr?.code || 'REJECTED'));
+          const pendingNode = el.timeline.querySelector(`.msg[data-send-key="${CSS.escape(sendKey)}"]`);
+          if (outcome.action === 'verify_banner' && pendingNode) {
+            pendingNode.dataset.status = 'unsure';
+            setMessageMeta(pendingNode, '我 · 待确认', null, '我 · 待确认');
+          } else if (outcome.action === 'restore_draft' && pendingNode) {
+            pendingNode.remove();
+            if (!el.timeline.childElementCount) renderPlaceholder();
+          }
+        }
+        if (sendErr?.code === 'STALE_SEQ' && sendView === viewSerial && activeSessionId === sessionId) {
+          // Reconcile against the authoritative snapshot. A new send still requires a person.
+          const meta = beginSessionSnapshot();
+          try {
+            showSnapshot(await readSession(sessionId, viewAbort.signal), meta);
+          } catch { /* Keep the original error and the editable draft. */ }
+        }
+        throw sendErr;
+      }
+      if (epoch !== principalEpoch) return;
+      acknowledgeMessage(sessionId, sendKey, resp.acceptedSeq);
+      if (activeSessionId !== sessionId || sendView !== viewSerial) return;
       if (resp.skippedHighSensitivityMemoryCount > 0) showSkippedMemories(resp.skippedHighSensitivityMemoryCount);
     } catch (err) {
-      if (err instanceof TypeError) setNote(el.composerNote, '没有收到答复，草稿已保留；原样再发一次不会重复', 'error');
+      if (epoch !== principalEpoch || sendView !== viewSerial) return;
+      if (err instanceof TypeError || err?.status >= 500 || ['OFFLINE', 'STORAGE'].includes(err?.code))
+        setNote(el.composerNote, '还没收到回执，草稿已保留。原样再发一次不会重复。', 'error');
       else if (!isDropped(err)) setNote(el.composerNote, `没有发送，草稿已保留：${describeError(err)}`, 'error');
     } finally {
       if (epoch === principalEpoch) {
@@ -1844,7 +2165,7 @@
   }
 
   function updateSlashSkills() {
-    const show = el.composerInput.value.startsWith('/') && skillCatalog.manualSkills.length > 0;
+    const show = !detachedDraft && el.composerInput.value.startsWith('/') && skillCatalog.manualSkills.length > 0;
     el.slashSkillsBar.hidden = !show;
     if (!show) return;
     el.slashSkillsBar.replaceChildren(...skillCatalog.manualSkills.map(skill => {
@@ -2529,18 +2850,29 @@
       await adoptTicket(ticket, window.location.origin);
     });
 
-    el.newSessionBtn.addEventListener('click', () => runAction(el.sessionNote, el.newSessionBtn, async () => {
-      await createNewSession();
-      if (overlay) closeOverlay();
-      el.composerInput.focus();
-    }));
+    el.newSessionBtn.addEventListener('click', () => leaveDetachedDraft(() =>
+      runAction(el.sessionNote, el.newSessionBtn, async () => {
+        if (!await createNewSession()) return;
+        if (overlay) closeOverlay();
+        el.composerInput.focus();
+      })));
 
     el.sessionSearchInput.addEventListener('input', () => {
       clearTimeout(sessionSearchTimer);
       sessionSearchTimer = setTimeout(loadSessions, 200);
     });
 
-    el.composerInput.addEventListener('input', updateSlashSkills);
+    el.composerInput.addEventListener('input', () => {
+      if (detachedDraft) {
+        if (el.composerInput.value) explainDetachedDraft();
+        else {
+          detachedDraft = false;
+          setNote(el.composerNote, '');
+          applyControls();
+        }
+      }
+      updateSlashSkills();
+    });
     el.composerInput.addEventListener('keydown', evt => {
       if (evt.key !== 'Enter' || evt.shiftKey || evt.isComposing || evt.keyCode === 229 || coarseQuery.matches) return;
       evt.preventDefault();

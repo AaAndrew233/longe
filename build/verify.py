@@ -15,6 +15,7 @@ from xml.etree import ElementTree as ET
 from cordis_storage import directory_exclusions
 from local_run import check_context, local_context
 import workbench_evidence
+import worker_evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "artifacts/verification"
@@ -421,6 +422,7 @@ def worker():
     for marker in ("A17_PersonalMcpGovernance", "PersonalMcpProxyAndSizeCapTests", "LiupeiExecutorTests", "UnifiedMemoryUpgradeTests", "SqliteQueryPlanTests"):
         if not any(marker in name for name in names):
             raise ValueError(f"Missing worker case: {marker}")
+    worker_evidence.check_robustness(names)
     # #236. Keep the optional large-store probe buildable against production APIs on every host.
     run(["dotnet", "build", "tools/perf/Longe.PerfHarness", "--nologo", "-m:1"])
     # S-14 / A-18, A-19, A-20 & M11 Worker memory UI. Runs on the node_modules the browser lane installed.
@@ -428,8 +430,10 @@ def worker():
          "--test-reporter-destination=" + str(OUT / "worker-embed.xml"), "tests/browser/worker-embed.test.mjs"])
     run(["python3", "-B", "build/check-results.py", "worker-embed.xml"])
     embed = len(list(ET.parse(output("worker-embed.xml")).iter("testcase")))
-    if embed < 13:
-        raise ValueError("Missing worker embed browser check")
+    embed_names = {r.get("name", "") for r in ET.parse(output("worker-embed.xml")).iter("testcase")}
+    worker_evidence.check_embed(embed_names)
+    if embed < 22:
+        raise ValueError("Missing Worker embed browser check")
     run(["node", "--test", "--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "worker-memory-m11.xml"), "tests/browser/worker-memory-m11.test.mjs"])
     run(["python3", "-B", "build/check-results.py", "worker-memory-m11.xml"])
@@ -437,7 +441,7 @@ def worker():
     if worker_mem_ui < 1:
         raise ValueError("Missing worker M11 memory UI browser check")
     return {"agentCore": core, "worker": server, "embedBrowser": embed, "workerMemoryBrowser": worker_mem_ui,
-            "postgres": "adapter contract only, no live database (D-20)",
+            "postgres": "not run by this gate, see build/test-worker-postgres.py for isolated HTTP and store verification",
             "optionalVectors": "loopback embedding server only, no live external embedding cloud"}
 
 

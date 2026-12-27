@@ -33,7 +33,8 @@ public sealed record ConfirmationDecisionOutcomeView(
     SensitivityLevel? EffectiveSensitivity = null,
     IReadOnlyList<VerifiableObjectRef>? ObjectRefs = null,
     WorkerDecisionRecord? ReissuedDecision = null,
-    string? CurrentVersion = null);
+    string? CurrentVersion = null,
+    long? FinalSeq = null);
 
 public sealed class WorkerConfirmationCardService(
     IWorkerStore store,
@@ -226,7 +227,7 @@ public sealed class WorkerConfirmationCardService(
                 reason = request.Reason
             }, CoreDigest.Json);
 
-            await store.AppendEntryAsync(
+            var rejectedEntry = await store.AppendEntryAsync(
                 sessionId: sessionId,
                 expectedRevision: null,
                 role: "system",
@@ -235,9 +236,9 @@ public sealed class WorkerConfirmationCardService(
                 payloadJson: rejJson,
                 ct: ct).ConfigureAwait(false);
 
-            eventBus.Publish(sessionId, "decision.rejected", rejJson);
+            eventBus.Publish(sessionId, "decision.rejected", WorkerEntryCursor.WithFinalSeq(rejJson, rejectedEntry.LastCommitted()));
             return ServiceOutcome<ConfirmationDecisionOutcomeView>.Ok(
-                new ConfirmationDecisionOutcomeView(rejected, "rejected"));
+                new ConfirmationDecisionOutcomeView(rejected, "rejected", FinalSeq: rejectedEntry.LastCommitted()));
         }
 
         // R-2 §3 / A-11: Strict payload SHA-256 tamper check — mismatch => 409, ZERO writes!
@@ -260,7 +261,7 @@ public sealed class WorkerConfirmationCardService(
             if (!await store.TryTransitionDecisionStatusAsync(decisionId, PendingOnly, "approved", ct).ConfigureAwait(false))
                 return await AlreadyConsumedAsync(decisionId, ct).ConfigureAwait(false);
             var approved = decision with { Status = "approved", UpdatedAtUtc = clock.GetUtcNow() };
-            await store.AppendEntryAsync(
+            var approvedEntry = await store.AppendEntryAsync(
                 sessionId: sessionId,
                 expectedRevision: null,
                 role: "system",
@@ -269,7 +270,7 @@ public sealed class WorkerConfirmationCardService(
                 payloadJson: JsonSerializer.Serialize(new { decisionId, approved = true, request.PayloadSha256 }, CoreDigest.Json),
                 ct: ct).ConfigureAwait(false);
             return ServiceOutcome<ConfirmationDecisionOutcomeView>.Ok(
-                new ConfirmationDecisionOutcomeView(approved, "approved"));
+                new ConfirmationDecisionOutcomeView(approved, "approved", FinalSeq: approvedEntry.LastCommitted()));
         }
 
         if (!mcpTool.Enabled)
@@ -795,7 +796,7 @@ public sealed class WorkerConfirmationCardService(
                     reissued = false
                 }, CoreDigest.Json);
 
-                await store.AppendEntryAsync(
+                var conflictEntry = await store.AppendEntryAsync(
                     sessionId: decision.SessionId,
                     expectedRevision: null,
                     role: "system",
@@ -804,13 +805,14 @@ public sealed class WorkerConfirmationCardService(
                     payloadJson: stopJson,
                     ct: CancellationToken.None).ConfigureAwait(false);
 
-                eventBus.Publish(decision.SessionId, "decision.versionConflict", stopJson);
+                eventBus.Publish(decision.SessionId, "decision.versionConflict", WorkerEntryCursor.WithFinalSeq(stopJson, conflictEntry.LastCommitted()));
 
                 return ServiceOutcome<ConfirmationDecisionOutcomeView>.Ok(
                     new ConfirmationDecisionOutcomeView(
                         Decision: oldVoided,
                         Outcome: "version_conflict",
-                        Output: httpResp.Output),
+                        Output: httpResp.Output,
+                        FinalSeq: conflictEntry.LastCommitted()),
                     StatusCodes.Status409Conflict);
             }
 
@@ -860,7 +862,7 @@ public sealed class WorkerConfirmationCardService(
                 idempotencyKey = reissued.IdempotencyKey
             }, CoreDigest.Json);
 
-            await store.AppendEntryAsync(
+            var reissuedEntry = await store.AppendEntryAsync(
                 sessionId: decision.SessionId,
                 expectedRevision: null,
                 role: "system",
@@ -869,7 +871,7 @@ public sealed class WorkerConfirmationCardService(
                 payloadJson: reissuePayload,
                 ct: CancellationToken.None).ConfigureAwait(false);
 
-            eventBus.Publish(decision.SessionId, "turn.confirmationRequired", reissuePayload);
+            eventBus.Publish(decision.SessionId, "turn.confirmationRequired", WorkerEntryCursor.WithFinalSeq(reissuePayload, reissuedEntry.LastCommitted()));
 
             return ServiceOutcome<ConfirmationDecisionOutcomeView>.Ok(
                 new ConfirmationDecisionOutcomeView(
@@ -877,7 +879,8 @@ public sealed class WorkerConfirmationCardService(
                     Outcome: "version_conflict",
                     Output: httpResp.Output,
                     ReissuedDecision: reissued,
-                    CurrentVersion: freshVersion),
+                    CurrentVersion: freshVersion,
+                    FinalSeq: reissuedEntry.LastCommitted()),
                 StatusCodes.Status409Conflict);
         }
 
@@ -950,6 +953,7 @@ public sealed class WorkerConfirmationCardService(
         var completedEvent = System.Text.Json.Nodes.JsonNode.Parse(resultJson)!.AsObject();
         // R-7: the page shows the session's new watermark from this event.
         completedEvent["watermark"] = settled.CurrentWatermark.ToString();
+        if (settled.LastCommitted() is { } finalSeq) completedEvent["finalSeq"] = finalSeq;
         eventBus.Publish(decision.SessionId, "decision.completed", completedEvent.ToJsonString(CoreDigest.Json));
 
         return ServiceOutcome<ConfirmationDecisionOutcomeView>.Ok(
@@ -958,7 +962,8 @@ public sealed class WorkerConfirmationCardService(
                 Outcome: "completed",
                 Output: httpResp.Output,
                 EffectiveSensitivity: effectiveSensitivity,
-                ObjectRefs: httpResp.ObjectRefs ?? []));
+                ObjectRefs: httpResp.ObjectRefs ?? [],
+                FinalSeq: settled.LastCommitted()));
     }
 
     /// <summary>

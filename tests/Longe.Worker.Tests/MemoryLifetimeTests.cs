@@ -19,8 +19,12 @@ public sealed class MemoryLifetimeTests
 
     internal static async Task<long> PhysicalVectorCountAsync(WorkerTestHost host)
     {
+#if LONGE_TEST_POSTGRES
+        await using var db = await ((Longe.Worker.Storage.PostgresWorkerStoreAdapter)host.Store).ConnectionFactory.OpenConnectionAsync();
+#else
         await using var db = new SqliteConnection($"Data Source={host.SqliteDbPath};Mode=ReadOnly;Pooling=False");
         await db.OpenAsync();
+#endif
         using var check = db.CreateCommand();
         check.CommandText = "SELECT count(*) FROM memory_vectors";
         return Convert.ToInt64(await check.ExecuteScalarAsync());
