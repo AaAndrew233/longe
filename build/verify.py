@@ -921,8 +921,10 @@ def nativeaot_parity():
              "--runs", "3", "--report", str(report_path)], timeout=300)
         report_path.replace(OUT / "route-parity.json")
     evidence = json.loads(output("route-parity.json").read_bytes())
+    inventory = (ROOT / "contracts/ROUTES.md").read_text(encoding="utf-8")
+    live = re.findall(r"^\| `[A-Z]+` \| `/[^`]*` \| [^|]+ \| `covered` \|$", inventory, re.M)
     if (evidence.get("pass") is not True or evidence.get("diffCount") != 0 or
-            evidence.get("routesChecked", 0) < 113 or
+            not live or evidence.get("routesChecked") != len(live) or
             evidence.get("checksExecuted", 0) != evidence["routesChecked"] + 5 or
             any(len(evidence.get("metrics", {}).get(key, {}).get("productionHandoffMs", [])) != 3
                 for key in ("jit", "aot"))):

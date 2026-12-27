@@ -343,14 +343,27 @@ public sealed class RouteContractTests : IDisposable
         sb.AppendLine();
         sb.AppendLine("## `#238` 匿名管道控制动词清单");
         sb.AppendLine();
-        sb.AppendLine("> 说明：截至当前主干基线 `2e327fe`，`#238`（PR `#255`）尚未合入 `main`；本表登记 `docs/desktop-app-plan.md` §2.3/§4.4 与 `#238` 约定的全双工控制动词（带 `id`、`kind` 与单帧字节上限），待 `#238` 合入后与正式版 NativeAOT 管道回归直接对拍。");
+        sb.AppendLine("> 正式档案的双向管道由 PR #255 引入。`tools/aot/pipe_parity.py` 在隔离档案中验证 JIT 与 NativeAOT 的交接、控制动词、并发选目录、拒绝路径和 EOF 退出。");
         sb.AppendLine();
         sb.AppendLine("| 方向 | 动词 | 说明 |");
         sb.AppendLine("| --- | --- | --- |");
         foreach (var entry in pipeVerbs)
         {
-            var parts = entry.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
-            var desc = parts.Length > 2 ? parts[2].Trim('(', ')') : "";
+            var parts = entry.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var desc = entry switch
+            {
+                "host->shell handoff" => "端口、实例、版本和一次性票据",
+                "host->shell picker.open" => "等待选择期间仍可换票，取消返回空目录",
+                "host->shell startup.error" => "档案版本过新时拒绝启动并保留原内容",
+                "host->shell protocol.error" => "超长帧拒绝后下一条请求仍可用",
+                "shell->host ticket.issue" => "签发不同于已消费票据的新票据",
+                "shell->host tasks.status" => "报告活跃任务、操作和终端",
+                "shell->host tasks.stop" => "按退出原因请求停止并报告剩余数",
+                "shell->host view.close" => "区分错误标识和已不存在的视图",
+                "shell->host host.shutdown" => "请求宿主退出",
+                "shell->host EOF" => "父管道关闭后宿主退出",
+                _ => throw new InvalidOperationException($"Missing control contract for {entry}")
+            };
             sb.AppendLine($"| `{parts[0]}` | `{parts[1]}` | {desc} |");
         }
         return sb.ToString();
@@ -396,7 +409,7 @@ public sealed class RouteContractTests : IDisposable
 
         var wsOps = ReadAnnotations(root, "ws-op");
         var pipeVerbs = ReadAnnotations(root, "pipe-verb");
-        Assert.True(wsOps.Length >= 11, "Missing WebSocket frame protocol annotations.");
+        Assert.Equal(12, wsOps.Length);
         var inbound = pipeVerbs.Where(v => v.StartsWith("shell->host ", StringComparison.Ordinal) && !v.EndsWith(" EOF", StringComparison.Ordinal))
             .Select(v => v["shell->host ".Length..]).Order(StringComparer.Ordinal);
         Assert.Equal(ShellPipe.InboundMethods, inbound);

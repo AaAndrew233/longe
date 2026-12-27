@@ -35,6 +35,32 @@ class RouteParityTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(RuntimeError):
                 CODE["validate_route"]("GET", path, group, {"headers": HEADERS, "status": code})
 
+    def test_each_mutating_or_parameterized_fixture_has_one_expected_status(self):
+        statuses = CODE["EXPECTED_STATUS"]
+        self.assertEqual(len(statuses), sum(map(len, CODE["POST_SAMPLES"].values())) + len(CODE["MISSING_GET"]))
+        routes = CODE["parse_routes_md"](CODE["ROUTES_MD"])
+        for method, path, category in routes:
+            if (method, path) not in statuses:
+                self.assertTrue(method == "GET" and "{" not in path)
+                continue
+            expected = statuses[method, path]
+            # Even an identical structured error from both processes fails a positive fixture.
+            for wrong in {200, 400, 403, 404, 409} - {expected}:
+                with self.subTest(path=path, status=wrong), self.assertRaises(RuntimeError):
+                    CODE["validate_route"](method, path, category,
+                                           {"headers": HEADERS, "status": wrong, "json": {"code": "DENIED"}})
+
+    def test_frame_or_verb_cannot_be_substituted_or_duplicated(self):
+        table = CODE["ROUTES_MD"].read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / "ROUTES.md"
+            for item in ("| `client` | `worker` |", "| `server` | `call` |", "| `shell->host` | `EOF` |"):
+                line = next(line for line in table.splitlines() if line.startswith(item))
+                for replacement in ("", line + "\n" + line, line.replace(item, item[:-3] + "-other` |")):
+                    doc.write_text(table.replace(line, replacement, 1))
+                    with self.assertRaises(ValueError):
+                        CODE["parse_routes_md"](doc)
+
     def test_duplicate_or_unparsed_rows_do_not_count(self):
         doc = CODE["ROUTES_MD"]
         rows = CODE["parse_routes_md"](doc)
