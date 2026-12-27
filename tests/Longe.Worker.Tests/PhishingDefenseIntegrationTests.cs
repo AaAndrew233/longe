@@ -769,7 +769,7 @@ public sealed class PhishingDefenseIntegrationTests
     [InlineData("session", nameof(IWorkerStore.CreateSessionAsync), "off", "block")]
     [InlineData("fork", nameof(IWorkerStore.ForkSessionAsync), "off", "block")]
     [InlineData("draft", nameof(IWorkerStore.SaveDraftAsync), "off", "warnConfirm")]
-    [InlineData("summary", nameof(IWorkerStore.AppendEntryAsync), "off", "block")]
+    [InlineData("summary", nameof(IWorkerStore.CommitCompactionAsync), "off", "block")]
     [InlineData("interview", nameof(IWorkerStore.AppendEntryAsync), "off", "block")]
     [InlineData("turn", nameof(IWorkerStore.CommitTurnAsync), "off", "warnConfirm")]
     [InlineData("turn", nameof(IWorkerStore.CommitTurnAsync), "warnConfirm", "block")]
