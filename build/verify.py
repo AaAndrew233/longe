@@ -442,6 +442,7 @@ def worker():
     embed = len(list(ET.parse(output("worker-embed.xml")).iter("testcase")))
     embed_names = {r.get("name", "") for r in ET.parse(output("worker-embed.xml")).iter("testcase")}
     denied = {"A-22 / " + reason + "后撤回凭据确认，隔离未发草稿" for reason in ("重连被拒", "快照被拒")}
+    denied.add("A-22 / 确认发送不替代服务端回执，错配后重试并在撤权时隔离草稿")
     if embed < 18 or not denied.issubset(embed_names) or not any(
             name.startswith("A-22 / phishing defense banners") for name in embed_names):
         raise ValueError("Missing worker embed browser check")

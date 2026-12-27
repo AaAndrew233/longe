@@ -1339,6 +1339,54 @@ test('A-18 / Embedded workbench page behaviour', async t => {
     })
   }
 
+  await t.test('A-22 / 确认发送不替代服务端回执，错配后重试并在撤权时隔离草稿', async t => {
+    const profileId = 'warn-receipt'
+    await admin('POST', '/profiles/' + profileId + '/publish', {
+      allowedModelAliases: ['internal-default'], externalZeroPermission: false, phishingDefenseMode: 'warnConfirm'
+    })
+    const { sessionId } = await api('POST', '/v1/sessions', tokenA, { title: '确认与回执', profileId })
+    await say(sessionId, '需要撤回的会话记录')
+    const { page, ui, errors } = await open(t)
+    await select(ui, sessionId)
+    await ui.getByTestId('timeline').filter({ hasText: '需要撤回的会话记录' }).waitFor()
+    const draft = 'sk-proj-' + '9xK2mN4pQ6rS8tU0vW2yZ4aB6cD8eF0gH2iJ'
+    const ids = []
+    await page.route('**/v1/sessions/' + sessionId + '/turns', async route => {
+      const { requestId, confirmSecretWarning } = route.request().postDataJSON()
+      assert.equal(confirmSecretWarning, true)
+      ids.push(requestId)
+      if (ids.length === 1) return route.fulfill({ status: 204 })
+      if (ids.length === 2) return route.fulfill({ json: { requestId: 'unrelated', acceptedSeq: 9 } })
+      if (ids.length === 3) return route.fulfill({ json: { requestId, acceptedSeq: 0 } })
+      return route.fulfill({ status: 404, json: { errorCode: 'NOT_FOUND' } })
+    })
+    const box = ui.getByTestId('composer-input')
+    const sendBtn = ui.getByTestId('send-btn')
+    const confirm = ui.getByTestId('phishing-confirm-btn')
+    await box.fill(draft)
+    for (let n = 0; n < 4; n++) {
+      await sendBtn.press('Enter')
+      await confirm.waitFor()
+      assert.equal(ids.length, n)
+      await confirm.press('Enter')
+      if (n < 3) {
+        await ui.getByTestId('composer-note').filter({ hasText: '还没收到回执' }).waitFor({ timeout: 5000 })
+        assert.equal(await ui.locator('.msg.user[data-status="unsure"]').count(), 1)
+      } else {
+        await ui.getByTestId('timeline').filter({ hasText: '这个会话已不能读取' }).waitFor({ timeout: 5000 })
+        assert.doesNotMatch(await timelineText(ui), /需要撤回的会话记录/)
+        assert.ok(await sendBtn.isDisabled())
+      }
+      assert.equal(ids.length, n + 1)
+      assert.equal(await box.inputValue(), draft)
+      assert.doesNotMatch(await timelineText(ui), /sk-proj-/)
+      assert.ok(await confirm.isHidden())
+    }
+    assert.equal(new Set(ids).size, 1)
+    assert.match(ids[0], /^req_[a-f0-9]{32}$/)
+    assert.deepEqual(errors, [])
+  })
+
   await t.test('A-22 / phishing defense banners, pre-submit block/warnConfirm, draft retention, and SSE truncation survive reload (light & dark)', async t => {
     const secret = 'sk-proj-' + '9xK2mN4pQ6rS8tU0vW2yZ4aB6cD8eF0gH2iJ'
     const placeholder = 'AKIAIOSFODNN7EXAMPLE'
