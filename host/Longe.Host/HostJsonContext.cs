@@ -136,6 +136,8 @@ internal sealed record WiringFrame(
 [JsonSerializable(typeof(StorageScanResult))]
 [JsonSerializable(typeof(StorageCleanResult))]
 [JsonSerializable(typeof(StorageAuditResult))]
+[JsonSerializable(typeof(StorageDeleteSessionInput))]
+[JsonSerializable(typeof(StorageDeleteSessionResult))]
 [JsonSerializable(typeof(TerminalPreferences))]
 [JsonSerializable(typeof(TerminalProject))]
 [JsonSerializable(typeof(OpenTerminal))]

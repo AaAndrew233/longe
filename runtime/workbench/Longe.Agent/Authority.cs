@@ -263,7 +263,7 @@ public sealed partial class AgentDesk
         var p=model.Profile;
         if (model is GroupModel bundle)
             return new RouteModelView(
-                p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,
+                p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,p.Images,p.MaxImageDimension,
                 "group","group","智能路由",bundle.Group.Name,bundle.Group.Id,
                 bundle.Group.Note,bundle.Efforts.ToArray(),
                 bundle.Group.Effort,bundle.Active.Count>0 && bundle.Active.All(s=>s.Disabled),
@@ -271,7 +271,7 @@ public sealed partial class AgentDesk
                 Sources:bundle.Sources.Select(s=>new RouteGroupSourceView(s.Descriptor.Name,s.ProviderLabel,s.Profile.Destination)).ToArray());
         if (model is RouteModel rm)
             return new RouteModelView(
-                p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,
+                p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,p.Images,p.MaxImageDimension,
                 "provider",rm.Route,rm.ProviderLabel,rm.Descriptor.Name,
                 rm.ModelId,rm.Descriptor.Description,
                 rm.Descriptor.ReasoningEfforts.ToArray(),rm.Descriptor.DefaultReasoningEffort,
@@ -279,7 +279,7 @@ public sealed partial class AgentDesk
         var source=model is PracticeModel ? "practice" : model is LocalAgent ? "local-agent" : "opencode-go";
         var group=model is PracticeModel ? "本机练习" : model is LocalAgent ? "本机 Agent" : "OpenCode Go（计量验收）";
         return new RouteModelView(
-            p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,
+            p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,p.Images,p.MaxImageDimension,
             source,source,group,p.Label,p.Id,
             null,[],null,null,null);
     }
@@ -336,9 +336,13 @@ public sealed partial class AgentDesk
         SetHistory(trial,rows);
         if (!Fits(trial,trial.NextTurn()))
         {
-            // Carrying everything may need the same local summary that sending would make (S-11).
+            // Carrying everything may need the same local summary that sending would make (S-11, D-111 #301).
             if (!input.All) throw new DeskError("CAPACITY");
-            try { SetHistory(trial,[new(s.Seq+1,"summary",ContextView.Compact(s,rows).Text),..rows[^2..]]); }
+            try
+            {
+                var condensed=ContextView.Compact(s,rows,effectiveMaxInputTokens:RetainWindowTokensOf(trialSnapshot));
+                SetHistory(trial,[new(s.Seq+1,"summary",condensed.Text),..rows[^condensed.RetainedCount..]]);
+            }
             catch (DeskError) { throw new DeskError("CAPACITY"); }
             if (!Fits(trial,trial.NextTurn())) throw new DeskError("CAPACITY");
         }
@@ -584,9 +588,7 @@ public sealed partial class AgentDesk
             execText=ProjectPlan.ExecutionText(wait.PlanSeq,planDraft.Goal);
             // D-83, D-89 (#179). Lock fresh dual-chain pinned instructions for the derived execution job!
             var execUserDir=!s.Tutorial && execModel.Profile.Dialogue ? ReadUserInstructionsDir() : null;
-            var preMaxIn=execSnapshot.Capacity>0
-                ? Math.Min(execSnapshot.MaxInput,Math.Max(0,execSnapshot.Capacity-execSnapshot.Reserve))
-                : execSnapshot.MaxInput;
+            var preMaxIn=EffectiveMaxInputOf(execSnapshot);
             var execPinned=!s.Tutorial && execModel.Profile.Dialogue
                 ? PinnedInstructions.Discover(execProject.Root,execUserDir,preMaxIn)
                 : null;
@@ -594,18 +596,16 @@ public sealed partial class AgentDesk
             {
                 var dialogue=group.Profile.Dialogue && execSnapshot.Capabilities.ToolCalling.Availability!=CapabilityAvailability.Unavailable;
                 var activeProject=dialogue ? execProject : null;
-                var instructionBytes=Wire.Utf8.GetByteCount(Contracts.Instruction(Stage.Answer,job.Grant,null,null,dialogue,activeProject,null,"longe",acceptedPlanRecord))+
-                    (execPinned is { PinnedBlock.Length:>0 } ? Wire.Utf8.GetByteCount(execPinned.PinnedBlock)+2 : 0);
-                var toolsBytes=Contracts.Tools(Stage.Answer,job.Grant,null,dialogue,activeProject,false,"longe",hasActivePlan:true)
-                    .Sum(name=>Wire.Utf8.GetByteCount(Wire.Text(GoModel.Tool(name))));
+                var instruction=Contracts.Instruction(Stage.Answer,job.Grant,null,null,dialogue,activeProject,null,"longe",acceptedPlanRecord);
+                if (execPinned is { PinnedBlock.Length:>0 }) instruction+="\n\n"+execPinned.PinnedBlock;
+                var estimated=EstimateAdmissionTokens(instruction,
+                    Contracts.Tools(Stage.Answer,job.Grant,null,dialogue,activeProject,false,"longe",hasActivePlan:true),
+                    History(s,view),execText);
                 execModel=providers!.Start(group,s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="modelIntent")?.Item.Model,
-                    instructionBytes+toolsBytes+Wire.Utf8.GetByteCount(Wire.Text(ContextView.Lines(History(s,view))))+
-                    Wire.Utf8.GetByteCount(execText),s.Effort);
+                    estimated,s.Effort);
                 execSnapshot=ResolveSnapshot(execModel,job.Grant,write:false,editor,project:execProject,executor:"longe",hasActivePlan:true);
                 ValidateModel(execModel,execSnapshot,job.Grant,write:false,s.Id);
-                var resolvedMaxIn=execSnapshot.Capacity>0
-                    ? Math.Min(execSnapshot.MaxInput,Math.Max(0,execSnapshot.Capacity-execSnapshot.Reserve))
-                    : execSnapshot.MaxInput;
+                var resolvedMaxIn=EffectiveMaxInputOf(execSnapshot);
                 execPinned=!s.Tutorial && execModel.Profile.Dialogue
                     ? PinnedInstructions.Discover(execProject.Root,execUserDir,resolvedMaxIn)
                     : null;
