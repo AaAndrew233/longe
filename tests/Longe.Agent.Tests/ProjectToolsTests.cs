@@ -151,6 +151,24 @@ public sealed class ProjectToolsTests
         Assert.Equal("TOOL_OUTCOME_UNKNOWN",p.T.Notes("toolInterrupted").Single().GetProperty("code").GetString());
     }
 
+    // S-41, #306. Also replayed with PATH=/usr/bin:/bin and an injected, harmless BASH_ENV.
+    // Use the shell's builtin locator only; never run a machine's installed Homebrew commands.
+    [Fact]
+    public async Task S41_DesktopLookupUsesTheAgentPathAndDropsHostOnlyVariables()
+    {
+        var model=new Scripted(Use(Run("printf '%s\\n' \"$PATH\"; command -v brew || true; " +
+            "test -z \"$BASH_ENV$LONGE_TEST_MARKER$GH_PAT$TEST_HOOK_RAN\" && echo CLEAN")),Say("完成"));
+        await using var p=new Project(model);
+        p.Mode("full");
+        await p.Do();
+        var text=model.Last(1);
+        Assert.StartsWith("退出码 0",text);
+        Assert.Contains(LocalAgents.SearchPath,text);
+        Assert.Contains("/opt/homebrew/bin",text);
+        if (LocalAgents.Find("brew") is { } brew) Assert.Contains(brew,text);
+        Assert.Contains("CLEAN",text);
+    }
+
     // R-22, #306. A trusted card binds the canonical folder, not a mutable link or same path.
     [Fact]
     public async Task S41_ResolvedDirectoryIsBoundAndEachNewCommandStartsFresh()
