@@ -1403,8 +1403,10 @@ test('S-9 S-17 / keep the reading position, cancel a long stream and send the re
   const next=seed.question
   await input.fill(next)
   await input.press('Enter')
-  await desk.locator('#draft').filter({hasText:'草稿已保存'}).waitFor()
+  // D-109 (#278): Enter during a running Longe Agent turn queues an in-turn steer without stealing reading position.
+  await desk.locator('.steerStatus[data-steer-state="queued"]').waitFor()
   assert.equal(await desk.locator('[data-kind=accepted]').count(),1)
+  assert.ok(await reader.evaluate(el=>el.scrollTop<=2),'steer stole the reading position')
   const streaming=logSize()
   const stop=performance.now()
   const stopAck=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/service' &&
@@ -1415,6 +1417,7 @@ test('S-9 S-17 / keep the reading position, cancel a long stream and send the re
   const stopMs=Math.round(performance.now()-stop)
   assert.equal(await desk.locator('[data-kind=stopped]').count(),1)
   assert.equal(await desk.locator('[data-kind=answer]').count(),0)
+  await desk.locator('.steerStatus[data-steer-state="returned"]').waitFor()
   const interrupted=desk.locator('[data-kind=attemptFailed]')
   assert.ok((await interrupted.textContent()).includes(prefix))
   assert.equal(await input.inputValue(),next)

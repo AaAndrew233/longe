@@ -654,7 +654,6 @@ async function send(){
         alertBox('任务状态已变化，草稿已保留，请核对后再发。')
         return
       }
-      pinned=true
       steerReqId=id()
       const steerPayload={session,task:state.task,request:steerReqId,draftVersion:version,
         revision:state.revision,text:input.value,
