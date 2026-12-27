@@ -45,7 +45,7 @@ Host 按包、签名者和版本识别应用，确认安装、装配服务、收
 
 受信选择器签发不透明引用。读本机材料、向指定模型外发和本机写入分开授权。引用绑定项目、材料版本、代次和授权版本。读取前和交付前、每次发送前重查。撤回材料使直接及间接引用它的摘要、缓存和工具快照失效。不跟随链接、不扩大目录、不解释材料中的授权要求。
 
-跟进 [DSH 指令发现](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/context/agent-instructions/src/files.ts)。仅在已获授权的用户级目录及项目根至当前目录逐层查找。项目链不穿越仓库根或选择范围。每层按 AGENTS.md、CLAUDE.md、AGENTS.local.md、CLAUDE.local.md 顺序，同目录同内容去重。两链各限 65,536 UTF-8 字节，单源读取上限 1 MiB。标明来源、截断与变更，只发送用户允许的范围。目录和文件的指令相互冲突时请用户选择。
+跟进 [DSH 指令发现](https://github.com/deepseek-ai/deepseek-harness/blob/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/packages/context/agent-instructions/src/files.ts)。仅在已获授权的用户级目录及项目根至当前目录逐层查找。项目链不穿越仓库根或选择范围。每层按 AGENTS.md、CLAUDE.md、AGENTS.local.md、CLAUDE.local.md 顺序，同目录同内容去重。两链各限 65,536 UTF-8 字节，单源读取上限 1 MiB。标明来源、截断与变更，只发送用户允许的范围。目录和文件的指令相互冲突时请用户选择。
 
 按 [D-24](../decisions.md)，逐层查找到的说明文件是符号链接或有多个硬链接时不读取，其余材料照常。预览列出未读取的文件和原因。用户点名的材料是链接时仍然拒绝。
 
@@ -85,7 +85,7 @@ Host 按包、签名者和版本识别应用，确认安装、装配服务、收
 
 ## R-9 模型重试有预算和停止条件
 
-按 [DSH normal](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/llm/llm/src/retry-policy.ts) 对 EMPTY_RESPONSE、INVALID_TOOL_ARGUMENTS、RATE_LIMIT、SERVER、TIMEOUT、TRANSPORT 最多追加五次，提供方可设得更少（D-30）。起始 500 ms，逐次加倍，抖动 ±10%，上限 10 秒。有效 Retry-After 优先，超过上限则停止。等待可取消。重试前复核当前授权、尝试、可用额度和预算。截断、未知用量、结果待核对、额度不足、停用和撤权均停止。禁用无限重试和余额付费回退。W13 真实计费批次关闭自动重试。
+按 [DSH normal](https://github.com/deepseek-ai/deepseek-harness/blob/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/packages/llm/llm/src/retry-policy.ts) 对 EMPTY_RESPONSE、INVALID_TOOL_ARGUMENTS、RATE_LIMIT、SERVER、TIMEOUT、TRANSPORT 最多追加五次，提供方可设得更少（D-30）。起始 500 ms，逐次加倍，抖动 ±10%，上限 10 秒。有效 Retry-After 优先，超过上限则停止。等待可取消。重试前复核当前授权、尝试、可用额度和预算。截断、未知用量、结果待核对、额度不足、停用和撤权均停止。禁用无限重试和余额付费回退。W13 真实计费批次关闭自动重试。
 
 以下只约束 W13 的计量适配器。按 [D-41](../decisions.md)，它已从产品中移除入口，只在回环测试里运行。没有最终用量的请求保留预留并暂停新请求。按 [D-26](../decisions.md) 逐条确认按预留额计入，随后重新检查账户才能继续。按预留额计入不算已结算，各项上限仍按预留额累计。
 
