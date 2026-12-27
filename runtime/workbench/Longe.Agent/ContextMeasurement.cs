@@ -5,7 +5,12 @@ namespace Longe.Agent;
 // S-11 / R-10 (#309). Persist only a versioned fingerprint and counts. No payload, prompt, image bytes,
 // or credentials are needed to match the last successful request after reading the journal again.
 internal sealed record ContextBoundary(string Source, string Prefix, int Messages, int LocalInput);
-internal readonly record struct MeasuredContext(ContextReading Reading, ContextBoundary? Boundary);
+internal readonly record struct MeasuredContext(ContextReading Reading, ContextBoundary? Boundary)
+{
+    // R-10. Once a summary replaces old messages it has no reusable prefix. Compare like for like
+    // for net savings only. Admission, dispatch and UI use Reading.Input, including calibration.
+    internal int UncalibratedInput=>Boundary?.LocalInput ?? Reading.Input;
+}
 
 internal static class ContextMeasurement
 {
@@ -39,7 +44,7 @@ internal static class ContextMeasurement
     });
 
     internal static MeasuredContext Read(IModel model,Conversation session,Turn turn,int currentMessage,
-        bool compacted=false)
+        bool compacted=false,string? selection=null)
     {
         // Practice uses exact bytes. W13 and local agents keep their independent billing and byte guards.
         var route=model is GroupTask group ? group.Current : model as RouteModel;
@@ -51,7 +56,7 @@ internal static class ContextMeasurement
         }
 
         var (whole,payload)=route.Estimate(turn);
-        var source=Wire.Digest(new {model.Selection,route.RouteFingerprint,route.KeyRevision});
+        var source=Wire.Digest(new {Selection=selection ?? model.Selection,route.RouteFingerprint,route.KeyRevision});
         var boundary=new ContextBoundary(source,Digest(payload,turn),turn.Messages.Length,whole);
         var last=Latest(session);
         var previous=last.Intent?.MeterBoundary;

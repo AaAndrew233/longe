@@ -136,8 +136,10 @@ internal sealed class WebReader(Func<string, CancellationToken, Task<IPAddress[]
     }
 
     // Pin the connected endpoint, keeping the original URI for TLS/SNI and certificate validation. No second lookup.
-    private static SocketsHttpHandler PinnedHandler(IPAddress ip, int port, Action check) => new()
+    internal static SocketsHttpHandler PinnedHandler(IPAddress ip, int port, Action check) => new()
     {
+        // D-112 / S-13. Do not propagate Host activity baggage, traceparent or correlation headers.
+        ActivityHeadersPropagator = null,
         UseCookies = false, UseProxy = false, AllowAutoRedirect = false,
         AutomaticDecompression = DecompressionMethods.None, MaxResponseHeadersLength = 32, MaxResponseDrainSize = 0,
         ConnectCallback = async (_, token) =>

@@ -11,7 +11,11 @@ public sealed partial class AgentDesk
         if (!projectTools || s.Tutorial || executor != "longe" || method != null ||
             !model.Profile.Dialogue || !model.Profile.SupportsTools || model is PracticeModel or LocalAgent) return null;
         if (web == null || !CheckWebConfiguration()) return null;
-        if (webSessions.TryGetValue(s.Id, out var current) && current.Configuration == web.Config) return current;
+        if (webSessions.TryGetValue(s.Id, out var current))
+        {
+            if (current.Configuration == web.Config && current.GrantedTo(s)) return current;
+            RevokeWeb(s.Id);
+        }
         return new(s.Id, web.Config);
     }
 
@@ -30,7 +34,7 @@ public sealed partial class AgentDesk
             permission != null && permission.Session == job.Session.Id && permission.Configuration == web?.Config &&
                 !permission.Revoke.IsCancellationRequested && !job.Cancel.IsCancellationRequested && !closed,
             HasProjectInput(job.Session) || job.PinnedInstructions is { PinnedBlock.Length: > 0 },
-            permission?.Granted == true, single);
+            permission?.GrantedTo(job.Session) == true, single);
     }
 
     private bool CheckWebConfiguration()
@@ -49,11 +53,16 @@ public sealed partial class AgentDesk
     {
         if (web == null) return new { available = false };
         var configured = CheckWebConfiguration();
-        var grants = webSessions.Values.Where(g => g.Granted && !g.Revoke.IsCancellationRequested).Select(g =>
+        // D-113: a lost, corrupt or already deleted journal cannot disable revocation for other sessions.
+        var grants = new List<object>();
+        foreach (var g in webSessions.Values.ToArray())
         {
-            var s = log.Read(g.Session);
-            return new { g.Session, g.Permission, s.Title, perCall = HasProjectInput(s) };
-        }).ToArray();
+            Conversation? s = null;
+            try { s = log.Read(g.Session); }
+            catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
+            if (s != null && g.GrantedTo(s)) grants.Add(new { g.Session, g.Permission, s.Title, perCall = HasProjectInput(s) });
+            else RevokeWeb(g.Session);
+        }
         return new { available = web.Available, configured, web.Config.Endpoint, web.Config.Revision, grants };
     }
 
@@ -101,7 +110,7 @@ public sealed partial class AgentDesk
                 provenance: provenance with { Consumed = true });
             if (!once)
             {
-                job.Web.Granted = true;
+                job.Web.GrantId = wait.Id;
                 webSessions[job.Session.Id] = job.Web;
             }
             wait.Answer.TrySetResult(new(Course.Approved));

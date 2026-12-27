@@ -889,7 +889,11 @@ function contextMetrics(){
   // S-11. Use the same admission snapshot as the task driver, even while the request is in flight.
   const option=contextRequest?.options,reading=option?.context
   const used=reading?.input??option?.estimatedInput
-  const cap=option?Math.max(0,Math.min(option.maxInput,option.capacity-option.reserve)):0
+  // D-111. Dynamic providers reserve a floor and a safety margin. The configured output ceiling
+  // is not a fixed deduction. Older snapshots predate per-attempt budget fields.
+  const cap=option?.effectiveMaxInput??(option?.effectiveMaxTokens!=null?option.maxInput:
+    option?Math.max(0,Math.min(option.maxInput,option.capacity-option.reserve)):0)
+  const outputLimit=option?.external?option.effectiveMaxTokens:null
   const unit=contextRequest?(contextRequest.local?'字节':'token'):(state?.external?'token':'字节')
   const pct=cap&&used!=null?Math.min(100,Math.round(100*used/cap)):null
   const approximate=!contextRequest?.local&&!reading?.anchored
@@ -898,7 +902,8 @@ function contextMetrics(){
   const speed=latest&&!latest.local&&latest.usage?.output&&latest.timing?.firstTextMs!=null&&latest.ms>latest.timing.firstTextMs
     ?Math.round(latest.usage.output*1000/(latest.ms-latest.timing.firstTextMs)):null
   const cacheRate=totals.cached&&totals.input?Math.round(totals.cached/totals.input*100):null
-  return {has,turns,totals,latest,used,cap,unit,pct,percent,level,speed,cacheRate,reading,approximate}
+  return {has,turns,totals,latest,used,cap,unit,pct,percent,level,speed,cacheRate,reading,approximate,
+    outputLimit,clamped:option?.maxTokensClamped===true}
 }
 function renderContextRing(){
   const ring=$('contextRing')

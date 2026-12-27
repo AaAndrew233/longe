@@ -108,6 +108,7 @@ internal sealed record Usage(int Input, int Output, int Reasoning=0, decimal? Al
 internal sealed record RequestInfo(Stage Stage, string Label, string Destination, bool External,
     string Instruction, string[] Tools, int Capacity, int Reserve, int MaxInput,
     int EstimatedInput, int MessageCount, string? TargetId=null, string[]? Instructions=null,
+    int? EffectiveMaxTokens=null, bool? MaxTokensClamped=null, int? EffectiveMaxInput=null,
     Core.ContextReading? Context=null);
 internal sealed record RequestTime(long ElapsedMs, long? FirstTextMs=null, int? InputOverrun=null);
 internal sealed record Branch(string Parent,long Through,long RedactedThrough,string Title);
@@ -146,7 +147,11 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     // #228, Host R-58. Ordered URI pointers ONLY (never 600-char card summaries) + monotonic sensitivity watermark.
     string[]? ReferencedUris=null,
     SensitivityLevel? ReferenceWatermark=null,
-    bool? ProjectInput=null);
+    bool? ProjectInput=null,
+    // D-112, R-8, R-12 (#302). Sanitized provider request & trace ids recorded on attempt end records
+    // (always null for incognito sessions, local agents, and practice models; never sent to models).
+    string? ProviderRequestId=null,
+    string? ProviderTraceId=null);
 internal sealed record MemoryNoticeRecord(
     string Kind,
     string? MemoryId=null,

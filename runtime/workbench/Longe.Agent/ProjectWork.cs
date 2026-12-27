@@ -63,8 +63,9 @@ public sealed partial class AgentDesk
         var cap=job?.Snapshot.Capacity ?? chosen?.Profile.Capacity ?? 0;
         var reserve=job?.Snapshot.Reserve ?? chosen?.Profile.Reserve ?? 0;
         var maxIn=job?.Snapshot.MaxInput ?? chosen?.Profile.MaxInput ?? 0;
+        var isDynamic=job?.Snapshot.DynamicOutputCeiling ?? chosen?.Profile.DynamicOutputCeiling ?? false;
         // Same formula as admission in Submit, so the preview matches the budget a task will actually use.
-        var effectiveMaxInput=cap>0 ? Math.Min(maxIn,Math.Max(0,cap-reserve)) : maxIn;
+        var effectiveMaxInput=Longe.Agent.Core.ContextBudgetCore.EffectiveMaxInputOfProfile(cap,reserve,maxIn,isDynamic);
         var isExternal=job?.Snapshot.External ?? chosen?.Profile.External ?? false;
 
         PinnedInstructionsSnapshot? pin=job?.PinnedInstructions;

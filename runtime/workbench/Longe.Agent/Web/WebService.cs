@@ -110,7 +110,11 @@ internal sealed class WebSession(string session, WebConfiguration config)
     internal readonly string Session = session;
     internal readonly string Permission = Wire.Id();
     internal readonly WebConfiguration Configuration = config;
-    internal bool Granted;
+    internal string? GrantId;
+    // Bind live permission to the durable decision as well as the session id. D-113 permits re-creation.
+    internal bool GrantedTo(Conversation s) => !s.ReadOnly && !s.Archived && Session == s.Id &&
+        !Revoke.IsCancellationRequested && GrantId != null && s.Grants.TryGetValue(GrantId, out var ledger) &&
+        ledger.State == GrantState.Consumed;
     internal readonly CancellationTokenSource Revoke = new();
 }
 

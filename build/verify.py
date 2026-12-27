@@ -342,11 +342,11 @@ def formal():
     org_runs = [r.attrib["testName"] for r in cases if "SessionOrganizationFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(org_cases) != 140 or len(org_runs) != len(org_cases) or len(set(org_runs)) != len(org_cases):
         raise ValueError("Incomplete or duplicate session-organization replay")
-    # S-11, S-12 / R-10. All 64 validity combinations, four budget boundaries and 16 clock projections.
+    # S-11, S-12 / R-10. 64 validity combinations, four fixed and eight dynamic budgets, 16 clock projections.
     meter_bytes = (ROOT / "formal/vectors/context-meter-vectors.json").read_bytes()
     meter_cases = json.loads(meter_bytes)["vectors"]
     meter_runs = [r.attrib["testName"] for r in cases if "ContextMeterFormalVectorTests.MatchesLean" in r.attrib["testName"]]
-    if len(meter_cases) != 84 or len(meter_runs) != len(meter_cases) or len(set(meter_runs)) != len(meter_cases):
+    if len(meter_cases) != 92 or len(meter_runs) != len(meter_cases) or len(set(meter_runs)) != len(meter_cases):
         raise ValueError("Incomplete or duplicate context-meter replay")
     # #228 / R-56 / A-102: shared C#/JS reference parser parity vectors.
     run(["node", "--test", "--test-reporter=junit",

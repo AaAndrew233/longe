@@ -26,6 +26,21 @@ public sealed class ContextMeterFormalVectorTests
                 projected.Content.Contains("bash",StringComparison.Ordinal) ? "platform" : "time");
             return;
         }
+        if (op=="dynamic")
+        {
+            var total=v.GetInt32("whole");
+            var added=v.GetInt32("added");
+            var reading=ContextMeter.Measure(total,total-added,v.GetInt32("reported"),
+                new(true,true,true,v.GetBoolean("compacted"),false),new(0,total-added,0,0,0),new(0,0,0,0,added));
+            var budget=ContextBudgetCore.EvaluateBudget(v.GetInt32("capacity"),v.GetInt32("ceiling"),reading.Input);
+            var result=v.Get("expected");
+            Assert.Equal(result[0].GetString(),reading.Input.ToString(CultureInfo.InvariantCulture));
+            Assert.Equal(result[1].GetString()=="true",budget.Fits);
+            Assert.Equal(result[2].GetString(),budget.EffectiveMaxInput.ToString(CultureInfo.InvariantCulture));
+            Assert.Equal(result[3].GetString(),budget.EffectiveMaxTokens.ToString(CultureInfo.InvariantCulture));
+            Assert.Equal(result[4].GetString()=="true",budget.WasClamped);
+            return;
+        }
         Assert.Equal("measure",op);
         var match=new ContextMatch(v.GetBoolean("sameRoute"),v.GetBoolean("sameModel"),v.GetBoolean("samePrefix"),
             v.GetBoolean("compacted"),v.GetBoolean("revoked"));

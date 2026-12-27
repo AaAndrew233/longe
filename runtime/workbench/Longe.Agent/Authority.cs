@@ -260,7 +260,7 @@ public sealed partial class AgentDesk
         if (model is GroupModel bundle)
             return new
             {
-                p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,
+                p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,p.Images,p.MaxImageDimension,
                 source="group",provider="group",providerLabel="智能路由",modelName=bundle.Group.Name,modelId=bundle.Group.Id,
                 description=bundle.Group.Note,reasoningEfforts=bundle.Efforts,
                 defaultReasoningEffort=bundle.Group.Effort,disabled=bundle.Active.Count>0 && bundle.Active.All(s=>s.Disabled),
@@ -270,7 +270,7 @@ public sealed partial class AgentDesk
         if (model is RouteModel rm)
             return new
             {
-                p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,
+                p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,p.Images,p.MaxImageDimension,
                 source="provider",provider=rm.Route,providerLabel=rm.ProviderLabel,modelName=rm.Descriptor.Name,
                 modelId=rm.ModelId,description=rm.Descriptor.Description,
                 reasoningEfforts=rm.Descriptor.ReasoningEfforts,defaultReasoningEffort=rm.Descriptor.DefaultReasoningEffort,
@@ -280,7 +280,7 @@ public sealed partial class AgentDesk
         var group=model is PracticeModel ? "本机练习" : model is LocalAgent ? "本机 Agent" : "OpenCode Go（计量验收）";
         return new
         {
-            p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,
+            p.Id,p.Label,p.Destination,p.External,p.Capacity,p.Reserve,p.SupportsTools,p.MaxInput,p.Images,p.MaxImageDimension,
             source,provider=source,providerLabel=group,modelName=p.Label,modelId=p.Id,
             description=(string?)null,reasoningEfforts=Array.Empty<string>(),
             defaultReasoningEffort=(string?)null,key=(string?)null
@@ -339,9 +339,13 @@ public sealed partial class AgentDesk
         SetHistory(trial,rows);
         if (!Fits(trial,trial.NextTurn()))
         {
-            // Carrying everything may need the same local summary that sending would make (S-11).
+            // Carrying everything may need the same local summary that sending would make (S-11, D-111 #301).
             if (!input.All) throw new DeskError("CAPACITY");
-            try { SetHistory(trial,[new(s.Seq+1,"summary",ContextView.Compact(s,rows).Text),..rows[^2..]],compacted:true); }
+            try
+            {
+                var condensed=ContextView.Compact(s,rows,effectiveMaxInputTokens:RetainWindowTokensOf(trialSnapshot));
+                SetHistory(trial,[new(s.Seq+1,"summary",condensed.Text),..rows[^condensed.RetainedCount..]],compacted:true);
+            }
             catch (DeskError) { throw new DeskError("CAPACITY"); }
             if (!Fits(trial,trial.NextTurn())) throw new DeskError("CAPACITY");
         }
@@ -590,35 +594,32 @@ public sealed partial class AgentDesk
             execText=ProjectPlan.ExecutionText(wait.PlanSeq,planDraft.Goal);
             // D-83, D-89 (#179). Lock fresh dual-chain pinned instructions for the derived execution job!
             var execUserDir=!s.Tutorial && execModel.Profile.Dialogue ? ReadUserInstructionsDir() : null;
-            var preMaxIn=execSnapshot.Capacity>0
-                ? Math.Min(execSnapshot.MaxInput,Math.Max(0,execSnapshot.Capacity-execSnapshot.Reserve))
-                : execSnapshot.MaxInput;
+            var preMaxIn=EffectiveMaxInputOf(execSnapshot);
             var execPinned=!s.Tutorial && execModel.Profile.Dialogue
                 ? PinnedInstructions.Discover(execProject.Root,execUserDir,preMaxIn)
                 : null;
+            RuntimeStamp? execClock=null;
             if (execModel is GroupModel group)
             {
                 var dialogue=group.Profile.Dialogue && execSnapshot.Capabilities.ToolCalling.Availability!=CapabilityAvailability.Unavailable;
                 var activeProject=dialogue ? execProject : null;
-                var instructionBytes=Wire.Utf8.GetByteCount(Contracts.Instruction(Stage.Answer,job.Grant,null,null,dialogue,activeProject,null,"longe",acceptedPlanRecord,webTools:execWeb!=null))+
-                    (execPinned is { PinnedBlock.Length:>0 } ? Wire.Utf8.GetByteCount(execPinned.PinnedBlock)+2 : 0);
-                var toolsBytes=Contracts.Tools(Stage.Answer,job.Grant,null,dialogue,activeProject,false,"longe",hasActivePlan:true,webTools:execWeb!=null)
-                    .Sum(name=>Wire.Utf8.GetByteCount(Wire.Text(GoModel.Tool(name))));
+                var instruction=Contracts.Instruction(Stage.Answer,job.Grant,null,null,dialogue,activeProject,null,"longe",acceptedPlanRecord,webTools:execWeb!=null);
+                if (execPinned is { PinnedBlock.Length:>0 }) instruction+="\n\n"+execPinned.PinnedBlock;
+                var estimate=AdmissionMeter(s,group,instruction,
+                    Contracts.Tools(Stage.Answer,job.Grant,null,dialogue,activeProject,false,"longe",hasActivePlan:true,webTools:execWeb!=null),
+                    History(s,view),execText,out execClock);
                 execModel=providers!.Start(group,s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="modelIntent")?.Item.Model,
-                    instructionBytes+toolsBytes+Wire.Utf8.GetByteCount(Wire.Text(ContextView.Lines(History(s,view))))+
-                    Wire.Utf8.GetByteCount(execText),s.Effort);
+                    0,s.Effort,estimate:estimate);
                 execSnapshot=ResolveSnapshot(execModel,job.Grant,write:false,editor,project:execProject,executor:"longe",hasActivePlan:true,webTools:execWeb!=null);
                 ValidateModel(execModel,execSnapshot,job.Grant,write:false,s.Id);
-                var resolvedMaxIn=execSnapshot.Capacity>0
-                    ? Math.Min(execSnapshot.MaxInput,Math.Max(0,execSnapshot.Capacity-execSnapshot.Reserve))
-                    : execSnapshot.MaxInput;
+                var resolvedMaxIn=EffectiveMaxInputOf(execSnapshot);
                 execPinned=!s.Tutorial && execModel.Profile.Dialogue
                     ? PinnedInstructions.Discover(execProject.Root,execUserDir,resolvedMaxIn)
                     : null;
             }
             execFingerprint=Wire.Digest(new {s.Id,execReqId,decision=wait.Id,digest=wait.ProjectPlanDigest,nextMode,s.Model});
             execJob=new Job(s,Wire.Id(),job.Grant,execModel,execSnapshot,execText,write:false,editor.Revision,
-                project:execProject,executor:"longe",pinnedInstructions:execPinned,activePlan:acceptedPlanRecord) { Web=execWeb };
+                project:execProject,executor:"longe",pinnedInstructions:execPinned,activePlan:acceptedPlanRecord) { Web=execWeb, Clock=execClock };
             execSummary=Prepare(execJob,view,ignoreBusy:true);
             execModel.Preflight(execJob.NextTurn());
         }

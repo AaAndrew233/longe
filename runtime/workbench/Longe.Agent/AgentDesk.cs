@@ -170,6 +170,23 @@ public sealed partial class AgentDesk : IAsyncDisposable
         checkpointSummarizer=summarizer;
         RestoreProjectRoots();
         RestoreSuggestions();
+        RecoverPendingDeletionsOnBoot();
+    }
+
+    // D-113, R-12 (#303). Automatically finishes any *.deleting crash residuals on startup when
+    // no other live writer holds writer.lock. Does nothing when the store has no *.deleting files.
+    private void RecoverPendingDeletionsOnBoot()
+    {
+        try
+        {
+            if (!Directory.Exists(log.DirectoryPath)) return;
+            if (!Directory.EnumerateFiles(log.DirectoryPath, "*.deleting").Any()) return;
+            log.CompletePendingDeletions();
+        }
+        catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException)
+        {
+            // Another live writer owns the partition or storage is read-only/paused; leave untouched.
+        }
     }
 
     public static string? Export(string store,string identity,IReadOnlyList<string>? owners=null)
@@ -362,6 +379,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
         if (request.Agent!=null && request.Agent is not ("longe" or "liupei") &&
             (request.Tutorial || Local(request.Agent)==null)) throw new DeskError("BAD_INPUT");
         var sessionId=Wire.RequireId(request.Session);
+        if (log.IsDeletionReserved(sessionId) || (source!=null && log.IsDeletionReserved(source.Id)))
+            throw new DeskError("DELETING");
         var existed=log.Exists(sessionId);
         string? seat=null;
         // A repeated create finds its conversation already seated.
@@ -583,7 +602,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var turnChecks=TurnChecksFor(s,orphan);
         return new
         {
-            session=s.Id,s.Seq,s.Title,s.Draft,s.DraftVersion,attachments=s.DraftFiles,erased=ErasedIn(s),images=model?.Images,s.Model,s.Tutorial,executor=Seated(s),
+            session=s.Id,s.Seq,s.Title,s.Draft,s.DraftVersion,attachments=s.DraftFiles,attachmentDimensions=DraftImageDimensions(s),erased=ErasedIn(s),images=model?.Images,maxImageDimension=model is {Images:true} ? model.MaxImageDimension : (int?)null,s.Model,s.Tutorial,executor=Seated(s),
             naming=Naming(chosen,s.Model,s.Effort),
             label=model?.Label ?? (s.Model=="" ? "选择模型" : "模型不可用"),
             destination=model?.Destination, external=model?.External,authorized=live && grant.External,
@@ -888,18 +907,19 @@ public sealed partial class AgentDesk : IAsyncDisposable
         if (carriedPlan!=null && project==null) throw new DeskError("FOLDER");
         if (model is LocalAgent local) model=local.In(LocalFolder(s));
         if (project!=null || loading) snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,project,hasExtraGraph,executor,loading,carriedPlan!=null,memoryToolsEnabled,extResources,offersWeb);
+        RuntimeStamp? groupClock=null;
         if (model is GroupModel group)
         {
             var stage=input.Write ? Stage.Plan : Stage.Answer;
             var dialogue=executor!="liupei" && group.Profile.Dialogue && snapshot.Capabilities.ToolCalling.Availability != CapabilityAvailability.Unavailable;
             var activeProject=dialogue ? project : null;
             var extraStamps=hasExtraGraph ? graphInputs!.Values.Select(v=>v.Stamp).ToArray() : [];
-            var instructionBytes=Wire.Utf8.GetByteCount(Contracts.Instruction(stage,grant,skill,method,dialogue,activeProject,extraStamps,executor,carriedPlan,extResources,offersWeb));
-            var toolsBytes=Contracts.Tools(stage,grant,method,dialogue,activeProject,hasExtraGraph,executor,carriedPlan!=null,memoryToolsEnabled,extResources,offersWeb)
-                .Sum(name=>Wire.Utf8.GetByteCount(Wire.Text(GoModel.Tool(name))));
+            var estimate=AdmissionMeter(s,group,
+                Contracts.Instruction(stage,grant,skill,method,dialogue,activeProject,extraStamps,executor,carriedPlan,extResources,offersWeb),
+                Contracts.Tools(stage,grant,method,dialogue,activeProject,hasExtraGraph,executor,carriedPlan!=null,memoryToolsEnabled,extResources,offersWeb),
+                History(s,view),input.Text,out groupClock,memoryToolsEnabled);
             model=providers!.Start(group,s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="modelIntent")?.Item.Model,
-                instructionBytes+toolsBytes+Wire.Utf8.GetByteCount(Wire.Text(ContextView.Lines(History(s,view))))+
-                Wire.Utf8.GetByteCount(input.Text),s.Effort);
+                0,s.Effort,MaxDraftImageDimension(files),estimate);
             snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,project,hasExtraGraph,executor,loading,carriedPlan!=null,memoryToolsEnabled,extResources,offersWeb);
             ValidateModel(model,snapshot,grant,input.Write,s.Id);
             if (executor=="longe" && !s.Tutorial && !s.Incognito &&
@@ -909,9 +929,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         }
         var userInstructionsDir=executor!="liupei" && !s.Tutorial && model.Profile.Dialogue
             ? ReadUserInstructionsDir() : null;
-        var effectiveMaxInput=snapshot.Capacity>0
-            ? Math.Min(snapshot.MaxInput,Math.Max(0,snapshot.Capacity-snapshot.Reserve))
-            : snapshot.MaxInput;
+        var effectiveMaxInput=EffectiveMaxInputOf(snapshot);
         var pinnedInstructions=executor!="liupei" && !s.Tutorial && model.Profile.Dialogue &&
             (project!=null || !string.IsNullOrEmpty(userInstructionsDir))
             ? PinnedInstructions.Discover(project?.Root,userInstructionsDir,effectiveMaxInput)
@@ -922,7 +940,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var referencesBlock=BuildReferencesForTurn(s,referencedUris,modelMaxSens,notes);
         var job=new Job(s,Wire.Id(),grant,model,snapshot,input.Text,input.Write,editor.Revision,skill,method,project,files,executor,methodOptions,graphInputs,pinnedInstructions,carriedPlan,memoryToolsEnabled,referencesBlock)
         {
-            Web=webSession, Notes=notes,
+            Web=webSession, Clock=groupClock, Notes=notes,
             PreTurnWatermark=s.WatermarkLevel,
             TurnHadExternalOrToolOutput=HasExternalOrToolContext(s,files) || referencesBlock.Entries.Any(e=>e.Status==ReferenceOutcomeStatus.Card)
         };

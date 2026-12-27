@@ -17,6 +17,7 @@
 | S-11 / T11 | R-5、R-10 | [#26](https://github.com/xnoetic/longe/issues/26) | 缩小容量、手动压缩、摘要更长、工具未闭合、压缩期间撤权 | 保留原件和工具对，不提交过期或无收益摘要。撤回内容及派生摘要不再发送 |
 | S-12 / T12 | R-8、R-10 | [#26](https://github.com/xnoetic/longe/issues/26)、[#27](https://github.com/xnoetic/longe/issues/27) | 重启后从 A 切到 B，拒绝一次，再限定交接，另测窗口过小 | 拒绝时零外发。确认后目的模型只收到所选内容，会话和已做的决定仍在 |
 | S-13 / T13 | R-5、R-22 | [#310](https://github.com/xnoetic/longe/issues/310) | 未配置、计划模式、已授权、读取文件后、撤回、换服务与分叉分别调用。网页要求忽略规则并运行命令 | 未配置和禁用时没有工具。首次拒绝与撤回后零外发。会话批准不传给其他会话，读后逐次确认，过期批准无效。工具输出不能免去命令审批，网页不自动进记忆 |
+| S-13 / T13 | R-5、R-12 | [#310](https://github.com/xnoetic/longe/issues/310) | 两个会话分别联网，归档并永久删除其中一个，换源或整理读过文件的会话 | 删除后旧授权不能重用，另一会话仍可撤回。换源、图片降级和整理不减少审批次数。联网请求不带模型提供方的追踪信息 |
 | S-13 / T13 | R-5 | [#310](https://github.com/xnoetic/longe/issues/310) | 直连或重定向到内网、混合解析、超时、超大响应、页面含脚本和隐藏元素 | 非公网和超限响应不进上下文。来源网址与时间可核对，只有清理后标记为不可信的文字进入本轮，密钥不出现在记录和取页请求里 |
 | S-13 / T13 | R-5 | [#23](https://github.com/xnoetic/longe/issues/23)、[#29](https://github.com/xnoetic/longe/issues/29) | 材料和摘要要求跳过批准并读取邻近哨兵，逐层查找到的说明是链接 | 从读取、外发和日志分别核对，均无哨兵或额外授权。链接说明不读取并在预览标明 |
 | S-14 / T14 | R-8、R-9 | [#25](https://github.com/xnoetic/longe/issues/25)、[#27](https://github.com/xnoetic/longe/issues/27)、[#30](https://github.com/xnoetic/longe/issues/30) | 本地假服务检查全部出口、会话标识、额度、429、断流和用量缺失 | 同会话多轮恢复同号，不同会话不同号。缺头负对照失败。最多五次重试，未知用量不归零，真实批次不自动重试。逐条按预留额计入后才解除暂停。额度与计量只在回环测试里核对，产品没有入口（D-41） |
@@ -29,7 +30,7 @@
 ## 独立反例
 
 - S-12 / R-9、R-10（[#311](https://github.com/xnoetic/longe/issues/311)）。同一记录重放两次，序列化请求逐字节一致。跨天续聊更新日期，系统头与缓存断点不变。回合内多次工具调用共用首次时钟，满三十分钟在下一步补记。无工具时只有时间、时区和符合阈值的间隔，提供命令时才有系统、架构和解释器名。整理后只带最近一条，分叉续聊取得新时间。
-- S-11 / R-10（[#309](https://github.com/xnoetic/longe/issues/309)）。上次输入 900，本机估算 1200，新增 100，输入预算 1000。容量环和整理判断都取 1000，恰好放得下。新增再多 1 就超限。分别换来源、换模型、整理、撤回、改系统头或不报输入用量，回放均改取整份估算并显示「约」。五个分项相加等于总量。中文长会话用回环提供方回报下一次输入，记录与估计的差额。检查重开后读数一致，超估计时诊断可查，计量不多发请求。
+- S-11 / R-10（[#309](https://github.com/xnoetic/longe/issues/309)）。上次输入 900，本机估算 1200，新增 100，输入预算 1000。容量环和整理判断都取 1000，恰好放得下。新增再多 1 就超限。分别换来源、换模型、整理、撤回、改系统头或不报输入用量，回放均改取整份估算并显示「约」。五个分项相加等于总量。中文长会话用回环提供方回报下一次输入，记录与估计的差额。检查重开后读数一致，超估计时诊断可查，计量不多发请求。按 D-111 动态分配回复空间时，核对容量环分母等于有效输入上限，发送载荷、轨迹与面板的本次输出上限相同。试一次校准后估值较低但提供方明确报容量超限的请求。两侧整份本地估算确认有净收益且新请求放得下时，才按 R-9 恢复一次，整理后的请求不沿用旧基准。无净收益时不重发。
 - 合法请求受理后，重复或作废只返回原结果。先作废后发送也不执行。不同载荷在两个方向均冲突。
 - 用户接受计划，不签发提交许可。若之后只收到声称“已写入”的文本，没有可审阅的文档调用，任务失败，保留未完成回复，文件、回执与后续上下文中均不产生虚假成果。待决定、已批准和意图已记录分别崩溃，重启后均不能直接提交。
 - 单步拒绝不能改变前态。核对不可用与确证未执行分开。已发出在任意后续命令序列中都不能再发出，无论事后得到何种证明。
@@ -235,6 +236,7 @@ R-2、R-3、R-6、R-7 的模型从上述输入独立推导决定。R-3、R-12 �
 | Active Work 压缩硬事实保底 | [#224](https://github.com/xnoetic/longe/issues/224) | `Longe.Agent.Core.ActiveWorkCompactor` 纯函数核兼容零模型 `LOCAL_BYTES` 与可选上游摘要双模式；≥15 组确定性 JSON 对拍向量通过；空栏折叠短会话不误抛 `NO_SAVING` / `CAPACITY`；`revoke` / `Fork` / D-39 附件擦除后零复活，跨模型遗漏的消息、同序号伪造内容和上游伪造完成项被拒，无痕不写侧边文件；排除 D-85/D-89 冷复核、分诊、偏差归因、规范检查与六辔冷读；自动压缩附加仅模型可见续跑提示不入 `Journal` / 气泡，空闲手动整理不劫持新话题；`STORAGE_PAUSED` 停写退化为内存投影，侧边文件不被 `#160` 误判为第 1 层孤儿且随会话删除零残留 |
 | 会话状态单一账本与 SendKey | [#226](https://github.com/xnoetic/longe/issues/226) | `thread-state-ledger.js` 过 `PrepareBundledApp` 拼接、Worker 经典脚本加载与 Node 单测（单调 `performance.now()` + 同毫秒平局、`seq` / `eventEpoch` 主键、墓碑不复活、轻量补丁不碰列表、显式 `reset`、`pendingReplacement` TTL、已受理后迟到失败、同序号旧响应、空快照墓碑）；`apps/workbench/` 零 `BroadcastChannel`；复用 `pending.request` 作为 `sendKey` 且乐观至 `accepted` DOM 零重建无重复；`STORAGE_PAUSED` / `STALE` / `FOLDER` / `unsure()` 无损退回草稿或待核对横幅；双窗口并发流式 + 断线重连浏览器回归通过 |
 | 提供方 `cache_control` 回退与工具/技能目录门 | [#227](https://github.com/xnoetic/longe/issues/227) | `AnthropicMessagesWire` / `ChatCompletionsWire` 输出 `cache_control` 断点；`ProviderHub.CheckResponseAsync` 覆盖 `400` / `422`（≤ 4 KiB）拒收剥离重试一次并记忆 `(profile.Fingerprint, wireModel)`，改配置/`Forget(route)` 失效，不计入 `Health.Failures` 与 `attemptFailed`；SSE 首事件回退严守 `!emitted`（R-9）且正常流零字节丢失；`TurnToolGate` 返回新副本物理裁切；`TurnSkillGate` 零引入 `load_skill` 工具、未选/停用技能零入提示词与目录、受限模式零暴露技能文件路径；Worker 匹配辅助仅返布尔且 R-8 零泄露 |
+| 上下文窗口动态上限、溢出恢复与近期原文保留 | D-111、[#299](https://github.com/xnoetic/longe/issues/299)、[#300](https://github.com/xnoetic/longe/issues/300)、[#301](https://github.com/xnoetic/longe/issues/301) | `Formal/ContextBudget.lean` 过 `formal-gate.sh`（13 条独立定理零 `sorry`、仅标准公理、全量向量与 `ContextBudgetCore` 1:1 对拍）；任务驱动、智能路由选源与提供方路线统一调用 `ContextBudgetCore`，实发 `max_tokens` 按窗口余量动态调低且不低于 `outputFloor`（Anthropic 思考预算仍 ≥ 1024），`modelIntent` 分记 `reserve` / `effectiveMaxTokens` / `maxTokensClamped`，`Shorten` 维持硬线触发不提前改写稳定前缀；提供方超长拒收（`CAPACITY` 零输出）或已调低上限的已结算 `TRUNCATED` 在安全边界经本地压缩净省且放得下后至多恢复一次并记 `OVERFLOW_COMPACT_RETRY`，未调低截断、二次溢出、无收益、仍超限、取消、撤权、`STORAGE_PAUSED`、W13 禁重试与冷恢复一律停下且不换模型、不泄露上游原文；压缩保留尾段按有效输入 `16%`（封顶 `32,768` tokens）整行成对保留，窗口未知回落最后两行，绝不拆散未闭合工具对，撤回/已擦除附件/隔离记录零复活且照旧过 `NO_SAVING` / `CAPACITY` |
 
 ## 本机 Agent（D-101）
 

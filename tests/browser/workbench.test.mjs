@@ -171,6 +171,7 @@ async function loopbackModel(t){
       return
     }
     let body=''
+    req.setEncoding('utf8')
     req.on('data',d=>{body+=d})
     req.on('end',()=>{
       bodies.push(JSON.parse(body||'{}'))
@@ -2703,7 +2704,7 @@ test('S-54 S-55 S-56 S-57 / pictures and text files stay with the draft, reach a
   const {launch,down,errors,outside,temp}=await entry(t)
   const page=await launch(),model=await loopbackModel(t)
   await openApp(page)
-  await model.connect(page,[{id:'eyes',name:'看图模型',contextWindow:131072,maxTokens:8192,input:['text','image']}])
+  await model.connect(page,[{id:'eyes',name:'看图模型',contextWindow:131072,maxTokens:8192,input:['text','image'],maxImageDimension:4096}])
   const desk=app(page)
   const rail=desk.locator('#fileRail'),cards=rail.locator('.file:not(.adding)'),notice=desk.locator('#message')
   const draw=(width,height,type)=>page.evaluate(([width,height,type])=>{
@@ -3888,8 +3889,11 @@ test('S-11 S-12 / context ring mirrors admission and the trace shows host time w
   for(const label of ['固定前缀','历史','工具输出','附件','新增内容'])await parts.getByText(label,{exact:true}).waitFor()
   const expected=await desk.locator('body').evaluate(()=>{
     const event=events.findLast(e=>e.item.kind==='modelIntent').item.options
-    return {used:event.estimatedInput,limit:Math.min(event.maxInput,event.capacity-event.reserve)}
+    return {used:event.estimatedInput,limit:event.effectiveMaxInput,output:event.effectiveMaxTokens}
   })
+  assert.equal(expected.limit,Math.min(Math.floor(131072*0.9),131072-16384))
+  assert.equal(expected.output,model.bodies[1].max_tokens)
+  assert.ok((await panel.innerText()).includes(expected.output.toLocaleString()+' token'))
   assert.ok((await panel.innerText()).includes(expected.used.toLocaleString()+' / '+expected.limit.toLocaleString()))
   assert.equal((await parts.innerText()).replaceAll(',','').match(/\d+/g).map(Number).reduce((a,b)=>a+b),expected.used)
   for(const [w,h,dark] of [[1024,768,false],[702,587,true]]){
@@ -4183,6 +4187,7 @@ test('D-35 S-37 / configure providers, build a route, choose beside the composer
       return
     }
     let text=''
+    req.setEncoding('utf8')
     req.on('data',d=>{text+=d}).on('end',()=>{
       const {model}=JSON.parse(text)
       asked.push(model)

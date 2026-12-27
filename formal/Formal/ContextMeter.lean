@@ -1,8 +1,10 @@
+import Formal.ContextBudget
+
 /-
 工作台 S-11 / R-10 (#309)。只证明基准能否复用、增量和输入预算的关系。
 提供方报告的真实性、请求前缀比较、分项展示和日志边界另由协议与回放检查。
 - 同一来源、模型、已计入内容，且没有整理或撤销，才可沿用最近一次成功输入。
-- 输入上限和输出预留分别由快照给出，换算占用不能挤掉回复空间。
+- 固定预留按快照检查。动态路线将本次估计交给 D-111 计算上限，校准不能侵占安全余量。
 -/
 namespace Formal.ContextMeter
 
@@ -37,6 +39,18 @@ theorem anchored_counts_delta (m : Match) (reported a b x y : Nat) (h : reusable
 theorem fits_preserves_reply (input limit reserve capacity : Nat)
     (h : fits input limit reserve capacity) : input + reserve ≤ capacity := by
   exact (of_decide_eq_true h).2
+
+/-- R-10, D-111. If a calibrated request fits, the reported prefix, the new input,
+actual reply allowance and safety margin fit in the same window. -/
+theorem anchored_budget (m : Match) (reported whole added capacity ceiling : Nat)
+    (h : reusable m reported)
+    (ok : (ContextBudget.evaluateBudget capacity ceiling (used m reported whole added)).fits) :
+    let b := ContextBudget.evaluateBudget capacity ceiling (used m reported whole added)
+    b.outputFloor ≤ b.effectiveMaxTokens ∧
+    reported + added + b.effectiveMaxTokens + b.safetyMargin ≤ capacity := by
+  have room := ContextBudget.fits_implies_within_capacity _ _ _ ok
+  refine ⟨ContextBudget.fits_implies_output_at_least_floor _ _ _ ok, ?_⟩
+  simpa only [used, if_pos h] using room
 
 /-- S-12 / R-10 (#311). A compacted input contains only its most recent clock.
 The active tool set, not the historical permission, governs platform disclosure. -/

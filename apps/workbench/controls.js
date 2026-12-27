@@ -33,7 +33,7 @@ function renderPanel(){
     ['模型',s.label],
     ...(s.destination?[['提供方',s.destination]]:[]),
     ...(s.capacity?[['上下文窗口',s.capacity.toLocaleString()+(s.external?' token':' 字节')]]:[]),
-    ...(s.reserve?[['输出预留',s.reserve.toLocaleString()]]:[]),
+    ...(s.reserve?[[s.external?'配置输出上限':'输出预留',s.reserve.toLocaleString()]]:[]),
     ['访问权限',isLocalAgent(activeAgentId())?'只看不写':modeText()],
     ...(!s.readOnly&&!isLocalAgent(activeAgentId())?[['__accessAction__','']]:[]),
     ['在线发送',s.external&&s.authorized?'已确认目的地':'未授权']
@@ -185,6 +185,7 @@ function renderContextPanel(){
   }
   const pairs=node('div',null,'ctxPairs')
   if(m.used!=null&&m.cap)pairs.append(pair('已用容量',m.used.toLocaleString()+' / '+m.cap.toLocaleString()+' '+m.unit))
+  if(m.outputLimit!=null)pairs.append(pair('实发输出上限',m.outputLimit.toLocaleString()+' token'+(m.clamped?'（按余量调低）':'')))
   if(m.reading){
     const parts=node('div',null,'ctxBreakdown')
     parts.setAttribute('role','group')
