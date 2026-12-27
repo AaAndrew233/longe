@@ -55,7 +55,7 @@ class ReferenceLock(unittest.TestCase):
         self.assertEqual(list(inputs), [row["id"] for row in DATA["comparisons"]])
         self.assertEqual(set(suites), {path.split("#")[0] for row in DATA["comparisons"]
                                       for path in row["sources"] if "/tests/" in path})
-        self.assertEqual((len(suites), sum(suites.values())), (25, 644))
+        self.assertEqual((len(suites), sum(suites.values())), (25, 679))
         for row in inputs.values():
             self.assertTrue(row["input"])
             self.assertTrue(row["facts"])

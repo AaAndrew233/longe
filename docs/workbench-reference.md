@@ -59,7 +59,7 @@
 | A10（检查点和历史恢复） | 上游 `session.fork` 收紧为只在已存储事件处截断（不把冷读取在内存中补出的 `interrupted` 视作可分叉边界）。Longe 本身只在已存储终态事件处分叉并拦截未闭合工具对，本轮已在 [A10 共享输入](../tests/workbench/paired.json) 与 [CrashForkRegressionTests.cs](../tests/Longe.Agent.Tests/CrashForkRegressionTests.cs) 补齐崩溃未恢复会话分叉回归用例。 | 崩溃分叉回归已在本轮补齐并验证；会话删除预留归 [#303](https://github.com/xnoetic/longe/issues/303)。 |
 | A12（提供方错误） | R-9 引用的 `packages/llm/llm/src/retry-policy.ts` 零差异；上游新增提供方上下文溢出与调低输出上限后的截断恢复，以及出站请求号/追踪号关联。 | 溢出与截断恢复归 [#300](https://github.com/xnoetic/longe/issues/300)；请求号与追踪号归 [#302](https://github.com/xnoetic/longe/issues/302)。 |
 
-> **未验证声明**：本机 Node 版本为 `v24.19.0`，未达到 `tests/workbench/reference/run.py` 要求的 `^24.22.3 || >=26.13.1`，因此本轮**未验证**完整上游 DSH 源码套件 `tests/workbench/reference/run.py`（`run.py` 内的全树 `TREE` 摘要与 `counts.longe.json` 暂维持既有锁定值，待具备兼容 Node 版本后再行 `--prepare` 复跑刷新）。本轮已完成并验证：`build/review-workbench.py` 对 54 份 `dshFiles` 的 Git blob 校验、随库 `tests/workbench/dsh`（`dsh-output-retention` 40 条 + `comparison.spec.ts` 9 条）vitest 对照，以及 Longe 侧 `PairedTests` 与 `CrashForkRegressionTests` 回归测试。
+> **上游套件复跑**：在 Linux x86_64、Node `v24.24.0` 上按 `22f5e5ba` 重新取源（15,037 个文件逐项核对 Git blob），`tests/workbench/reference/run.py` 全部通过：上游原断言 679 条（旧固定版本 644 条，25 份文件不变，六份各有新增用例），共享输入 14 组，跳过 0。`build/review-workbench.py` 对 54 份 `dshFiles` 的校验、随库 `tests/workbench/dsh`（40 条 + 9 条）、Longe 侧 `PairedTests` 与 `CrashForkRegressionTests` 也已通过。**未验证**：该固定版本在 macOS 上的上游套件复跑（当时本机 Node 为 `v24.19.0`，低于要求）。
 
 ## 怎样复验
 
@@ -77,9 +77,9 @@ python3 -B build/review-workbench.py --legacy ../longe-legacy --dsh-tree artifac
 
 [W12](https://github.com/xnoetic/longe/issues/29) 的两侧驱动读取[同一组合成输入](../tests/workbench/paired.json)。[Longe 侧](../tests/Longe.Agent.Tests/PairedTests.cs)随普通验证执行。[DSH 侧](../tests/workbench/reference/paired.longe.spec.ts)使用固定版本的 AgentLoop、SubmitMachine、流解码器、投影和修复器。对照的是可观察事实，包括模型隔离、受理数、调用与结果序、空闲取消、工具对能否压缩、撤销后的可见性、意图是否先于分派、中断结果和重试表。A08 分别编码 Messages 与 Chat Completions，只有输入文本、分片大小和终止条件相同。A13 分别注入异常视图和本地投影失败，要求健康结果仍可用。每项只覆盖该输入，差异和未覆盖范围以本页矩阵为准。
 
-### 在 Mac 上重跑固定版本
+### 重跑固定版本
 
-先在本机准备 Node `^24.22.3 || >=26.13.1`、Node-API 头文件、clang、npm、Python 3.11 以上及 gh。独立驱动只取测试需要的源码类型，并按 14,686 个相对文件名和 Git blob 的整体 SHA-256 校验，25 份原始测试再对照逐份摘要。专用 npm 锁固定测试依赖，禁用安装脚本。这里使用独立的 Vitest 配置和上游生产源文件，未运行整套 pnpm 工作区。双进程测试从相同源文件编译原生锁和 Node 子进程入口。
+先在本机准备 Node `^24.22.3 || >=26.13.1`、Node-API 头文件、npm、Python 3.11 以上及 gh。macOS 另需 clang，Linux 另需 cc 与 bubblewrap（`bwrap`）。独立驱动只取测试需要的源码类型，并按 15,037 个相对文件名和 Git blob 的整体 SHA-256 校验，25 份原始测试再对照逐份摘要。专用 npm 锁固定测试依赖，禁用安装脚本。这里使用独立的 Vitest 配置和上游生产源文件，未运行整套 pnpm 工作区。双进程测试从相同源文件编译原生锁和 Node 子进程入口。
 
 ```sh
 python3 -B tests/workbench/reference/run.py --prepare
@@ -87,7 +87,7 @@ python3 -B tests/workbench/reference/run.py
 dotnet test tests/Longe.Agent.Tests --filter FullyQualifiedName~PairedTests
 ```
 
-如果系统默认版本不同，可以把兼容的 Node 可执行文件路径设为环境变量 `LONGE_DSH_NODE`，只影响上游对照。第一条只下载公开源码和准备依赖。第二条用空的用户目录并限制 TCP 到回环，验收上游 644 条原断言与 14 组共享输入。文件数、用例数和 A01–A14 标识必须齐全，跳过、失败和漏项都报错。结果只写本机 `artifacts/verification/dsh-source.xml`。第三条可单独重跑 Longe 一侧。支持本机完整入口时，可在准备之后用 `LONGE_VERIFY_DSH_SOURCES=1 ./lg verify --write` 合验。未指定环境变量时，常规验证只运行随库的 40 条上游裁剪断言、9 个裁剪对照和 Longe 一侧的共享输入。完整上游对照明确记为未请求。
+如果系统默认版本不同，可以把兼容的 Node 可执行文件路径设为环境变量 `LONGE_DSH_NODE`，只影响上游对照。第一条只下载公开源码和准备依赖。第二条用空的用户目录，并只留回环网络（macOS 用 `sandbox-exec`，Linux 用 `bwrap` 的独立网络空间），两者都没有时拒绝运行。它验收上游 679 条原断言与 14 组共享输入。文件数、用例数和 A01–A14 标识必须齐全，跳过、失败和漏项都报错。结果只写本机 `artifacts/verification/dsh-source.xml`。第三条可单独重跑 Longe 一侧。支持本机完整入口时，可在准备之后用 `LONGE_VERIFY_DSH_SOURCES=1 ./lg verify --write` 合验。未指定环境变量时，常规验证只运行随库的 40 条上游裁剪断言、9 个裁剪对照和 Longe 一侧的共享输入。完整上游对照明确记为未请求。
 
 ### 假服务的用量核对
 
