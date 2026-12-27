@@ -82,6 +82,7 @@ function buildTrace(events,s){
         request.start=entry.time;request.phase='请求中';request.phaseCode='DISPATCHED';request.text='请求中…'
       }else if(k==='retry'){
         request.retry=e.text
+        if(e.code==='OVERFLOW_COMPACT_RETRY')request.retryCode=e.code
       }else{
         request.end=entry.time;request.usage=e.usage;request.timing=e.timing
         request.phaseCode=k==='settled'?'SETTLED':e.code==='MODEL_NOT_STARTED'?'MODEL_NOT_STARTED':

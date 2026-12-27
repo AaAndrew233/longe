@@ -705,7 +705,22 @@ import Formal
 #print axioms Formal.RemoteAccess.emergency_disconnect_kills_all_sessions
 #print axioms Formal.RemoteAccess.emergency_disconnect_denies_all_remote
 #print axioms Formal.RemoteAccess.revoke_one_monotone_and_isolated
-
 #print axioms Formal.RemoteAccess.expired_ticket_closed
 #print axioms Formal.RemoteAccess.old_ticket_closed_after_reenable
 #print axioms Formal.RemoteAccess.wrong_action_or_spent
+#print axioms Formal.ContextBudget.unknown_capacity_never_fits
+#print axioms Formal.ContextBudget.fits_implies_output_at_least_floor
+#print axioms Formal.ContextBudget.fits_implies_within_capacity
+#print axioms Formal.ContextBudget.effective_never_exceeds_declared
+#print axioms Formal.ContextBudget.effective_never_exceeds_positive_declared
+#print axioms Formal.ContextBudget.clamped_iff_below_declared
+#print axioms Formal.ContextBudget.unclamped_truncation_always_stops
+#print axioms Formal.ContextBudget.second_overflow_in_step_always_stops
+#print axioms Formal.ContextBudget.no_saving_never_resends
+#print axioms Formal.ContextBudget.post_compaction_unfit_never_resends
+#print axioms Formal.ContextBudget.guarded_state_never_recovers
+#print axioms Formal.ContextBudget.recover_iff
+#print axioms Formal.ContextBudget.retain_budget_bounded
+#print axioms Formal.ContextBudget.isSafeSplitIndex_bounds
+#print axioms Formal.ContextBudget.searchSafeSplit_sound
+#print axioms Formal.ContextBudget.retain_never_splits_unbalanced_boundary
