@@ -37,9 +37,10 @@ async function loopbackModel(t) {
       res.end('{"data":[]}')
       return
     }
-    let body = ''
-    req.on('data', d => { body += d })
+    const chunks = []
+    req.on('data', d => { chunks.push(d) })
     req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8')
       const payload = JSON.parse(body || '{}')
       const last = String(payload.messages?.at(-1)?.content || '')
       seenPrompts.push(last)
