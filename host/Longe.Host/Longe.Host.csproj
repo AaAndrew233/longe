@@ -1,12 +1,22 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' And '$(RuntimeIdentifier)' != ''">
+    <!-- M12 P0 measured audit (docs/perf/p0-publish-gc-audit.md): R2R + Workstation GC. See the first-start and full-list measurements separately. -->
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
   <ItemGroup>
+    <AssemblyMetadata Include="Longe.DistributionTeam" Value="$(LongeDistributionTeam)" Condition="'$(LongeDistributionTeam)' != ''" />
     <InternalsVisibleTo Include="Longe.Host.Tests" />
     <InternalsVisibleTo Include="Longe.WiringFixture" />
     <ProjectReference Include="../Longe.Core/Longe.Core.csproj" />
+    <ProjectReference Include="../Longe.Relay/Longe.Relay.csproj" />
     <ProjectReference Include="../Longe.Terminal/Longe.Terminal.csproj" />
     <ProjectReference Include="../../runtime/workbench/Longe.Agent/Longe.Agent.csproj" />
     <EmbeddedResource Include="../../apps/development-catalog.json" LogicalName="Longe.BundledCatalog" />
     <EmbeddedResource Include="../../apps/retired-workbench-identities.json" LogicalName="Longe.RetiredWorkbenchIdentities" />
+    <EmbeddedResource Include="../../apps/skills-catalog.json" LogicalName="Longe.SkillLibraryCatalog" />
+    <EmbeddedResource Include="../../apps/skills-program.zip" LogicalName="Longe.SkillLibraryProgram" />
+    <EmbeddedResource Include="../../apps/retired-skills-identities.json" LogicalName="Longe.RetiredSkillLibraryIdentities" />
     <Content Include="../../web/authority.css;../../web/authority.js;../../web/controls.css;../../web/controls.js;../../web/models.css;../../web/models.js;../../web/usage.css;../../web/usage.js;../../web/files.css;../../web/files.js;../../web/highlight.js" Link="web/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../contracts/errors.json" Link="web/errors.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../web/help.js;../../web/help.css" Link="web/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
@@ -14,10 +24,12 @@
     <Content Include="../../web/help-detail/index.js" Link="web/help-detail/index.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../web/brand/*.svg;../../web/brand/LICENSE*" Link="web/brand/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../web/terminal.js;../../web/terminal.css;../../web/rightpanel.js;../../web/rightpanel.css" Link="web/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../apps/workbench/thread-state-ledger.js" Link="web/team-thread-state-ledger.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../web/team.html;../../web/team.css;../../web/team.js;../../web/team-ledger.js" Link="web/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../web/vendor/xterm/*" Link="web/vendor/xterm/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../web/shelf/**/*" Link="web/shelf/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../web/mark.svg" Link="web/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../../web/index.html;../../web/connection.js;../../web/wiring.js;../../web/wirings.js;../../web/appworker.js;../../web/detached.js;../../web/storage.js;../../web/shell.js;../../web/settings.js;../../web/settings.css;../../web/workspace.js;../../web/season.js;../../web/landscape.js;../../web/navigation.js;../../web/projects.js;../../web/shell.css;../../web/deskband.js;../../web/deskband.css;../../web/deskart.js" Link="web/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../web/index.html;../../web/connection.js;../../web/wiring.js;../../web/wirings.js;../../web/appworker.js;../../web/references.js;../../web/remote.js;../../web/relay-e2e.js;../../web/detached.js;../../web/storage.js;../../web/shell.js;../../web/settings.js;../../web/settings.css;../../web/workspace.js;../../web/season.js;../../web/landscape.js;../../web/navigation.js;../../web/projects.js;../../web/shell.css;../../web/deskband.js;../../web/deskband.css;../../web/deskart.js" Link="web/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="DescribeEditor" BeforeTargets="GetAssemblyAttributes">
     <GetFileHash Files="../../runtime/workbench/Longe.Agent/DocumentService.cs" Algorithm="SHA256">
