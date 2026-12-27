@@ -28,7 +28,7 @@ public sealed partial class CenterScenarios
         return new(Desk(desk),desk,bundle,box.Publisher,box.Items[^1].Program,earlier);
     }
 
-    private static Stream Json(object value) => new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(value,DevelopmentProfile.Json));
+    private static Stream Json(object value) => new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(value,TestPackages.FixtureJson));
 
     private async Task<(HostRuntime Runtime, ApplicationCenter Center)> Host(Edition edition, StorageHealth? health = null, bool beside = true)
     {

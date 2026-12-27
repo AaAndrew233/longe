@@ -32,6 +32,17 @@ const trusted = (page, path, body) => page.evaluate(async ([p, b]) => {
   return data
 }, [path, body])
 
+async function waitForBooks(sheet) {
+  try {
+    await sheet.locator('input[value="bk_valley_alpha001"]').waitFor()
+  } catch (cause) {
+    // Keep the failing authority state visible in the test log, never a token or book body.
+    const providers = await sheet.locator('input[name="resourceProvider"]').count()
+    const warning = await sheet.locator('.ownerWarning').allTextContents()
+    throw new Error(`拾页目录未加载，候选应用 ${providers} 个，提示 ${warning.join('、').slice(0, 96) || '无'}`, { cause })
+  }
+}
+
 async function press(page, target) {
   for (let i = 0; i < 100; i++) {
     await target.hover({ position: { x: 4 + i % 2, y: 4 } })
@@ -213,7 +224,7 @@ test('M6 #136 / Shiye Notes single-book grant, same-name isolation, cross-window
   await press(page, wbFrame.getByText('授权外部资料…'))
   const sheet = page.locator('dialog.ownerSheet')
   await sheet.getByRole('heading', { name: '授权外部只读资料' }).waitFor()
-  await sheet.locator('input[value="bk_valley_alpha001"]').waitFor()
+  await waitForBooks(sheet)
   const modalText = await sheet.innerText()
   assert.ok(modalText.includes('已交给外部模型的内容无法追回。'))
   assert.ok(modalText.includes('bk_valley_alpha001'))
@@ -267,7 +278,7 @@ test('M6 #136 / Shiye Notes single-book grant, same-name isolation, cross-window
   await setTheme(page, true)
   await press(page, wbAfter.locator('#add'))
   await press(page, wbAfter.getByText('授权外部资料…'))
-  await sheet.locator('input[value="bk_valley_alpha001"]').waitFor()
+  await waitForBooks(sheet)
   assert.equal(await confirmOnce.isDisabled(),true)
   await page.setViewportSize({width:390,height:844})
   assert.ok(await sheet.evaluate(el=>el.scrollWidth<=el.clientWidth+1))

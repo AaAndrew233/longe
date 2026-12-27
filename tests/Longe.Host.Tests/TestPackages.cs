@@ -16,7 +16,9 @@ internal static class TestPackages
         int Api, int Data, string Entry, string Digest);
 
 
-    private static readonly JsonSerializerOptions ManifestJson = new(JsonSerializerDefaults.Web)
+    // Dynamic fixtures are built in the JIT test process only. Keep their independent
+    // wire representation separate from the bounded production source generators.
+    internal static readonly JsonSerializerOptions FixtureJson = new(JsonSerializerDefaults.Web)
     {
         UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
         PropertyNameCaseInsensitive = false,
@@ -59,7 +61,7 @@ internal static class TestPackages
                 key.VerifyData(bytes,signature,HashAlgorithmName.SHA256,DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
             if (!validSignature) return null;
 
-            var m = JsonSerializer.Deserialize<Manifest>(bytes, ManifestJson);
+            var m = JsonSerializer.Deserialize<Manifest>(bytes, FixtureJson);
             if (m is null) return null;
             var identity = m.Id == AppId && m.Publisher == Publisher;
             var digest = VerifiedPackage.Hash(Encoding.UTF8.GetBytes(bundle.Runtime + "\0" + bundle.Html)) == m.Digest;

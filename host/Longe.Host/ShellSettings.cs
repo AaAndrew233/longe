@@ -299,7 +299,7 @@ internal sealed class RailGroupSettings(string home)
             if (!info.Exists && info.LinkTarget==null && !Directory.Exists(info.FullName))
                 return new([],0);
             RailGroupView value;
-            try { value=DevelopmentProfile.Load<RailGroupView>(home,Name,256*1024); }
+            try { value=DevelopmentProfile.Load(home,Name,256*1024,HostJsonContext.Strict.RailGroupView); }
             catch (System.Text.Json.JsonException) { throw new HostError("READ_ONLY"); }
             if (value.Revision is <1 or >=9007199254740991L || !Valid(value)) throw new HostError("READ_ONLY");
             return value;
@@ -315,7 +315,7 @@ internal sealed class RailGroupSettings(string home)
             if (!Valid(input)) throw new HostError("BAD_INPUT");
             if (input.CollapsedGroups.SequenceEqual(current.CollapsedGroups)) return current;
             var next=input with {Revision=current.Revision+1};
-            DevelopmentProfile.Store(home,Name,next);
+            DevelopmentProfile.Store(home,Name,next,HostJsonContext.Strict.RailGroupView);
             return next;
         }
     }
