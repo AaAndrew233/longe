@@ -49,6 +49,24 @@ def tools():
             **{tool: version(tool) for tool in ("node", "npm", "dotnet")}}
 
 
+WORKBENCH_TEST_FILES = (
+    ("workbench-skills-liupei.test.mjs", 6),
+    ("workbench-lifecycle.test.mjs", 5),
+    ("workbench-flow.test.mjs", 6),
+    ("workbench-rail.test.mjs", 6),
+    ("workbench-composer.test.mjs", 8),
+    ("workbench-tools.test.mjs", 5),
+    ("workbench-replay.test.mjs", 5),
+    ("workbench-settings.test.mjs", 7),
+    ("workbench-contracts.test.mjs", 9),
+)
+
+
+def is_workbench_case(case):
+    file = case.get("file", "")
+    return any(file == name or file.endswith("/" + name) for name, _ in WORKBENCH_TEST_FILES)
+
+
 # Only the workbench browser suite shares scenario names across milestones.
 # Keep W15's exact offline set, including the prohibition on claiming physical T18.
 # Host S-56 and workbench S-90 are unrelated to the older workbench S-56.
@@ -122,7 +140,7 @@ def reports(output, include_upstream):
         return [item.attrib["testName"] for item in ET.parse(output(file)).findall(".//{*}UnitTestResult")]
 
     browser = [x.attrib["name"] for x in ET.parse(output("browser.xml")).iter("testcase")
-               if x.get("file", "").endswith("workbench.test.mjs")]
+               if is_workbench_case(x)]
     m2, _ = browser_scopes(browser)
     return {"testsByScenario": labels(names("host.trx"), names("workbench.trx"), m2),
             "reportSha256": {name: digest(output(name)) for name in files}}
