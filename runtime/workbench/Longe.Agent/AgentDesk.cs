@@ -890,11 +890,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var extResources=executor=="longe" ? ResourceCapabilitiesFor(s,executor) : [];
         var snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,extraGraph:hasExtraGraph,executor:executor,memoryTools:memoryToolsEnabled,externalResources:extResources);
         ValidateModel(model,snapshot,grant,input.Write,s.Id);
-        // M11 D-107 #1: Once a session has injected high-sensitivity memory or matched a high-sensitivity past session,
-        // switching to a lower-trust model in the same session rejects the turn to prevent assistant-reply leakage.
-        if (executor=="longe" && !s.Tutorial && !s.Incognito && model is not GroupModel &&
-            s.WatermarkLevel > Longe.Agent.Memory.DesktopEgressTrustMapper.MaxAllowedSensitivity(model))
-            throw new DeskError("WATERMARK_EXCEEDED");
+        // D-107. All executors can carry history, even without memory tools.
+        if (model is not GroupModel) RequireMemoryEgress(s,model);
         if (files.Any(f=>f.Image) && !model.Profile.Images) throw new DeskError("NO_IMAGES");
         grant.Check();
         if (input.Write) grant.Target!.Check();
@@ -923,9 +920,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
                 estimated,s.Effort,MaxDraftImageDimension(files));
             snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,project,hasExtraGraph,executor,loading,carriedPlan!=null,memoryToolsEnabled,extResources);
             ValidateModel(model,snapshot,grant,input.Write,s.Id);
-            if (executor=="longe" && !s.Tutorial && !s.Incognito &&
-                s.WatermarkLevel > Longe.Agent.Memory.DesktopEgressTrustMapper.MaxAllowedSensitivity(model))
-                throw new DeskError("WATERMARK_EXCEEDED");
+            RequireMemoryEgress(s,model);
             if (files.Any(f=>f.Image) && !model.Profile.Images) throw new DeskError("NO_IMAGES");
         }
         var userInstructionsDir=executor!="liupei" && !s.Tutorial && model.Profile.Dialogue
@@ -942,7 +937,6 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var job=new Job(s,Wire.Id(),grant,model,snapshot,input.Text,input.Write,editor.Revision,skill,method,project,files,executor,methodOptions,graphInputs,pinnedInstructions,carriedPlan,memoryToolsEnabled,referencesBlock)
         {
             Notes=notes,
-            PreTurnWatermark=s.WatermarkLevel,
             TurnHadExternalOrToolOutput=HasExternalOrToolContext(s,files) || referencesBlock.Entries.Any(e=>e.Status==ReferenceOutcomeStatus.Card)
         };
         if (pinnedInstructions!=null) lockedInstructions[s.Id]=pinnedInstructions;
@@ -967,8 +961,6 @@ public sealed partial class AgentDesk : IAsyncDisposable
         Longe.Agent.Core.Ports.SensitivityLevel? raisedWatermark=referencesBlock.UpdatedWatermark>s.ReferenceWatermark
             ? referencesBlock.UpdatedWatermark
             : null;
-        job.TurnStartSeq=s.Seq;
-        CommitTurnMemorySnapshots(s,job);
         var acceptedEntry=log.Append(s,new Note("accepted",input.Text,job.Id,JobState.Accepted,input.Request,fingerprint,
             Model:s.Model,Sources:grant.Materials.Select(m=>m.Source).ToArray(),DraftVersion:input.DraftVersion,
             Skill:skill==null ? null : library?.Choice is { Library: { } origin } selection ?

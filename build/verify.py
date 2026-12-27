@@ -287,6 +287,7 @@ def formal():
                                 ("dependencies-vectors.json", "DependenciesFormalVectorTests", 459),
                                 ("developer-mode-vectors.json", "DeveloperModeFormalVectorTests", 158),
                                 ("local-agent-vectors.json", "LocalAgentFormalVectorTests", 376),
+                                ("memory-delivery-vectors.json", "MemoryDeliveryFormalVectorTests", 64),
                                 ("wiring-vectors.json", "WiringFormalVectorTests", 274),
                                 ("references-vectors.json", "ReferencesFormalVectorTests", 308),
                                 ("library-skill-vectors.json", "LibrarySkillFormalVectorTests", 40),

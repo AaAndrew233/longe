@@ -33,16 +33,17 @@ internal sealed record Completion(string Text,ToolCall[] Calls,Usage Usage,bool 
     [property:System.Text.Json.Serialization.JsonIgnore] string? PrivateReasoning=null,
     string? ProviderRequestId=null,string? ProviderTraceId=null);
 internal sealed class ModelError(string code,bool settled=false,TimeSpan? after=null,Usage? usage=null,
-    string? providerRequestId=null,string? providerTraceId=null) : Exception(code)
+    bool refused=false,string? providerRequestId=null,string? providerTraceId=null) : Exception(code)
 {
     internal string Code { get; }=code;
     internal bool Settled=>settled;
+    internal bool Refused=>refused;
     internal TimeSpan? RetryAfter=>after;
     internal Usage? Usage=>usage;
     internal string? ProviderRequestId { get; }=providerRequestId;
     internal string? ProviderTraceId { get; }=providerTraceId;
     internal ModelError WithProviderIds(string? requestId,string? traceId)=>
-        new(Code,Settled,RetryAfter,Usage,ProviderRequestId ?? requestId,ProviderTraceId ?? traceId);
+        new(Code,Settled,RetryAfter,Usage,Refused,ProviderRequestId ?? requestId,ProviderTraceId ?? traceId);
 }
 
 internal interface IModel
