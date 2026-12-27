@@ -437,6 +437,9 @@ test('S-20 S-21 / a skill belongs to one submission even if its reply is lost',
   await checkGeometry(page,390,760)
   await shot(page,'skill-narrow')
   const submissions=[]
+  // R-13. An optimistic bubble is also data-kind=accepted. Only a journalled bubble
+  // with a task id proves that the host has actually accepted this submission.
+  const committed=desk.locator('#record [data-kind=accepted][data-task]:not([data-delivery-state])')
   await page.route('**/api/service',async route=>{
     const {operation,input}=route.request().postDataJSON()
     if(operation==='submit'){
@@ -460,7 +463,7 @@ test('S-20 S-21 / a skill belongs to one submission even if its reply is lost',
   await desk.locator('#phase').filter({hasText:'已完成'}).waitFor()
   await input.fill('只排两版会议卡，看看哪版更容易读。')
   await input.press('Enter')
-  await desk.locator('[data-kind=accepted]').nth(1).waitFor()
+  await committed.nth(1).waitFor()
   assert.deepEqual(submissions,['longe-verify-result',null])
   assert.equal(showing,false)
   assert.equal(await desk.locator('#record .skillNote').count(),1)
@@ -474,8 +477,15 @@ test('S-20 S-21 / a skill belongs to one submission even if its reply is lost',
   await input.press('Enter')
   await chip.filter({hasText:'挑漏洞'}).waitFor()
   await input.fill('请挑出这条规则的漏洞。')
-  await input.press('Enter')
-  await desk.locator('[data-kind=accepted]').nth(3).waitFor()
+  const lastSend=await hold(page,'service',call=>call.operation==='submit'&&call.input.skill?.id==='longe-find-holes')
+  try {
+    await input.press('Enter')
+    await desk.locator('#record [data-delivery-state=pending]').filter({hasText:'请挑出这条规则的漏洞。'}).waitFor()
+    assert.equal(await committed.count(),3)
+    assert.equal(await chip.isVisible(),true)
+  } finally {lastSend.release()}
+  await committed.nth(3).waitFor()
+  await chip.waitFor({state:'hidden'})
   assert.equal(await chip.isVisible(),false)
   assert.deepEqual(submissions,['longe-verify-result',null,null,'longe-find-holes'])
   await desk.locator('[data-kind=answer]').nth(3).waitFor()
