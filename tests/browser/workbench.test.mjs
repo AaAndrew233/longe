@@ -171,6 +171,7 @@ async function loopbackModel(t){
       return
     }
     let body=''
+    req.setEncoding('utf8')
     req.on('data',d=>{body+=d})
     req.on('end',()=>{
       bodies.push(JSON.parse(body||'{}'))
@@ -476,7 +477,8 @@ test('S-20 S-21 / a skill belongs to one submission even if its reply is lost',
   await input.fill('请挑出这条规则的漏洞。')
   await input.press('Enter')
   await desk.locator('[data-kind=accepted]').nth(3).waitFor()
-  assert.equal(await chip.isVisible(),false)
+  // The record can be drawn a moment before the composer clears its tag.
+  await chip.waitFor({state:'hidden'})
   assert.deepEqual(submissions,['longe-verify-result',null,null,'longe-find-holes'])
   await desk.locator('[data-kind=answer]').nth(3).waitFor()
   const notes=await desk.locator('#record .skillNote').allTextContents()
@@ -2689,7 +2691,7 @@ test('S-54 S-55 S-56 S-57 / pictures and text files stay with the draft, reach a
   const {launch,down,errors,outside,temp}=await entry(t)
   const page=await launch(),model=await loopbackModel(t)
   await openApp(page)
-  await model.connect(page,[{id:'eyes',name:'看图模型',contextWindow:131072,maxTokens:8192,input:['text','image']}])
+  await model.connect(page,[{id:'eyes',name:'看图模型',contextWindow:131072,maxTokens:8192,input:['text','image'],maxImageDimension:4096}])
   const desk=app(page)
   const rail=desk.locator('#fileRail'),cards=rail.locator('.file:not(.adding)'),notice=desk.locator('#message')
   const draw=(width,height,type)=>page.evaluate(([width,height,type])=>{
@@ -4118,6 +4120,7 @@ test('D-35 S-37 / configure providers, build a route, choose beside the composer
       return
     }
     let text=''
+    req.setEncoding('utf8')
     req.on('data',d=>{text+=d}).on('end',()=>{
       const {model}=JSON.parse(text)
       asked.push(model)
