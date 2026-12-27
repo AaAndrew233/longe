@@ -758,6 +758,8 @@ public sealed class DesktopMemoryTests
         internal readonly ConcurrentQueue<string> Seen = new();
         internal string Base { get; }
 
+        // IsListening may still be true when Close cancels the pending accept, so the loop needs its own flag.
+        private volatile bool closing;
         internal LoopbackLlmEndpoint(string answer)
         {
             (server, var address) = LoopbackHttpFixture.Start();
@@ -780,12 +782,13 @@ public sealed class DesktopMemoryTests
                             "\n\ndata: [DONE]\n\n"));
                     }
                 }
-                catch (Exception ex) when (!server.IsListening && ex is HttpListenerException or ObjectDisposedException) { }
+                catch (Exception ex) when (closing && ex is (HttpListenerException or ObjectDisposedException)) { }
             });
         }
 
         public async ValueTask DisposeAsync()
         {
+            closing = true;
             try { server.Close(); } catch (HttpListenerException) { }
             await loop;
         }
