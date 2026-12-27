@@ -7,7 +7,8 @@ namespace Longe.Agent;
 internal enum Stage { Answer, Plan, Propose }
 internal sealed record ModelProfile(string Id,string Label,string Destination,bool External,int Capacity,
     int Reserve,bool SupportsTools=true,int MaxInput=96*1024,bool Dialogue=false,bool Images=false,
-    ModelCapabilities? Capabilities=null,string? ProtocolId=null,string? ProviderId=null,string? AdapterBuild=null);
+    ModelCapabilities? Capabilities=null,string? ProtocolId=null,string? ProviderId=null,string? AdapterBuild=null,
+    bool DynamicOutputCeiling=false);
 internal sealed record ToolCall(string Id,string Name,string Arguments);
 internal sealed record Line(string Role,string Content,ToolCall[]? Calls=null,string? Correlation=null,
     [property:System.Text.Json.Serialization.JsonIgnore] string? PrivateReasoning=null,LineFile[]? Files=null,
@@ -23,6 +24,9 @@ internal sealed record Turn(string Session,string Task,string Step,Stage Stage,s
     // headers so cancellations, revocations, or mid-stream faults retain provider ids. Never model input.
     [System.Text.Json.Serialization.JsonIgnore]
     internal Action<string?,string?>? OnResponseIds { get; init; }
+    // D-111 (#299), R-10. Transport-only per-request dynamic max_tokens computed by ContextBudgetCore.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal int? EffectiveMaxTokens { get; init; }
 }
 internal sealed record Completion(string Text,ToolCall[] Calls,Usage Usage,bool NeedsInput=false,
     [property:System.Text.Json.Serialization.JsonIgnore] string? PrivateReasoning=null,

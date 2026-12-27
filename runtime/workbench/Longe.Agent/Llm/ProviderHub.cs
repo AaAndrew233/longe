@@ -342,7 +342,8 @@ internal sealed class ProviderHub : IAsyncDisposable
         var known=health.GetValueOrDefault(s.Id);
         var wanted=string.IsNullOrEmpty(effort) ? s.Effort ?? group.Effort : effort;
         return new SourceFacts(BlockOf(live),known?.Until,known?.Running ?? 0,known?.Failures ?? 0,
-            (long)bytes+live.Profile.Reserve<=live.Profile.Capacity && bytes<=live.Profile.MaxInput,
+            ContextBudgetCore.EvaluateProfile(live.Profile.Capacity,live.Profile.Reserve,
+                live.Profile.MaxInput,live.Profile.DynamicOutputCeiling,bytes).Fits,
             wanted==null || live.SupportsEffort(wanted));
     }).ToArray();
 
@@ -1308,9 +1309,10 @@ internal sealed class ProviderHub : IAsyncDisposable
 internal sealed class RouteModel(ProviderHub hub,ProviderProfile route,ModelDescriptor model,long keyRevision,
     string? effort=null) : IModel
 {
-    // Reserve the model's declared output, capped so a mis-declared catalogue cannot demand more than
-    // the provider accepts; the task driver also needs this to fit beside the input (Fits).
-    private int Reserve=>Math.Max(1,Math.Min(model.MaxOutputTokens,Math.Min(65_536,model.ContextTokens/2)));
+    // D-111 (#299), R-10. Declared output ceiling O = min(MaxOutputTokens, 65536, W) (no W/2 cut);
+    // per-request max_tokens is dynamically clamped in ContextBudgetCore.EvaluateBudget.
+    private int DeclaredCeiling=>ContextBudgetCore.DeclaredCeiling(model.ContextTokens,model.MaxOutputTokens);
+    private int EffectiveMaxInput=>ContextBudgetCore.EffectiveMaxInput(model.ContextTokens,model.MaxOutputTokens);
     internal string Id=>route.Route+"/"+model.Id;
     internal string Route=>route.Route;
     internal ProviderProfile RouteProfile=>route;
@@ -1333,17 +1335,18 @@ internal sealed class RouteModel(ProviderHub hub,ProviderProfile route,ModelDesc
     };
 
     public ModelProfile Profile=>new(Id,model.Name+" · "+route.Label,route.Label+" · "+route.EffectiveBaseUrl().AbsoluteUri,
-        true,model.ContextTokens,Reserve,true,Math.Max(0,model.ContextTokens-Reserve),true,
+        true,model.ContextTokens,DeclaredCeiling,true,EffectiveMaxInput,true,
         model.InputModalities.Contains("image"),
         ProtocolId:route.Api==Protocols.Messages ? "anthropic-messages-sse" : "openai-chat-completions-sse",
         ProviderId:route.Route,
-        AdapterBuild:route.Kind.ToString().ToLowerInvariant()+"-1.0");
+        AdapterBuild:route.Kind.ToString().ToLowerInvariant()+"-1.0",
+        DynamicOutputCeiling:true);
     public bool AllowRetry=>route.MaxRetries>0;
     public int MaxRetries=>route.MaxRetries;
     public void Check(string session,string? task)=>hub.Require(route,keyRevision);
 
-    internal WireCall Call()=>new(route,model,ModelCatalog.WireId(route,model.Id),route.ResolveCompat(model.Id),
-        Effort,Reserve);
+    internal WireCall Call(int? maxTokensOverride=null)=>new(route,model,ModelCatalog.WireId(route,model.Id),route.ResolveCompat(model.Id),
+        Effort,maxTokensOverride ?? DeclaredCeiling);
 
     public int Measure(Turn turn)
     {
@@ -1356,9 +1359,22 @@ internal sealed class RouteModel(ProviderHub hub,ProviderProfile route,ModelDesc
     // R-23. One shell line, no tools, no conversation, no reasoning and no retry. R-8: the consent
     // stands in for a conversation where the provider needs a stable id. Enabling again or restarting changes it.
     internal Task<Completion> SuggestAsync(string grant,string line,int tokens,CancellationToken token)=>
-        hub.SendAsync(Call() with {Effort="off",MaxTokens=Math.Min(tokens,Reserve)},keyRevision,
+        hub.SendAsync(Call(Math.Min(tokens,DeclaredCeiling)) with {Effort="off"},keyRevision,
             new(grant,"","",Stage.Answer,line,[new("user",ShellContinuation.Prompt(line))],[],null,[]),_=>{},token);
 
-    public Task<Completion> BeginAsync(Turn turn,Action<string> onText,CancellationToken token)=>
-        hub.SendAsync(Call(),keyRevision,turn,onText,token);
+    public Task<Completion> BeginAsync(Turn turn,Action<string> onText,CancellationToken token)
+    {
+        // D-111 (#299): send per-request clamped max_tokens computed by ContextBudgetCore.
+        int maxTokens;
+        if (turn.EffectiveMaxTokens is >0 and var overridden)
+        {
+            maxTokens=Math.Min(overridden,DeclaredCeiling);
+        }
+        else
+        {
+            var budget=ContextBudgetCore.EvaluateBudget(model.ContextTokens,model.MaxOutputTokens,Measure(turn));
+            maxTokens=budget.Fits ? budget.EffectiveMaxTokens : DeclaredCeiling;
+        }
+        return hub.SendAsync(Call(maxTokens),keyRevision,turn,onText,token);
+    }
 }
