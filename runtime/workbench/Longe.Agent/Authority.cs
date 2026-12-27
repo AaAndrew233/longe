@@ -213,6 +213,7 @@ public sealed partial class AgentDesk
         var s=log.Read(input.Session);
         var view=View(s);
         var forgotten=ForgetRoot(s.Workspace);
+        RevokeWeb(s.Id);
         CancelColdReview(s.Id);
         CancelHostVerify(s.Id);
         ClearUploadsForSession(s.Id);
@@ -394,6 +395,10 @@ public sealed partial class AgentDesk
         if (wait.Card is { } card)
             return new {wait.Kind,decision=wait.Id,wait.Text,wait.Until,model=job.Snapshot.Label,card,
                 sources=job.Grant.Materials.Select(m=>m.Source),provenance=wait.Provenance};
+        if (wait.Web is { } net)
+            return new {wait.Kind,decision=wait.Id,wait.Text,wait.Until,model=job.Snapshot.Label,
+                sources=Array.Empty<SourceStamp>(),net.Request.Tool,value=net.Request.Value,service=net.Service,
+                web=true,once=net.Scope==WebDecision.AskOnce,provenance=wait.Provenance};
         if (wait.Action is { } act)
             return new {wait.Kind,decision=wait.Id,wait.Text,wait.Until,model=job.Snapshot.Label,
                 sources=Array.Empty<SourceStamp>(),act.Tool,target=act.Path,act.Create,act.Before,act.After,act.Command,act.Seconds,
@@ -496,7 +501,7 @@ public sealed partial class AgentDesk
         // R-22, R-27 (#156). Four decision kinds (action / plan / document / projectPlan) are mutually incompatible.
         if (input.ExpectedKind!=null && input.ExpectedKind!=wait.Kind) throw new DeskError("DENIED");
         // Only a plan, projectPlan or a covenant card can be revised, and a revision is not an acceptance.
-        if (input.Revise!=null && (wait.Proposal!=null || wait.Action!=null || input.Approve)) throw new DeskError("BAD_INPUT");
+        if (input.Revise!=null && (wait.Proposal!=null || wait.Action!=null || wait.Web!=null || input.Approve)) throw new DeskError("BAD_INPUT");
         // R-41 §1. A covenant card is either accepted or returned with advice; there is no bare refusal.
         if (wait.Card!=null && !input.Approve && input.Revise==null) throw new DeskError("BAD_INPUT");
         // D-45, D-89. Quick mode-switch + approve for project tool action, explicit target mode (ask / acceptEdits)
@@ -575,7 +580,8 @@ public sealed partial class AgentDesk
             job.Grant.Check();
             var execProject=ProjectFor(s,execModel,job.Grant,excluded:false,probesOnly:false,modeOverride:nextMode)
                 ?? throw new DeskError("FOLDER");
-            var execSnapshot=ResolveSnapshot(execModel,job.Grant,write:false,editor,project:execProject,executor:"longe",hasActivePlan:true);
+            var execWeb=WebFor(s,execModel,"longe",null);
+            var execSnapshot=ResolveSnapshot(execModel,job.Grant,write:false,editor,project:execProject,executor:"longe",hasActivePlan:true,webTools:execWeb!=null);
             ValidateModel(execModel,execSnapshot,job.Grant,write:false,s.Id);
             acceptedPlanRecord=new ProjectPlanRecord(wait.Id,wait.ProjectPlanDigest!,wait.PlanSeq,
                 planDraft.Goal,planDraft.Criteria,planDraft.OutOfScope,planDraft.PlannedFiles,
@@ -594,14 +600,14 @@ public sealed partial class AgentDesk
             {
                 var dialogue=group.Profile.Dialogue && execSnapshot.Capabilities.ToolCalling.Availability!=CapabilityAvailability.Unavailable;
                 var activeProject=dialogue ? execProject : null;
-                var instructionBytes=Wire.Utf8.GetByteCount(Contracts.Instruction(Stage.Answer,job.Grant,null,null,dialogue,activeProject,null,"longe",acceptedPlanRecord))+
+                var instructionBytes=Wire.Utf8.GetByteCount(Contracts.Instruction(Stage.Answer,job.Grant,null,null,dialogue,activeProject,null,"longe",acceptedPlanRecord,webTools:execWeb!=null))+
                     (execPinned is { PinnedBlock.Length:>0 } ? Wire.Utf8.GetByteCount(execPinned.PinnedBlock)+2 : 0);
-                var toolsBytes=Contracts.Tools(Stage.Answer,job.Grant,null,dialogue,activeProject,false,"longe",hasActivePlan:true)
+                var toolsBytes=Contracts.Tools(Stage.Answer,job.Grant,null,dialogue,activeProject,false,"longe",hasActivePlan:true,webTools:execWeb!=null)
                     .Sum(name=>Wire.Utf8.GetByteCount(Wire.Text(GoModel.Tool(name))));
                 execModel=providers!.Start(group,s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="modelIntent")?.Item.Model,
                     instructionBytes+toolsBytes+Wire.Utf8.GetByteCount(Wire.Text(ContextView.Lines(History(s,view))))+
                     Wire.Utf8.GetByteCount(execText),s.Effort);
-                execSnapshot=ResolveSnapshot(execModel,job.Grant,write:false,editor,project:execProject,executor:"longe",hasActivePlan:true);
+                execSnapshot=ResolveSnapshot(execModel,job.Grant,write:false,editor,project:execProject,executor:"longe",hasActivePlan:true,webTools:execWeb!=null);
                 ValidateModel(execModel,execSnapshot,job.Grant,write:false,s.Id);
                 var resolvedMaxIn=execSnapshot.Capacity>0
                     ? Math.Min(execSnapshot.MaxInput,Math.Max(0,execSnapshot.Capacity-execSnapshot.Reserve))
@@ -612,7 +618,7 @@ public sealed partial class AgentDesk
             }
             execFingerprint=Wire.Digest(new {s.Id,execReqId,decision=wait.Id,digest=wait.ProjectPlanDigest,nextMode,s.Model});
             execJob=new Job(s,Wire.Id(),job.Grant,execModel,execSnapshot,execText,write:false,editor.Revision,
-                project:execProject,executor:"longe",pinnedInstructions:execPinned,activePlan:acceptedPlanRecord);
+                project:execProject,executor:"longe",pinnedInstructions:execPinned,activePlan:acceptedPlanRecord) { Web=execWeb };
             execSummary=Prepare(execJob,view,ignoreBusy:true);
             execModel.Preflight(execJob.NextTurn());
         }
@@ -620,12 +626,13 @@ public sealed partial class AgentDesk
         try
         {
             Check(job,false);
-            var expectedToolId=wait.Proposal!=null ? Contracts.Propose : wait.Action?.Tool ??
+            var expectedToolId=wait.Proposal!=null ? Contracts.Propose : wait.Web?.Request.Tool ?? wait.Action?.Tool ??
                 (wait.Card!=null ? Contracts.Covenant :
                  wait.Kind==ProjectPlan.AmendDecisionKind ? ProjectPlan.AmendTool :
                  wait.ProjectPlan!=null ? ProjectPlan.Tool : "plan_approval");
             var expectedToolVersion=wait.Proposal!=null ? binding.EditorVersion : job.Snapshot.RuntimeVersion;
             var expectedSchemaDigest=wait.Proposal!=null ? Contracts.ToolSchemaDigest(Contracts.Propose) :
+                wait.Web!=null ? Contracts.ToolSchemaDigest(wait.Web.Request.Tool) :
                 wait.Action!=null ? Contracts.ToolSchemaDigest(wait.Action.Tool) :
                 wait.Kind==ProjectPlan.AmendDecisionKind ? Contracts.ToolSchemaDigest(ProjectPlan.AmendTool) :
                 wait.ProjectPlan!=null ? Contracts.ToolSchemaDigest(ProjectPlan.Tool) : job.Snapshot.ToolCatalogDigest;
@@ -695,6 +702,7 @@ public sealed partial class AgentDesk
                     log.Append(s,new Note("accepted",execText!,execJob!.Id,JobState.Accepted,execReqId,execFingerprint,
                         Model:s.Model,Sources:job.Grant.Materials.Select(m=>m.Source).ToArray(),
                         Generation:binding.Generation,Capability:execJob.Snapshot.ToStamp(),
+                        ProjectInput:execJob.PinnedInstructions is { PinnedBlock.Length:>0 } ? true : null,
                         ProjectPlan:acceptedPlanRecord));
                     if (execJob.PinnedInstructions!=null) lockedInstructions[s.Id]=execJob.PinnedInstructions;
                     else lockedInstructions.Remove(s.Id);
@@ -718,6 +726,8 @@ public sealed partial class AgentDesk
                     provenance:provenance with { Consumed=true });
                 wait.Answer.TrySetResult(new(Course.Accepted));
             }
+            else if (wait.Web is { } net)
+                DecideWeb(job,wait,net,input.Approve,provenance);
             else if (wait.Action!=null)
             {
                 // R-22, D-45. A refusal is an answer to the agent, so the task goes on either way.

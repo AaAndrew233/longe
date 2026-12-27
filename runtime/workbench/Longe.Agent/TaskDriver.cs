@@ -21,6 +21,7 @@ public sealed partial class AgentDesk
         internal DateTimeOffset Until { get; }=until;
         internal AuthorizationProvenance? Provenance { get; }=provenance;
         internal AskItem[]? Questions { get; }=questions;
+        internal WebReview? Web { get; init; }
         internal ProjectAction? Action { get; }=action;
         // T-98 (#156) & D-89 (#178). Structured project plan contract or amendment staged for Host trusted confirmation.
         internal ProjectPlanDraft? ProjectPlan { get; }=projectPlan;
@@ -110,6 +111,8 @@ public sealed partial class AgentDesk
         internal readonly SkillProfile? Skill=skill;
         internal readonly MethodStamp? Method=method;
         internal readonly ProjectTools? Project=project;
+        internal WebSession? Web { get; init; }
+        internal bool OffersWeb=>UsesDialogue && Web is { Revoke.IsCancellationRequested:false } && (Project?.Mode ?? Session.Mode)!=AccessMode.Plan;
         internal readonly string Executor=executor;
         internal readonly LiupeiOptions? MethodOptions=methodOptions;
         internal readonly bool MemoryToolsEnabled=memoryToolsEnabled;
@@ -166,7 +169,7 @@ public sealed partial class AgentDesk
             : Grant.Materials.Select(m=>m.Source).ToArray();
         private string SystemInstruction()
         {
-            var baseText=Contracts.Instruction(Stage,Grant,Skill,Method,UsesDialogue,ActiveProject,ExtraGraphStamps,Executor,ActivePlan,OfferedResources);
+            var baseText=Contracts.Instruction(Stage,Grant,Skill,Method,UsesDialogue,ActiveProject,ExtraGraphStamps,Executor,ActivePlan,OfferedResources,OffersWeb);
             if (PinnedInstructions==null || string.IsNullOrEmpty(PinnedInstructions.PinnedBlock)) return baseText;
             return baseText+"\n\n"+PinnedInstructions.PinnedBlock;
         }
@@ -186,7 +189,7 @@ public sealed partial class AgentDesk
             [new("system",SystemInstruction()),..(overrideMessages ?? Messages.ToArray()),
                 ..AutoCompacted && overrideMessages==null ? new[]{new Line("system",Longe.Agent.Core.ActiveWorkCompactor.AutoContinuationHint)} : Array.Empty<Line>()],
             TurnSources,Stage==Stage.Propose ? Grant.TargetId : null,
-            Contracts.Tools(Stage,Grant,Method,UsesDialogue,ActiveProject,ExtraGraphStamps.Length>0,Executor,ActivePlan!=null,MemoryToolsEnabled,OfferedResources),
+            Contracts.Tools(Stage,Grant,Method,UsesDialogue,ActiveProject,ExtraGraphStamps.Length>0,Executor,ActivePlan!=null,MemoryToolsEnabled,OfferedResources,OffersWeb),
             Skill==null ? null : Contracts.Use(Skill),Method,Executor,BoundResource is { } original ? [original] : null);
 
         // R-40. Only the tools of the move the program allows this round.
@@ -354,6 +357,11 @@ public sealed partial class AgentDesk
                 }
                 // Host R-27. The reply is settled. Tools, questions and proposals would begin new work.
                 if (reply.Calls.Length>0) binding.Space.RequireChange();
+                if (reply.Calls.Any(c=>WebTools.Known(c.Name)))
+                {
+                    if (await WebAsync(job,turn,reply).ConfigureAwait(false)) left=steps;
+                    continue;
+                }
                 if (reply.Calls.Any(c=>ProjectTools.Known(c.Name)))
                 {
                     job.TurnHadExternalOrToolOutput=true;
@@ -760,7 +768,7 @@ public sealed partial class AgentDesk
             if (job.Messages[i].PrivateReasoning!=null)
                 job.Messages[i]=job.Messages[i] with {PrivateReasoning=null};
         job.Snapshot=ResolveSnapshot(job.Model,job.Grant,job.Write,ReadEditor(),job.Method,job.Project,
-            job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources);
+            job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources,job.OffersWeb);
         // M11 R-1 §2 / R-4 §3 / D-107 #1: Re-evaluate desktop EgressTrustLevel & unified live eviction gate on failover
         // without duplicating job.Question or wiping in-turn assistant/tool messages!
         ReprojectMemoryOnHandover(job);
@@ -820,11 +828,12 @@ public sealed partial class AgentDesk
                         binding.Space.RequireRequest();
                         ApplyHandover(job);
                         CheckResourceDelivery(job);
-                        if (job.Project!=null || job.BoundResource!=null)
+                        if (job.Web!=null) CheckWebConfiguration();
+                        if (job.Project!=null || job.BoundResource!=null || job.Web!=null)
                         {
                             // D-45. Refresh the tool catalog digest when live access mode switches between Plan and writable modes.
                             var refreshed=ResolveSnapshot(job.Model,job.Grant,job.Write,ReadEditor(),job.Method,job.Project,
-                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources);
+                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources,job.OffersWeb);
                             if (refreshed.ToolCatalogDigest!=job.Snapshot.ToolCatalogDigest)
                                 job.Snapshot=refreshed;
                         }
@@ -836,7 +845,7 @@ public sealed partial class AgentDesk
                                 if (job.Messages[i].PrivateReasoning!=null)
                                     job.Messages[i]=job.Messages[i] with {PrivateReasoning=null};
                             job.Snapshot=ResolveSnapshot(job.Model,job.Grant,job.Write,ReadEditor(),job.Method,job.Project,
-                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources);
+                                job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources,job.OffersWeb);
                             log.Append(job.Session,new Note("retry",checkedHandover,job.Id,Code:"SOURCE_SWITCH",Generation:binding.Generation));
                             ValidateModel(job.Model,job.Snapshot,job.Grant,job.Write,job.Session.Id,job.Id);
                         }

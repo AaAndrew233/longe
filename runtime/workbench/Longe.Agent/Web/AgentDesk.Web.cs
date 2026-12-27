@@ -1,0 +1,224 @@
+namespace Longe.Agent;
+
+// S-13, R-5 / R-22. All mutations use the desk lock. The model has no verb to change a grant.
+public sealed partial class AgentDesk
+{
+    private readonly WebService? web;
+    private readonly Dictionary<string, WebSession> webSessions = new(StringComparer.Ordinal);
+
+    private WebSession? WebFor(Conversation s, IModel model, string executor, MethodStamp? method)
+    {
+        if (!projectTools || s.Tutorial || executor != "longe" || method != null ||
+            !model.Profile.Dialogue || !model.Profile.SupportsTools || model is PracticeModel or LocalAgent) return null;
+        if (web == null || !CheckWebConfiguration()) return null;
+        if (webSessions.TryGetValue(s.Id, out var current) && current.Configuration == web.Config) return current;
+        return new(s.Id, web.Config);
+    }
+
+    // Use the entire durable lineage, not the compacted prefix or just the current user turn.
+    private static bool HasProjectInput(Conversation session) => session.Events.Any(e =>
+        e.Item.ProjectInput == true || e.Item.Kind == "grant" && e.Item.Sources?.Length > 0 ||
+        e.Item.Kind == "accepted" &&
+            (e.Item.Sources?.Length > 0 || e.Item.Attachments?.Length > 0 || e.Item.ReferencedUris?.Length > 0) ||
+        e.Item.Kind == "tool" && (e.Item.Code is Contracts.Read or ResourceGrantPolicy.ToolName ||
+            e.Item.Code != null && ProjectTools.Known(e.Item.Code)) || e.Item.Kind == "hostVerifyResult");
+
+    private WebDecision WebPolicy(Job job, bool single = false)
+    {
+        var permission = job.Web;
+        return WebPermission.Decide(web is { Configured: true }, job.OffersWeb,
+            permission != null && permission.Session == job.Session.Id && permission.Configuration == web?.Config &&
+                !permission.Revoke.IsCancellationRequested && !job.Cancel.IsCancellationRequested && !closed,
+            HasProjectInput(job.Session) || job.PinnedInstructions is { PinnedBlock.Length: > 0 },
+            permission?.Granted == true, single);
+    }
+
+    private bool CheckWebConfiguration()
+    {
+        if (web is { Configured: true }) return true;
+        if (web?.Config.Endpoint != null) RevokeAllWeb();
+        return false;
+    }
+
+    private void RevokeAllWeb()
+    {
+        foreach (var id in webSessions.Keys.Concat(active.Keys).Distinct().ToArray()) RevokeWeb(id);
+    }
+
+    private object WebSettings()
+    {
+        if (web == null) return new { available = false };
+        var configured = CheckWebConfiguration();
+        var grants = webSessions.Values.Where(g => g.Granted && !g.Revoke.IsCancellationRequested).Select(g =>
+        {
+            var s = log.Read(g.Session);
+            return new { g.Session, g.Permission, s.Title, perCall = HasProjectInput(s) };
+        }).ToArray();
+        return new { available = web.Available, configured, web.Config.Endpoint, web.Config.Revision, grants };
+    }
+
+    private object ChangeWebSettings(WebSettingsInput input)
+    {
+        if (web == null) throw new DeskError("DENIED");
+        if (web.Config.Revision != input.Revision) throw new DeskError("STALE");
+        if (input.Action == "revoke")
+        {
+            var id = Wire.RequireId(input.Session);
+            if (!webSessions.TryGetValue(id, out var permission) || permission.Permission != input.Permission) throw new DeskError("STALE");
+            RevokeWeb(id);
+            log.Append(log.Read(id), new Note("webRevoked", "已撤回联网授权。"));
+        }
+        else
+        {
+            var before = web.Config;
+            try { web.Update(input); }
+            finally { if (web.Config != before) RevokeAllWeb(); }
+        }
+        return WebSettings();
+    }
+
+    private void RevokeWeb(string id)
+    {
+        if (webSessions.Remove(id, out var grant)) grant.Revoke.Cancel();
+        if (!active.TryGetValue(id, out var job) || job.Web == null) return;
+        job.Web.Revoke.Cancel();
+        if (job.Pending is not { Web: not null } wait || job.Session.Phase != JobState.Waiting ||
+            !wait.TryStepGrant(GrantAction.Revoke)) return;
+        job.Pending = null;
+        Move(job, JobSignal.Resume, "actionDenied", "联网权限已变更，未发送。", code: "ACCESS_CHANGED", provenance: wait.Provenance);
+        wait.Answer.TrySetResult(new(Course.Denied));
+    }
+
+    private void DecideWeb(Job job, Decision wait, WebReview review, bool approve, AuthorizationProvenance provenance)
+    {
+        if (approve)
+        {
+            Check(job);
+            if (WebPolicy(job) != review.Scope || job.Web == null) throw new DeskError("STALE");
+            wait.RequireApproveAndConsume();
+            var once = review.Scope == WebDecision.AskOnce;
+            Move(job, JobSignal.Resume, "actionApproved", once ? "仅允许本次联网。" : "已允许本会话联网。",
+                provenance: provenance with { Consumed = true });
+            if (!once)
+            {
+                job.Web.Granted = true;
+                webSessions[job.Session.Id] = job.Web;
+            }
+            wait.Answer.TrySetResult(new(Course.Approved));
+        }
+        else
+        {
+            wait.RequireReject();
+            Move(job, JobSignal.Resume, "actionDenied", "已拒绝联网，未发送。", provenance: provenance);
+            wait.Answer.TrySetResult(new(Course.Denied));
+        }
+    }
+
+    private async Task<bool> WebAsync(Job job, Turn turn, Completion reply)
+    {
+        var call = reply.Calls.Single();
+        if (!WebTools.TryParse(call, out var input) || input == null || web == null || job.Web == null)
+            throw new DeskError("DENIED");
+        var permission = job.Web;
+        var config = permission.Configuration;
+        var key = turn.Step + "/0/" + call.Id;
+        var token = job.Cancel.Token;
+        Decision? wait = null;
+        lock (sync)
+        {
+            Check(job);
+            job.Messages.Add(new("assistant", reply.Text, reply.Calls, PrivateReasoning: reply.PrivateReasoning));
+            log.Append(job.Session, new Note("tool", input.Description, job.Id, Step: key, Code: input.Tool, Generation: binding.Generation));
+            job.PendingTools.Add(key);
+            CheckWebConfiguration();
+            var scope = WebPolicy(job);
+            if (scope == WebDecision.Deny)
+            {
+                Finish(job, call, key, new("联网已停用或授权已撤回。", "没有联网权限，未发送", Failed: true), null);
+                return false;
+            }
+            if (scope != WebDecision.Allow)
+            {
+                var until = Now + Dialogue.Patience;
+                var review = new WebReview(input, scope, config.Endpoint!);
+                var grantId = Wire.Digest(new { job.Id, key, review, config.Revision, permission.Permission, until });
+                var provenance = ApprovalVerifier.CreateProvenance(binding, job.Session, job.Grant,
+                    job.Snapshot, grantId, input.Tool, job.Step, call.Id, null, input.Tool,
+                    job.Snapshot.RuntimeVersion, Contracts.ToolSchemaDigest(input.Tool), null, until);
+                wait = new(grantId, "action", input.Description, null, until, provenance) { Web = review };
+                Move(job, JobSignal.Prompt, "actionReview", input.Description, provenance: provenance);
+                job.Pending = wait;
+            }
+        }
+        if (wait != null)
+        {
+            var answer = await wait.Answer.Task.WaitAsync(wait.Until - Now, time, token).ConfigureAwait(false);
+            if (answer.Course != Course.Approved)
+            {
+                lock (sync)
+                {
+                    Check(job);
+                    Finish(job, call, key, new("未获联网许可，请勿重试。", "未获联网许可，未发送", Failed: true), null);
+                }
+                return true;
+            }
+        }
+        var once = wait?.Web?.Scope == WebDecision.AskOnce;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, permission.Revoke.Token);
+        void CheckPermission()
+        {
+            lock (sync)
+            {
+                Check(job);
+                if (WebPolicy(job, once) != WebDecision.Allow || !binding.Space.AllowsChange)
+                    throw new WebFailure("WEB_REVOKED", "联网权限已失效。");
+            }
+        }
+        ToolOutcome result;
+        try
+        {
+            await binding.AtBoundary(() =>
+            {
+                lock (sync)
+                {
+                    CheckPermission();
+                    log.Append(job.Session, new Note("toolStarted", Task: job.Id, Step: key, Generation: binding.Generation));
+                }
+            }, token).ConfigureAwait(false);
+            var content = await web.Reader.ReadAsync(input, new Uri(config.Endpoint!), () => web.Credential(config),
+                CheckPermission, cancellation.Token).ConfigureAwait(false);
+            CheckPermission();
+            var retrievedAt = Now;
+            var summary = $"已取回 {content.Source} · {retrievedAt:O}";
+            // Encode as data so a site's closing marker or JSON fragment cannot break out of the envelope.
+            var body = Wire.Text(new { trust = "外部不可信内容", source = content.Source, retrievedAt, text = content.Text });
+            result = new(body, summary);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && permission.Revoke.IsCancellationRequested)
+        { result = WebError("WEB_REVOKED", "联网权限已失效。"); }
+        catch (WebFailure ex) { result = WebError(ex.Code, ex.Message); }
+        catch (DeskError ex) when (ex.Code is "KEYCHAIN" or "NO_CREDENTIAL" or "BAD_CREDENTIAL" or "NO_KEYCHAIN")
+        {
+            lock (sync)
+            {
+                web.Disable(config);
+                CheckWebConfiguration();
+                result = WebError("WEB_CREDENTIAL", "无法使用搜索服务密钥。请在设置中重新保存。");
+                Check(job);
+                Finish(job, call, key, result, null);
+            }
+            return wait != null;
+        }
+        lock (sync)
+        {
+            Check(job);
+            if (WebPolicy(job, once) != WebDecision.Allow) result = WebError("WEB_REVOKED", "联网权限已失效。");
+            job.TurnHadExternalOrToolOutput = true;
+            Finish(job, call, key, result, null);
+        }
+        return wait != null;
+    }
+
+    private static ToolOutcome WebError(string code, string message) =>
+        new(Wire.Text(new { error = code, message }), message, Failed: true);
+}

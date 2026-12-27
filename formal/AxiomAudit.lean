@@ -601,6 +601,10 @@ import Formal
 #print axioms Formal.Rearview.full_never_writes
 #print axioms Formal.Rearview.freeze_ignores_local
 #print axioms Formal.Rearview.reference_matches_freeze
+#print axioms Formal.WebPermission.stale_never_sends
+#print axioms Formal.WebPermission.no_service_no_request
+#print axioms Formal.WebPermission.read_requires_exact
+#print axioms Formal.WebPermission.allow_iff
 #print axioms Formal.ResourceGrant.bindingsMatch_iff
 #print axioms Formal.ResourceGrant.write_always_denied
 #print axioms Formal.ResourceGrant.cross_resource_always_denied
