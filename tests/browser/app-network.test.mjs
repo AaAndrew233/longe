@@ -92,6 +92,7 @@ document.getElementById('redirect').onclick = () => run('mock', { path: '/open/v
 document.getElementById('badUrl').onclick = () => run('mock', { path: '/open/v1/books', url: 'https://evil.example' })
 document.getElementById('postV2').onclick = () => run('mock', { path: '/open/v2/items', method: 'POST', body: '{"v":2}' })
 window.Longe.ready()
+addEventListener('pointermove', () => { out.dataset.felt = '1' }, true)
 </script>`
 
 function packFolder(dir, name, manifest, html, env) {
@@ -209,6 +210,12 @@ test('M15 #330 / browser E2E: loopback allowlist, preview, window.Longe.request,
   await page.locator('#list .row', { hasText: '联网测试应用' }).getByRole('button', { name: '打开' }).click()
   const frame = page.frameLocator('#surface .appPane[data-slot="main"]:not([hidden]) iframe')
   const clickAndRead = async btnId => {
+    // A frame that has just opened runs in its own process, and for a moment the browser still gives the pointer to the
+    // window around it. A click then is lost, so wait until the page itself feels the pointer.
+    for (let i = 0; i < 100 && !await frame.locator('#out[data-felt]').count(); i++) {
+      await frame.locator('#' + btnId).hover()
+      await page.waitForTimeout(50)
+    }
     await frame.locator('#' + btnId).click()
     await frame.locator('#out[data-done="1"]').waitFor()
     return JSON.parse(await frame.locator('#out').innerText())

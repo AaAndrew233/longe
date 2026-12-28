@@ -243,6 +243,7 @@ document.getElementById('echoBtn').onclick = () => run(() => window.Longe.reques
   path: '/open/v1/echo-body', method: 'GET', account: 'main'
 }))
 window.Longe.ready()
+addEventListener('pointermove', () => { out.dataset.felt = '1' }, true)
 </script>`
 
 function packFolder(dir, name, manifest, html, env) {
@@ -461,6 +462,12 @@ test('M15 #331 / browser E2E: trusted 账户 page, Kestrel loopback login, share
   // 6. Open App 1 & App 3 in sandboxed iframes -> test window.Longe.accountStatus, blind injection & token echo refusal!
   const clickFrameBtn = async btnId => {
     const frame = page.frameLocator('#surface .appPane[data-slot="main"]:not([hidden]) iframe')
+    // A frame that has just opened runs in its own process, and for a moment the browser still gives the pointer to the
+    // window around it. A click then is lost, so wait until the page itself feels the pointer.
+    for (let i = 0; i < 100 && !await frame.locator('#out[data-felt]').count(); i++) {
+      await frame.locator('#' + btnId).hover()
+      await page.waitForTimeout(50)
+    }
     await frame.locator('#' + btnId).click()
     await frame.locator('#out[data-done="1"]').waitFor()
     return JSON.parse(await frame.locator('#out').innerText())
