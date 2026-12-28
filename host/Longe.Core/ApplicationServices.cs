@@ -57,6 +57,10 @@ public interface IScopedServices : IAsyncDisposable
     Task<object> UsageAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
     // M6 #136. Trusted owner-only container listing runs outside the slot gate so waiting on a provider page never deadlocks.
     Task<object> ResourceContainersAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
+    // M15 #338. Trusted owner-only write-grant container listing, diff-card accept/reject & unknown-outcome reconcile run outside slot.Gate.
+    Task<object> ResourceWriteContainersAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
+    Task<object> ResourceWriteDecideAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
+    Task<object> ResourceWriteReconcileAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
     // M6 #229. Live pointer references run outside slot.Gate so waiting on a pure-page provider never deadlocks.
     Task<object> NoteReferencesAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
     Task<object> ResolveReferenceAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
@@ -101,6 +105,7 @@ internal static class ServiceProtocol
             [(false, "skills")] = "agent@1",
             [(false, "reattach")] = "agent@1",
             [(false, "resourceState")] = "agent@1",
+            [(false, "resourceWriteState")] = "agent@1",
             [(false, "noteReferences")] = "agent@1",
             [(false, "coldReviewStop")] = "agent@1",
             [(false, "attributeDeviation")] = "agent@1",
@@ -127,6 +132,14 @@ internal static class ServiceProtocol
             [(true, "resourceRevoke")] = "agent@1",
             [(true, "resourceStatus")] = "agent@1",
             [(true, "taskBoardAuth")] = "agent@1",
+            [(true, "resourceWriteProviders")] = "agent@1",
+            [(true, "resourceWriteContainers")] = "agent@1",
+            [(true, "resourceWriteGrant")] = "agent@1",
+            [(true, "resourceWriteRevoke")] = "agent@1",
+            [(true, "resourceWriteStatus")] = "agent@1",
+            [(true, "resourceWriteCard")] = "agent@1",
+            [(true, "resourceWriteDecide")] = "agent@1",
+            [(true, "resourceWriteReconcile")] = "agent@1",
             [(true, "project")] = "materials@1",
             [(true, "folder")] = "materials@1",
             [(true, "worktreePreview")] = "materials@1",
@@ -356,6 +369,25 @@ public sealed partial class ApplicationCenter
     {
         if (call.Operation != "resourceContainers") throw new HostError("DENIED",403);
         return await await EnterAsync(call,true,scope => scope.ResourceContainersAsync(call.Input,token));
+    }
+
+    // M15 #338. Trusted write-side resource operations that contact the provider run outside slot.Gate.
+    public async Task<object> ResourceWriteContainersAsync(ServiceRequest call, CancellationToken token)
+    {
+        if (call.Operation != "resourceWriteContainers") throw new HostError("DENIED",403);
+        return await await EnterAsync(call,true,scope => scope.ResourceWriteContainersAsync(call.Input,token));
+    }
+
+    public async Task<object> ResourceWriteDecideAsync(ServiceRequest call, CancellationToken token)
+    {
+        if (call.Operation != "resourceWriteDecide") throw new HostError("DENIED",403);
+        return await await EnterAsync(call,true,scope => scope.ResourceWriteDecideAsync(call.Input,token));
+    }
+
+    public async Task<object> ResourceWriteReconcileAsync(ServiceRequest call, CancellationToken token)
+    {
+        if (call.Operation != "resourceWriteReconcile") throw new HostError("DENIED",403);
+        return await await EnterAsync(call,true,scope => scope.ResourceWriteReconcileAsync(call.Input,token));
     }
 
     // M6 #229. Live note reference operations run outside slot.Gate after identity/generation/capability checks.

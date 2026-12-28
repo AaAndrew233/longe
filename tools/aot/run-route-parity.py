@@ -50,7 +50,7 @@ SECURITY_HEADERS = (
 POST_SAMPLES = {
     200: ("ticket", "terminal/model", "terminal/sources", "preferences", "rail", "rail/groups",
           "references/resolve", "storage/audit", "storage/recheck", "storage/scan", "void"),
-    400: ("developer", "developer/pack", "preview", "source/{key}"),
+    400: ("developer", "developer/pack", "preview", "shiye/migrate", "shiye/capture/prepare", "shiye/capture", "source/{key}"),
     401: ("session",),
     403: ("shutdown", "authority", "developer/folder", "preferences/instructions-folder",
           "remote/cards/{cardId}/confirm", "remote/cards/{cardId}/reject", "remote/devices/{deviceId}/revoke",
@@ -682,6 +682,10 @@ def validate_route(method: str, path: str, category: str, entry: dict) -> None:
         require(status == 409 and entry.get("json", {}).get("code") == "NO_SESSION", check + " missing session")
     elif path == "/api/previous":
         require(status == 200 and entry.get("json") == {"text": "previous-local-export"}, check + " local export")
+    elif path == "/api/shiye/migration":
+        data = entry.get("json", {})
+        require(status == 200 and data.get("available") is False and data.get("sources") == [],
+                check + " initial shiye migration status")
     elif (method == "GET" and "{" not in path) or path == "/api/ticket":
         require(status == 200 and "json" in entry, check + " live response")
     elif status == 200:

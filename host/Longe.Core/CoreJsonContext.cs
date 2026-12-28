@@ -5,7 +5,9 @@ namespace Longe.Core;
 
 // Keep nullable interface explicit on the D-99 line protocol, even for direct requests.
 internal sealed record WorkerStartMessage(int Longe, string Home);
-internal sealed record WorkerCallMessage(long Id, string? Interface, string Operation, JsonElement Input);
+internal sealed record WorkerCallMessage(long Id, string? Interface, string Operation, JsonElement Input,
+    string? CallerIdentity = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CallerTrustedProxy = false);
 internal sealed record CanonicalOperation(string Name, string Effect, string[] Input, string[] Output);
 internal sealed record ConnectionTag(string Kind, string User, string Interface, long Serial);
 internal sealed record SealPayload(string Key, string Action, string Digest, long Revision, long Generation);
@@ -96,6 +98,54 @@ internal sealed record TrialStampPayload(string Key, Command Change, Draft Copy)
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(JsonElement))]
 [JsonSerializable(typeof(RemoteAccessState))]
+[JsonSerializable(typeof(NetworkDestination))]
+[JsonSerializable(typeof(NetworkDestination[]))]
+[JsonSerializable(typeof(WidenedPathItem))]
+[JsonSerializable(typeof(WidenedMethodItem))]
+[JsonSerializable(typeof(NetworkWidening))]
+[JsonSerializable(typeof(AppNetworkRequest))]
+[JsonSerializable(typeof(AppNetworkResponse))]
+[JsonSerializable(typeof(NetworkDiagnosticRecord))]
+[JsonSerializable(typeof(NetworkDiagnosticsView))]
+[JsonSerializable(typeof(LoopbackAllowlistView))]
+[JsonSerializable(typeof(LoopbackAllowlistChange))]
+[JsonSerializable(typeof(AppNetworkLoopbackRecord))]
+[JsonSerializable(typeof(AccountSlot))]
+[JsonSerializable(typeof(AccountSlot[]))]
+[JsonSerializable(typeof(NormalizedAccountSlot))]
+[JsonSerializable(typeof(NormalizedAccountSlot[]))]
+[JsonSerializable(typeof(WidenedAccountScopesItem))]
+[JsonSerializable(typeof(WidenedAccountPathsItem))]
+[JsonSerializable(typeof(WidenedAccountMethodsItem))]
+[JsonSerializable(typeof(ChangedAccountIdentityItem))]
+[JsonSerializable(typeof(AccountWidening))]
+[JsonSerializable(typeof(AccountDiscoveryDocument))]
+[JsonSerializable(typeof(AccountStatusView))]
+[JsonSerializable(typeof(AccountStatusRequest))]
+[JsonSerializable(typeof(AccountConsentPromptView))]
+[JsonSerializable(typeof(AccountAppGrantView))]
+[JsonSerializable(typeof(AccountGroupView))]
+[JsonSerializable(typeof(AccountLoginStatusView))]
+[JsonSerializable(typeof(AccountsStateView))]
+[JsonSerializable(typeof(AccountTargetRequest))]
+[JsonSerializable(typeof(AccountSignOutRequest))]
+[JsonSerializable(typeof(AccountLoginStartResponse))]
+[JsonSerializable(typeof(AccountSignOutResult))]
+[JsonSerializable(typeof(PersistedAccountMaster))]
+[JsonSerializable(typeof(PersistedAccountConsent))]
+[JsonSerializable(typeof(AccountLedgerRecord))]
+[JsonSerializable(typeof(Dictionary<string, string>))]
+[JsonSerializable(typeof(LegacyShiyeBookSummary))]
+[JsonSerializable(typeof(LegacyShiyeSourceView))]
+[JsonSerializable(typeof(ShiyeMigrationTargetView))]
+[JsonSerializable(typeof(ShiyeMigrationStatusView))]
+[JsonSerializable(typeof(ShiyeMigrateRequest))]
+[JsonSerializable(typeof(ShiyeMigrateResult))]
+[JsonSerializable(typeof(MigrateBookPayload))]
+[JsonSerializable(typeof(MigrateNotePayload))]
+[JsonSerializable(typeof(ShiyeCaptureWiringStatus))]
+[JsonSerializable(typeof(NoteCaptureEntryPayload))]
+[JsonSerializable(typeof(NoteCapturePayload))]
 internal sealed partial class CoreJsonContext : JsonSerializerContext
 {
     private static CoreJsonContext? strictInstance;

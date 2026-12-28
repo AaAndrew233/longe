@@ -26,7 +26,7 @@
 | M12 | 原生桌面外壳、二期 NativeAOT 与性能基线 | 进行中 | 9 / 11 |
 | M13 | 团队主机与端到端远程接入 | 进行中 | 17 / 17 |
 | M14 | 选择性对齐 DeepSeek Harness v0.4 | 进行中 | 待拆分 |
-| M15 | 灯下联动：读书、笔记与书稿发布 | 计划中 | 待拆分 |
+| M15 | 灯下联动：读书、笔记与书稿发布 | 进行中 | 14 / 14 |
 
 ## 主线
 
@@ -420,7 +420,7 @@
 
 | 场景 | 状态 | 当前说明 |
 | --- | --- | --- |
-| S-46 更新 Longe 以后技能库已经在了 | 完成 | #207　A-91、A-93。正常启动只安装一次，独立应用管理不预装。随附目录损坏或启动失败不会阻断其他正常应用。 |
+| S-46 更新 Longe 以后技能库与拾页笔记已经在了 | 完成 | #207　A-91、A-93。正常启动只安装一次，独立应用管理不预装。随附目录损坏或启动失败不会阻断其他正常应用。 |
 | S-47 卸载以后不自己回来 | 完成 | #207　A-92。停用、卸载与更新选择经重启后保持，以应用管理中的用户操作恢复。 |
 | S-48 开发版换了签名，存的东西还在 | 完成 | #207　A-94。两把测试签名轮换后，身份、私有目录与接线按规则保留。未使用正式发布签名。 |
 
@@ -670,6 +670,56 @@
 | --- | --- | --- |
 | S-8 多写者乐观并发修订与双署名留痕 | 完成 | `#243` 多写者 `expectedSlotVersion` CAS 409 保稿与双署名留痕（`Alice 提交 · Carol 修订 (v2)`）通过 |
 | S-9 组织者独占参与策略与出站密钥拦截 | 完成 | `#243` 组织者独占策略 `403` 与复用 `#237` 出站密钥筛查拦截至稿保留通过 |
+
+### host/F-18　应用联网与宿主代发
+
+**验收通过**　M15、#330　D-116、D-117、#329 实测维持 1 MiB 上限。`Admission.lean`（+8 条定理，692 向量）与 `AppNetwork.lean`（27 条定理，87 向量）经 Lean 4 公理审计与 13,313 条 C# 回放对拍全通；`AppNetworkTests`（11 项含真实 HTTPS/TLS、假 CONNECT 代理隧道、直连 IP 固定、重定向拒收、1 MiB 上限、限流、升级变宽重确认与在途取消）、`tests/browser/app-network.test.mjs` 与 `tests/lg.test.mjs` 已在 macOS arm64 通过（Linux 未在本机验证）。
+
+[场景](../semantics/host/02-scenarios.md) · [规则](../semantics/host/03-rules.md) · [进度原文](../semantics/host/progress.md)
+
+| 场景 | 状态 | 当前说明 |
+| --- | --- | --- |
+| S-73 清单声明目的地、安装预检与升级变宽重确认 | 完成 | #330　A-122、A-127。清单 `network` 准入、开发者模式回环逐个允许、升级变宽重确认（含接线重确认）与预检/详情展示已在 macOS arm64 通过单测、向量回放与浏览器验收。 |
+| S-74 页面代发请求、白名单边界与错误可诊断 | 完成 | #330　A-123、A-124、A-128。页面 `window.Longe.request` 代发、路径规范化与前缀/方法校验、1 MiB 上限与 60 次/分限流、16 项错误码及 `lg why request` / `lg data seed network` 已在 macOS arm64 验证通过。 |
+| S-75 直连固定地址、系统代理隧道与停用换代取消在途 | 完成 | #330　A-125、A-126。单次直连/系统代理决策、直连地址固定与非公网拒绝、本机假 CONNECT 代理加密隧道不降级直连、无 cookie 封闭响应头及停用/卸载/换代次/移除回环在途取消已在 macOS arm64 验证通过（真实系统代理环境变量切换与 Linux 未验证）。 |
+
+### host/F-19　远端账户槽位与受信登录
+
+**已实现**　M15、#331　D-118、D-119、#329 实测采用 Kestrel `Listen(IPAddress.Loopback, 0)` / `[::1]:0` 临时回环回调与 `xnoetic/id` 精确三码（`invalid_target`/`invalid_scope`/`invalid_grant`）。`Admission.lean`（+8 条账户定理，718 向量）与 `AppAccounts.lean`（24 条定理，51 向量）经 Lean 4 公理审计与 13,391 条 C# 回放对拍全通；`AppAccountTests`（11 项含假 IdP/双业务服务、10 KB 分块存不放宽 4,096 B 上限、并发单飞换票、回显拦截与全量生命周期清理）、`tests/browser/app-accounts.test.mjs` 与 `tests/lg.test.mjs` 已在 macOS arm64 通过。与真实 `id.xnoetic.com` / 灯下开放接口的在线联调及 Linux/Windows 实机未验证。
+
+[场景](../semantics/host/02-scenarios.md) · [规则](../semantics/host/03-rules.md) · [进度原文](../semantics/host/progress.md)
+
+| 场景 | 状态 | 当前说明 |
+| --- | --- | --- |
+| S-76 首次受信登录、单站省略 `issuer` 兼容与最小状态暴露 | 完成 | #331　A-129、A-130、A-134。清单 `accounts` 准入与省略 `issuer`/`audience` 单站兼容、同源发现文档校核、Kestrel `127.0.0.1:0`/`[::1]:0` 临时回环回调、PKCE `S256`、`state` 校验、取消与超时即时关端口及 10 KB 分块存（保持 4,096 B 上限）已在 macOS arm64 通过单测、向量回放与浏览器验收。 |
+| S-77 同 `(issuer, clientId)` 多应用复用与浏览器免密增量同意 | 完成 | #331　A-130、A-131。共用 `(issuer, clientId)` 同服借用确认（明示「将使用已登录的账户」）、跨服免密增量同意与严格受众隔离（`aud=A` 不发往 B，主刷新令牌永不发业务端），以及同 `issuer` 下不同 `clientId` 独立主凭据与错 `client_id` 作废整链均已实测通过。 |
+| S-78 同 `issuer` 不同 `clientId` 独立登录与刷新绑定 | 完成 | #331　A-132、A-133。升级改 `clientId`（或扩范围）触发 `ACCOUNT_RECONFIRM`，确认后自动清理并请远端吊销无其他应用声明的旧主凭据；只读应用调写路径/写方法被拒；第三款未同意应用查状态不可区分未登录与未同意且永不带令牌。 |
+| S-79 升级变宽与变更 `clientId` 重确认 | 完成 | #331　A-134、A-135。同一 `(profile, issuer, clientId)` 8 路并发 401 串行单飞刷新零重放违约；响应正文与响应头（原文/URL/Base64/Base64Url 及主刷新令牌）回显一律整条丢弃报 `ACCOUNT_TOKEN_ECHO_REFUSED`；磁盘账本、诊断与导出零令牌原文。 |
+| S-80 盲注入、防回显、并发串行换票与 401/断网分流 | 完成 | #331　A-136。401 换票精确分流：`invalid_target` 与 `invalid_scope` 保持已登录并返 `ACCOUNT_CONSENT_REQUIRED`，纯网络错误保持已登录返 `NETWORK_UNREACHABLE`，`invalid_grant` 回未登录并清本机主凭据与缓存且通知应用页。 |
+| S-81 受信「账户」页分组展示、单应用收回、全量退出、换钥与卸载清理 | 完成 | #331　A-137、A-139。受信「账户」页按 `(issuer, clientId)` 分组与条件展示 `clientId`、逐应用收回授权/换钥不影响兄弟应用、整组退出先清本机再请远端吊销（断网仍清本机并提示）、卸载重装不恢复同意及最后一款卸载删主凭据已通过单测与真实浏览器验证；真实 `id.xnoetic.com` 与灯下开放接口联调（A-141）未验证。 |
+
+### shiye/F-7　收进笔记与按来源书目归类（#333）
+
+**验收通过**　#333（M15 05）收进笔记接口 `longe.note.capture@1`、宿主调用方身份注入（`Wiring.lean` 7 条定理零 `sorry` 与 285 条向量回放）、按来源书目归类、工作台入口、原处补装/补接与无痕保护已在本机 darwin-arm64 通过单测、形式化门禁与真实 Chromium 浏览器验收。
+
+[场景](../semantics/shiye/02-scenarios.md) · [规则](../semantics/shiye/03-rules.md) · [进度原文](../semantics/shiye/progress.md)
+
+| 场景 | 状态 | 当前说明 |
+| --- | --- | --- |
+| S-13 带出处问答一键收进、同名书隔离、改名保键与无书落未归类 | 完成 | #333 带出处与无书问答收进笔记、同名隔离、改名保键、去重幂等、编辑保护与 64 KiB 拒绝（Host/Agent 单测与 `note-capture.test.mjs` 通过）。 |
+| S-14 拾页卸载或撤回接线后原处补装与补接 | 完成 | #333 卸载或撤回接线后的原处「装上并收进」/「接上并收进」受信确认与取消零写入（Host 单测与 `note-capture.test.mjs` 通过）。 |
+| S-15 无痕会话收进笔记与未授权材料跨应用确认 | 完成 | #333 无痕会话首次明示留副本、零会话指针与零日志足迹新痕迹，以及未授权材料跨应用确认（Host/Agent 单测与 `note-capture.test.mjs` 通过）。 |
+| S-16 宿主注入调用方身份防冒充与换钥手动关联新来源 | 完成 | #333 宿主注入真实调用方身份防冒充（`Wiring.lean` 7 条定理零 `sorry` 与 285 条向量对拍）、模型伪造无动作与换钥手动关联新来源（Host/Agent 单测与 `note-capture.test.mjs` 通过）。 |
+
+### workbench/F-15　回答一键收进拾页笔记（#333）
+
+**验收通过**　M15-8、M15-9、#333。工作台回答上的「收进笔记」按钮、原处补装/补接受信确认、跨应用未授权材料确认与无痕会话保护已通过单测与真实 Chromium 浏览器验收（darwin-arm64）。
+
+[场景](../semantics/workbench/02-scenarios.md) · [规则](../semantics/workbench/03-rules.md) · [进度原文](../semantics/workbench/progress.md)
+
+| 场景 | 状态 | 当前说明 |
+| --- | --- | --- |
+| S-96 回答上的「收进笔记」、原处补接与无痕会话提醒 | 完成 | #333 / F-15　回答上的「收进笔记」按钮（Agent 零工具）、原处补装补接、未授权材料跨应用确认与无痕会话零指针/零痕迹保护，已通过 `NoteCaptureAgentTests`、`NoteCaptureTests` 与 `note-capture.test.mjs` 浏览器验收。 |
 
 ## M1 的 GitHub 任务
 
