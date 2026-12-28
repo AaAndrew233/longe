@@ -271,9 +271,11 @@ test('M15 #330 / browser E2E: loopback allowlist, preview, window.Longe.request,
   await modal.waitFor()
   await modal.getByRole('button', { name: '重新确认并升级' }).click()
   await modal.waitFor({ state: 'hidden' })
-  assert.ok((await page.locator('#list .row', { hasText: '联网测试应用' }).innerText()).includes('1.1.0'))
+  // The dialog closes before the upgrade settles; the row says when the new version is in place.
+  const upgraded = page.locator('#list .row', { hasText: '联网测试应用' }).filter({ hasText: '1.1.0' })
+  await upgraded.waitFor()
 
-  await page.locator('#list .row', { hasText: '联网测试应用' }).getByRole('button', { name: '打开' }).click()
+  await upgraded.getByRole('button', { name: '打开' }).click()
   const postRes = await clickAndRead('postV2')
   assert.equal(postRes.ok, true)
   assert.equal(postRes.res.status, 200)
