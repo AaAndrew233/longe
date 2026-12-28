@@ -235,6 +235,14 @@ import Formal
 #print axioms Formal.Admission.added_dest_is_widened
 #print axioms Formal.Admission.added_method_is_widened
 #print axioms Formal.Admission.widened_path_is_widened
+#print axioms Formal.Admission.accepted_accounts_formed
+#print axioms Formal.Admission.accepted_account_audience_matches_dest
+#print axioms Formal.Admission.bundled_never_account_loopback
+#print axioms Formal.Admission.account_loopback_requires_dev_local_allowlist
+#print axioms Formal.Admission.widened_accounts_requires_reconfirm
+#print axioms Formal.Admission.unwidened_accounts_no_reconfirm
+#print axioms Formal.Admission.changed_clientId_is_widened
+#print axioms Formal.Admission.added_account_scope_is_widened
 #print axioms Formal.Dependencies.setApp_any
 #print axioms Formal.Dependencies.turnOn_id
 #print axioms Formal.Dependencies.turnOff_id
@@ -781,3 +789,29 @@ import Formal
 #print axioms Formal.AppNetwork.uninstall_cancels_all_inflight
 #print axioms Formal.AppNetwork.generation_change_cancels_all_inflight
 #print axioms Formal.AppNetwork.stale_inflight_never_delivers
+
+-- M15-3 (#331) Remote Account Slots, Audience Isolation & Trusted Login (R-83..R-86, D-118, D-119)
+#print axioms Formal.AppAccounts.tokens_never_sent_to_untrusted
+#print axioms Formal.AppAccounts.echo_guard_rejects_leaked_token
+#print axioms Formal.AppAccounts.unconsented_cannot_distinguish_login
+#print axioms Formal.AppAccounts.refresh_never_sent_to_business
+#print axioms Formal.AppAccounts.refresh_only_sent_to_bound_issuer_and_client
+#print axioms Formal.AppAccounts.exchange_wrong_client_or_issuer_returns_none
+#print axioms Formal.AppAccounts.access_wrong_audience_never_sent
+#print axioms Formal.AppAccounts.injection_never_emits_refresh
+#print axioms Formal.AppAccounts.injection_audience_matches_destination
+#print axioms Formal.AppAccounts.no_consent_never_injects
+#print axioms Formal.AppAccounts.outside_path_never_injects
+#print axioms Formal.AppAccounts.outside_method_never_injects
+#print axioms Formal.AppAccounts.inactive_or_stale_gen_never_injects
+#print axioms Formal.AppAccounts.find?_filter_same_other
+#print axioms Formal.AppAccounts.any_filter_same_other
+#print axioms Formal.AppAccounts.revoke_app_blocks_target_preserves_sibling
+#print axioms Formal.AppAccounts.uninstall_app_blocks_target_and_cleans_last_master
+#print axioms Formal.AppAccounts.uninstall_app_preserves_sibling
+#print axioms Formal.AppAccounts.key_rotate_blocks_target_preserves_sibling
+#print axioms Formal.AppAccounts.signout_triple_blocks_all_its_apps
+#print axioms Formal.AppAccounts.signout_triple_preserves_other_client
+#print axioms Formal.AppAccounts.invalid_grant_signs_out_triple
+#print axioms Formal.AppAccounts.invalid_target_and_scope_keep_master
+#print axioms Formal.AppAccounts.network_error_keeps_master

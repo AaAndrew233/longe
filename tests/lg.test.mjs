@@ -533,3 +533,23 @@ test('M15 #330 / lg code, why request and data seed network', t => {
   assert.equal(cli(dir, ['why', 'request'], 3).code, 'OFFLINE')
   assert.equal(cli(dir, ['why', 'request', 'a', 'b', 'c'], 2).code, 'USAGE')
 })
+
+// M15 #331 (R-82..R-86, D-118, D-119). Remote account slot error codes and `lg data seed accounts`.
+test('M15 #331 / lg code for ACCOUNT_* and data seed accounts', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'longe-acc-lg-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  for (const code of [
+    'ACCOUNT_RECONFIRM', 'ACCOUNT_SLOT_UNDECLARED', 'ACCOUNT_AUDIENCE_MISMATCH',
+    'ACCOUNT_CONSENT_REQUIRED', 'ACCOUNT_SIGNIN_REQUIRED', 'ACCOUNT_TOKEN_ECHO_REFUSED',
+    'ACCOUNT_DISCOVERY_INVALID', 'ACCOUNT_LOGIN_FAILED', 'ACCOUNT_LOGIN_TIMEOUT',
+    'ACCOUNT_LOGIN_CANCELLED', 'ACCOUNT_VAULT_UNAVAILABLE'
+  ]) {
+    const out = cli(dir, ['code', code], 0)
+    assert.equal(out.result.code, code)
+    assert.ok(out.result.description.length > 4)
+  }
+
+  assert.equal(cli(dir, ['data', 'seed', 'accounts'], 0).status, 'preview')
+  assert.equal(cli(dir, ['data', 'seed', 'accounts', 'extra', '--write'], 2).code, 'USAGE')
+})

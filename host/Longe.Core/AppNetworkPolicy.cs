@@ -20,7 +20,7 @@ public sealed record NetworkWidening(
     WidenedPathItem[] WidenedPaths,
     WidenedMethodItem[] AddedMethods);
 
-/// <summary>R-79. Page request forwarded by the shell over the host proxy endpoint.
+/// <summary>R-79, R-85. Page request forwarded by the shell over the host proxy endpoint.
 /// Unknown properties such as <c>url</c> or <c>headers</c> are rejected by strict JSON deserialization.</summary>
 public sealed record AppNetworkRequest(
     string Key,
@@ -31,7 +31,8 @@ public sealed record AppNetworkRequest(
     JsonElement? Query = null,
     string Method = "GET",
     string? Body = null,
-    string? ContentType = null);
+    string? ContentType = null,
+    string? Account = null);
 
 /// <summary>R-80. Sanitized single-hop response returned to the application page.</summary>
 public sealed record AppNetworkResponse(int Status, string Body, Dictionary<string, string> Headers);

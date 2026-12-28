@@ -122,8 +122,10 @@ internal class AppEgressNetwork
 
 internal sealed record AppNetworkSendResult(AppNetworkResponse Response, string Route);
 
+internal sealed record IssuerHttpResult(int Status, string Body, string Route);
+
 /// <summary>R-79, R-80. Isolated, cookieless, non-redirecting single-hop HTTP/HTTPS client for Longe-proxied
-/// application requests.</summary>
+/// application requests and trusted issuer token exchange.</summary>
 internal sealed class AppNetworkClient(AppEgressPolicy policy, AppEgressNetwork network)
 {
     internal static readonly AppNetworkClient Default = new(AppEgressPolicy.SystemDefault(), new AppEgressNetwork());
@@ -137,7 +139,10 @@ internal sealed class AppNetworkClient(AppEgressPolicy policy, AppEgressNetwork 
         string? bodyContentType,
         NetworkLimits limits,
         TimeSpan timeout,
-        CancellationToken lifecycleToken)
+        CancellationToken lifecycleToken,
+        string? authorizationBearer = null,
+        Func<string, IReadOnlyList<(string Name, string Value)>, bool>? echoGuard = null,
+        bool intercept401ForRefresh = false)
     {
         var isLoopback = AppNetworkPolicy.IsLoopbackOrigin(destination.Origin);
         var fullTarget = string.IsNullOrEmpty(encodedQuery)
@@ -185,8 +190,13 @@ internal sealed class AppNetworkClient(AppEgressPolicy policy, AppEgressNetwork 
                 VersionPolicy = HttpVersionPolicy.RequestVersionExact,
             };
             // R-80: isolated, cookieless, identity-free outbound request; no custom app headers.
+            // R-85: when an account slot is active, Longe blind-injects ONLY the audience-scoped access token.
             outbound.Headers.Clear();
             outbound.Headers.TryAddWithoutValidation("Accept", "application/json, text/*;q=0.9");
+            if (!string.IsNullOrEmpty(authorizationBearer))
+            {
+                outbound.Headers.Authorization = new AuthenticationHeaderValue("Bearer", authorizationBearer);
+            }
             if (bodyBytes is not null)
             {
                 var content = new ByteArrayContent(bodyBytes);
@@ -206,6 +216,13 @@ internal sealed class AppNetworkClient(AppEgressPolicy policy, AppEgressNetwork 
             if (AppNetworkPolicy.IsRedirectStatus(status, hasLocation))
             {
                 throw new AppNetworkTransportException("NETWORK_REDIRECT_REFUSED", route.Name, $"status_{status}");
+            }
+
+            // R-86: an initial authenticated 401 triggers Host single-flight token refresh (even when the
+            // upstream RFC 6750 401 response has an empty body and omits Content-Type); this response is never delivered.
+            if (intercept401ForRefresh && status == 401 && !string.IsNullOrEmpty(authorizationBearer))
+            {
+                return new AppNetworkSendResult(new AppNetworkResponse(401, "", new Dictionary<string, string>()), route.Name);
             }
 
             var rawContentType = response.Content.Headers.ContentType?.ToString();
@@ -230,8 +247,14 @@ internal sealed class AppNetworkClient(AppEgressPolicy policy, AppEgressNetwork 
                 throw new AppNetworkTransportException(verdict.Code, route.Name, verdict.Code);
             }
 
-            var responseHeaders = ExtractClosedHeaders(response);
+            var rawHeaders = CollectRawHeaders(response);
             var text = Encoding.UTF8.GetString(responseBytes);
+            // R-85: discard entire response if current access token or master refresh token echoes in body OR ANY response header!
+            if (echoGuard != null && echoGuard(text, rawHeaders))
+            {
+                throw new AppNetworkTransportException("ACCOUNT_TOKEN_ECHO_REFUSED", route.Name, "token_echo_detected");
+            }
+            var responseHeaders = ExtractClosedHeaders(rawHeaders);
             return new AppNetworkSendResult(new AppNetworkResponse(status, text, responseHeaders), route.Name);
         }
         catch (AppNetworkTransportException)
@@ -375,13 +398,98 @@ internal sealed class AppNetworkClient(AppEgressPolicy policy, AppEgressNetwork 
         }
     }
 
-    private static Dictionary<string, string> ExtractClosedHeaders(HttpResponseMessage response)
+    /// <summary>R-83, R-84. Single-hop, non-redirecting, pinned-DNS / fixed-proxy HTTP client strictly
+    /// for <see cref="TokenExchangeClient"/> calls to an <c>issuer</c> (discovery, token, userinfo, revocation).</summary>
+    internal async Task<IssuerHttpResult> SendIssuerHttpAsync(
+        Uri uri,
+        bool isLoopback,
+        HttpMethod method,
+        IReadOnlyList<KeyValuePair<string, string>>? formFields,
+        string? bearerToken,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        if (uri.Scheme is not ("https" or "http") ||
+            (!isLoopback && !string.Equals(uri.Scheme, "https", StringComparison.Ordinal)) ||
+            !string.IsNullOrEmpty(uri.UserInfo))
+        {
+            throw new AppNetworkTransportException("NETWORK_ADDRESS_REFUSED", "direct", "invalid_issuer_uri");
+        }
+
+        var route = policy.RouteFor(uri, isLoopback);
+        if (route.Kind == NetworkRouteKind.Proxy && (isLoopback || !string.Equals(uri.Scheme, "https", StringComparison.Ordinal)))
+            throw new AppNetworkTransportException("NETWORK_ADDRESS_REFUSED", route.Name, "proxy_disallowed_for_issuer");
+        if (route.Kind == NetworkRouteKind.Proxy && route.ProxyUri == null)
+            throw new AppNetworkTransportException("NETWORK_PROXY_FAILED", "proxy", "invalid_proxy_configuration");
+
+        using var timeoutCts = new CancellationTokenSource(timeout);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+        var token = linkedCts.Token;
+
+        SocketsHttpHandler? socketsHandler = null;
+        try
+        {
+            socketsHandler = route.Kind == NetworkRouteKind.Direct
+                ? await CreateDirectHandlerAsync(uri, isLoopback, token).ConfigureAwait(false)
+                : CreateProxyHandler(route.ProxyUri!);
+            ConfigureTls(socketsHandler, network.AdditionalTestTrustRoots);
+
+            using var guarded = new ScopedOriginGuard(uri, socketsHandler);
+            using var invoker = new HttpMessageInvoker(guarded, disposeHandler: false);
+            using var outbound = new HttpRequestMessage(method, uri)
+            {
+                Version = HttpVersion.Version11,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
+            outbound.Headers.Clear();
+            outbound.Headers.TryAddWithoutValidation("Accept", "application/json");
+            if (!string.IsNullOrEmpty(bearerToken))
+                outbound.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+            if (formFields != null)
+                outbound.Content = new FormUrlEncodedContent(formFields);
+
+            using var response = await invoker.SendAsync(outbound, token).ConfigureAwait(false);
+            var status = (int)response.StatusCode;
+            var hasLocation = response.Headers.Location != null || response.Headers.Contains("Location");
+            if (AppNetworkPolicy.IsRedirectStatus(status, hasLocation))
+                throw new AppNetworkTransportException("NETWORK_REDIRECT_REFUSED", route.Name, $"status_{status}");
+
+            var bytes = await ReadBoundedAsync(response.Content, AppNetworkPolicy.DefaultMaxResponseBytes, route.Name, token)
+                .ConfigureAwait(false);
+            return new IssuerHttpResult(status, Encoding.UTF8.GetString(bytes), route.Name);
+        }
+        catch (AppNetworkTransportException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                throw new AppNetworkTransportException("NETWORK_CANCELLED", route.Name, "cancelled");
+            throw new AppNetworkTransportException("NETWORK_TIMEOUT", route.Name, "timeout");
+        }
+        catch (Exception ex)
+        {
+            throw ClassifyTransportError(ex, route);
+        }
+        finally
+        {
+            socketsHandler?.Dispose();
+        }
+    }
+
+    private static List<(string Name, string Value)> CollectRawHeaders(HttpResponseMessage response)
     {
         var raw = new List<(string Name, string Value)>();
         foreach (var h in response.Headers)
             raw.Add((h.Key, string.Join(", ", h.Value)));
         foreach (var h in response.Content.Headers)
             raw.Add((h.Key, string.Join(", ", h.Value)));
+        return raw;
+    }
+
+    private static Dictionary<string, string> ExtractClosedHeaders(IReadOnlyList<(string Name, string Value)> raw)
+    {
         var filtered = AppNetworkPolicy.FilterResponseHeaders(raw);
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (name, value) in filtered)

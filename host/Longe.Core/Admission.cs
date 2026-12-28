@@ -99,6 +99,8 @@ public sealed record PackageFacts(bool Envelope, Signer Signer, IReadOnlyList<De
     public bool Worker { get; init; }
     /// <summary>R-77. The manifest declares network destinations.</summary>
     public IReadOnlyList<NetworkDestination> Network { get; init; } = [];
+    /// <summary>R-82. The manifest declares normalized remote account slots.</summary>
+    public IReadOnlyList<NormalizedAccountSlot> Accounts { get; init; } = [];
 }
 
 /// <summary>Accepted with its contract, or rejected with a code and its itemized detail.</summary>
@@ -180,16 +182,21 @@ public static class Admission
     /// whether or not developer mode is on.</summary>
     public static bool WorkerAllowed(PackageFacts p) => !p.Worker || p.Signer == Signer.Bundled;
 
-    /// <summary>R-77 (loopbackOk). Loopback destinations are allowed only for local-key packages when
-    /// developer mode is on and each exact loopback origin is on this profile's allowlist.</summary>
+    private static bool LoopbackOriginAllowed(HostFacts host, Signer signer, string origin) =>
+        !AppNetworkPolicy.IsLoopbackOrigin(origin) ||
+        host.Mode && signer == Signer.Local && host.LoopbackOrigins.Contains(origin);
+
+    /// <summary>R-77, R-82 (loopbackOk). Loopback destinations and loopback account issuers are allowed
+    /// only for local-key packages when developer mode is on and each exact loopback origin is on this profile's allowlist.</summary>
     public static bool LoopbackAllowed(HostFacts host, PackageFacts p) =>
-        p.Network.All(d => !AppNetworkPolicy.IsLoopbackOrigin(d.Origin) ||
-            host.Mode && p.Signer == Signer.Local && host.LoopbackOrigins.Contains(d.Origin));
+        p.Network.All(d => LoopbackOriginAllowed(host, p.Signer, d.Origin)) &&
+        p.Accounts.All(a => LoopbackOriginAllowed(host, p.Signer, a.Issuer));
 
     private static string[] DisallowedLoopbackOrigins(HostFacts host, PackageFacts p) =>
-        p.Network.Where(d => AppNetworkPolicy.IsLoopbackOrigin(d.Origin) &&
-            !(host.Mode && p.Signer == Signer.Local && host.LoopbackOrigins.Contains(d.Origin)))
-            .Select(d => d.Origin).Distinct(StringComparer.Ordinal).ToArray();
+        p.Network.Select(d => d.Origin)
+            .Concat(p.Accounts.Select(a => a.Issuer))
+            .Where(o => AppNetworkPolicy.IsLoopbackOrigin(o) && !LoopbackOriginAllowed(host, p.Signer, o))
+            .Distinct(StringComparer.Ordinal).ToArray();
 
     private static bool Distinct(IReadOnlyList<string> names) =>
         names.Distinct(StringComparer.Ordinal).Count() == names.Count;
@@ -212,7 +219,7 @@ public static class Admission
             return AdmissionVerdict.Reject("UNSUPPORTED_DECLARATION", Listed(p.Declarations).Select(Name).ToArray());
         if (p.Outdated) return AdmissionVerdict.Reject("OUTDATED_MANIFEST");
         if (VersionRange.ParseContract(p.Contract) is not { } range || !p.Fields || !Formed(p) ||
-            !AppNetworkPolicy.NetworkFormed(p.Network))
+            !AppNetworkPolicy.NetworkFormed(p.Network) || !AppAccountPolicy.AccountsFormed(p.Network, p.Accounts))
             return AdmissionVerdict.Reject("BAD_PACKAGE");
         if (Select(host.Contracts, range) is not { } contract) return AdmissionVerdict.Reject("INCOMPATIBLE");
         return Allowed(contract.Version, p.Capabilities) && Known(host.Interfaces, p) ? AdmissionVerdict.Accept(contract) :
@@ -252,6 +259,20 @@ public static class Admission
         if (verdict.Accepted == null) return verdict;
         return AppNetworkPolicy.IsWidened(currentNetwork, p.Network) && !networkReconfirmed
             ? AdmissionVerdict.Reject("NETWORK_RECONFIRM")
+            : verdict;
+    }
+
+    /// <summary>R-82, D-119 (updateAccounts). Upgrade or same-version replace requiring explicit reconfirmation
+    /// when declared account slots widen or change <c>issuer</c>/<c>clientId</c>/<c>destination</c>/<c>audience</c>.</summary>
+    public static AdmissionVerdict UpdateAccounts(HostFacts host, Contract current,
+        IReadOnlyList<NetworkDestination> currentNetwork,
+        IReadOnlyList<NormalizedAccountSlot> currentAccounts,
+        PackageFacts p, bool networkReconfirmed, bool accountReconfirmed)
+    {
+        var verdict = UpdateNetwork(host, current, currentNetwork, p, networkReconfirmed);
+        if (verdict.Accepted == null) return verdict;
+        return AppAccountPolicy.IsAccountsWidened(currentAccounts, p.Accounts) && !accountReconfirmed
+            ? AdmissionVerdict.Reject("ACCOUNT_RECONFIRM")
             : verdict;
     }
 

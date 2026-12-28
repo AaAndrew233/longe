@@ -27,7 +27,9 @@ public sealed record ApplicationManifest(string PackageId, string Name, string V
     // R-37. Its own background program. Only applications that come with Longe may bring one.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkerDeclaration? Worker = null,
     // R-77. Declared outbound network destinations proxied by Longe Host.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] NetworkDestination[]? Network = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] NetworkDestination[]? Network = null,
+    // R-82, D-118, D-119. Declared remote account slots bound to network destinations.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AccountSlot[]? Accounts = null);
 
 /// <summary>What the folder or archive bytes say, before any signature: the facts R-11 needs apart
 /// from the envelope and the signer, and the parsed application when its fields are well formed.</summary>
@@ -46,7 +48,7 @@ public sealed partial class VerifiedPackage
     // R-11. The only top-level fields. Names are exact and case-sensitive.
     private static readonly HashSet<string> Fields =
         ["packageId", "name", "version", "kind", "entry", "contract", "capabilities", "dependencies", "experimental",
-         "provides", "consumes", "supersedes", "worker", "network"];
+         "provides", "consumes", "supersedes", "worker", "network", "accounts"];
     private static readonly string[] RequiredFields =
         ["packageId", "name", "version", "kind", "entry", "contract", "capabilities"];
 
@@ -259,8 +261,45 @@ public sealed partial class VerifiedPackage
             }
             network = parsedNet.ToArray();
         }
+        // R-82, D-118, D-119. Strict structure for declared remote account slots; semantic rules checked by Admission/AppAccountPolicy.
+        AccountSlot[]? accounts = null;
+        if (root.TryGetProperty("accounts", out var accElem))
+        {
+            if (accElem.ValueKind != JsonValueKind.Array) return null;
+            var allowedAccKeys = new HashSet<string>(["id", "issuer", "clientId", "destination", "audience", "scopes", "paths", "methods"], StringComparer.Ordinal);
+            var requiredAccKeys = new[] { "id", "clientId", "destination", "scopes", "paths", "methods" };
+            var parsedAcc = new List<AccountSlot>();
+            foreach (var item in accElem.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) return null;
+                var keys = item.EnumerateObject().Select(p => p.Name).ToArray();
+                if (keys.Length != keys.Distinct(StringComparer.Ordinal).Count() ||
+                    !keys.All(allowedAccKeys.Contains) ||
+                    !requiredAccKeys.All(keys.Contains)) return null;
+                string? ReqStr(string key) => item.GetProperty(key) is { ValueKind: JsonValueKind.String } v ? v.GetString() : null;
+                bool OptStr(string key, out string? val)
+                {
+                    val = null;
+                    if (!item.TryGetProperty(key, out var prop)) return true;
+                    if (prop.ValueKind != JsonValueKind.String) return false;
+                    val = prop.GetString();
+                    return val != null;
+                }
+                var id = ReqStr("id");
+                var clientId = ReqStr("clientId");
+                var destination = ReqStr("destination");
+                if (!OptStr("issuer", out var issuer) || !OptStr("audience", out var audience)) return null;
+                var scopes = Strings(item.GetProperty("scopes"));
+                var paths = Strings(item.GetProperty("paths"));
+                var methods = Strings(item.GetProperty("methods"));
+                if (id == null || clientId == null || destination == null || scopes == null || paths == null || methods == null)
+                    return null;
+                parsedAcc.Add(new AccountSlot(id, issuer, clientId, destination, audience, scopes, paths, methods));
+            }
+            accounts = parsedAcc.ToArray();
+        }
         return new ApplicationManifest(packageId!,name!,version!,kind,entry,contract,capabilities,dependencies,experimental,
-            provides,consumes,supersedes,worker,network);
+            provides,consumes,supersedes,worker,network,accounts);
     }
 
     // R-11..R-16, R-22. Everything the bytes say, independent of who signed them. `outer` is the
@@ -320,7 +359,8 @@ public sealed partial class VerifiedPackage
                     Consumes=(app?.Consumes ?? []).Select(x => x.Interface).ToArray(),
                     Supersedes=app?.Supersedes ?? [],
                     Worker=app?.Worker != null,
-                    Network=app?.Network ?? []
+                    Network=app?.Network ?? [],
+                    Accounts=AppAccountPolicy.NormalizeAll(app?.Network, app?.Accounts)
                 },
                 fields ? app : null,archive,html);
         }

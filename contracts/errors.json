@@ -76,5 +76,16 @@
   "NETWORK_RESPONSE_TOO_LARGE": "远端响应正文超过 1 MiB 上限，已截断拒绝。",
   "NETWORK_TIMEOUT": "代发请求超过 30 秒未完成，已超时取消。",
   "NETWORK_CANCELLED": "应用已停用、卸载、进入修复或切换版本，在途请求已取消。",
-  "NETWORK_UNREACHABLE": "无法连接到目标服务或域名解析失败。"
+  "NETWORK_UNREACHABLE": "无法连接到目标服务或域名解析失败。",
+  "ACCOUNT_RECONFIRM": "新版本新增或改动了远端账户槽位（含变更 clientId 或扩大范围），请先核对差异并重新确认，旧版本继续照常运行。",
+  "ACCOUNT_SLOT_UNDECLARED": "应用试图使用清单里没有声明的账户槽位，已拒绝。",
+  "ACCOUNT_AUDIENCE_MISMATCH": "账户槽位绑定的目的地或受众与本次请求的目的地不匹配，已拒绝。",
+  "ACCOUNT_CONSENT_REQUIRED": "该应用尚未获得使用此账户槽位的同意，或需要补充同意新的受众与范围，请在 Longe 受信「账户」页确认。",
+  "ACCOUNT_SIGNIN_REQUIRED": "对应的远端账户尚未登录，或远端登录态已失效/被吊销，请在 Longe 受信「账户」页重新登录。",
+  "ACCOUNT_DISCOVERY_INVALID": "身份提供方的发现文档不可用、发生了重定向或端点不在同一来源内，已拒绝。",
+  "ACCOUNT_LOGIN_FAILED": "远端账户登录授权、状态核验或换票失败，未建立连接。",
+  "ACCOUNT_LOGIN_TIMEOUT": "远端账户登录超过 5 分钟未完成，临时回环监听已关闭，请重试。",
+  "ACCOUNT_LOGIN_CANCELLED": "已取消本次远端账户登录，临时回环监听已关闭。",
+  "ACCOUNT_TOKEN_ECHO_REFUSED": "远端服务在响应正文或响应头中回显了账户令牌，Longe 已整条丢弃以防泄露。",
+  "ACCOUNT_VAULT_UNAVAILABLE": "本机系统安全存储不可用，无法安全保存或读取账户主凭据。"
 }

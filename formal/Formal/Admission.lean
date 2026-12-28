@@ -266,6 +266,57 @@ def destCoveredBy (oldD newD : NetworkDest) : Bool :=
 def networkWidened (current candidate : List NetworkDest) : Bool :=
   !(candidate.all fun newD => current.any fun oldD => destCoveredBy oldD newD)
 
+/-! ## 远端账户槽位（R-82，D-118、D-119） -/
+
+def isVisibleAsciiNoSpace (c : Char) : Bool := decide (0x21 ≤ c.toNat && c.toNat ≤ 0x7e)
+
+/-- R-82、D-119：必填 `clientId`，1 至 128 个不含空白的可见 ASCII 字符。 -/
+def validClientId (s : String) : Bool :=
+  !s.isEmpty && decide (s.length ≤ 128) && s.all isVisibleAsciiNoSpace
+
+/-- R-82：单条权限范围 `scope`，1 至 128 个不含空白的可见 ASCII 字符。 -/
+def validScope (s : String) : Bool :=
+  !s.isEmpty && decide (s.length ≤ 128) && s.all isVisibleAsciiNoSpace
+
+/-- R-82：规范化后的清单 `accounts` 槽位声明（省略 `issuer`/`audience` 时均规范化为 `destination.origin`）。 -/
+structure AccountSlot where
+  id : String
+  issuer : String
+  clientId : String
+  destination : String
+  audience : String
+  scopes : List String
+  paths : List String
+  methods : List String
+  deriving DecidableEq, Repr
+
+def validAccountSlot (net : List NetworkDest) (a : AccountSlot) : Bool :=
+  validDestId a.id && validOrigin a.issuer && validClientId a.clientId &&
+  !a.scopes.isEmpty && decide (a.scopes.length ≤ 32) && decide a.scopes.Nodup && a.scopes.all validScope &&
+  !a.paths.isEmpty && decide (a.paths.length ≤ 32) && decide a.paths.Nodup && a.paths.all (validPath 256) &&
+  !a.methods.isEmpty && decide a.methods.Nodup && a.methods.all (allowedMethods.contains ·) &&
+  match net.find? (fun d => d.id == a.destination) with
+  | none => false
+  | some dest =>
+    a.audience == dest.origin &&
+    a.paths.all (fun p => dest.paths.any (fun dp => pathCovers dp p)) &&
+    a.methods.all (dest.methods.contains ·)
+
+def accountsFormed (net : List NetworkDest) (accs : List AccountSlot) : Bool :=
+  decide (accs.length ≤ 16) && decide (accs.map (·.id)).Nodup && accs.all (validAccountSlot net)
+
+/-- R-82、D-119：候选账户槽位完全被现版同一槽位覆盖（同一 id/issuer/clientId/destination/audience，且范围/路径/方法均未放宽）。 -/
+def accountCoveredBy (oldA newA : AccountSlot) : Bool :=
+  oldA.id == newA.id && oldA.issuer == newA.issuer && oldA.clientId == newA.clientId &&
+  oldA.destination == newA.destination && oldA.audience == newA.audience &&
+  newA.scopes.all (oldA.scopes.contains ·) &&
+  newA.paths.all (fun np => oldA.paths.any (fun op => pathCovers op np)) &&
+  newA.methods.all (oldA.methods.contains ·)
+
+/-- R-82、D-119：升级或同版本重装是否改动或扩大了账户槽位（含变更 `clientId`、`issuer`、`destination`、`audience` 或放宽范围/路径/方法）。 -/
+def accountsWidened (current candidate : List AccountSlot) : Bool :=
+  !(candidate.all fun newA => current.any fun oldA => accountCoveredBy oldA newA)
+
 /-- 签名验证的结果：随附的信任根、本机开发密钥、都不是。 -/
 inductive Signer where
   | bundled | localKey | unknown
@@ -297,6 +348,8 @@ structure Facts where
   worker : Bool := false
   /-- R-77. 清单 `network` 声明的目的地列表。 -/
   network : List NetworkDest := []
+  /-- R-82. 清单 `accounts` 声明的远端账户槽位列表（规范化后）。 -/
+  accounts : List AccountSlot := []
 
 /-- R-29。三个接口字段的写法：接口名都对，同一字段里不重复，接替的只能是自己开放的。 -/
 def formed (p : Facts) : Bool :=
@@ -342,12 +395,18 @@ def experimentalOk (h : HostFacts) (xs : List String) : Bool :=
 /-- R-37。带工作进程的包，签名者必须是随附目录的信任根。不看开发者模式。 -/
 def workerOk (p : Facts) : Bool := !p.worker || p.signer == .bundled
 
-/-- R-77。回环目的地只允许本机开发密钥包在开发者模式打开且该来源已逐个允许时通过。 -/
-def loopbackOk (h : HostFacts) (p : Facts) : Bool :=
-  p.network.all fun d => !isLoopbackOrigin d.origin || (h.mode && p.signer == .localKey && h.loopbackOrigins.contains d.origin)
+/-- R-77、R-82。回环来源只允许本机开发密钥包在开发者模式打开且该来源已逐个允许时通过。 -/
+def loopbackOriginOk (h : HostFacts) (signer : Signer) (origin : String) : Bool :=
+  !isLoopbackOrigin origin || (h.mode && signer == .localKey && h.loopbackOrigins.contains origin)
 
-/-- 各字段写法都对，含三个接口字段（R-29）与 `network` 字段（R-77）。 -/
-def written (p : Facts) : Bool := p.fields && formed p && networkFormed p.network
+/-- R-77、R-82。联网目的地与账户槽位身份提供方的回环来源均须满足回环例外约束。 -/
+def loopbackOk (h : HostFacts) (p : Facts) : Bool :=
+  p.network.all (fun d => loopbackOriginOk h p.signer d.origin) &&
+  p.accounts.all (fun a => loopbackOriginOk h p.signer a.issuer)
+
+/-- 各字段写法都对，含三个接口字段（R-29）、`network` 字段（R-77）与 `accounts` 字段（R-82）。 -/
+def written (p : Facts) : Bool :=
+  p.fields && formed p && networkFormed p.network && accountsFormed p.network p.accounts
 
 /-- 能力在契约版本的封闭集合里，写到的 `longe.` 接口都登记过。 -/
 def permitted (v : Ver) (interfaces : List String) (p : Facts) : Bool :=
@@ -397,6 +456,15 @@ def updateNetwork (h : HostFacts) (current : Contract) (curNet : List NetworkDes
   | .reject code => .reject code
   | .accept c =>
     if networkWidened curNet p.network && !networkReconfirmed then .reject "NETWORK_RECONFIRM"
+    else .accept c
+
+/-- R-82、D-119：带账户槽位变更/变宽重确认的升级或同版本重装判定。改动任一槽位（含 `clientId`）或放宽范围且未显式重确认时答复 `ACCOUNT_RECONFIRM`。 -/
+def updateAccounts (h : HostFacts) (current : Contract) (curNet : List NetworkDest)
+    (curAccs : List AccountSlot) (p : Facts) (networkReconfirmed accountReconfirmed : Bool) : UpdateVerdict :=
+  match updateNetwork h current curNet p networkReconfirmed with
+  | .reject code => .reject code
+  | .accept c =>
+    if accountsWidened curAccs p.accounts && !accountReconfirmed then .reject "ACCOUNT_RECONFIRM"
     else .accept c
 
 /-- R-15、D-74 第二点：卸载后重装。`retained` 是留下的内容的数据版本：卸载时记下的，或能从留下的
@@ -511,10 +579,14 @@ theorem mode_monotone (h : HostFacts) (p : Facts) (c : Contract)
   refine ⟨he, ?_, hm, ?_, hw, ?_⟩
   · cases hs : p.signer <;> simp_all [trusted]
   · simp_all [experimentalOk]
-  · simp only [loopbackOk, List.all_eq_true] at hl ⊢
-    intro d hd
-    have := hl d hd
-    cases hlb : isLoopbackOrigin d.origin <;> simp_all
+  · simp only [loopbackOk, loopbackOriginOk, Bool.and_eq_true, List.all_eq_true] at hl ⊢
+    constructor
+    · intro d hd
+      have := hl.1 d hd
+      cases hlb : isLoopbackOrigin d.origin <;> simp_all
+    · intro a ha
+      have := hl.2 a ha
+      cases hlb : isLoopbackOrigin a.issuer <;> simp_all
 
 -- R-22. 模式关闭时因其他原因被拒的包，打开后仍以同一原因被拒：只放宽受信签名者和试验接口
 -- （第三项同版本重装在 DeveloperMode 里；回环例外只给本机开发密钥，模式关闭时先被签名拒绝）。
@@ -539,7 +611,7 @@ theorem mode_relaxes_only_signer_and_experimental (h : HostFacts) (p : Facts) (r
             simp_all [experimentalOk]
           have hlb : loopbackOk { h with mode := true } p = loopbackOk { h with mode := false } p := by
             have hne : (Signer.bundled == Signer.localKey) = false := rfl
-            simp [loopbackOk, hsg, hne]
+            simp [loopbackOk, loopbackOriginOk, hsg, hne]
           simp [hxt, workerOk, hsg, hlb]
     · intro e; simp at e; exact absurd e.symm hs
     · intro e; exact e
@@ -566,9 +638,9 @@ theorem accepted_interfaces (h : HostFacts) (p : Facts) (c : Contract) (e : insp
       ∀ i ∈ p.provides ++ p.consumes, reserved i = true → i ∈ h.interfaces := by
   obtain ⟨_, _, ⟨r, _, hf, _⟩, ha⟩ := (formalCheck_accept _ _ p c).mp ((accepted_iff h p c).mp e).2.2.1
   simp only [written, permitted, Bool.and_eq_true] at hf ha
-  refine ⟨hf.1.2, ?_, ?_⟩
+  refine ⟨hf.1.1.2, ?_, ?_⟩
   · intro i hi
-    have := hf.1.2
+    have := hf.1.1.2
     simp only [formed, Bool.and_eq_true, List.all_eq_true] at this
     simpa using this.2 i hi
   · intro i hi hr
@@ -583,7 +655,7 @@ theorem interfaces_relax_nothing (h : HostFacts) (p : Facts) (c : Contract) (e :
   obtain ⟨hd, ho, ⟨r, hr, hf, hs⟩, ha⟩ := (formalCheck_accept _ _ p c).mp hm
   simp only [written, permitted, Bool.and_eq_true] at hf ha
   refine (accepted_iff h _ c).mpr ⟨he, ht, (formalCheck_accept _ _ _ c).mpr ⟨hd, ho, ⟨r, hr, ?_, hs⟩, ?_⟩, hx, hw, hl⟩
-  · simp [written, formed, hf.1.1, hf.2]
+  · simp [written, formed, hf.1.1.1, hf.1.2, hf.2]
   · simp [permitted, known, ha.1]
 
 /-- 两个版本都在范围里时主版本相同。 -/
@@ -682,7 +754,7 @@ theorem worker_ignores_mode (h : HostFacts) (a b : Bool) (p : Facts) (c : Contra
     inspect { h with mode := b } p = .accept c := by
   obtain ⟨he, _, hm, _, hk, hl⟩ := (accepted_iff _ p c).mp e
   have hs : p.signer = .bundled := by simpa [workerOk, hw] using hk
-  exact (accepted_iff _ p c).mpr ⟨he, by simp [trusted, hs], hm, by simp [experimentalOk, hx], hk, by simpa [loopbackOk, hs] using hl⟩
+  exact (accepted_iff _ p c).mpr ⟨he, by simp [trusted, hs], hm, by simp [experimentalOk, hx], hk, by simpa [loopbackOk, loopbackOriginOk, hs] using hl⟩
 
 -- R-37. 不带工作进程的包，判定和原来一样。
 theorem without_worker_unchanged (h : HostFacts) (p : Facts) (hw : p.worker = false) :
@@ -715,7 +787,7 @@ theorem accepted_network_formed (h : HostFacts) (p : Facts) (c : Contract) (e : 
     networkFormed p.network = true := by
   obtain ⟨_, _, ⟨_, _, hf, _⟩, _⟩ := (formalCheck_accept _ _ p c).mp ((accepted_iff h p c).mp e).2.2.1
   simp only [written, Bool.and_eq_true] at hf
-  exact hf.2
+  exact hf.1.2
 
 -- R-77. 随附信任根签名的包声明任何回环目的地，无论开发者模式和白名单怎样，一律不准入。
 theorem bundled_never_loopback (h : HostFacts) (p : Facts) (c : Contract) (d : NetworkDest)
@@ -723,8 +795,8 @@ theorem bundled_never_loopback (h : HostFacts) (p : Facts) (c : Contract) (d : N
     inspect h p ≠ .accept c := by
   intro e
   have hl := ((accepted_iff h p c).mp e).2.2.2.2.2
-  simp only [loopbackOk, List.all_eq_true] at hl
-  have hcheck := hl d hd
+  simp only [loopbackOk, loopbackOriginOk, Bool.and_eq_true, List.all_eq_true] at hl
+  have hcheck := hl.1 d hd
   simp [hlb, hs] at hcheck
 
 -- R-77. 回环目的地能准入，必须同时满足开发者模式打开、本机开发密钥签名且来源在逐个允许清单里。
@@ -732,8 +804,8 @@ theorem loopback_requires_dev_local_allowlist (h : HostFacts) (p : Facts) (c : C
     (e : inspect h p = .accept c) (hd : d ∈ p.network) (hlb : isLoopbackOrigin d.origin = true) :
     h.mode = true ∧ p.signer = .localKey ∧ d.origin ∈ h.loopbackOrigins := by
   have hl := ((accepted_iff h p c).mp e).2.2.2.2.2
-  simp only [loopbackOk, List.all_eq_true] at hl
-  have hcheck := hl d hd
+  simp only [loopbackOk, loopbackOriginOk, Bool.and_eq_true, List.all_eq_true] at hl
+  have hcheck := hl.1 d hd
   simp only [hlb, Bool.not_true, Bool.false_or, Bool.and_eq_true, beq_iff_eq, List.contains_eq_mem, decide_eq_true_eq] at hcheck
   exact ⟨hcheck.1.1, hcheck.1.2, hcheck.2⟩
 
@@ -801,5 +873,100 @@ theorem widened_path_is_widened (curNet candNet : List NetworkDest) (d : Network
     obtain ⟨op, hop, hpc⟩ := List.any_eq_true.mp hp
     have hf := hnone oldD hold hmatch.1.1.1 hmatch.1.1.2 op hop
     simp [hf] at hpc
+
+-- R-82. 准入的包，清单 `accounts` 字段写法必然规范。
+theorem accepted_accounts_formed (h : HostFacts) (p : Facts) (c : Contract) (e : inspect h p = .accept c) :
+    accountsFormed p.network p.accounts = true := by
+  obtain ⟨_, _, ⟨_, _, hf, _⟩, _⟩ := (formalCheck_accept _ _ p c).mp ((accepted_iff h p c).mp e).2.2.1
+  simp only [written, Bool.and_eq_true] at hf
+  exact hf.2
+
+-- R-82. 准入的包中，每个账户槽位的受众必然等于所引用联网目的地的来源。
+theorem accepted_account_audience_matches_dest (h : HostFacts) (p : Facts) (c : Contract) (a : AccountSlot)
+    (e : inspect h p = .accept c) (ha : a ∈ p.accounts) :
+    ∃ d ∈ p.network, d.id = a.destination ∧ a.audience = d.origin := by
+  have hform := accepted_accounts_formed h p c e
+  simp only [accountsFormed, Bool.and_eq_true, List.all_eq_true] at hform
+  have hvalid := hform.2 a ha
+  unfold validAccountSlot at hvalid
+  simp only [Bool.and_eq_true] at hvalid
+  have hmatch := hvalid.2
+  cases hf : p.network.find? (fun d => d.id == a.destination) with
+  | none => simp [hf] at hmatch
+  | some dest =>
+    simp only [hf, Bool.and_eq_true, beq_iff_eq] at hmatch
+    have hmem := List.mem_of_find?_eq_some hf
+    have hid : dest.id = a.destination := by
+      have := List.find?_some hf
+      simpa using this
+    exact ⟨dest, hmem, hid, hmatch.1.1⟩
+
+-- R-82. 随附信任根签名的包在账户槽位声明回环身份提供方，无论开发者模式和白名单怎样，一律不准入。
+theorem bundled_never_account_loopback (h : HostFacts) (p : Facts) (c : Contract) (a : AccountSlot)
+    (hs : p.signer = .bundled) (ha : a ∈ p.accounts) (hlb : isLoopbackOrigin a.issuer = true) :
+    inspect h p ≠ .accept c := by
+  intro e
+  have hl := ((accepted_iff h p c).mp e).2.2.2.2.2
+  simp only [loopbackOk, loopbackOriginOk, Bool.and_eq_true, List.all_eq_true] at hl
+  have hcheck := hl.2 a ha
+  simp [hlb, hs] at hcheck
+
+-- R-82. 账户槽位回环身份提供方能准入，必须同时满足开发者模式开、本机开发密钥签名且来源在逐个允许清单里。
+theorem account_loopback_requires_dev_local_allowlist (h : HostFacts) (p : Facts) (c : Contract) (a : AccountSlot)
+    (e : inspect h p = .accept c) (ha : a ∈ p.accounts) (hlb : isLoopbackOrigin a.issuer = true) :
+    h.mode = true ∧ p.signer = .localKey ∧ a.issuer ∈ h.loopbackOrigins := by
+  have hl := ((accepted_iff h p c).mp e).2.2.2.2.2
+  simp only [loopbackOk, loopbackOriginOk, Bool.and_eq_true, List.all_eq_true] at hl
+  have hcheck := hl.2 a ha
+  simp only [hlb, Bool.not_true, Bool.false_or, Bool.and_eq_true, beq_iff_eq, List.contains_eq_mem, decide_eq_true_eq] at hcheck
+  exact ⟨hcheck.1.1, hcheck.1.2, hcheck.2⟩
+
+-- R-82、D-119. 升级时账户范围变宽或变更 `clientId` 且未经显式重确认，一律答复 `ACCOUNT_RECONFIRM`，绝不生效。
+theorem widened_accounts_requires_reconfirm (h : HostFacts) (current : Contract) (curNet : List NetworkDest)
+    (curAccs : List AccountSlot) (p : Facts) (c : Contract) (netReconf : Bool)
+    (hw : accountsWidened curAccs p.accounts = true) :
+    updateAccounts h current curNet curAccs p netReconf false ≠ .accept c := by
+  unfold updateAccounts
+  cases updateNetwork h current curNet p netReconf with
+  | reject _ => simp
+  | accept _ => simp [hw]
+
+-- R-82. 账户槽位未变宽时，升级不需要额外账户重确认，与 `updateNetwork` 判定一致。
+theorem unwidened_accounts_no_reconfirm (h : HostFacts) (current : Contract) (curNet : List NetworkDest)
+    (curAccs : List AccountSlot) (p : Facts) (netReconf : Bool)
+    (hw : accountsWidened curAccs p.accounts = false) :
+    updateAccounts h current curNet curAccs p netReconf false = updateNetwork h current curNet p netReconf := by
+  unfold updateAccounts
+  cases updateNetwork h current curNet p netReconf <;> simp [hw]
+
+-- R-82、D-119. 升级改动 `clientId`（现版同槽位编号下不存在相同 `clientId`），必判定为账户范围变宽。
+theorem changed_clientId_is_widened (curAccs candAccs : List AccountSlot) (a : AccountSlot)
+    (ha : a ∈ candAccs) (hnone : ∀ oldA ∈ curAccs, oldA.id = a.id → oldA.clientId ≠ a.clientId) :
+    accountsWidened curAccs candAccs = true := by
+  unfold accountsWidened
+  cases hall : candAccs.all (fun newA => curAccs.any (fun oldA => accountCoveredBy oldA newA))
+  · rfl
+  · exfalso
+    have hcov := (List.all_eq_true.mp hall) a ha
+    obtain ⟨oldA, hold, hmatch⟩ := List.any_eq_true.mp hcov
+    simp only [accountCoveredBy, Bool.and_eq_true, beq_iff_eq] at hmatch
+    exact hnone oldA hold hmatch.1.1.1.1.1.1.1 hmatch.1.1.1.1.1.2
+
+-- R-82. 候选对某槽位新增现版未包含的权限范围 `scope`，必判定为变宽。
+theorem added_account_scope_is_widened (curAccs candAccs : List AccountSlot) (a : AccountSlot) (sc : String)
+    (ha : a ∈ candAccs) (hsc : sc ∈ a.scopes)
+    (hnone : ∀ oldA ∈ curAccs, oldA.id = a.id → oldA.issuer = a.issuer → oldA.clientId = a.clientId → sc ∉ oldA.scopes) :
+    accountsWidened curAccs candAccs = true := by
+  unfold accountsWidened
+  cases hall : candAccs.all (fun newA => curAccs.any (fun oldA => accountCoveredBy oldA newA))
+  · rfl
+  · exfalso
+    have hcov := (List.all_eq_true.mp hall) a ha
+    obtain ⟨oldA, hold, hmatch⟩ := List.any_eq_true.mp hcov
+    simp only [accountCoveredBy, Bool.and_eq_true, beq_iff_eq] at hmatch
+    have hmem : sc ∈ oldA.scopes := by
+      have hs' := (List.all_eq_true.mp hmatch.1.1.2) sc hsc
+      simpa [List.contains_eq_mem] using hs'
+    exact hnone oldA hold hmatch.1.1.1.1.1.1.1 hmatch.1.1.1.1.1.1.2 hmatch.1.1.1.1.1.2 hmem
 
 end Formal.Admission

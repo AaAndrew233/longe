@@ -270,6 +270,17 @@ public sealed partial class HostService(string home, PackageSource source, IStar
         }
     }
 
+    // R-82. Declared normalized account slots of the currently installed active/disabled package.
+    internal IReadOnlyList<NormalizedAccountSlot> ActiveAccounts()
+    {
+        lock (gate)
+        {
+            var r = Snapshot();
+            var app = r == null ? null : Installed(r)?.Application;
+            return app == null ? [] : AppAccountPolicy.NormalizeAll(app.Network, app.Accounts);
+        }
+    }
+
     // R-48. The verified package on record, enabled or not, with developer mode on or closed. Reading it runs nothing.
     internal VerifiedPackage OnRecord()
     {
