@@ -14,7 +14,7 @@ using CoreAdmission = Longe.Core.Admission;
 
 namespace Longe.Host.Tests;
 
-/// <summary>M15 #333, M15-8, M15-9, Shiye R-11..R-13, Workbench R-59, Host R-29, R-35, R-36, R-39.
+/// <summary>M15 #333, M15-8, M15-9, Shiye R-11..R-13, Workbench R-61, Host R-29, R-35, R-36, R-39.
 /// Covers all acceptance criteria for one-click note capture into Shiye Notes:
 /// 1) Admission.Interfaces admits longe.note.capture@1 without developer mode + R-35 default wiring with bundled Shiye.
 /// 2) Host injects verified callerIdentity on both page (WiringRequest) and worker (WorkerRequest) paths;
