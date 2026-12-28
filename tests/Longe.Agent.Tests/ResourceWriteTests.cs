@@ -800,6 +800,8 @@ public sealed class ResourceWriteTests : IDisposable
             Directory.CreateDirectory(Path.Combine(to, Path.GetRelativePath(from, dir)));
         foreach (var file in Directory.GetFiles(from, "*", SearchOption.AllDirectories))
         {
+            // Held by the live desk; the reopened one makes its own.
+            if (Path.GetFileName(file) == "writer.lock") continue;
             using var source = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var copy = File.Create(Path.Combine(to, Path.GetRelativePath(from, file)));
             source.CopyTo(copy);
