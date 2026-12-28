@@ -50,7 +50,7 @@ let legacyAvailable = false
 let loadSeq = 0
 
 const refusals = {
-  stale: '笔记已在其他窗口保存过，请刷新后重试。',
+  stale: '笔记刚在别处存过，请再试一次。',
   corrupted: '私有目录索引或笔记本文件损坏，未覆盖原文件。请先到应用管理导出数据。',
   not_found: '找不到目标笔记本或笔记。',
   bad_id: '编号格式无效。',
@@ -101,6 +101,17 @@ function sliceChunk(text, from) {
   return { chunk: text.slice(from, at), next: at < text.length ? at : null }
 }
 
+// The revision belongs to the whole library: a save in another window or by Longe moves it without touching what
+// is open here. Naming, adding and removing stay right after such a move, so they ask once more.
+async function change(operation, input) {
+  try { return await ask(operation, { ...input, revision }) }
+  catch (err) {
+    if (!err.refused || err.message !== 'stale') throw err
+    revision = (await ask('state', { from: 0 })).revision
+    return ask(operation, { ...input, revision })
+  }
+}
+
 function shortId(id) {
   return id && id.length > 8 ? id.slice(-6) : (id || '')
 }
@@ -146,7 +157,7 @@ function renderBooks() {
     const sourceBadge = b.sourceKey ? ' · 已关联来源' : (b.isUncategorized ? ' · 未归类' : '')
     sub.textContent = (nameCounts.get(b.name) > 1 ? '同名 #' : '#') + shortId(b.id) + sourceBadge
     btn.append(sub)
-    btn.onclick = () => selectBook(b.id)
+    btn.onclick = () => goToBook(b.id)
     bookListEl.append(btn)
   }
 }
@@ -190,7 +201,7 @@ function renderNotes() {
     sub.className = 'rowSub'
     sub.textContent = n.id === activeNote?.id && activeNote.isNew ? '未保存草稿' : '#' + shortId(n.id)
     btn.append(top, sub)
-    btn.onclick = () => selectNote(n.id)
+    btn.onclick = () => goToNote(n.id)
     noteListEl.append(btn)
   }
 }
@@ -287,7 +298,33 @@ async function fetchNoteBody(bookId, noteId) {
     body += part.text || ''
     from = part.next
   }
-  return { id: meta.id, title: meta.title || '', body, updatedAt: meta.updatedAt || '', isNew: false }
+  return { id: meta.id, title: meta.title || '', body, updatedAt: meta.updatedAt || '', digest: meta.digest, isNew: false }
+}
+
+// Unsaved text never goes away by itself. Going to another note saves first, and a failed save stays here.
+async function settled() {
+  if (busy) return false
+  if (hasDirty()) await saveAll()
+  return !busy && !hasDirty()
+}
+
+async function goToBook(bookId) {
+  if (bookId !== selectedBookId && await settled()) await selectBook(bookId)
+}
+
+async function goToNote(noteId) {
+  if (noteId !== selectedNoteId && await settled()) await selectNote(noteId)
+}
+
+// Something was saved elsewhere. Lists follow it; what is being written here stays.
+async function refreshOutside(bookId = selectedBookId, noteId = selectedNoteId) {
+  if (!busy && !hasDirty()) return reloadAll(bookId, noteId)
+  const open = selectedBookId
+  try {
+    await fetchBooks()
+    if (open && open === selectedBookId && books.some(b => b.id === open)) await fetchBookNotes(open)
+    render()
+  } catch { /* The lists stay as they were; saving explains itself. */ }
 }
 
 async function selectBook(bookId, preferNoteId = null) {
@@ -330,6 +367,7 @@ async function selectNote(noteId, parentSeq = null) {
   try {
     const loaded = await fetchNoteBody(selectedBookId, noteId)
     if (seq !== loadSeq || window.Longe.signal.aborted) return
+    if (hasDirty() && activeNote) { selectedNoteId = activeNote.id; render(); return }
     activeNote = loaded
     setStatus('已保存', 'ok')
     render()
@@ -366,6 +404,39 @@ async function reloadAll(keepBookId = null, keepNoteId = null) {
   }
 }
 
+// Sends one text in pieces. The note is looked at first: a revision that moved on for another reason is taken
+// over, a note that changed under this edit is not written over.
+async function sendNote(note, title, body) {
+  for (let round = 0; ; round++) {
+    if (!note.isNew) {
+      let current = null
+      try { current = await ask('note', { bookId: selectedBookId, noteId: note.id, from: 0 }) }
+      catch (err) { if (!err.refused || err.message !== 'not_found') throw err }
+      if (current?.note.digest !== note.digest) throw Object.assign(new Error('changed'), { refused: true })
+      revision = current.revision
+    }
+    try {
+      let offset = 0, uploadId = null
+      while (true) {
+        const { chunk, next } = sliceChunk(body, offset)
+        const isLast = next == null
+        const payload = { bookId: selectedBookId, chunk, offset, total: body.length, commit: isLast, revision }
+        if (!note.isNew) payload.noteId = note.id
+        if (uploadId) payload.uploadId = uploadId
+        if (isLast) payload.title = title
+        const res = await ask('saveNote', payload)
+        revision = res.revision
+        if (isLast) return res.note
+        uploadId = res.uploadId
+        offset = next
+      }
+    } catch (err) {
+      if (!err.refused || err.message !== 'stale' || round === 2) throw err
+      revision = (await ask('state', { from: 0 })).revision
+    }
+  }
+}
+
 async function saveAll() {
   if (busy || !selectedBookId || !hasDirty()) return
   busy = true
@@ -373,52 +444,37 @@ async function saveAll() {
   setStatus('保存中…')
   try {
     if (bookNameDirty) {
-      const nextName = bookNameInput.value.trim().slice(0, 48) || '未命名笔记本'
-      const renamed = await ask('renameBook', { bookId: selectedBookId, name: nextName, revision })
+      const typed = bookNameInput.value
+      const renamed = await change('renameBook', { bookId: selectedBookId, name: typed.trim().slice(0, 48) || '未命名笔记本' })
       revision = renamed.revision
       const bk = currentBook()
       if (bk) bk.name = renamed.book.name
-      bookNameDirty = false
+      bookNameDirty = bookNameInput.value !== typed
     }
     if (noteDirty && activeNote) {
-      const body = activeNote.body
-      const title = (activeNote.title || '').slice(0, 120) || '无标题'
-      const targetNoteId = activeNote.isNew ? null : activeNote.id
-      let offset = 0
-      let uploadId = null
-      let saved = null
-      while (true) {
-        const { chunk, next } = sliceChunk(body, offset)
-        const isLast = next == null
-        const payload = {
-          bookId: selectedBookId,
-          chunk,
-          offset,
-          total: body.length,
-          commit: isLast,
-          revision
-        }
-        if (targetNoteId) payload.noteId = targetNoteId
-        if (uploadId) payload.uploadId = uploadId
-        if (isLast) payload.title = title
-        const res = await ask('saveNote', payload)
-        revision = res.revision
-        if (isLast) {
-          saved = res.note
-          break
-        }
-        uploadId = res.uploadId
-        offset = next
-      }
-      activeNote = { id: saved.id, title: saved.title, body, updatedAt: saved.updatedAt, isNew: false }
+      const { title: typedTitle, body } = activeNote
+      const saved = await sendNote(activeNote, typedTitle.slice(0, 120) || '无标题', body)
+      // What was typed while it was being saved is still unsaved.
+      const typedOn = activeNote.title !== typedTitle || activeNote.body !== body
+      activeNote = { id: saved.id, title: typedOn ? activeNote.title : saved.title, body: activeNote.body,
+        updatedAt: saved.updatedAt, digest: saved.digest, isNew: false }
       selectedNoteId = saved.id
-      noteDirty = false
+      noteDirty = typedOn
       await fetchBooks()
       await fetchBookNotes(selectedBookId)
     }
-    setStatus('已保存', 'ok')
+    if (hasDirty()) setStatus('有修改未保存', 'dirty')
+    else setStatus('已保存', 'ok')
   } catch (err) {
-    setStatus(explain(err), 'error')
+    if (err?.refused && err.message === 'changed') {
+      // Both stay: the saved one as it is, and this one as a new note.
+      activeNote = { ...activeNote, id: 'draft_' + Date.now(), updatedAt: '', digest: undefined, isNew: true }
+      selectedNoteId = activeNote.id
+      setStatus('这条笔记已在别处改过。再按保存，会把你写的另存为一条，两份都留。', 'error')
+      await fetchBookNotes(selectedBookId).catch(() => {})
+    } else {
+      setStatus(explain(err), 'error')
+    }
   } finally {
     busy = false
     render()
@@ -434,13 +490,13 @@ newBookBtn.onclick = () => {
 }
 
 async function createBook() {
-  if (busy) return
+  if (!await settled()) return
   const name = newBookName.value.trim().slice(0, 48) || '未命名笔记本'
   busy = true
   setStatus('正在新建笔记本…')
   render()
   try {
-    const res = await ask('createBook', { name, revision })
+    const res = await change('createBook', { name })
     revision = res.revision
     newBookForm.hidden = true
     await fetchBooks()
@@ -459,9 +515,8 @@ newBookName.onkeydown = e => {
   else if (e.key === 'Escape') newBookForm.hidden = true
 }
 
-newNoteBtn.onclick = () => {
-  const book = currentBook()
-  if (!book || busy) return
+newNoteBtn.onclick = async () => {
+  if (!currentBook() || !await settled()) return
   const draftId = 'draft_' + Date.now()
   activeNote = { id: draftId, title: '新笔记', body: '', updatedAt: '', isNew: true }
   selectedNoteId = draftId
@@ -487,7 +542,7 @@ deleteNoteBtn.onclick = async () => {
   setStatus('正在删除…')
   render()
   try {
-    const res = await ask('deleteNote', { bookId: book.id, noteId: activeNote.id, revision })
+    const res = await change('deleteNote', { bookId: book.id, noteId: activeNote.id })
     revision = res.revision
     activeNote = null
     selectedNoteId = null
@@ -604,7 +659,7 @@ window.addEventListener('longe:workspace', ({ detail }) => {
       updateMigrationChrome()
     }
     if (detail.legacyMigration.migrated) {
-      reloadAll(selectedBookId, selectedNoteId)
+      refreshOutside()
     }
   }
   if (detail?.noteCaptured) {

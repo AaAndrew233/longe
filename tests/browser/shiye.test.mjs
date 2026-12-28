@@ -214,6 +214,65 @@ test('M6 #136 + M15 #332 / Bundled Shiye worker, legacy migration, 300k note, cl
   await shFrame.locator('#status').getByText('已保存').waitFor({ timeout: 30000 })
   await shFrame.locator('#noteChars').getByText('300,000 字').waitFor()
 
+  // Text typed while a save is on its way stays unsaved, and going to another note saves it first.
+  const bodyOf = frame => frame.locator('#noteBody').evaluate(ta => ta.value)
+  const write = (frame, text) => frame.locator('#noteBody').evaluate((ta, value) => {
+    ta.value += value
+    ta.dispatchEvent(new Event('input', { bubbles: true }))
+  }, text)
+  await shFrame.locator('#noteBody').evaluate(ta => {
+    ta.value += '第一句'
+    ta.dispatchEvent(new Event('input', { bubbles: true }))
+    document.getElementById('saveBtn').click()
+    ta.value += '第二句'
+    ta.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await shFrame.locator('#status').getByText('有修改未保存').waitFor()
+  await shFrame.locator('#saveBtn:enabled').waitFor({ timeout: 30000 })
+  assert.ok((await bodyOf(shFrame)).endsWith('第一句第二句'))
+  const other = shFrame.locator('#noteList .rowItem').filter({ hasNotText: '三十万字书稿' }).first()
+  await press(page, other)
+  await shFrame.locator('#noteTitle').evaluate(async el => {
+    for (let i = 0; el.value === '三十万字书稿' && i < 600; i++) await new Promise(r => setTimeout(r, 50))
+  })
+  await press(page, shFrame.locator('#noteList .rowItem').filter({ hasText: '三十万字书稿' }))
+  await shFrame.locator('#noteChars').getByText('300,006 字').waitFor({ timeout: 30000 })
+  assert.ok((await bodyOf(shFrame)).endsWith('第一句第二句'))
+
+  // The same note changed in a second window: neither text is lost.
+  await press(page, shFrame.locator('#newNoteBtn'))
+  await shFrame.locator('#noteTitle').fill('两处同改')
+  await shFrame.locator('#noteBody').fill('原文')
+  await press(page, shFrame.locator('#saveBtn'))
+  await shFrame.locator('#status').getByText('已保存').waitFor()
+  run('./desktop/应用管理.command')
+  const rival = await ctx.newPage()
+  await rival.goto(readFileSync(env.LONGE_TEST_FILE, 'utf8'))
+  await rival.locator(`#list article[data-key="${shiyeKey}"]`).getByRole('button', { name: '打开', exact: true }).click()
+  const rivalFrame = appFrame(rival)
+  await press(rival, rivalFrame.locator('#noteList .rowItem').filter({ hasText: '两处同改' }))
+  await rivalFrame.locator('#noteChars').getByText('2 字', { exact: true }).waitFor()
+  await write(rivalFrame, '，乙处添')
+  await press(rival, rivalFrame.locator('#saveBtn'))
+  await rivalFrame.locator('#status').getByText('已保存').waitFor()
+  await rival.close()
+  await write(shFrame, '，甲处添')
+  await press(page, shFrame.locator('#saveBtn'))
+  await shFrame.locator('#status').getByText('两份都留').waitFor()
+  assert.equal(await bodyOf(shFrame), '原文，甲处添')
+  await press(page, shFrame.locator('#saveBtn'))
+  await shFrame.locator('#status').getByText('已保存').waitFor()
+  const twins = shFrame.locator('#noteList .rowItem').filter({ hasText: '两处同改' })
+  assert.equal(await twins.count(), 2)
+  const kept = new Set()
+  for (let i = 0; i < 2; i++) {
+    await press(page, twins.nth(i))
+    await shFrame.locator('#noteChars').getByText('6 字', { exact: true }).waitFor()
+    await shFrame.locator('#status').getByText('已保存').waitFor()
+    kept.add(await bodyOf(shFrame))
+  }
+  assert.deepEqual(kept, new Set(['原文，甲处添', '原文，乙处添']))
+
   async function setTheme(target, toDark) {
     await target.locator('#arrange').click()
     await target.locator('#settingsPage').waitFor()
