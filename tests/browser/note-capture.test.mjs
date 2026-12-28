@@ -9,7 +9,7 @@ import { chromium } from 'playwright-core'
 import { root } from '../../tools/lg/client.mjs'
 import { launchShiyeHost, report, variant } from './shiye-host.mjs'
 
-// M15 #333, M15-8, M15-9, Shiye R-11..R-13, Workbench R-59.
+// M15 #333, M15-8, M15-9, Shiye R-11..R-13, Workbench R-61.
 // Real Chromium E2E test over real Host, bundled Workbench, and bundled Shiye worker covering:
 // 1) Capture Q&A with book provenance while Shiye window is CLOSED -> auto-creates book named by bookTitle,
 //    repeat click returns 「已收，去看看」 with zero duplicate; two same-name books land in separate notebooks;

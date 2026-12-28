@@ -3206,7 +3206,7 @@ function acceptState(data) {
   readAccounts().catch(() => {})
   draw()
 }
-// M15 #333, Shiye R-11..R-13, Workbench R-59.
+// M15 #333, Shiye R-11..R-13, Workbench R-61.
 // Host-trusted one-click note capture from Workbench answers into bundled Shiye.
 // In-memory only: tracks which incognito sessions have already seen the first-time copy warning.
 const incognitoCaptureNotified = new Set()

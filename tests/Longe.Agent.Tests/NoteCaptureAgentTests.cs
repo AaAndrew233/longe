@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Longe.Agent.Tests;
 
-/// <summary>M15 #333, Workbench R-59, Shiye R-11..R-13.
+/// <summary>M15 #333, Workbench R-61, Shiye R-11..R-13.
 /// Verifies that:
 /// 1) Longe Agent has NO note capture tool in any tool schema or capability catalog.
 /// 2) PrepareNoteCapture extracts authoritative provenance strictly from turn material records, NEVER from model prose.

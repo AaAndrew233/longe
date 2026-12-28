@@ -4,7 +4,7 @@ using Longe.Agent.Core.References;
 
 namespace Longe.Agent;
 
-// M15 #333, M15-8, M15-9, Shiye R-11..R-13, Workbench R-59.
+// M15 #333, M15-8, M15-9, Shiye R-11..R-13, Workbench R-61.
 // Pure read-only extraction of one Q&A turn and its authoritative material provenance for Host-trusted
 // longe.note.capture@1 dispatch.
 // - Never exposes any Agent tool for capturing notes.
@@ -35,7 +35,7 @@ public sealed partial class AgentDesk
     // disappears when the session/desk closes.
     private readonly Dictionary<(string SessionId, long AnswerSeq), string> incognitoCaptureKeys = [];
 
-    /// <summary>M15 #333, Workbench R-59. Read-only preparation of one Q&amp;A answer for capture into Shiye Notes.
+    /// <summary>M15 #333, Workbench R-61. Read-only preparation of one Q&amp;A answer for capture into Shiye Notes.
     /// Extracts question, answer and authoritative material provenance solely from the session journal (never from
     /// model output text), never mutates the journal, and enforces the 64 KiB no-truncation boundary.</summary>
     public PreparedNoteCapture PrepareNoteCapture(string sessionId, long answerSeq, string? bundledShiyeIdentity = null)
