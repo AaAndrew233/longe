@@ -6,8 +6,8 @@
 
 | 指标 | 数量 |
 | --- | ---: |
-| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 154 |
-| 已配 `// route:` 契约注解 | 154 |
+| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 166 |
+| 已配 `// route:` 契约注解 | 166 |
 | 未覆盖实时路由 | 0 |
 | 过期注解（代码已移除） | 0 |
 | `/api/wiring/follow` WebSocket 帧协议条目 | 12 |
@@ -40,6 +40,14 @@
 | `GET` | `/api/wiring/follow` | Wiring WebSocket | `covered` |
 | `POST` | `/api/wiring/revoke` | Wiring REST | `covered` |
 | `POST` | `/api/usage` | Usage (D-43) | `covered` |
+| `GET` | `/api/accounts` | Remote Accounts (R-82..R-86) | `covered` |
+| `POST` | `/api/accounts/connect` | Remote Accounts (R-82..R-86) | `covered` |
+| `POST` | `/api/accounts/consent-preview` | Remote Accounts (R-82..R-86) | `covered` |
+| `GET` | `/api/accounts/login/{loginId}` | Remote Accounts (R-82..R-86) | `covered` |
+| `POST` | `/api/accounts/login/{loginId}/cancel` | Remote Accounts (R-82..R-86) | `covered` |
+| `POST` | `/api/accounts/revoke-app` | Remote Accounts (R-82..R-86) | `covered` |
+| `POST` | `/api/accounts/sign-out` | Remote Accounts (R-82..R-86) | `covered` |
+| `POST` | `/api/accounts/status` | Remote Accounts (R-82..R-86) | `covered` |
 | `POST` | `/api/actions` | Host & Apps | `covered` |
 | `POST` | `/api/authority` | Host & Apps | `covered` |
 | `POST` | `/api/call` | Host & Apps | `covered` |
@@ -51,6 +59,10 @@
 | `GET` | `/api/export/{key}` | Host & Apps | `covered` |
 | `GET` | `/api/files/{key}` | Host & Apps | `covered` |
 | `GET` | `/api/history/{key}` | Host & Apps | `covered` |
+| `GET` | `/api/network/diagnostics` | App Network (R-77..R-81) | `covered` |
+| `GET` | `/api/network/loopback` | App Network (R-77..R-81) | `covered` |
+| `POST` | `/api/network/loopback` | App Network (R-77..R-81) | `covered` |
+| `POST` | `/api/network/request` | App Network (R-77..R-81) | `covered` |
 | `GET` | `/api/open/{key}` | Host & Apps | `covered` |
 | `POST` | `/api/picker` | Host & Apps | `covered` |
 | `GET` | `/api/preferences` | Preferences & Rail | `covered` |

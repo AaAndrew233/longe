@@ -154,6 +154,10 @@ def unit():
         raise ValueError("Missing ROUTES.md EndpointDataSource contract gate")
     if sum(name.startswith("Longe.Host.Tests.JsonContractTests.") for name in names) < 9:
         raise ValueError("Missing generated JSON compatibility cases")
+    if sum(name.startswith("Longe.Host.Tests.AppNetworkTests.") for name in names) < 11:
+        raise ValueError("Missing M15 #330 application network egress cases")
+    if sum(name.startswith("Longe.Host.Tests.AppAccountTests.") for name in names) < 11:
+        raise ValueError("Missing M15 #331 remote account slot cases")
     return {"passed": passed, "injectionCases": len(binding), "crossEndCases": len(cross_end),
             "nestedCases": len(nested), "viewCases": len(views), "handoff": sorted(required),
             "takenFromReuse": ported, "wired": wired, "backgroundPrograms": len(programs), "bundled": len(bundled)}
@@ -286,8 +290,10 @@ def formal():
     if len(reins_cases) != 1422 or len(reins_replays) != len(reins_cases) or len(set(reins_replays)) != len(reins_cases):
         raise ValueError("Incomplete or duplicate liupei reins replay")
     m4 = {}
-    # Host F-12 (D-99) is checked with them: it widens the same admission and answers the same wirings.
-    for file, cls, expected in (("admission-vectors.json", "AdmissionFormalVectorTests", 660),
+    # Host F-12 (D-99), M15 #330 (R-77..R-81), and M15 #331 (R-82..R-86, D-118, D-119).
+    for file, cls, expected in (("admission-vectors.json", "AdmissionFormalVectorTests", 718),
+                                ("app-network-vectors.json", "AppNetworkFormalVectorTests", 87),
+                                ("app-accounts-vectors.json", "AppAccountsFormalVectorTests", 51),
                                 ("memory-selection-vectors.json", "MemorySelectionFormalVectorTests", 40),
                                 ("dependencies-vectors.json", "DependenciesFormalVectorTests", 459),
                                 ("developer-mode-vectors.json", "DeveloperModeFormalVectorTests", 158),
@@ -609,6 +615,20 @@ def browser():
     run(["python3","-B","build/check-results.py","remote-access.xml"])
     if len(list(ET.parse(output("remote-access.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing remote access UI checks")
+    # Host F-18 / S-73..S-75 / R-77..R-81 (M15 #330). App network allowlist, window.Longe.request, preview/detail/reconfirm.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "app-network.xml"),"tests/browser/app-network.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","app-network.xml"])
+    if len(list(ET.parse(output("app-network.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing M15 #330 app-network browser checks")
+    # Host F-19 / S-76..S-81 / R-82..R-86 (M15 #331, D-118, D-119). Remote account slots, Kestrel loopback login, trusted 账户 page.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "app-accounts.xml"),"tests/browser/app-accounts.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","app-accounts.xml"])
+    if len(list(ET.parse(output("app-accounts.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing M15 #331 app-accounts browser checks")
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
                  "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
                  "agent-liupei-agent-1024","agent-liupei-agent-702",
