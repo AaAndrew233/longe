@@ -276,6 +276,8 @@ test('M15 #330 / browser E2E: loopback allowlist, preview, window.Longe.request,
   await upgraded.waitFor()
 
   await upgraded.getByRole('button', { name: '打开' }).click()
+  // The stopped page of the old version is still in front until the new one takes its place.
+  await frame.locator('title', { hasText: '1.1.0' }).waitFor({ state: 'attached' })
   const postRes = await clickAndRead('postV2')
   assert.equal(postRes.ok, true)
   assert.equal(postRes.res.status, 200)
