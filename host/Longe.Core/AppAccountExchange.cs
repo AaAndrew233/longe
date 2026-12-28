@@ -242,6 +242,7 @@ internal sealed class TokenExchangeClient
 
             var approvedScopes = !string.IsNullOrWhiteSpace(scopeStr)
                 ? scopeStr.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Except(ApplicationCenter.ProtocolScopes, StringComparer.Ordinal)
                     .Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray()
                 : requestedScopes.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray();
 

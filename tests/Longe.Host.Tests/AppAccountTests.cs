@@ -815,6 +815,41 @@ public sealed class AppAccountTests : IDisposable
     }
 
     [Fact]
+    public async Task UninstallDuringLogin_EndsTheLogin_AndALateCallbackLeavesNothingForAReinstall()
+    {
+        await using var idp = await FakeOAuthProvider.StartAsync();
+        await using var svcA = await FakeBusinessService.StartAsync(idp);
+        var vault = new InMemoryAccountSecretVault();
+        await using var runtime = new HostRuntime();
+        await runtime.StartAsync();
+        var browser = new CapturingNoOpBrowserLauncher();
+        await using var center = CreateCenter(runtime, vault, browser);
+        await center.StartAsync();
+        await center.SetLoopbackOriginAsync(new LoopbackAllowlistChange(idp.Origin, true));
+        await center.SetLoopbackOriginAsync(new LoopbackAllowlistChange(svcA.Origin, true));
+
+        var pkg = MakeApp("late",
+            network: [new("svc-a", svcA.Origin, ["/open/v1/"], ["GET"])],
+            accounts: [new("main", idp.Origin, "client-a", "svc-a", null, ["books:read"], ["/open/v1/books/"], ["GET"])]);
+        var key = await InstallOrUpgradeAsync(center, pkg);
+        var start = await center.StartAccountConnectAsync(new AccountTargetRequest(key, "main"));
+        Assert.Equal("pending", start.Phase);
+        var asked = Uri.UnescapeDataString(browser.LaunchedUris.Single().Query);
+        Assert.Contains("scope=openid offline_access books:read", asked);
+
+        await UninstallAsync(center, key);
+        Assert.Equal("cancelled", center.GetAccountLoginStatus(start.LoginId!).Phase);
+        using var http = new HttpClient();
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => http.GetAsync(browser.LaunchedUris.Single()));
+
+        await InstallOrUpgradeAsync(center, pkg);
+        var group = Assert.Single(center.AccountsState().Groups);
+        Assert.False(group.SignedIn);
+        Assert.False(Assert.Single(group.Apps).Consented);
+        Assert.Equal(0, vault.EntryCount);
+    }
+
+    [Fact]
     public async Task A138_ChunkedVault_10KBRefreshToken_Respects4096Ceiling_AndDiscoverySecurity()
     {
         // 1. 10,000-byte refresh token stored without relaxing the 4,096-byte per-entry ceiling!
@@ -1189,6 +1224,10 @@ public sealed class AppAccountTests : IDisposable
                     var expectedChallenge = ApplicationCenter.ComputePkceS256Challenge(verifier);
                     if (expectedChallenge != stored.CodeChallenge)
                         return Results.Text("{\"error\":\"invalid_grant\"}", "application/json", statusCode: 400);
+
+                    // OpenIddict: no `offline_access`, no refresh token.
+                    if (!stored.Scopes.Contains("offline_access"))
+                        return Results.Text("{\"access_token\":\"at_only\",\"token_type\":\"Bearer\",\"expires_in\":300}", "application/json");
 
                     var rt = self.NewRefreshToken();
                     var aud = string.IsNullOrEmpty(reqResource) ? stored.Resources.FirstOrDefault() ?? self.Origin : reqResource;

@@ -11,6 +11,7 @@ public sealed partial class ApplicationCenter
 {
     public static readonly TimeSpan DefaultAccountLoginTimeout = TimeSpan.FromMinutes(5);
     private const int MaxFinishedLoginEntries = 32;
+    internal static readonly string[] ProtocolScopes = ["openid", "offline_access"];
 
     private readonly Lock accountLedgerGate = new();
     private readonly ConcurrentDictionary<string, PendingAccountLogin> pendingLogins = new(StringComparer.Ordinal);
@@ -472,6 +473,15 @@ public sealed partial class ApplicationCenter
         return pending.View();
     }
 
+    /// <summary>R-86, D-8. Ends logins whose slot is going away before its consents are cleared; a late callback
+    /// would otherwise write the consent back and a reinstall would find it.</summary>
+    private async Task CancelPendingLoginsAsync(string appKey, IReadOnlySet<string>? slotIds = null)
+    {
+        foreach (var pending in pendingLogins.Values.Where(p => p.Phase == "pending" &&
+            string.Equals(p.AppKey, appKey, StringComparison.Ordinal) && slotIds?.Contains(p.SlotId) != false).ToArray())
+            await CancelAccountLoginAsync(pending.LoginId).ConfigureAwait(false);
+    }
+
     /// <summary>Awaits completion of one pending login flow (internal helper for deterministic tests).</summary>
     internal async Task<AccountLoginStatusView> WaitAccountLoginAsync(string loginId, TimeSpan timeout)
     {
@@ -605,6 +615,7 @@ public sealed partial class ApplicationCenter
 
         if (droppedOrChangedSlots.Count > 0)
         {
+            await CancelPendingLoginsAsync(appKey, droppedOrChangedSlots).ConfigureAwait(false);
             lock (accountLedgerGate)
             {
                 if (accountsReadable)
@@ -632,6 +643,7 @@ public sealed partial class ApplicationCenter
         string appIdentity,
         IReadOnlyList<NormalizedAccountSlot> previousAccounts)
     {
+        await CancelPendingLoginsAsync(appKey).ConfigureAwait(false);
         lock (accountLedgerGate)
         {
             if (accountsReadable)
@@ -932,7 +944,9 @@ public sealed partial class ApplicationCenter
             "state=" + Uri.EscapeDataString(state),
             "code_challenge=" + Uri.EscapeDataString(codeChallenge),
             "code_challenge_method=S256",
-            "scope=" + Uri.EscapeDataString(string.Join(' ', scopes)),
+            // The slot scopes alone get no refresh token and no account identity from an OpenID provider:
+            // `offline_access` asks for the former, `openid` for the latter. Neither is an application permission.
+            "scope=" + Uri.EscapeDataString(string.Join(' ', ProtocolScopes.Union(scopes, StringComparer.Ordinal))),
         };
         foreach (var res in resources)
             parts.Add("resource=" + Uri.EscapeDataString(res));

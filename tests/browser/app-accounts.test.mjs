@@ -91,6 +91,12 @@ async function startMockIdpSuite() {
           return
         }
         stored.used = true
+        // OpenIddict: no `offline_access`, no refresh token.
+        if (!stored.scopes.includes('offline_access')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ access_token: randToken('at'), token_type: 'Bearer', expires_in: 300 }))
+          return
+        }
         const rt = randToken('rt')
         const aud = resource || stored.resources[0] || idpOrigin
         const at = randToken('at_' + clientId)
