@@ -521,7 +521,8 @@ internal sealed class ShiyeStore
             var mapKey = CaptureMapKey(callerIdentity!, dedupeKey);
 
             // Dedupe strictly by (callerIdentity, dedupeKey): never touch another caller's note.
-            if (FindCapturedNote(index, mapKey, callerIdentity!, dedupeKey) is { } found)
+            if ((FindCapturedNote(index, mapKey, callerIdentity!, dedupeKey) ??
+                RecoverCapturedNote(index, mapKey, callerIdentity!, dedupeKey, sourceKey)) is { } found)
             {
                 var (existingBook, existingNote) = found;
                 var pointer = $"longe://note/{existingBook.Id}/{existingNote.Id}";
@@ -667,6 +668,29 @@ internal sealed class ShiyeStore
             index.Captures.Remove(mapKey);
         }
         return null;
+    }
+
+    // The book is written before the index. A stop between the two leaves the note in its book without an entry, and
+    // the caller, who got no answer, sends it again: take that note up instead of adding a second one.
+    private (BookDoc Book, NoteDoc Note)? RecoverCapturedNote(IndexDoc index, string mapKey, string callerIdentity,
+        string dedupeKey, string? sourceKey)
+    {
+        var meta = sourceKey != null
+            ? index.Books.FirstOrDefault(b => string.Equals(b.SourceKey, sourceKey, StringComparison.Ordinal))
+            : index.Books.FirstOrDefault(b => b.IsUncategorized)
+                ?? index.Books.FirstOrDefault(b => b.SourceKey == null && b.Name == UncategorizedBookName);
+        if (meta == null) return null;
+        var book = LoadBookRequired(index, meta.Id);
+        var note = book.Notes.FirstOrDefault(n => n.Capture != null &&
+            string.Equals(n.Capture.CallerIdentity, callerIdentity, StringComparison.Ordinal) &&
+            string.Equals(n.Capture.DedupeKey, dedupeKey, StringComparison.Ordinal));
+        if (note == null) return null;
+        ReplaceMeta(index, book);
+        index.Captures ??= new Dictionary<string, CaptureIndexEntry>(StringComparer.Ordinal);
+        index.Captures[mapKey] = new CaptureIndexEntry { BookId = book.Id, NoteId = note.Id };
+        index.Revision++;
+        WriteIndexAtomic(index);
+        return (book, note);
     }
 
     private static void PruneCaptureIndexForBook(IndexDoc index, string bookId)

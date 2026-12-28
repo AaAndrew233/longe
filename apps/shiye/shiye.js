@@ -607,7 +607,7 @@ async function confirmRebindSource() {
   setStatus('正在关联来源…')
   render()
   try {
-    const res = await ask('rebindSource', { bookId: book.id, sourceKey: nextSourceKey, revision })
+    const res = await change('rebindSource', { bookId: book.id, sourceKey: nextSourceKey })
     revision = res.revision
     rebindSourceForm.hidden = true
     await fetchBooks()
@@ -665,7 +665,7 @@ window.addEventListener('longe:workspace', ({ detail }) => {
   if (detail?.noteCaptured) {
     const ptr = typeof detail.noteCaptured.pointer === 'string' ? detail.noteCaptured.pointer : ''
     const match = ptr.match(/^longe:\/\/note\/([^/]+)\/([^/]+)$/)
-    reloadAll(match ? match[1] : selectedBookId, match ? match[2] : selectedNoteId)
+    refreshOutside(match ? match[1] : selectedBookId, match ? match[2] : selectedNoteId)
   }
 })
 

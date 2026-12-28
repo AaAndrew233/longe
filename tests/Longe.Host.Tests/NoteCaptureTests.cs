@@ -191,6 +191,18 @@ public sealed class NoteCaptureTests : IDisposable
             var book1Id = ptr1.Split('/')[3];
             var note1Id = ptr1.Split('/')[4];
 
+            // 2b. A stop after the book was written and before the index was: the repeat takes up that note.
+            var indexPath = Directory.GetFiles(home, "index.json", SearchOption.AllDirectories)
+                .Single(f => File.ReadAllText(f).Contains(book1Id, StringComparison.Ordinal));
+            var indexNode = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(indexPath))!.AsObject();
+            var capturesName = indexNode.Single(p => string.Equals(p.Key, "captures", StringComparison.OrdinalIgnoreCase)).Key;
+            Assert.Single(indexNode[capturesName]!.AsObject());
+            indexNode.Remove(capturesName);
+            File.WriteAllText(indexPath, indexNode.ToJsonString());
+            var resumed = await center.CallNoteCaptureWiringAsync(wbKey, wbGen, shiyeKey, payload1);
+            Assert.Equal("existing", resumed.GetProperty("status").GetString());
+            Assert.Equal(ptr1, resumed.GetProperty("pointer").GetString());
+
             // 3. Same-name second book with DIFFERENT sourceKey -> lands in a SECOND notebook!
             var payload2 = JsonSerializer.SerializeToElement(new NoteCapturePayload(
                 SourceKey: book2Key,
