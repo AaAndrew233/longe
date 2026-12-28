@@ -237,6 +237,49 @@ public sealed class ResourceWriteHostTests : IDisposable
         Assert.Equal("RECEIPT_SPENT", replayRes.GetProperty("code").GetString());
     }
 
+    [Fact]
+    public async Task AcceptedWriteToCapturedNote_IsNotOverwrittenByALaterCapture()
+    {
+        var services = new BuiltinServices(home);
+        await using var runtime = new HostRuntime();
+        await runtime.StartAsync();
+        await using var center = new ApplicationCenter(home, runtime, services) { WorkerLimits = Quick, RestLimit = TimeSpan.FromSeconds(3) };
+        services.ResourceBridge = (userKey, userGen) => new HostResourceBridge(center, userKey, userGen);
+        await center.StartAsync();
+        var (wbKey, shiyeKey) = await InstallBundledWorkbenchAndShiyeAsync(center, services);
+        var generation = (await center.OpenAsync(wbKey)).Generation;
+
+        JsonElement Capture(string answer) => JsonSerializer.SerializeToElement(new NoteCapturePayload(
+            SourceKey: null, BookTitle: null, SourcePointers: null,
+            Entries: [new("question", "冬天读什么？"), new("answer", answer)],
+            SessionPointer: "longe://session/cccccccccccccccccccccccccccccccc",
+            DedupeKey: "longe://session/cccccccccccccccccccccccccccccccc#2"), CoreJsonContext.Strict.NoteCapturePayload);
+
+        var created = await center.CallNoteCaptureWiringAsync(wbKey, generation, shiyeKey, Capture("先读第一版。"));
+        Assert.Equal("created", created.GetProperty("status").GetString());
+        var pointer = created.GetProperty("pointer").GetString()!;
+        var (bookId, noteId) = (pointer.Split('/')[3], pointer.Split('/')[4]);
+
+        async Task<JsonElement> ReadAsync() => await center.CallResourceWiringAsync(wbKey, generation, shiyeKey, "readItem",
+            JsonSerializer.SerializeToElement(new { containerId = bookId, itemId = noteId }));
+
+        const string title = "冬季书单", body = "我接受的修改。";
+        var applied = await center.CallResourceWriteWiringAsync(wbKey, generation, shiyeKey, "apply",
+            JsonSerializer.SerializeToElement(new
+            {
+                containerId = bookId, mode = "update", itemId = noteId,
+                expectedDigest = (await ReadAsync()).GetProperty("digest").GetString(),
+                receiptId = Guid.NewGuid().ToString("N"), title, body,
+                proposedDigest = ResourceWriteTools.ContentDigest(title, body)
+            }));
+        Assert.True(applied.GetProperty("ok").GetBoolean(), applied.GetRawText());
+
+        var again = await center.CallNoteCaptureWiringAsync(wbKey, generation, shiyeKey, Capture("后来重写的答案。"));
+        Assert.Equal("existing", again.GetProperty("status").GetString());
+        Assert.Equal(pointer, again.GetProperty("pointer").GetString());
+        Assert.Equal(body, (await ReadAsync()).GetProperty("item").GetProperty("body").GetString());
+    }
+
     private sealed class KillOnApplyBridge(IExternalResourceBridge inner, Func<int> findPid) : IExternalResourceBridge
     {
         public bool KillNextApply { get; set; }
