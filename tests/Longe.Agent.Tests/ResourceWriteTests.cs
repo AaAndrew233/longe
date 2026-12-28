@@ -794,18 +794,49 @@ public sealed class ResourceWriteTests : IDisposable
         Assert.Equal(applies, bridge.ApplyCalls);
     }
 
+    // Null fields are left out when a record is written, and reading insists on every field without a default. A nullable
+    // field without one therefore makes the whole session unreadable the first time it is null.
+    [Fact]
+    public void EveryNullableFieldInTheSessionJournalHasADefault()
+    {
+        var nulls = new System.Reflection.NullabilityInfoContext();
+        var seen = new HashSet<Type>();
+        var broken = new List<string>();
+        void Visit(Type type)
+        {
+            type = Nullable.GetUnderlyingType(type) ?? type;
+            if (type.IsArray) { Visit(type.GetElementType()!); return; }
+            foreach (var argument in type.GetGenericArguments()) Visit(argument);
+            if (type.IsEnum || type.Namespace?.StartsWith("Longe", StringComparison.Ordinal) != true || !seen.Add(type)) return;
+            var constructor = type.GetConstructors().OrderByDescending(c => c.GetParameters().Length).FirstOrDefault();
+            foreach (var p in constructor?.GetParameters() ?? [])
+            {
+                if (!p.HasDefaultValue && nulls.Create(p).WriteState == System.Reflection.NullabilityState.Nullable)
+                    broken.Add($"{type.Name}.{p.Name}");
+                Visit(p.ParameterType);
+            }
+        }
+        Visit(typeof(Note));
+        Assert.Contains(typeof(ResourceWriteCardMeta), seen);
+        Assert.Empty(broken);
+    }
+
     private static void CopyTree(string from, string to)
     {
         foreach (var dir in Directory.GetDirectories(from, "*", SearchOption.AllDirectories).Prepend(from))
             Directory.CreateDirectory(Path.Combine(to, Path.GetRelativePath(from, dir)));
         foreach (var file in Directory.GetFiles(from, "*", SearchOption.AllDirectories))
         {
-            // Held by the live desk; the reopened one makes its own.
+            // Held by the live desk; the reopened one takes its own.
             if (Path.GetFileName(file) == "writer.lock") continue;
             using var source = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var copy = File.Create(Path.Combine(to, Path.GetRelativePath(from, file)));
             source.CopyTo(copy);
         }
+        // The store refuses files that others could read.
+        if (OperatingSystem.IsWindows()) return;
+        foreach (var entry in Directory.GetFileSystemEntries(to, "*", SearchOption.AllDirectories).Prepend(to))
+            File.SetUnixFileMode(entry, File.GetUnixFileMode(Path.Combine(from, Path.GetRelativePath(to, entry))));
     }
 
     [Fact]

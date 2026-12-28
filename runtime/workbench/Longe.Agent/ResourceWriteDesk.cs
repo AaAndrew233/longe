@@ -85,7 +85,7 @@ public sealed partial class AgentDesk
             CardId, TaskId, Step, Proposer, AppKey, AppIdentity, AppName, AppPublisher, AppGeneration,
             ContainerId, ContainerName, ItemId, Mode, BeforeTitle, AfterTitle,
             BeforeChars, AfterChars, CharDelta, MajorChange, BeforeDigest, ProposedDigest,
-            NewDigest, ReceiptId, ResourceWriteTools.StatusName(Status), Decision, ReconciledState, Code, Message);
+            ResourceWriteTools.StatusName(Status), Decision, NewDigest, ReceiptId, ReconciledState, Code, Message);
 
         internal ResourceWriteCardSummaryView ToSummary() => new(
             CardId, TaskId, Proposer, AppName, AppIdentity, AppPublisher, AppGeneration,

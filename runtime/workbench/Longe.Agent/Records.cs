@@ -179,7 +179,7 @@ internal sealed record MemoryNoticeRecord(
     string? SensitivityLevel=null,
     string? SourceOriginKind=null,
     int? SkippedCount=null);
-internal sealed record HostVerifyRecord(string Command,int? ExitCode,bool TimedOut,bool Failed,string Duration);
+internal sealed record HostVerifyRecord(string Command,bool TimedOut,bool Failed,string Duration,int? ExitCode=null);
 internal sealed record ColdReviewCitation(string Path,bool Verified,string Reason,string? Quote=null);
 internal sealed record ColdReviewMeta(string OriginKind,string OriginLabel,bool SameOrigin,
     string[]? TruncatedFiles=null,ColdReviewCitation[]? Citations=null);

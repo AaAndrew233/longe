@@ -215,10 +215,11 @@ internal sealed record ResourceWriteCardMeta(
     bool MajorChange,
     string BeforeDigest,
     string ProposedDigest,
-    string? NewDigest,
-    string? ReceiptId,
     string Status,
     string Decision,
+    // Null fields are left out of the journal, so each one needs a default or the session cannot be read back.
+    string? NewDigest = null,
+    string? ReceiptId = null,
     string? ReconciledState = null,
     string? Code = null,
     string? Message = null);

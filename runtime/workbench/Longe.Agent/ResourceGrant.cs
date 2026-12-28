@@ -177,7 +177,7 @@ internal sealed record ResourceGrantMeta(
     string Action,
     string Executor,
     string Revision,
-    string? SnapshotId,
+    string SnapshotId,
     DateTimeOffset Until,
     string State);
 
