@@ -343,13 +343,14 @@ internal sealed record OrgLinkReply(long Seq, bool Detached, string? DetachedFro
     bool GroupDisbanded, bool OrganizationSyncPending, long OrgRevision);
 internal sealed record NoteSummary(string Id, string Title, string Uri);
 internal sealed record NoteList(string Status, string? ProviderKey, string? AppName,
-    string? BookId, string? BookName, NoteSummary[] Items);
+    string? BookId, string? BookName, NoteSummary[] Items, bool? HasWorker = null);
 
 internal sealed record ResourceChoiceDigest(string Id, long Seq, string Executor, string Model,
     ModelProfile? Profile, ExternalResourceProvider Provider);
 internal sealed record ResourceIdentityDigest(string AppIdentity, string ResourceId);
 internal sealed record ProviderChoiceView(string AppKey, string AppIdentity, string AppName, string Publisher,
-    long AppGeneration, string InterfaceId, string StatusCode, bool Usable, bool? ProviderUp = null, string? Stamp = null);
+    long AppGeneration, string InterfaceId, string StatusCode, bool Usable, bool? ProviderUp = null, string? Stamp = null,
+    bool? HasWorker = null, bool? IsBundled = null);
 internal sealed record ResourceChoicesView(string Session, string Executor, bool ExternalModel,
     string ModelLabel, ProviderChoiceView[] Providers);
 internal sealed record ResourceContainersView(ProviderChoiceView Provider, ExternalResourceContainer[] Containers,

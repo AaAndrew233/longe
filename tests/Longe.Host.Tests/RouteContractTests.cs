@@ -197,6 +197,8 @@ namespace Longe.Host.Tests;
 // route: GET /api/network/diagnostics
 // route: GET /api/network/loopback
 // route: POST /api/network/loopback
+// route: GET /api/shiye/migration
+// route: POST /api/shiye/migrate
 public sealed class RouteContractTests : IDisposable
 {
     private readonly string home;

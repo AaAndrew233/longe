@@ -17,6 +17,9 @@
     <EmbeddedResource Include="../../apps/skills-catalog.json" LogicalName="Longe.SkillLibraryCatalog" />
     <EmbeddedResource Include="../../apps/skills-program.zip" LogicalName="Longe.SkillLibraryProgram" />
     <EmbeddedResource Include="../../apps/retired-skills-identities.json" LogicalName="Longe.RetiredSkillLibraryIdentities" />
+    <EmbeddedResource Include="../../apps/shiye-catalog.json" LogicalName="Longe.ShiyeCatalog" />
+    <EmbeddedResource Include="../../apps/shiye-program.zip" LogicalName="Longe.ShiyeProgram" />
+    <EmbeddedResource Include="../../apps/retired-shiye-identities.json" LogicalName="Longe.RetiredShiyeIdentities" />
     <Content Include="../../web/authority.css;../../web/authority.js;../../web/controls.css;../../web/controls.js;../../web/models.css;../../web/models.js;../../web/usage.css;../../web/usage.js;../../web/files.css;../../web/files.js;../../web/highlight.js" Link="web/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../contracts/errors.json" Link="web/errors.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../web/help.js;../../web/help.css" Link="web/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

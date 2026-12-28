@@ -1609,6 +1609,7 @@ function renderList() {
     (app.id+' '+app.name).toLowerCase().includes(term))
   el('list').replaceChildren(...list.map(app => {
     const row = node('article',null,'row'), state = app.installation
+    row.dataset.key = app.key
     const title = node('div',null,'meta')
     const caption = state.state === 'removed' ?
       (!state.data.readable ? '无法读取已保存的内容' : exportable(app) ? '已保存的内容仍在本机' : '尚无内容') :
@@ -1807,6 +1808,8 @@ function detail(app,note) {
   if (exported) facts.push(exported)
   const options = node('div',null,'split')
   if (exportable(app)) options.append(appWorkers.pressed(button('导出数据',() => exportData(app),'secondary'),app))
+  if (app.id === 'ai.longe.shiye' && app.running && snapshot?.bundled?.some(item => item.key === app.key))
+    options.append(button('搬运旧拾页笔记…',() => openShiyeMigrationModal(),'secondary'))
   if (app.hasSessions) options.append(button('导出会话',() => exportData(app,true),'secondary'))
   if (waiting(app)) {
     options.append(checkButton(app,true))
@@ -2363,7 +2366,7 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
             if (data.stopped === true) return stop()
             if (data.accountChanged === true) { window.dispatchEvent(new CustomEvent('longe:account',{detail:{changed:true}})); return }
             if (data.preferences?.theme) document.documentElement.dataset.theme = data.preferences.theme
-            if (data.selection || data.preferences || data.storage) return deliver(data)
+            if (data.selection || data.preferences || data.storage || data.legacyMigration) return deliver(data)
             if (data.request) return answer(port,data.request)
             const item = pending.get(data.id)
             if (!item) return
@@ -2441,6 +2444,8 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
         desk:name=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ desk:name }) }) },
         // M6 #229. Explicitly opens an already-installed provider app side pane on user click (never silently).
         openProvider:key=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ openProvider:key }) }) },
+        // M15 #332. Asks the trusted Host window to open the explicit cross-identity Shiye migration dialog.
+        openShiyeMigration:()=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ openShiyeMigration:true }) }) },
         // S-27. Asks the Host window to check again or to show the details. It can change nothing else.
         storage:action=>call('storage',action),
         focus:()=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ focus:true }) }) },
@@ -3037,6 +3042,11 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
         if (provider) openApp(provider, true).catch(report)
         return
       }
+      if (data?.openShiyeMigration === true && app.id === 'ai.longe.shiye' &&
+          snapshot?.bundled?.some(item => item.key === target.key) && target === active && !target.expired) {
+        openShiyeMigrationModal(target).catch(report)
+        return
+      }
       if (data?.panel && ['files','info','results'].includes(data.panel) && target === homePage() && target === active && !target.expired) {
         rightPanel.openKind(data.panel)
         return
@@ -3127,6 +3137,8 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
       syncChrome()
       if (target===homePage() && preferences.revision>=0) target.port.postMessage({preferences:sandboxPreferences()})
       if (target===homePage() && storage.current) target.port.postMessage({storage:brief(storage.current)})
+      if (app.id === 'ai.longe.shiye' && snapshot?.bundled?.some(item => item.key === target.key))
+        syncShiyeMigrationSignal(target).catch(() => {})
       if (target.pendingSelection) {
         const pendingSelection = target.pendingSelection
         delete target.pendingSelection
@@ -3182,6 +3194,112 @@ function acceptState(data) {
   readAccounts().catch(() => {})
   draw()
 }
+// M15 #332, Shiye R-9. Host-trusted cross-identity migration UI. Only the Host window inspects legacy
+// pure-page Shiye drafts; the bundled Shiye iframe receives only a boolean availability flag.
+async function syncShiyeMigrationSignal(target) {
+  const info = await api('shiye/migration')
+  if (pages.has(target) && !target.expired && target.port)
+    target.port.postMessage({ legacyMigration: { available: !!info?.available } })
+}
+
+async function openShiyeMigrationModal(callerPage = null) {
+  if (document.querySelector('dialog[open]')) return
+  let info
+  try { info = await api('shiye/migration') }
+  catch (err) { notice(message(err.code), true); return }
+  const content = []
+  const sources = info?.sources || []
+  const target = info?.target
+  if (!sources.length) {
+    content.push(node('p', '本机未发现包含已保存笔记的旧身份拾页应用。'))
+    modal('搬运旧拾页笔记', content, [button('关闭', close, 'secondary')])
+    return
+  }
+  content.push(node('p', '由 Longe 宿主把旧身份拾页已保存的笔记复制到随附拾页私有目录。不授予应用跨应用读权限，不搬运旧授权与旧接线（D-8），旧应用与旧内容原样保留。'))
+  if (target) {
+    const destFp = target.identity?.split('@')[1] || ''
+    content.push(rows([
+      ['去向应用', `${target.name}（随附 · ${target.publisher || 'Longe'}）`],
+      ['去向指纹', destFp ? destFp.slice(0, 16) + '…' : '—']
+    ]))
+  }
+  const outcomeBox = node('div')
+  for (const src of sources) {
+    const card = node('section', null, 'migrationSource')
+    const fp = src.identity?.split('@')[1] || ''
+    card.append(rows([
+      ['来源应用', `${src.name}（旧身份 · ${src.publisher || '本机签名'}）`],
+      ['来源状态', labels[src.state] || src.state],
+      ['来源指纹', fp ? fp.slice(0, 16) + '…' : '—']
+    ]))
+    if (src.corrupted) {
+      card.append(node('p', src.error || '旧拾页文本格式损坏，无法解析。已拦下搬运，未生成空笔记本。', 'warning'))
+      const rowActions = node('div', null, 'split')
+      rowActions.append(button('原样导出旧文本', async () => {
+        try {
+          const { text } = await api('export/' + src.key)
+          save(new Blob([text], { type: 'text/plain;charset=utf-8' }), 'legacy-shiye-raw.txt')
+          notice('已原样导出旧拾页文本。')
+        } catch (err) { notice(message(err.code), true) }
+      }, 'secondary'))
+      const disabledBtn = button('确认搬运', () => {}, 'primary')
+      disabledBtn.disabled = true
+      rowActions.append(disabledBtn)
+      card.append(rowActions)
+    } else {
+      card.append(node('p', `共 ${src.bookCount} 本笔记本、${src.noteCount} 篇笔记：`))
+      const ul = node('ul', null, 'relations')
+      for (const b of src.books || []) {
+        const li = node('li')
+        li.append(node('strong', b.name), node('div', `${b.noteCount} 条 · 编号 ${b.id}`, 'relationMeta'))
+        ul.append(li)
+      }
+      card.append(ul)
+      const rowActions = node('div', null, 'split')
+      const runBtn = button('确认搬运', async () => {
+        if (!target?.ready) { notice('随附拾页尚未就绪，请先启用随附拾页。', true); return }
+        runBtn.disabled = true
+        outcomeBox.textContent = ''
+        outcomeBox.append(node('p', '正在搬运旧笔记…'))
+        try {
+          const res = await api('shiye/migrate', { sourceKey: src.key, targetKey: target.key })
+          outcomeBox.textContent = ''
+          if (res.corrupted) {
+            outcomeBox.append(node('p', res.error || '旧拾页文本格式损坏，已拦下搬运，未生成空笔记本。', 'warning'))
+            outcomeBox.append(button('原样导出旧文本', async () => {
+              const { text } = await api('export/' + src.key)
+              save(new Blob([text], { type: 'text/plain;charset=utf-8' }), 'legacy-shiye-raw.txt')
+            }, 'secondary'))
+          } else {
+            const collisions = (res.booksCollided || 0) + (res.notesCollided || 0)
+            const msg = `搬运完成：新增 ${res.booksImported} 本笔记本、${res.notesImported} 篇笔记，跳过重复 ${res.notesSkipped} 篇` +
+              (collisions ? `，编号冲突双留 ${collisions} 项` : '') + '。旧应用与旧内容未改动。'
+            outcomeBox.append(node('p', msg, 'note'))
+            notice(msg)
+            for (const p of pages) {
+              if (p.key === target.key && !p.expired && p.port)
+                p.port.postMessage({ legacyMigration: { available: true, migrated: true } })
+            }
+            if (callerPage && !callerPage.expired && callerPage.port && callerPage.key !== target.key)
+              callerPage.port.postMessage({ legacyMigration: { available: true, migrated: true } })
+          }
+        } catch (err) {
+          outcomeBox.textContent = ''
+          outcomeBox.append(node('p', message(err.code), 'warning'))
+        } finally {
+          runBtn.disabled = false
+        }
+      }, 'primary')
+      if (!target?.ready) runBtn.disabled = true
+      rowActions.append(runBtn)
+      card.append(rowActions)
+    }
+    content.push(card)
+  }
+  content.push(outcomeBox)
+  modal('搬运旧拾页笔记', content, [button('关闭', close, 'secondary')])
+}
+
 // The decision to install a bundled copy, from its preview. Null when that is no longer a first install.
 async function firstInstall({key,bundle}) {
   const review=await api('preview',bundle)

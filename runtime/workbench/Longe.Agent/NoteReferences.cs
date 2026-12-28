@@ -86,7 +86,7 @@ public sealed partial class AgentDesk
         var bookId = grant.Meta.ResourceId;
         if (!provider.Usable)
             return provider.StatusCode == "PROVIDER_STOPPED"
-                ? new NoteList("PROVIDER_STOPPED",provider.AppKey,provider.AppName,bookId,grant.Meta.ResourceLabel,[])
+                ? new NoteList("PROVIDER_STOPPED",provider.AppKey,provider.AppName,bookId,grant.Meta.ResourceLabel,[],provider.HasWorker)
                 : new NoteList("missing",null,null,null,null,[]);
 
         var grantId = grant.Meta.GrantId;
@@ -107,7 +107,7 @@ public sealed partial class AgentDesk
                 if (current?.Meta.GrantId != grantId || live?.StatusCode != "PROVIDER_STOPPED")
                     return new NoteList("missing",null,null,null,null,[]);
             }
-            return new NoteList("PROVIDER_STOPPED",provider.AppKey,provider.AppName,bookId,grant.Meta.ResourceLabel,[]);
+            return new NoteList("PROVIDER_STOPPED",provider.AppKey,provider.AppName,bookId,grant.Meta.ResourceLabel,[],provider.HasWorker);
         }
         catch (DeskError)
         {
@@ -155,8 +155,10 @@ public sealed partial class AgentDesk
         var activeCtx = new ReferenceAccessContext(
             s.Workspace, s.Id, s.Incognito, modelMaxSens, s.ReferenceWatermark,
             HasResourceGrant: true, Wiring: WiringAuthState.Active,
-            ProviderRun: provider.Usable ? ProviderRunState.Running : ProviderRunState.PageClosed,
-            IsPageOnlyProvider: true);
+            ProviderRun: provider.Usable
+                ? ProviderRunState.Running
+                : (provider.HasWorker ? ProviderRunState.WorkerDown : ProviderRunState.PageClosed),
+            IsPageOnlyProvider: !provider.HasWorker);
 
         if (!provider.Usable)
         {
@@ -186,7 +188,7 @@ public sealed partial class AgentDesk
                 if (current?.Meta.GrantId != grantId || live?.StatusCode != "PROVIDER_STOPPED")
                     return (missingCtx, missingTarget);
             }
-            var stoppedCtx = activeCtx with { ProviderRun = ProviderRunState.PageClosed };
+            var stoppedCtx = activeCtx with { ProviderRun = provider.HasWorker ? ProviderRunState.WorkerDown : ProviderRunState.PageClosed };
             var stoppedTarget = new ReferenceTargetObject(
                 Exists: true, Kind: "note", TargetProject: s.Workspace, TargetSession: s.Id,
                 TargetIncognito: false, Sensitivity: NoteSensitivity,
@@ -267,7 +269,12 @@ public sealed partial class AgentDesk
                     ReferenceLimit(Resolve(current)) != modelMax) return;
                 var response = ReferencePolicy.ToResponse(reference, resolved.Value.Context, resolved.Value.Target, req.Full);
                 if (response.Status == "providerStopped" && provider?.StatusCode == "PROVIDER_STOPPED")
-                    answer = response with { Hint = "拾页未打开，请点击「打开」后再读取。请勿猜测内容。" };
+                    answer = response with
+                    {
+                        Hint = provider.HasWorker
+                            ? "拾页后台程序暂不可用，请到应用管理检查或重试。请勿猜测内容。"
+                            : "拾页未打开，请点击「打开」后再读取。请勿猜测内容。"
+                    };
                 if (response.Status != "card" || provider?.Usable != true) return;
                 if (req.Full)
                 {

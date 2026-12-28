@@ -1,0 +1,1104 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Longe.AppWorker;
+
+namespace Longe.Shiye.Worker;
+
+/// <summary>
+/// M15-5 (#332), Shiye R-1, R-2, R-6, R-9, R-10. Private-directory multi-book note store for Shiye Notes.
+/// Stores one JSON file per notebook under <c>books/&lt;bookId&gt;.json</c>, an <c>index.json</c> index,
+/// and a human-readable UTF-8 text copy <c>notes.txt</c> for R-43 export. Every write uses temp-file + fsync
+/// + atomic rename. Every page/interface round-trip stays strictly within 64 KiB UTF-8 JSON.
+/// </summary>
+internal sealed class ShiyeStore
+{
+    internal const string ResourceReadInterface = "longe.resource.read@1";
+    private const int RowRoom = 40 * 1024;
+    private const int TextRoom = 44 * 1024;
+    private const int ResourceRoom = 48 * 1024;
+    private const int MaxUploads = 32;
+    private const int MaxNoteChars = 8 * 1024 * 1024;
+    private const int MaxBookName = 48;
+    private const int MaxNoteTitle = 120;
+    private static readonly TimeSpan UploadTtl = TimeSpan.FromMinutes(10);
+
+    private static readonly JsonSerializerOptions WireJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    private static readonly JsonSerializerOptions DiskJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        WriteIndented = true
+    };
+
+    private static readonly JsonSerializerOptions StrictReadJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = false,
+        AllowTrailingCommas = false,
+        ReadCommentHandling = JsonCommentHandling.Disallow
+    };
+
+    private sealed class Refusal(string code, string? detail = null) : Exception(code)
+    {
+        internal string Code => Message;
+        internal string? Detail => detail;
+    }
+
+    private sealed class IndexDoc
+    {
+        public int Schema { get; set; } = 2;
+        public long Revision { get; set; }
+        public bool MigrationDismissed { get; set; }
+        public List<BookMeta> Books { get; set; } = [];
+    }
+
+    private sealed class BookMeta
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string CreatedAt { get; set; } = "";
+        public string UpdatedAt { get; set; } = "";
+        public int NoteCount { get; set; }
+        public string Digest { get; set; } = "";
+    }
+
+    private sealed class BookDoc
+    {
+        public int Schema { get; set; } = 2;
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string CreatedAt { get; set; } = "";
+        public string UpdatedAt { get; set; } = "";
+        public List<NoteDoc> Notes { get; set; } = [];
+    }
+
+    private sealed class NoteDoc
+    {
+        public string Id { get; set; } = "";
+        public string Title { get; set; } = "";
+        public string Body { get; set; } = "";
+        public string CreatedAt { get; set; } = "";
+        public string UpdatedAt { get; set; } = "";
+    }
+
+    private sealed class PendingUpload(string bookId, string? noteId, int total, DateTimeOffset created)
+    {
+        internal string BookId { get; } = bookId;
+        internal string? NoteId { get; } = noteId;
+        internal int Total { get; } = total;
+        internal DateTimeOffset Created { get; } = created;
+        internal StringBuilder Buffer { get; } = new(Math.Min(total, 65536));
+    }
+
+    private readonly string home;
+    private readonly string indexPath;
+    private readonly string booksDir;
+    private readonly string readablePath;
+    private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly Dictionary<string, PendingUpload> uploads = new(StringComparer.Ordinal);
+
+    internal ShiyeStore(string home)
+    {
+        this.home = home;
+        indexPath = Path.Combine(home, "index.json");
+        booksDir = Path.Combine(home, "books");
+        readablePath = Path.Combine(home, "notes.txt");
+        CleanupTempFiles(home);
+        CleanupTempFiles(booksDir);
+    }
+
+    internal async Task<JsonElement> AnswerAsync(WorkerRequest request, CancellationToken stop)
+    {
+        var input = request.Input;
+        if (request.Interface != null)
+        {
+            if (request.Interface != ResourceReadInterface)
+                throw new InvalidOperationException(request.Interface);
+            return await HandleResourceInterfaceAsync(request.Operation, input, stop).ConfigureAwait(false);
+        }
+
+        try
+        {
+            return request.Operation switch
+            {
+                "state" => await StateAsync(OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
+                "book" => await BookAsync(RequiredText(input, "bookId"), OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
+                "note" => await NoteAsync(RequiredText(input, "bookId"), RequiredText(input, "noteId"), OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
+                "createBook" => await CreateBookAsync(RequiredText(input, "name"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
+                "renameBook" => await RenameBookAsync(RequiredText(input, "bookId"), RequiredText(input, "name"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
+                "deleteBook" => await DeleteBookAsync(RequiredText(input, "bookId"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
+                "saveNote" => await SaveNoteAsync(input, stop).ConfigureAwait(false),
+                "deleteNote" => await DeleteNoteAsync(RequiredText(input, "bookId"), RequiredText(input, "noteId"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
+                "dismissMigration" => await DismissMigrationAsync(OptionalBool(input, "dismissed", true), stop).ConfigureAwait(false),
+                "migrateBook" => await MigrateBookAsync(input, stop).ConfigureAwait(false),
+                "migrateNote" => await MigrateNoteAsync(input, stop).ConfigureAwait(false),
+                _ => throw new InvalidOperationException(request.Operation)
+            };
+        }
+        catch (Refusal refusal)
+        {
+            return Wire(new { refused = refusal.Code, detail = refusal.Detail });
+        }
+    }
+
+    // ---- longe.resource.read@1 (Host-trusted read-only resource wiring, R-2, R-3, R-6, R-7) ----
+
+    private async Task<JsonElement> HandleResourceInterfaceAsync(string operation, JsonElement input, CancellationToken stop)
+    {
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndexForRead();
+            return operation switch
+            {
+                "listContainers" => ListContainers(index),
+                "listItems" => ListItems(index, OptionalText(input, "containerId")),
+                "readContainer" => ReadContainer(index, OptionalText(input, "containerId")),
+                "readItem" => ReadItem(index, OptionalText(input, "containerId"), OptionalText(input, "itemId")),
+                _ => throw new InvalidOperationException(operation)
+            };
+        }
+        finally { gate.Release(); }
+    }
+
+    private JsonElement ListContainers(IndexDoc index)
+    {
+        var containers = new List<object>();
+        var room = ResourceRoom;
+        foreach (var b in index.Books)
+        {
+            var row = new { id = b.Id, name = b.Name, itemCount = b.NoteCount, updatedAt = b.UpdatedAt };
+            var size = Utf8WireBytes(row) + 1;
+            if (room - size < 0 && containers.Count > 0) break;
+            room -= size;
+            containers.Add(row);
+        }
+        return Wire(new { containers });
+    }
+
+    private JsonElement ListItems(IndexDoc index, string? containerId)
+    {
+        if (!ValidId(containerId) || LoadBookOrNull(index, containerId!) is not { } book)
+            return Wire(new { container = (object?)null, items = Array.Empty<object>() });
+        var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
+        var items = new List<object>();
+        var room = ResourceRoom - Utf8WireBytes(container);
+        foreach (var n in book.Notes)
+        {
+            var row = new { id = n.Id, title = n.Title, updatedAt = n.UpdatedAt, digest = NoteDigest(book.Id, n) };
+            var size = Utf8WireBytes(row) + 1;
+            if (room - size < 0 && items.Count > 0) break;
+            room -= size;
+            items.Add(row);
+        }
+        return Wire(new { container, items });
+    }
+
+    private JsonElement ReadContainer(IndexDoc index, string? containerId)
+    {
+        if (!ValidId(containerId) || LoadBookOrNull(index, containerId!) is not { } book)
+            return Wire(new { container = (object?)null, items = Array.Empty<object>(), digest = "" });
+        var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
+        var digest = BookDigest(book);
+        var items = new List<object>();
+        var room = ResourceRoom - Utf8WireBytes(container) - 256;
+        foreach (var n in book.Notes)
+        {
+            var noteDigest = NoteDigest(book.Id, n);
+            var excerpt = ClipExcerpt(n.Body);
+            var fullEntry = new
+            {
+                id = n.Id,
+                title = n.Title,
+                body = n.Body,
+                excerpt,
+                updatedAt = n.UpdatedAt,
+                digest = noteDigest,
+                truncated = (bool?)null
+            };
+            var fullSize = Utf8WireBytes(fullEntry) + 1;
+            if (fullSize <= room)
+            {
+                room -= fullSize;
+                items.Add(fullEntry);
+                continue;
+            }
+            // Fit a truncated copy with an explicit truncation notice while keeping total JSON < 64 KiB.
+            var overhead = Utf8WireBytes(new
+            {
+                id = n.Id,
+                title = n.Title,
+                body = "",
+                excerpt = ClipRunes(excerpt, 200),
+                updatedAt = n.UpdatedAt,
+                digest = noteDigest,
+                truncated = true
+            }) + 256;
+            var availableForBody = Math.Max(0, room - overhead);
+            var truncatedBody = availableForBody > 128
+                ? TruncateBodyForWire(n.Body, availableForBody)
+                : TruncationNotice(n.Body.Length);
+            var clippedEntry = new
+            {
+                id = n.Id,
+                title = n.Title,
+                body = truncatedBody,
+                excerpt = ClipRunes(excerpt, 200),
+                updatedAt = n.UpdatedAt,
+                digest = noteDigest,
+                truncated = (bool?)true
+            };
+            var clippedSize = Utf8WireBytes(clippedEntry) + 1;
+            if (clippedSize > room && items.Count > 0) break;
+            room -= clippedSize;
+            items.Add(clippedEntry);
+        }
+        return Wire(new { container, items, digest });
+    }
+
+    private JsonElement ReadItem(IndexDoc index, string? containerId, string? itemId)
+    {
+        if (!ValidId(containerId) || !ValidId(itemId) || LoadBookOrNull(index, containerId!) is not { } book)
+            return Wire(new { container = (object?)null, item = (object?)null, digest = "" });
+        var note = book.Notes.FirstOrDefault(n => n.Id == itemId);
+        if (note == null)
+            return Wire(new { container = (object?)null, item = (object?)null, digest = "" });
+        var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
+        var digest = NoteDigest(book.Id, note);
+        var excerpt = ClipExcerpt(note.Body);
+        var fullItem = new
+        {
+            id = note.Id,
+            title = note.Title,
+            body = note.Body,
+            excerpt,
+            updatedAt = note.UpdatedAt,
+            digest,
+            truncated = (bool?)null
+        };
+        var budget = ResourceRoom - Utf8WireBytes(container) - 256;
+        if (Utf8WireBytes(fullItem) <= budget)
+            return Wire(new { container, item = fullItem, digest });
+
+        var overhead = Utf8WireBytes(new
+        {
+            id = note.Id,
+            title = note.Title,
+            body = "",
+            excerpt,
+            updatedAt = note.UpdatedAt,
+            digest,
+            truncated = true
+        }) + 256;
+        var truncatedBody = TruncateBodyForWire(note.Body, Math.Max(512, budget - overhead));
+        var clipped = new
+        {
+            id = note.Id,
+            title = note.Title,
+            body = truncatedBody,
+            excerpt,
+            updatedAt = note.UpdatedAt,
+            digest,
+            truncated = (bool?)true
+        };
+        return Wire(new { container, item = clipped, digest });
+    }
+
+    // ---- Page <-> Worker operations (<= 64 KiB per round-trip, chunked long notes) ----
+
+    private async Task<JsonElement> StateAsync(int from, CancellationToken stop)
+    {
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            var (rows, next) = Page(index.Books, from, b => new
+            {
+                id = b.Id,
+                name = b.Name,
+                createdAt = b.CreatedAt,
+                updatedAt = b.UpdatedAt,
+                noteCount = b.NoteCount
+            });
+            return Wire(new
+            {
+                revision = index.Revision,
+                books = rows,
+                next,
+                migrationDismissed = index.MigrationDismissed
+            });
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<JsonElement> BookAsync(string bookId, int from, CancellationToken stop)
+    {
+        if (!ValidId(bookId)) throw new Refusal("bad_id");
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            var book = LoadBookRequired(index, bookId);
+            var (rows, next) = Page(book.Notes, from, n => new
+            {
+                id = n.Id,
+                title = n.Title,
+                createdAt = n.CreatedAt,
+                updatedAt = n.UpdatedAt,
+                length = n.Body.Length
+            });
+            return Wire(new
+            {
+                revision = index.Revision,
+                book = new { id = book.Id, name = book.Name, createdAt = book.CreatedAt, updatedAt = book.UpdatedAt, noteCount = book.Notes.Count },
+                notes = rows,
+                next
+            });
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<JsonElement> NoteAsync(string bookId, string noteId, int from, CancellationToken stop)
+    {
+        if (!ValidId(bookId) || !ValidId(noteId)) throw new Refusal("bad_id");
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            var book = LoadBookRequired(index, bookId);
+            var note = book.Notes.FirstOrDefault(n => n.Id == noteId) ?? throw new Refusal("not_found");
+            var (text, next) = Piece(note.Body, Math.Max(from, 0));
+            return Wire(new
+            {
+                revision = index.Revision,
+                note = new { id = note.Id, title = note.Title, createdAt = note.CreatedAt, updatedAt = note.UpdatedAt, digest = NoteDigest(book.Id, note) },
+                text,
+                next,
+                totalLength = note.Body.Length
+            });
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<JsonElement> CreateBookAsync(string rawName, long expectedRevision, CancellationToken stop)
+    {
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            if (index.Revision != expectedRevision) throw new Refusal("stale");
+            var name = NormalizeBookName(rawName);
+            var ts = NowIso();
+            var book = new BookDoc { Schema = 2, Id = MakeId("bk_"), Name = name, CreatedAt = ts, UpdatedAt = ts, Notes = [] };
+            WriteBookAtomic(book);
+            index.Books.Add(MetaOf(book));
+            index.Revision++;
+            WriteIndexAtomic(index);
+            WriteReadableAtomic(index);
+            return Wire(new
+            {
+                revision = index.Revision,
+                book = new { id = book.Id, name = book.Name, createdAt = book.CreatedAt, updatedAt = book.UpdatedAt, noteCount = 0 }
+            });
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<JsonElement> RenameBookAsync(string bookId, string rawName, long expectedRevision, CancellationToken stop)
+    {
+        if (!ValidId(bookId)) throw new Refusal("bad_id");
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            if (index.Revision != expectedRevision) throw new Refusal("stale");
+            var book = LoadBookRequired(index, bookId);
+            book.Name = NormalizeBookName(rawName);
+            book.UpdatedAt = NowIso();
+            WriteBookAtomic(book);
+            ReplaceMeta(index, book);
+            index.Revision++;
+            WriteIndexAtomic(index);
+            WriteReadableAtomic(index);
+            return Wire(new
+            {
+                revision = index.Revision,
+                book = new { id = book.Id, name = book.Name, createdAt = book.CreatedAt, updatedAt = book.UpdatedAt, noteCount = book.Notes.Count }
+            });
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<JsonElement> DeleteBookAsync(string bookId, long expectedRevision, CancellationToken stop)
+    {
+        if (!ValidId(bookId)) throw new Refusal("bad_id");
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            if (index.Revision != expectedRevision) throw new Refusal("stale");
+            var removed = index.Books.RemoveAll(b => b.Id == bookId);
+            if (removed == 0) throw new Refusal("not_found");
+            index.Revision++;
+            WriteIndexAtomic(index);
+            var path = BookPath(bookId);
+            if (File.Exists(path) && new FileInfo(path).LinkTarget == null) File.Delete(path);
+            WriteReadableAtomic(index);
+            return Wire(new { revision = index.Revision });
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<JsonElement> SaveNoteAsync(JsonElement input, CancellationToken stop)
+    {
+        var bookId = RequiredText(input, "bookId");
+        var noteId = OptionalText(input, "noteId");
+        var title = OptionalText(input, "title");
+        var chunk = OptionalText(input, "chunk") ?? "";
+        var offset = OptionalInt(input, "offset", 0);
+        var total = OptionalInt(input, "total", chunk.Length);
+        var uploadId = OptionalText(input, "uploadId");
+        var commit = OptionalBool(input, "commit", true);
+        var expectedRevision = RequiredLong(input, "revision");
+        if (!ValidId(bookId) || (noteId is { Length: > 0 } && !ValidId(noteId))) throw new Refusal("bad_id");
+        if (offset < 0 || total < 0 || total > MaxNoteChars || offset + chunk.Length > total) throw new Refusal("bad_chunk");
+
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            PruneUploads();
+            var index = LoadIndex();
+            if (index.Revision != expectedRevision) throw new Refusal("stale");
+            var book = LoadBookRequired(index, bookId);
+
+            string body;
+            if (commit && string.IsNullOrEmpty(uploadId) && offset == 0 && chunk.Length == total)
+            {
+                body = chunk;
+            }
+            else
+            {
+                var (id, staged) = StageChunk(uploadId, bookId, noteId, offset, total, chunk);
+                if (!commit)
+                    return Wire(new { revision = index.Revision, uploadId = id });
+                if (staged.Buffer.Length != staged.Total)
+                    throw new Refusal("incomplete");
+                body = staged.Buffer.ToString();
+                uploads.Remove(id);
+            }
+
+            var ts = NowIso();
+            NoteDoc note;
+            if (!string.IsNullOrEmpty(noteId))
+            {
+                var existing = book.Notes.FirstOrDefault(n => n.Id == noteId);
+                if (existing != null)
+                {
+                    existing.Title = NormalizeNoteTitle(title ?? existing.Title);
+                    existing.Body = body;
+                    existing.UpdatedAt = ts;
+                    note = existing;
+                }
+                else
+                {
+                    note = new NoteDoc { Id = noteId, Title = NormalizeNoteTitle(title), Body = body, CreatedAt = ts, UpdatedAt = ts };
+                    book.Notes.Add(note);
+                }
+            }
+            else
+            {
+                note = new NoteDoc { Id = MakeId("nt_"), Title = NormalizeNoteTitle(title), Body = body, CreatedAt = ts, UpdatedAt = ts };
+                book.Notes.Add(note);
+            }
+
+            book.UpdatedAt = ts;
+            WriteBookAtomic(book);
+            ReplaceMeta(index, book);
+            index.Revision++;
+            WriteIndexAtomic(index);
+            WriteReadableAtomic(index);
+            return Wire(new
+            {
+                revision = index.Revision,
+                note = new { id = note.Id, title = note.Title, createdAt = note.CreatedAt, updatedAt = note.UpdatedAt, digest = NoteDigest(book.Id, note), length = note.Body.Length }
+            });
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<JsonElement> DeleteNoteAsync(string bookId, string noteId, long expectedRevision, CancellationToken stop)
+    {
+        if (!ValidId(bookId) || !ValidId(noteId)) throw new Refusal("bad_id");
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            if (index.Revision != expectedRevision) throw new Refusal("stale");
+            var book = LoadBookRequired(index, bookId);
+            if (book.Notes.RemoveAll(n => n.Id == noteId) == 0) throw new Refusal("not_found");
+            book.UpdatedAt = NowIso();
+            WriteBookAtomic(book);
+            ReplaceMeta(index, book);
+            index.Revision++;
+            WriteIndexAtomic(index);
+            WriteReadableAtomic(index);
+            return Wire(new { revision = index.Revision });
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<JsonElement> DismissMigrationAsync(bool dismissed, CancellationToken stop)
+    {
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            if (index.MigrationDismissed != dismissed)
+            {
+                index.MigrationDismissed = dismissed;
+                index.Revision++;
+                WriteIndexAtomic(index);
+            }
+            return Wire(new { revision = index.Revision, migrationDismissed = index.MigrationDismissed });
+        }
+        finally { gate.Release(); }
+    }
+
+    // ---- Cross-identity migration targets (Host-mediated, R-9: idempotent + collision-preserving) ----
+
+    private async Task<JsonElement> MigrateBookAsync(JsonElement input, CancellationToken stop)
+    {
+        var bookId = RequiredText(input, "bookId");
+        var name = NormalizeBookName(RequiredText(input, "name"));
+        var createdAt = OptionalText(input, "createdAt") ?? NowIso();
+        var updatedAt = OptionalText(input, "updatedAt") ?? createdAt;
+        var bookDigest = OptionalText(input, "bookDigest") ?? "";
+        var noteIds = OptionalStringArray(input, "noteIds");
+        var noteDigests = OptionalStringArray(input, "noteDigests");
+        if (!ValidId(bookId)) throw new Refusal("bad_id");
+
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            var existingMeta = index.Books.FirstOrDefault(b => b.Id == bookId);
+            if (existingMeta == null)
+            {
+                var book = new BookDoc { Schema = 2, Id = bookId, Name = name, CreatedAt = createdAt, UpdatedAt = updatedAt, Notes = [] };
+                WriteBookAtomic(book);
+                index.Books.Add(MetaOf(book));
+                index.Revision++;
+                WriteIndexAtomic(index);
+                WriteReadableAtomic(index);
+                return Wire(new { revision = index.Revision, targetBookId = book.Id, created = true, collided = false });
+            }
+
+            var existingBook = LoadBookRequired(index, bookId);
+            var sharesNote = false;
+            for (var i = 0; i < Math.Min(noteIds.Length, noteDigests.Length); i++)
+            {
+                var n = existingBook.Notes.FirstOrDefault(x => x.Id == noteIds[i]);
+                if (n != null && ContentDigest(n.Title, n.Body) == noteDigests[i])
+                {
+                    sharesNote = true;
+                    break;
+                }
+            }
+            if (existingBook.Name == name || sharesNote)
+            {
+                return Wire(new { revision = index.Revision, targetBookId = existingBook.Id, created = false, collided = false });
+            }
+
+            // Genuine bookId collision with different book: allocate deterministic collision ID so both stay & repeat is idempotent.
+            var collisionId = "bk_" + Sha256Hex($"book-collision:{bookId}:{name}:{bookDigest}")[..16];
+            if (index.Books.Any(b => b.Id == collisionId))
+            {
+                return Wire(new { revision = index.Revision, targetBookId = collisionId, created = false, collided = true });
+            }
+            var collidedBook = new BookDoc { Schema = 2, Id = collisionId, Name = name, CreatedAt = createdAt, UpdatedAt = updatedAt, Notes = [] };
+            WriteBookAtomic(collidedBook);
+            index.Books.Add(MetaOf(collidedBook));
+            index.Revision++;
+            WriteIndexAtomic(index);
+            WriteReadableAtomic(index);
+            return Wire(new { revision = index.Revision, targetBookId = collidedBook.Id, created = true, collided = true });
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<JsonElement> MigrateNoteAsync(JsonElement input, CancellationToken stop)
+    {
+        var bookId = RequiredText(input, "bookId");
+        var sourceBookId = OptionalText(input, "sourceBookId") ?? bookId;
+        var noteId = RequiredText(input, "noteId");
+        var title = NormalizeNoteTitle(RequiredText(input, "title"));
+        var createdAt = OptionalText(input, "createdAt") ?? NowIso();
+        var updatedAt = OptionalText(input, "updatedAt") ?? createdAt;
+        var chunk = OptionalText(input, "chunk") ?? "";
+        var offset = OptionalInt(input, "offset", 0);
+        var total = OptionalInt(input, "total", chunk.Length);
+        var uploadId = OptionalText(input, "uploadId");
+        var commit = OptionalBool(input, "commit", true);
+        if (!ValidId(bookId) || !ValidId(noteId)) throw new Refusal("bad_id");
+        if (offset < 0 || total < 0 || total > MaxNoteChars || offset + chunk.Length > total) throw new Refusal("bad_chunk");
+
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            PruneUploads();
+            var index = LoadIndex();
+            var book = LoadBookRequired(index, bookId);
+
+            string body;
+            if (commit && string.IsNullOrEmpty(uploadId) && offset == 0 && chunk.Length == total)
+            {
+                body = chunk;
+            }
+            else
+            {
+                var (id, staged) = StageChunk(uploadId, bookId, noteId, offset, total, chunk);
+                if (!commit)
+                    return Wire(new { revision = index.Revision, uploadId = id, status = "staging" });
+                if (staged.Buffer.Length != staged.Total)
+                    throw new Refusal("incomplete");
+                body = staged.Buffer.ToString();
+                uploads.Remove(id);
+            }
+
+            var existing = book.Notes.FirstOrDefault(n => n.Id == noteId);
+            if (existing == null)
+            {
+                book.Notes.Add(new NoteDoc { Id = noteId, Title = title, Body = body, CreatedAt = createdAt, UpdatedAt = updatedAt });
+                WriteBookAtomic(book);
+                ReplaceMeta(index, book);
+                index.Revision++;
+                WriteIndexAtomic(index);
+                WriteReadableAtomic(index);
+                return Wire(new { revision = index.Revision, targetNoteId = noteId, status = "imported" });
+            }
+
+            if (existing.Title == title && existing.Body == body)
+            {
+                return Wire(new { revision = index.Revision, targetNoteId = noteId, status = "skipped" });
+            }
+
+            // Same noteId with different content: keep existing untouched AND keep incoming copy with deterministic collision ID.
+            var collisionId = "nt_" + Sha256Hex($"note-collision:{sourceBookId}:{noteId}:{title}:{body}")[..16];
+            var existingCollision = book.Notes.FirstOrDefault(n => n.Id == collisionId);
+            if (existingCollision != null && existingCollision.Title == title && existingCollision.Body == body)
+            {
+                return Wire(new { revision = index.Revision, targetNoteId = collisionId, status = "skipped" });
+            }
+            while (book.Notes.Any(n => n.Id == collisionId))
+                collisionId = MakeId("nt_");
+            book.Notes.Add(new NoteDoc { Id = collisionId, Title = title, Body = body, CreatedAt = createdAt, UpdatedAt = updatedAt });
+            WriteBookAtomic(book);
+            ReplaceMeta(index, book);
+            index.Revision++;
+            WriteIndexAtomic(index);
+            WriteReadableAtomic(index);
+            return Wire(new { revision = index.Revision, targetNoteId = collisionId, status = "collided" });
+        }
+        finally { gate.Release(); }
+    }
+
+    // ---- Staged chunk uploads ----
+
+    private (string UploadId, PendingUpload Upload) StageChunk(string? uploadId, string bookId, string? noteId, int offset, int total, string chunk)
+    {
+        PendingUpload staged;
+        string id;
+        if (string.IsNullOrEmpty(uploadId))
+        {
+            if (offset != 0) throw new Refusal("bad_chunk");
+            if (uploads.Count >= MaxUploads) throw new Refusal("busy");
+            id = MakeId("up_");
+            staged = new PendingUpload(bookId, noteId, total, DateTimeOffset.UtcNow);
+            uploads[id] = staged;
+        }
+        else
+        {
+            id = uploadId;
+            if (!uploads.TryGetValue(id, out staged!) || staged.BookId != bookId || staged.NoteId != noteId || staged.Total != total)
+                throw new Refusal("bad_upload");
+            if (staged.Buffer.Length != offset) throw new Refusal("bad_chunk");
+        }
+        staged.Buffer.Append(chunk);
+        return (id, staged);
+    }
+
+    private void PruneUploads()
+    {
+        var cutoff = DateTimeOffset.UtcNow - UploadTtl;
+        foreach (var key in uploads.Where(x => x.Value.Created < cutoff).Select(x => x.Key).ToArray())
+            uploads.Remove(key);
+    }
+
+    // ---- Disk persistence (atomic temp file + fsync + rename, symlink rejection) ----
+
+    private IndexDoc LoadIndex()
+    {
+        if (!File.Exists(indexPath))
+        {
+            if (new FileInfo(indexPath).LinkTarget != null) throw new Refusal("corrupted", "index");
+            return new IndexDoc();
+        }
+        try
+        {
+            ValidateRegularFile(indexPath);
+            var doc = JsonSerializer.Deserialize<IndexDoc>(File.ReadAllBytes(indexPath), StrictReadJson)
+                ?? throw new InvalidDataException("null index");
+            if (doc.Schema != 2 || doc.Books == null) throw new InvalidDataException("bad schema");
+            return doc;
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException or UnauthorizedAccessException)
+        {
+            throw new Refusal("corrupted", "index");
+        }
+    }
+
+    private IndexDoc LoadIndexForRead()
+    {
+        try { return LoadIndex(); }
+        catch (Refusal) { return new IndexDoc(); }
+    }
+
+    private BookDoc? LoadBookOrNull(IndexDoc index, string bookId)
+    {
+        if (!index.Books.Any(b => b.Id == bookId)) return null;
+        var path = BookPath(bookId);
+        if (!File.Exists(path)) return null;
+        try
+        {
+            ValidateRegularFile(path);
+            var doc = JsonSerializer.Deserialize<BookDoc>(File.ReadAllBytes(path), StrictReadJson);
+            if (doc is not { Schema: 2 } || doc.Id != bookId || doc.Notes == null) return null;
+            return doc;
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private BookDoc LoadBookRequired(IndexDoc index, string bookId)
+    {
+        if (!index.Books.Any(b => b.Id == bookId)) throw new Refusal("not_found");
+        var path = BookPath(bookId);
+        if (!File.Exists(path)) throw new Refusal("corrupted", bookId);
+        try
+        {
+            ValidateRegularFile(path);
+            var doc = JsonSerializer.Deserialize<BookDoc>(File.ReadAllBytes(path), StrictReadJson)
+                ?? throw new InvalidDataException("null book");
+            if (doc.Schema != 2 || doc.Id != bookId || doc.Notes == null) throw new InvalidDataException("bad book");
+            return doc;
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException or UnauthorizedAccessException)
+        {
+            throw new Refusal("corrupted", bookId);
+        }
+    }
+
+    private string BookPath(string bookId) => Path.Combine(booksDir, bookId + ".json");
+
+    private void WriteBookAtomic(BookDoc book)
+    {
+        EnsureDirectory(home);
+        EnsureDirectory(booksDir);
+        WriteAtomic(BookPath(book.Id), JsonSerializer.SerializeToUtf8Bytes(book, DiskJson));
+    }
+
+    private void WriteIndexAtomic(IndexDoc index)
+    {
+        EnsureDirectory(home);
+        WriteAtomic(indexPath, JsonSerializer.SerializeToUtf8Bytes(index, DiskJson));
+    }
+
+    /// <summary>R-10 / Host R-43. Maintains a human-readable UTF-8 text export alongside JSON files inside private/.</summary>
+    private void WriteReadableAtomic(IndexDoc index)
+    {
+        EnsureDirectory(home);
+        var sb = new StringBuilder();
+        sb.AppendLine("# 拾页笔记导出");
+        sb.AppendLine();
+        if (index.Books.Count == 0)
+        {
+            sb.AppendLine("（暂无已保存的笔记本）");
+        }
+        else
+        {
+            foreach (var meta in index.Books)
+            {
+                var book = LoadBookOrNull(index, meta.Id);
+                if (book == null) continue;
+                sb.Append("## ").Append(book.Name).Append(" (").Append(book.Id).AppendLine(")");
+                sb.AppendLine();
+                if (book.Notes.Count == 0)
+                {
+                    sb.AppendLine("（本笔记本暂无笔记）");
+                    sb.AppendLine();
+                    continue;
+                }
+                foreach (var note in book.Notes)
+                {
+                    sb.Append("### ").Append(note.Title).Append(" (").Append(note.Id).AppendLine(")");
+                    if (!string.IsNullOrEmpty(note.UpdatedAt))
+                        sb.Append("更新时间：").AppendLine(note.UpdatedAt);
+                    sb.AppendLine();
+                    sb.AppendLine(note.Body);
+                    sb.AppendLine();
+                    sb.AppendLine("---");
+                    sb.AppendLine();
+                }
+            }
+        }
+        WriteAtomic(readablePath, Encoding.UTF8.GetBytes(sb.ToString()));
+    }
+
+    private static void WriteAtomic(string targetPath, byte[] bytes)
+    {
+        if (new FileInfo(targetPath).LinkTarget != null)
+            throw new IOException("Refusing to overwrite symlink.");
+        var dir = Path.GetDirectoryName(targetPath)!;
+        var tmp = Path.Combine(dir, Path.GetFileName(targetPath) + ".tmp-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using (var stream = OperatingSystem.IsWindows()
+                ? new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)
+                : new FileStream(tmp, new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                }))
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(tmp, targetPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmp))
+            {
+                try { File.Delete(tmp); } catch { }
+            }
+        }
+    }
+
+    private static void EnsureDirectory(string path)
+    {
+        if (new DirectoryInfo(path).LinkTarget != null) throw new IOException("Refusing symlink directory.");
+        if (Directory.Exists(path)) return;
+        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(path);
+        else Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    private static void ValidateRegularFile(string path)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists || info.LinkTarget != null) throw new InvalidDataException("Invalid file.");
+    }
+
+    private static void CleanupTempFiles(string folder)
+    {
+        if (!Directory.Exists(folder) || new DirectoryInfo(folder).LinkTarget != null) return;
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(folder, "*.tmp-*", SearchOption.TopDirectoryOnly))
+            {
+                if (new FileInfo(file).LinkTarget == null)
+                    try { File.Delete(file); } catch { }
+            }
+        }
+        catch { }
+    }
+
+    // ---- Helpers: digests, normalization, paging, surrogate-safe chunking ----
+
+    private static BookMeta MetaOf(BookDoc book) => new()
+    {
+        Id = book.Id,
+        Name = book.Name,
+        CreatedAt = book.CreatedAt,
+        UpdatedAt = book.UpdatedAt,
+        NoteCount = book.Notes.Count,
+        Digest = BookDigest(book)
+    };
+
+    private static void ReplaceMeta(IndexDoc index, BookDoc book)
+    {
+        var meta = MetaOf(book);
+        var idx = index.Books.FindIndex(b => b.Id == book.Id);
+        if (idx >= 0) index.Books[idx] = meta;
+        else index.Books.Add(meta);
+    }
+
+    internal static bool ValidId(string? id) =>
+        id is { Length: > 0 and <= 80 } && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
+
+    private static string MakeId(string prefix) =>
+        prefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
+
+    private static string NowIso() => DateTimeOffset.UtcNow.ToString("O");
+
+    private static string NormalizeBookName(string? name)
+    {
+        var trimmed = (name ?? "").Trim();
+        if (trimmed.Length == 0) return "未命名笔记本";
+        return ClipChars(trimmed, MaxBookName);
+    }
+
+    private static string NormalizeNoteTitle(string? title)
+    {
+        var trimmed = (title ?? "").Trim();
+        if (trimmed.Length == 0) return "无标题";
+        return ClipChars(trimmed, MaxNoteTitle);
+    }
+
+    private static string ClipChars(string text, int max)
+    {
+        if (text.Length <= max) return text;
+        var cut = char.IsHighSurrogate(text[max - 1]) ? max - 1 : max;
+        return text[..cut];
+    }
+
+    internal static string ContentDigest(string title, string body) =>
+        Sha256Hex(title + "\0" + body);
+
+    private static string NoteDigest(string bookId, NoteDoc note) =>
+        Sha256Hex(JsonSerializer.Serialize(new[] { bookId, note.Id, note.Title, note.Body, note.UpdatedAt ?? "" }, WireJson));
+
+    private static string BookDigest(BookDoc book) =>
+        Sha256Hex(JsonSerializer.Serialize(new object[] { book.Id, book.Name, book.Notes.Select(n => NoteDigest(book.Id, n)).ToArray() }, WireJson));
+
+    private static string Sha256Hex(string text) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    private static string ClipExcerpt(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return "";
+        var collapsed = string.Join(' ', body.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return ClipRunes(collapsed, 600);
+    }
+
+    private static string ClipRunes(string text, int maxRunes)
+    {
+        if (string.IsNullOrEmpty(text) || maxRunes <= 0) return "";
+        var sb = new StringBuilder();
+        var count = 0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (count >= maxRunes) break;
+            sb.Append(rune.ToString());
+            count++;
+        }
+        return sb.ToString();
+    }
+
+    private static string TruncationNotice(int totalChars) =>
+        $"\n\n[正文过长已截断，原文共 {totalChars} 字；完整内容待分段读取支持]";
+
+    private static string TruncateBodyForWire(string body, int maxEscapedBytes)
+    {
+        var notice = TruncationNotice(body.Length);
+        var noticeBytes = JsonEscapedByteCount(notice);
+        var budget = Math.Max(0, maxEscapedBytes - noticeBytes);
+        var (piece, _) = Piece(body, 0, budget);
+        return piece + notice;
+    }
+
+    private static JsonElement Wire(object value) =>
+        JsonSerializer.SerializeToElement(value, value.GetType(), WireJson);
+
+    private static int Utf8WireBytes(object value) =>
+        JsonSerializer.SerializeToUtf8Bytes(value, value.GetType(), WireJson).Length;
+
+    private static (object[] Rows, int? Next) Page<T>(IReadOnlyList<T> items, int from, Func<T, object> project)
+    {
+        var rows = new List<object>();
+        var room = RowRoom;
+        for (var i = Math.Max(from, 0); i < items.Count; i++)
+        {
+            var row = project(items[i]);
+            room -= Utf8WireBytes(row) + 1;
+            if (room < 0 && rows.Count > 0) return ([.. rows], i);
+            rows.Add(row);
+        }
+        return ([.. rows], null);
+    }
+
+    private static (string Text, int? Next) Piece(string text, int from, int limit = TextRoom)
+    {
+        from = Math.Min(Math.Max(from, 0), text.Length);
+        if (from < text.Length && char.IsLowSurrogate(text[from])) from++;
+        var at = from;
+        var room = limit;
+        for (; at < text.Length; at++)
+        {
+            room -= EscapedCharBytes(text[at]);
+            if (room < 0) break;
+        }
+        if (at < text.Length && char.IsLowSurrogate(text[at])) at--;
+        if (at == from && from < text.Length)
+            at = char.IsHighSurrogate(text[from]) && from + 1 < text.Length ? from + 2 : from + 1;
+        return (text[from..at], at < text.Length ? at : null);
+    }
+
+    private static int EscapedCharBytes(char c) => c switch
+    {
+        '"' or '\\' or '\n' or '\r' or '\t' or '\b' or '\f' => 2,
+        < ' ' => 6,
+        < (char)0x80 => 1,
+        < (char)0x800 => 2,
+        _ => 3
+    };
+
+    private static int JsonEscapedByteCount(string text)
+    {
+        var total = 0;
+        foreach (var c in text) total += EscapedCharBytes(c);
+        return total;
+    }
+
+    private static string RequiredText(JsonElement input, string field) =>
+        input.TryGetProperty(field, out var el) && el.ValueKind == JsonValueKind.String
+            ? el.GetString() ?? ""
+            : throw new Refusal("bad_input", field);
+
+    private static string? OptionalText(JsonElement input, string field) =>
+        input.TryGetProperty(field, out var el) && el.ValueKind == JsonValueKind.String
+            ? el.GetString()
+            : null;
+
+    private static long RequiredLong(JsonElement input, string field) =>
+        input.TryGetProperty(field, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var n)
+            ? n
+            : throw new Refusal("bad_input", field);
+
+    private static int OptionalInt(JsonElement input, string field, int fallback) =>
+        input.TryGetProperty(field, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var n)
+            ? n
+            : fallback;
+
+    private static bool OptionalBool(JsonElement input, string field, bool fallback) =>
+        input.TryGetProperty(field, out var el) && el.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? el.GetBoolean()
+            : fallback;
+
+    private static string[] OptionalStringArray(JsonElement input, string field) =>
+        input.TryGetProperty(field, out var el) && el.ValueKind == JsonValueKind.Array
+            ? el.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToArray()
+            : [];
+}

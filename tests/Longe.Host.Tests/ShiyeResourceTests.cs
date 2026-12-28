@@ -23,7 +23,7 @@ public sealed class ShiyeResourceTests : IDisposable
         DevelopmentProfile.InitializeHost(home);
         DevelopmentProfile.Store(home, DeveloperModeRecord.File, new DeveloperModeRecord(false, []));
         var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
-        shiyeDir = Path.Combine(root, "apps", "shiye");
+        shiyeDir = Path.Combine(root, "tests", "applications", "legacy-shiye");
         workbenchDir = Path.Combine(root, "apps", "workbench");
     }
 

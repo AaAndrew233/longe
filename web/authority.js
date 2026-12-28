@@ -1293,8 +1293,13 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
       const radio=node('input')
       radio.type='radio';radio.name='resourceProvider';radio.value=p.appKey;radio.checked=idx===0
       radio.onchange=()=>{chosenProvider=p;loadContainers()}
-      const st=p.usable?'页面已就绪':p.statusCode==='PROVIDER_STOPPED'?'页面未打开':p.statusCode
-      label.append(radio,node('span',`${p.appName}（${p.appIdentity.split('@')[0]} · 代次 ${p.appGeneration} · ${st}）`))
+      const st=p.usable
+        ? (p.hasWorker?'后台程序已就绪':'页面已就绪')
+        : p.statusCode==='PROVIDER_STOPPED'
+          ? (p.hasWorker?'后台程序暂不可用':'页面未打开')
+          : p.statusCode
+      const tag=p.isBundled?'随附 · ':''
+      label.append(radio,node('span',`${p.appName}（${tag}${p.appIdentity.split('@')[0]} · 代次 ${p.appGeneration} · ${st}）`))
       provList.append(label)
     }
     provArea.append(provList)

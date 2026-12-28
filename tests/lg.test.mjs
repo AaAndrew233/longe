@@ -330,8 +330,7 @@ test('why call puts every wiring reason into words and never invents one', () =>
   assert.equal(explainCalls({ readable:true,rows:[row({})] },'dev.longe.other').code,'INTERFACE_NOT_DECLARED')
 })
 
-// M6 #136, D-105. ./lg data seed shiye previews without writing and generates the pure-page package + dual same-name books.
-// M6 #136, D-105. ./lg data seed shiye previews without writing and needs a profile to sign; seed data keeps two same-name books distinct by opaque ID.
+// M6 #136, D-105, M15 #332. ./lg data seed shiye previews without writing and seed data keeps two same-name books distinct by opaque ID.
 test('data seed shiye previews without writing and seed data isolates two same-name books', () => {
   const dir = mkdtempSync(join(tmpdir(),'longe-lg-shiye-'))
   try {

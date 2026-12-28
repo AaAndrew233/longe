@@ -17,7 +17,9 @@ public sealed record ExternalResourceProvider(
     string InterfaceId,
     string StatusCode,
     bool Usable,
-    bool ProviderUp);
+    bool ProviderUp,
+    bool HasWorker = false,
+    bool IsBundled = false);
 
 public sealed record ExternalResourceContainer(
     string Id,
@@ -102,6 +104,33 @@ internal static class ResourceGrantPolicy
     internal static bool ExposeContainer(
         bool granted, bool sameResourceId, bool revoked, bool sameAppGeneration) =>
         granted && sameResourceId && !revoked && sameAppGeneration;
+
+    /// <summary>M15 #332, Shiye T-11 / R-8. Deterministic priority when multiple <c>longe.resource.read@1</c>
+    /// providers coexist (e.g. bundled new Shiye and legacy external Shiye). Never depends on startup or wiring order:
+    /// bundled <c>ai.longe.shiye</c> first, then other bundled providers, then external <c>ai.longe.shiye</c>,
+    /// then other external providers, tie-broken by ordinal <c>AppIdentity</c>.</summary>
+    internal static int CompareProviders(ExternalResourceProvider a, ExternalResourceProvider b)
+    {
+        static int Rank(ExternalResourceProvider p)
+        {
+            var pkg = p.AppIdentity.Split('@')[0];
+            if (p.IsBundled && pkg == "ai.longe.shiye") return 0;
+            if (p.IsBundled) return 1;
+            if (pkg == "ai.longe.shiye") return 2;
+            return 3;
+        }
+        var cmp = Rank(a).CompareTo(Rank(b));
+        return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(a.AppIdentity, b.AppIdentity);
+    }
+
+    internal static ExternalResourceProvider? SelectPreferredNoteProvider(IReadOnlyList<ExternalResourceProvider> providers)
+    {
+        if (providers.Count == 0) return null;
+        ExternalResourceProvider? best = null;
+        foreach (var p in providers)
+            if (best == null || CompareProviders(p, best) < 0) best = p;
+        return best;
+    }
 }
 
 /// <summary>#63 / D-71 seventh point. Frozen read-only external tool capability bound to one turn snapshot.</summary>

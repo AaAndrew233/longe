@@ -10,7 +10,8 @@ internal sealed class HostResourceBridge(ApplicationCenter center, string userKe
     public IReadOnlyList<ExternalResourceProvider> ListProviders() =>
         center.ResourceProviders(userKey).Select(p => new ExternalResourceProvider(
             p.AppKey, p.AppIdentity, p.AppName, p.Publisher, p.AppGeneration,
-            p.ProviderDigest, p.InterfaceId, p.StatusCode, p.Usable, p.ProviderUp)).ToArray();
+            p.ProviderDigest, p.InterfaceId, p.StatusCode, p.Usable, p.ProviderUp,
+            p.HasWorker, p.IsBundled)).ToArray();
 
     private static string Text(JsonElement obj, string prop, string fallback = "") =>
         obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String
