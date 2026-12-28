@@ -120,10 +120,11 @@ public static class Admission
     /// <summary>M4-25 is open: no experimental interface is registered yet.</summary>
     public static readonly IReadOnlyCollection<string> Registered = [];
 
-    /// <summary>R-29, D-64 third point, D-105, M15 #333. Formal interfaces named by Longe itself.</summary>
+    /// <summary>R-29, D-64 third point, D-105, M15 #333, #338. Formal interfaces named by Longe itself.</summary>
     public const string ResourceReadInterface = "longe.resource.read@1";
     public const string NoteCaptureInterface = "longe.note.capture@1";
-    public static readonly IReadOnlyCollection<string> Interfaces = [ResourceReadInterface, NoteCaptureInterface];
+    public const string ResourceWriteInterface = "longe.resource.write@1";
+    public static readonly IReadOnlyCollection<string> Interfaces = [ResourceReadInterface, NoteCaptureInterface, ResourceWriteInterface];
 
     public static readonly IReadOnlyList<Declaration> Order =
         [Declaration.Patches, Declaration.Replaces, Declaration.Assembly, Declaration.Sensors,

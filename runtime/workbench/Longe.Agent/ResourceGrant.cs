@@ -33,7 +33,9 @@ public sealed record ExternalResourceItem(
     string UpdatedAt,
     string Digest,
     string? Body = null,
-    string? Excerpt = null);
+    string? Excerpt = null,
+    bool Truncated = false,
+    string? ContentDigest = null);
 
 public sealed record ExternalResourceListResult(
     ExternalResourceContainer? Container,
@@ -60,6 +62,17 @@ public interface IExternalResourceBridge
         string providerKey, long expectedGeneration, string containerId, Func<bool>? stillAllowed, CancellationToken token);
     Task<ExternalResourceItemResult> ReadItemAsync(
         string providerKey, long expectedGeneration, string containerId, string itemId, Func<bool>? stillAllowed, CancellationToken token);
+    IReadOnlyList<ExternalResourceProvider> ListWriteProviders() => [];
+    Task<ExternalResourceWriteProposeResult> ProposeWriteAsync(
+        string providerKey, long expectedGeneration, string containerId, string itemId, string mode,
+        string expectedDigest, string title, string proposedDigest, int proposedBytes,
+        Func<bool>? stillAllowed, CancellationToken token) =>
+        throw new DeskError("WIRING_MISSING");
+    Task<ExternalResourceWriteApplyResult> ApplyWriteAsync(
+        string providerKey, long expectedGeneration, string containerId, string itemId, string mode,
+        string expectedDigest, string proposedDigest, string receiptId, string title, string body,
+        Func<bool>? stillAllowed, CancellationToken token) =>
+        throw new DeskError("WIRING_MISSING");
 }
 
 internal enum ResourceReadVerdict
@@ -164,7 +177,7 @@ internal sealed record ResourceGrantMeta(
     string Action,
     string Executor,
     string Revision,
-    string? SnapshotId,
+    string SnapshotId,
     DateTimeOffset Until,
     string State);
 

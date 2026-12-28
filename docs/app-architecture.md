@@ -36,6 +36,11 @@ Longe Host 是中立的应用底座，Agent 工作台只是其中一款应用。
 | `longe.resource.read@1` | `listContainers`、`listItems`、`readContainer`、`readItem`（均为只读 `read`） | 供工作台等应用经宿主单本授权与一次性回执按需读取外部资料（M6 #136、#332） |
 | `longe.note.capture@1` | `capture`（写 `write`） | 供工作台（#333）与灯下应用（#337）向笔记应用收进条目，按宿主注入的 `callerIdentity` 与来源书目键归类与去重 |
 
+目前由 Longe 正式登记的 `longe.` 接口有两项：
+
+- `longe.resource.read@1`（操作 `listContainers`、`listItems`、`readContainer`、`readItem`，全只读）：用于按资源单本只读授权与双链引用。
+- `longe.resource.write@1`（操作 `propose`、`apply`，仅支持修改已有条目与新增条目，禁止删除）：与只读接口分开，用于 Agent 写入提议与宿主受信差异卡逐次确认（#338）。**单提供方例外**：M15 阶段仅拾页笔记一方提供该接口，尚不满足「两个以上真实使用方」的一般门槛；仍采用 `longe.` 前缀，是因为它与 `longe.resource.read@1` 成对出现、且由 Longe 宿主自身在不认具体应用的受信界面中绘制差异卡并强制校验一次性落盘回执。
+
 ### 2.2 接线
 
 **接口名用来找，授权认的是验过签名的身份。** 一款应用用另一方的接口，要先有一条接线：Longe 记下「谁用谁的哪个接口」这份同意。

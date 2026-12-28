@@ -34,6 +34,14 @@
         "capture"
       ],
       "providers": "one"
+      },
+      {
+      "interface": "longe.resource.write@1",
+      "scope": [
+        "propose",
+        "apply"
+      ],
+      "providers": "many"
     }
   ]
 }

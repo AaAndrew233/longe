@@ -36,6 +36,14 @@
 | A-30 | 无痕会话里收一条：首次点击先有「会在拾页留下这一条的副本」说明，收进拾页的那条查不出来自哪段会话（无 `sessionPointer`、内存随机去重键），会话日志与倒后镜足迹里无新痕迹；涉及未授权给拾页的其他应用材料时先弹窗写明来源应用再收。 | `NoteCaptureTests` + `NoteCaptureAgentTests` + `tests/browser/note-capture.test.mjs` |
 | A-31 | Agent 工具清单不含收进笔记工具；模型输出看似调用「收进笔记」或伪造出处的文字时什么也不发生。 | `NoteCaptureAgentTests` + `NoteCaptureTests` + `tests/browser/note-capture.test.mjs` |
 | A-32 | 单条超 64 KiB 拒绝并明确说明、绝不截断；用户已在拾页编辑过的条目再收绝不覆盖；`./lg data seed shiye` 补上带 `sourceKey` 的合成笔记本。 | `NoteCaptureTests` + `tests/lg.test.mjs` |
+| A-33 | 写入侧语义包（词表、场景、规则 R-14/R-15、界面、工作台 R-60、应用架构 v2 第 2.1 节例外与 `docs/apps.md`）、`Formal.ResourceWrite` Lean 模型（保留 `ResourceGrant.lean` 的 `write_always_denied` 不动）、公理审计与向量回放齐备通过。 | `formal/gate/formal-gate.sh` + `ResourceWriteFormalVectorTests` |
+| A-34 | 拒绝差异卡后笔记原文逐字不变且拒绝正文不留在提供方；接受后才原子落盘并更新摘要（修改与新增均通过，删除被拒）。 | `ResourceWriteTests` + `ResourceWriteHostTests` + `tests/browser/resource-write.test.mjs` |
+| A-35 | Agent 提出差异卡后用户先在拾页改了同一条并保存，再点接受，写入立即作废并提示让 Agent 重读，原用户新内容完好不变。 | `ResourceWriteTests` + `ResourceWriteHostTests` + `tests/browser/resource-write.test.mjs` |
+| A-36 | 只有只读授权的会话提出写入被拒；最宽访问模式（「完全访问」）下提出写入仍须用户在受信差异卡点接受；沙箱页面不能直接经 `window.Longe.call` 调用 `longe.resource.write@1`。 | `ResourceWriteTests` + `ResourceWriteHostTests` + `tests/browser/resource-write.test.mjs` |
+| A-37 | 撤回写入授权后迟到提议不出差异卡、既有待决卡全部作废（`STORAGE_PAUSED` 下仍可立即撤权）；停用再启用拾页后代次变化，旧写入授权失效须重新申请。 | `ResourceWriteTests` + `ResourceWriteHostTests` + `tests/browser/resource-write.test.mjs` |
+| A-38 | 落盘中途杀掉拾页工作进程或超时后，绝不自动重试、不假显示成已接受；重开核对最新摘要后如实说明磁盘上是旧文或新文；落盘内容与接受不一致算失败。 | `ResourceWriteTests` + `ResourceWriteHostTests` |
+| A-39 | 模型在回复中声称「我已经改好了」而无已接受差异卡时，界面绝不显示已修改；单条超过 64 KiB 与单轮超过 10 张待决差异卡均被拒；改动超过一半时卡片默认先展示字数变化与改后全文、差异可展开。 | `ResourceWriteTests` + `ResourceWriteHostTests` + `tests/browser/resource-write.test.mjs` |
+| A-40 | 每张差异卡均记入会话轨迹（提议者、目标条目、摘要、用户决定）；一张一次性落盘回执至多生效一次。 | `ResourceWriteFormalVectorTests` + `ResourceWriteTests` + `tests/browser/resource-write.test.mjs` |
 
 ## 明确未覆盖（留给后续 M6 任务）
 

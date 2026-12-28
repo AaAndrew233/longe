@@ -674,6 +674,23 @@ window.Longe.signal.addEventListener('abort', () => {
   setStatus('应用已停止或版本已变化', 'error')
 })
 
+async function syncExternalChanges() {
+  if (busy || hasDirty() || window.Longe.checking || window.Longe.signal.aborted) return
+  try {
+    const part = await ask('state', { from: 0 })
+    if (part.revision !== revision && !busy && !hasDirty() && !window.Longe.signal.aborted) {
+      await reloadAll(selectedBookId, selectedNoteId)
+    }
+  } catch { /* Ignore background refresh errors */ }
+}
+window.addEventListener('focus', () => { void syncExternalChanges() })
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void syncExternalChanges() })
+if (typeof IntersectionObserver === 'function') {
+  new IntersectionObserver(entries => {
+    if (entries.some(e => e.isIntersecting)) void syncExternalChanges()
+  }).observe(document.documentElement)
+}
+
 window.Longe.ready()
 // R-38: a copy on trial has no worker to ask; worker trial runs separately on the Host.
 if (!window.Longe.checking) reloadAll()

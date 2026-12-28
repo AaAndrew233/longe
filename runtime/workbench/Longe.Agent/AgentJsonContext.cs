@@ -246,7 +246,7 @@ internal sealed record SnapshotView(
     AskWaitView? Ask, PendingProjectPlanView? PendingProjectPlan,
     PendingProjectPlanAmendView? PendingProjectPlanAmend, ProjectPlanRecord? ActivePlan,
     string? Action, AccessMode? Access, string Agent, bool Folder, WorktreeCleanedView? WorktreeCleaned, string Stream, int StreamCursor,
-    long Frame, string? Attempt, long Generation, CapabilityStamp? Capability, ResourceGrantStateView Resource, TurnView? Turn,
+    long Frame, string? Attempt, long Generation, CapabilityStamp? Capability, ResourceGrantStateView Resource, ResourceWriteStateView ResourceWrite, TurnView? Turn,
     TurnCheckSummary[] TurnChecks, bool HostVerifying, DeliveryMetricsSummary DeliveryMetrics,
     InstructionHealthView? Instructions, SkillCriteriaLink[] SkillCriteria,
     ColdReviewView[] ColdReviews, NormsCheckupView[] NormsCheckups,
@@ -631,6 +631,24 @@ internal sealed record WorktreeChoiceView(bool Ok, string Choice, string? Branch
 [JsonSerializable(typeof(ExternalResourceReadResult))]
 [JsonSerializable(typeof(ExternalResourceItemResult))]
 [JsonSerializable(typeof(ResourceGrantMeta))]
+[JsonSerializable(typeof(ResourceWriteCardMeta))]
+[JsonSerializable(typeof(ProposeResourceWriteArgs))]
+[JsonSerializable(typeof(ResourceWriteContainersInput))]
+[JsonSerializable(typeof(ResourceWriteGrantInput))]
+[JsonSerializable(typeof(ResourceWriteRevokeInput))]
+[JsonSerializable(typeof(ResourceWriteCardInput))]
+[JsonSerializable(typeof(ResourceWriteDecideInput))]
+[JsonSerializable(typeof(ResourceWriteReconcileInput))]
+[JsonSerializable(typeof(ResourceWriteCardSummaryView))]
+[JsonSerializable(typeof(ResourceWriteCardDetailView))]
+[JsonSerializable(typeof(ResourceWriteStateView))]
+[JsonSerializable(typeof(RevokeResourceWriteReply))]
+[JsonSerializable(typeof(ResourceWriteDecideReply))]
+[JsonSerializable(typeof(ResourceWriteReconcileReply))]
+[JsonSerializable(typeof(ResourceWriteToolSuccess))]
+[JsonSerializable(typeof(ResourceWriteToolFailure))]
+[JsonSerializable(typeof(ExternalResourceWriteProposeResult))]
+[JsonSerializable(typeof(ExternalResourceWriteApplyResult))]
 [JsonSerializable(typeof(WorktreeChoiceInput))]
 [JsonSerializable(typeof(NoteReferencesInput))]
 [JsonSerializable(typeof(ResolveReferenceInput))]

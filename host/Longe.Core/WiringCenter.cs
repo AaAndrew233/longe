@@ -63,7 +63,7 @@ public sealed class WiringPage
 // `crossApp`, which is never held while waiting for an application or a page.
 public sealed partial class ApplicationCenter
 {
-    private const int MaxPages = 256, MaxFlights = 256, MaxBody = 64 * 1024;
+    private const int MaxPages = 256, MaxFlights = 256, MaxBody = 64 * 1024, MaxWriteWireBody = 256 * 1024;
 
     // R-36. How long a provider's page may take. An answer after that is not delivered.
     internal TimeSpan WiringLimit { get; init; } = TimeSpan.FromSeconds(30);
@@ -526,9 +526,9 @@ public sealed partial class ApplicationCenter
 
     private Flight Accept(WiringPage page, string name, string operation, JsonElement input, string? connection)
     {
-        // M6 #136, R-4. Sandboxed app pages may never invoke longe.resource.read@1 directly;
+        // M6 #136, R-4, M15 #338. Sandboxed app pages may never invoke longe.resource.read@1 or longe.resource.write@1 directly;
         // every call must enter via the trusted Host resource bridge after scope & #62 receipt verification.
-        if (name == Admission.ResourceReadInterface) throw new HostError("DENIED",403);
+        if (name is Admission.ResourceReadInterface or Admission.ResourceWriteInterface) throw new HostError("DENIED",403);
         var user = Caller(page);
         if (page.Lease.Consumes.FirstOrDefault(c => c.Interface == name) is not { } use || !use.Scope.Contains(operation))
             throw new HostError("INTERFACE_NOT_DECLARED");
@@ -586,12 +586,12 @@ public sealed partial class ApplicationCenter
         return Fly(page,user.Id,callee,worker?.Worker,call,name,structure,input);
     }
 
-    // R-29. Only the fields the structure names, within 64 KiB UTF-8.
-    private static bool Shaped(JsonElement value, string[] fields)
+    // R-29. Only the fields the structure names, within the byte cap.
+    private static bool Shaped(JsonElement value, string[] fields, int maxBytes = MaxBody)
     {
         try
         {
-            return value.ValueKind == JsonValueKind.Object && Encoding.UTF8.GetByteCount(value.GetRawText()) <= MaxBody &&
+            return value.ValueKind == JsonValueKind.Object && Encoding.UTF8.GetByteCount(value.GetRawText()) <= maxBytes &&
                 value.EnumerateObject().All(p => fields.Contains(p.Name));
         }
         // A name with half of a character in it is none of them.
@@ -625,7 +625,15 @@ public sealed partial class ApplicationCenter
 
     /// <summary>M6 #136, R-4, D-105, M15 #332. Providers wired to <paramref name="userKey"/> for <c>longe.resource.read@1</c>,
     /// sorted deterministically (bundled Shiye first, never dependent on startup or wiring order).</summary>
-    public ResourceProviderInfo[] ResourceProviders(string userKey)
+    public ResourceProviderInfo[] ResourceProviders(string userKey) =>
+        ResourceProvidersFor(userKey, Admission.ResourceReadInterface);
+
+    /// <summary>M15 #338. Providers wired to <paramref name="userKey"/> for <c>longe.resource.write@1</c>,
+    /// sorted deterministically.</summary>
+    public ResourceProviderInfo[] ResourceWriteProviders(string userKey) =>
+        ResourceProvidersFor(userKey, Admission.ResourceWriteInterface);
+
+    private ResourceProviderInfo[] ResourceProvidersFor(string userKey, string interfaceId)
     {
         if (IsUnavailable || !IsKey(userKey)) return [];
         lock (crossApp)
@@ -633,7 +641,7 @@ public sealed partial class ApplicationCenter
             if (wiring == null || !slots.TryGetValue(userKey,out var userSlot)) return [];
             var user = userSlot.Service.WiringNode(serving:true);
             var list = new List<ResourceProviderInfo>();
-            foreach (var c in wiring.Consents.Where(x => x.User == user.Id && x.Interface == Admission.ResourceReadInterface))
+            foreach (var c in wiring.Consents.Where(x => x.User == user.Id && x.Interface == interfaceId))
             {
                 var provider = Side(c.Provider,provider:true);
                 if (!Wiring.Live(user,provider,c)) continue;
@@ -719,6 +727,83 @@ public sealed partial class ApplicationCenter
                     (end,output) => AnswerWorker(flight,end,output),callerIdentity:userNode.Id);
             else
                 callee!.Deliver(new WiringRequest(flight.Id,Admission.ResourceReadInterface,operation,input.Clone(),userNode.Id));
+        }
+        try
+        {
+            var result = await flight.Done.Task.WaitAsync(WiringLimit,token).ConfigureAwait(false);
+            if (stillAllowed?.Invoke() == false) throw new HostError("REVOKED",403);
+            return result;
+        }
+        catch (TimeoutException)
+        {
+            lock (crossApp) flights.Remove(flight.Id);
+            throw new HostError("PROVIDER_FAILED",504);
+        }
+        catch (OperationCanceledException)
+        {
+            lock (crossApp) flights.Remove(flight.Id);
+            throw new HostError("REVOKED",403);
+        }
+    }
+
+    /// <summary>M15 #338, Shiye R-14 / R-15, Workbench R-60. Host-trusted write-side resource wiring invocation
+    /// for <c>longe.resource.write@1</c> (<c>propose</c> and <c>apply</c> only). <c>propose</c> must declare
+    /// <c>effect == "read"</c> and never writes; <c>apply</c> requires <c>effect == "write"</c> and storage
+    /// change admission. Wire JSON accepts up to <c>MaxWriteWireBody</c> so a full 64 KiB UTF-8 body fits after
+    /// JSON escaping; providers still enforce the exact 64 KiB payload ceiling.</summary>
+    public async Task<JsonElement> CallResourceWriteWiringAsync(string userKey, long userGeneration, string providerKey,
+        string operation, JsonElement input, Func<bool>? stillAllowed = null, CancellationToken token = default)
+    {
+        if (operation is not ("propose" or "apply"))
+            throw new HostError("INTERFACE_NOT_DECLARED",400);
+        Flight flight;
+        lock (crossApp)
+        {
+            if (IsUnavailable || !IsKey(userKey) || !IsKey(providerKey)) throw new HostError("DENIED",403);
+            if (!slots.TryGetValue(userKey,out var userSlot)) throw new HostError("DENIED",403);
+            var userNode = userSlot.Service.WiringNode(serving:true);
+            if (userNode.State != "active" || userNode.Pending || userNode.Generation != userGeneration)
+                throw new HostError("DENIED",403);
+            var ledger = wiring ?? throw new HostError("UNAVAILABLE",503);
+            var providerSlot = slots.TryGetValue(providerKey,out var ps) ? ps : throw new HostError("WIRING_MISSING",404);
+            var provider = Side(providerSlot.Label.Identity,provider:true);
+            var consent = ledger.Consents.FirstOrDefault(c =>
+                c.User == userNode.Id && Key(c.Provider) == providerKey &&
+                c.Interface == Admission.ResourceWriteInterface && Wiring.Live(userNode,provider,c))
+                ?? throw new HostError("WIRING_MISSING",404);
+            if (Wiring.Widened(userNode,provider,consent)) throw new HostError("WIRING_RECONFIRM",409);
+            if (token.IsCancellationRequested || stillAllowed?.Invoke() == false) throw new HostError("REVOKED",403);
+            if (flights.Values.Count(f => f.Caller == null && f.User == userNode.Id) >= MaxFlights)
+                throw new HostError("UNAVAILABLE",429);
+            if (!provider.Up) throw new HostError("PROVIDER_STOPPED",409);
+            var worker = Worker(providerKey,provider.Generation);
+            WiringPage? callee = null;
+            AppLease providerLease;
+            if (worker is { } w)
+            {
+                providerLease = w.Lease;
+            }
+            else
+            {
+                callee = ReadyPage(providerKey,provider.Generation) ?? throw new HostError("PROVIDER_STOPPED",409);
+                providerLease = callee.Lease;
+            }
+            var structure = providerLease.Provides.FirstOrDefault(p => p.Interface == Admission.ResourceWriteInterface)?
+                .Operations.FirstOrDefault(o => o.Name == operation)
+                ?? throw new HostError("INTERFACE_NOT_DECLARED",400);
+            var expectedEffect = operation == "propose" ? "read" : "write";
+            if (structure.Effect != expectedEffect) throw new HostError("DENIED",403);
+            if (operation == "apply") storage?.Require(StorageWork.Change);
+            if (!Shaped(input,structure.Input,MaxWriteWireBody) || (worker != null && !Written(input)))
+                throw new HostError("BAD_INPUT",400);
+            var call = new WiringCall(consent,userNode.Generation,provider.Generation);
+            flight = new Flight(++flightSequence,userNode.Id,null,callee,worker?.Worker,call,Admission.ResourceWriteInterface,structure,stillAllowed);
+            flights.Add(flight.Id,flight);
+            if (worker is { } target)
+                target.Worker.Call(Admission.ResourceWriteInterface,operation,input.Clone(),WiringLimit,
+                    (end,output) => AnswerWorker(flight,end,output),callerIdentity:userNode.Id);
+            else
+                callee!.Deliver(new WiringRequest(flight.Id,Admission.ResourceWriteInterface,operation,input.Clone(),userNode.Id));
         }
         try
         {

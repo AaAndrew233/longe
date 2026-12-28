@@ -154,6 +154,8 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     MemoryNoticeRecord? MemoryNotice=null,
     // M6 #136, D-71 §7, D-105. Opaque metadata for single-resource grants (never stores note bodies).
     ResourceGrantMeta? ResourceGrant=null,
+    // M15 #338. Durable trace metadata for external write diff cards (proposer, target, digests, user decision).
+    ResourceWriteCardMeta? ResourceWriteCard=null,
     // #228, Host R-58. Ordered URI pointers ONLY (never 600-char card summaries) + monotonic sensitivity watermark.
     string[]? ReferencedUris=null,
     SensitivityLevel? ReferenceWatermark=null,
@@ -177,7 +179,7 @@ internal sealed record MemoryNoticeRecord(
     string? SensitivityLevel=null,
     string? SourceOriginKind=null,
     int? SkippedCount=null);
-internal sealed record HostVerifyRecord(string Command,int? ExitCode,bool TimedOut,bool Failed,string Duration);
+internal sealed record HostVerifyRecord(string Command,bool TimedOut,bool Failed,string Duration,int? ExitCode=null);
 internal sealed record ColdReviewCitation(string Path,bool Verified,string Reason,string? Quote=null);
 internal sealed record ColdReviewMeta(string OriginKind,string OriginLabel,bool SameOrigin,
     string[]? TruncatedFiles=null,ColdReviewCitation[]? Citations=null);

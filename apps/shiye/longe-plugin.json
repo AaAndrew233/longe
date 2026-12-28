@@ -26,6 +26,13 @@
           "output": ["status", "pointer", "refused", "detail"]
         }
       ]
+    },
+    {
+      "interface": "longe.resource.write@1",
+      "operations": [
+        { "name": "propose", "effect": "read", "input": ["containerId", "itemId", "mode", "expectedDigest", "title", "proposedDigest", "proposedBytes"], "output": ["ok", "code", "container", "item", "currentDigest", "detail"] },
+        { "name": "apply", "effect": "write", "input": ["containerId", "itemId", "mode", "expectedDigest", "proposedDigest", "receiptId", "title", "body"], "output": ["ok", "code", "container", "item", "previousDigest", "newDigest", "contentDigest", "detail"] }
+      ]
     }
   ],
   "worker": {
