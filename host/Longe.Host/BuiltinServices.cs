@@ -37,7 +37,7 @@ internal sealed class BuiltinServices : IApplicationServices
         new(()=>Resource("Longe.SkillLibraryCatalog"),()=>Resource("Longe.SkillLibraryProgram"),()=>Resource("Longe.RetiredSkillLibraryIdentities"),ApplicationCenter.LibraryInterface),
         // M15-5 (#332), M15-8/M15-9 (#333), D-116. Shiye Notes with worker & private directory,
         // default wired to workbench for longe.resource.read@1 and longe.note.capture@1 (R-35).
-        new(()=>Resource("Longe.ShiyeCatalog"),()=>Resource("Longe.ShiyeProgram"),()=>Resource("Longe.RetiredShiyeIdentities"),Admission.ResourceReadInterface,Admission.NoteCaptureInterface)
+        new(()=>Resource("Longe.ShiyeCatalog"),()=>Resource("Longe.ShiyeProgram"),()=>Resource("Longe.RetiredShiyeIdentities"),Longe.Core.Admission.ResourceReadInterface,Longe.Core.Admission.NoteCaptureInterface)
     ];
 
     private readonly string homeDir;
