@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Formal.Replay.Tests;
 
-/// <summary>M15 #338, Shiye R-11 / R-12, Workbench R-60.
+/// <summary>M15 #338, Shiye R-14 / R-15, Workbench R-60.
 /// Exhaustive replay of Formal.ResourceWrite on ResourceWritePolicy (parallel to ResourceGrant.lean).</summary>
 public sealed class ResourceWriteFormalVectorTests
 {

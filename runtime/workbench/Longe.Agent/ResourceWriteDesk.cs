@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Longe.Agent;
 
-// M15 #338, M15-11, D-116, D-117, Shiye R-11 / R-12, Workbench R-60.
+// M15 #338, M15-11, D-116, D-117, Shiye R-14 / R-15, Workbench R-60.
 // App-agnostic write-side resource authorization, per-edit diff card staging,
 // trusted Host acceptance/rejection, one-time apply receipt, and unknown-outcome reconciliation.
 // Strictly separate from read-only grants (ResourceDesk.cs) — never weakens ResourceGrant.write_always_denied.
@@ -551,7 +551,7 @@ public sealed partial class AgentDesk
             meta.ReconciledState, meta.Code, meta.Message);
     }
 
-    // M15 #338, R-11 / R-12. Executes one Agent propose_resource_write tool call.
+    // M15 #338, R-14 / R-15. Executes one Agent propose_resource_write tool call.
     // NEVER writes to disk. Stages a pending diff card using verbatim before-content fetched by Host from provider.
     private async Task<(string Output, SourceStamp[] Sources, bool Failed)> ExecuteResourceWriteProposeAsync(
         Job job, ToolCall call, string stepKey, CancellationToken token)
@@ -788,7 +788,7 @@ public sealed partial class AgentDesk
         }
     }
 
-    // M15 #338, R-11 / R-12. Trusted Host UI owner decision on a pending diff card (runs outside slot.Gate).
+    // M15 #338, R-14 / R-15. Trusted Host UI owner decision on a pending diff card (runs outside slot.Gate).
     private async Task<ResourceWriteDecideReply> ResourceWriteDecideAsync(ResourceWriteDecideInput input, CancellationToken token)
     {
         LiveResourceWriteCard card;
@@ -1028,7 +1028,7 @@ public sealed partial class AgentDesk
         return JsonSerializer.SerializeToElement(response, AgentJsonContext.Strict.ResourceWriteDecideReply);
     }
 
-    // M15 #338, R-12. Reconcile an outcome_unknown write card by reading the latest authoritative digest
+    // M15 #338, R-15. Reconcile an outcome_unknown write card by reading the latest authoritative digest
     // from the provider (NEVER retries apply!).
     private async Task<ResourceWriteReconcileReply> ResourceWriteReconcileAsync(ResourceWriteReconcileInput input, CancellationToken token)
     {

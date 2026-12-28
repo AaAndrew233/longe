@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 
 namespace Longe.Agent;
 
-// M15 #338, M15-11, D-116, D-117, Shiye R-11 / R-12, Workbench R-60.
+// M15 #338, M15-11, D-116, D-117, Shiye R-14 / R-15, Workbench R-60.
 // Write-side resource interface (longe.resource.write@1) contracts, pure policy mirrored 1-to-1 by
 // formal/Formal/ResourceWrite.lean, tool schema/parser, diff metrics, and journal metadata records.
 
@@ -110,7 +110,7 @@ internal enum ResourceWriteReconcileOutcome
     StillUnknown
 }
 
-/// <summary>M15 #338, Shiye R-11 / R-12, Workbench R-60.
+/// <summary>M15 #338, Shiye R-14 / R-15, Workbench R-60.
 /// Pure decision rules replayed exhaustively against <c>formal/Formal/ResourceWrite.lean</c>.</summary>
 internal static class ResourceWritePolicy
 {

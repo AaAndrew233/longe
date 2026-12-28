@@ -1341,7 +1341,7 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
       commit('撤回授权','resourceRevoke',()=>({session,grantId:st.grantId}))
     ])
   }
-  // M15 #338, Shiye R-11 / R-12, Workbench R-60. Independent write-side grant (longe.resource.write@1).
+  // M15 #338, Shiye R-14 / R-15, Workbench R-60. Independent write-side grant (longe.resource.write@1).
   async function resourceWriteGrant(){
     resetViewClass()
     const infoData=await call('resourceWriteProviders',{session})
@@ -1478,7 +1478,7 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
       commit('撤回写入授权','resourceWriteRevoke',()=>({session,grantId:st.grantId}),'remove')
     ])
   }
-  // M15 #338, Shiye R-11 / R-12, Workbench R-60. Trusted Host diff card for longe.resource.write@1.
+  // M15 #338, Shiye R-14 / R-15, Workbench R-60. Trusted Host diff card for longe.resource.write@1.
   // Before-text is fetched directly by Host from provider; acceptance happens strictly here on trusted click.
   async function resourceWriteReview(){
     resetViewClass()

@@ -714,7 +714,7 @@ public sealed partial class ApplicationCenter
         }
     }
 
-    /// <summary>M15 #338, Shiye R-11 / R-12, Workbench R-60. Host-trusted write-side resource wiring invocation
+    /// <summary>M15 #338, Shiye R-14 / R-15, Workbench R-60. Host-trusted write-side resource wiring invocation
     /// for <c>longe.resource.write@1</c> (<c>propose</c> and <c>apply</c> only). <c>propose</c> must declare
     /// <c>effect == "read"</c> and never writes; <c>apply</c> requires <c>effect == "write"</c> and storage
     /// change admission. Wire JSON accepts up to <c>MaxWriteWireBody</c> so a full 64 KiB UTF-8 body fits after

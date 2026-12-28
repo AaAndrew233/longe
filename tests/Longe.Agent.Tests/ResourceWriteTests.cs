@@ -5,7 +5,7 @@ using Xunit;
 
 namespace Longe.Agent.Tests;
 
-/// <summary>M15 #338, Shiye R-3 / R-11 / R-12, Workbench R-60.
+/// <summary>M15 #338, Shiye R-3 / R-14 / R-15, Workbench R-60.
 /// Verifies write-side resource authorization, per-edit diff card staging, verbatim provider-fetched before-text,
 /// reject leaves provider untouched, accept writes atomically with one-time receipt, digest drift voiding,
 /// read-only isolation, all-4-access-mode confirmation, 64 KiB &amp; 10-card caps, revoke/generation invalidation,
@@ -724,7 +724,7 @@ public sealed class ResourceWriteTests : IDisposable
         Assert.Equal(bridge.Books["bk_alpha"]["nt_a1"].Digest, recB.GetProperty("card").GetProperty("newDigest").GetString());
     }
 
-    // R-12. The process ends with one card waiting and one accepted but unanswered. The first is void and stays void
+    // R-15. The process ends with one card waiting and one accepted but unanswered. The first is void and stays void
     // after a newer card; the second is unknown and is settled by looking, not by writing again.
     [Fact]
     public async Task RestartVoidsWaitingCards_AndLeavesAnUnansweredAcceptUnknownUntilReconciled()

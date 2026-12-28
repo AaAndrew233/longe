@@ -8,7 +8,7 @@ using Xunit;
 
 namespace Longe.Host.Tests;
 
-/// <summary>M15 #338, Shiye R-3 / R-11 / R-12, Host R-29.
+/// <summary>M15 #338, Shiye R-3 / R-14 / R-15, Host R-29.
 /// End-to-end Host + real bundled Longe.Shiye.Worker process tests for longe.resource.write@1:
 /// 1) Closed developer mode admission &amp; default wiring for longe.resource.write@1; iframe direct call blocked.
 /// 2) Real Shiye worker propose (zero disk write), apply (atomic temp+fsync+rename, digest update), create,

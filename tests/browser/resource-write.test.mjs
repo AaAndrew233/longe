@@ -9,7 +9,7 @@ import { chromium } from 'playwright-core'
 import { root } from '../../tools/lg/client.mjs'
 import { launchShiyeHost, report, variant } from './shiye-host.mjs'
 
-// M15 #338, Shiye R-3 / R-11 / R-12, Workbench R-60.
+// M15 #338, Shiye R-3 / R-14 / R-15, Workbench R-60.
 // Real Chromium E2E over the real Host, shell, bundled Workbench, bundled worker-backed Shiye,
 // and a local loopback OpenAI-compatible mock server verifying the entire write-side diff-card flow.
 const chrome = [process.env.CHROME_BIN, process.env.CHROME_PATH, process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,

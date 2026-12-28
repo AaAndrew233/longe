@@ -9,14 +9,14 @@ is requested and revoked independently and enforces per-edit user acceptance in 
 
 | 实现（`runtime/workbench/Longe.Agent/ResourceWrite.cs`） | 模型（`Formal.ResourceWrite`） | 规则 / 议题 |
 | --- | --- | --- |
-| `ResourceWritePolicy.WriteGrantValid` | `writeGrantValid` | 拾页 R-11 / 工作台 R-60 / #338 独立写入授权 |
-| `ResourceWritePolicy.WriteBindingsMatch` | `writeBindingsMatch` | 拾页 R-11 / 工作台 R-60 / #338 会话/代次/容器/执行者绑定 |
-| `ResourceWritePolicy.EvaluatePropose` | `evaluatePropose` | 拾页 R-11, R-12 / #338 提议校验（禁删/64 KiB/10 张上限/只读拒写） |
-| `ResourceWritePolicy.EvaluateAccept` | `evaluateAccept` | 拾页 R-11, R-12 / #338 四档均须用户点击接受与二次复核 |
-| `ResourceWritePolicy.EvaluateApply` | `evaluateApply` | 拾页 R-12 / #338 一次性回执原子落盘与内容摘要核对 |
-| `ResourceWritePolicy.InvalidateInFlight` | `invalidateInFlight` | 拾页 R-11 / #338 撤权与换代次作废全部在途提议 |
-| `ResourceWritePolicy.ReconcileUnknown` | `reconcileUnknown` | 拾页 R-12 / #338 结果不明先查最新摘要再定性 |
-| `ResourceWritePolicy.IsAppliedReceipt` | `isAppliedReceipt` | 拾页 R-12 / 工作台 R-60 / #338 模型口头宣称永不判为已修改 |
+| `ResourceWritePolicy.WriteGrantValid` | `writeGrantValid` | 拾页 R-14 / 工作台 R-60 / #338 独立写入授权 |
+| `ResourceWritePolicy.WriteBindingsMatch` | `writeBindingsMatch` | 拾页 R-14 / 工作台 R-60 / #338 会话/代次/容器/执行者绑定 |
+| `ResourceWritePolicy.EvaluatePropose` | `evaluatePropose` | 拾页 R-14, R-15 / #338 提议校验（禁删/64 KiB/10 张上限/只读拒写） |
+| `ResourceWritePolicy.EvaluateAccept` | `evaluateAccept` | 拾页 R-14, R-15 / #338 四档均须用户点击接受与二次复核 |
+| `ResourceWritePolicy.EvaluateApply` | `evaluateApply` | 拾页 R-15 / #338 一次性回执原子落盘与内容摘要核对 |
+| `ResourceWritePolicy.InvalidateInFlight` | `invalidateInFlight` | 拾页 R-14 / #338 撤权与换代次作废全部在途提议 |
+| `ResourceWritePolicy.ReconcileUnknown` | `reconcileUnknown` | 拾页 R-15 / #338 结果不明先查最新摘要再定性 |
+| `ResourceWritePolicy.IsAppliedReceipt` | `isAppliedReceipt` | 拾页 R-15 / 工作台 R-60 / #338 模型口头宣称永不判为已修改 |
 
 方向前提
 
@@ -91,16 +91,16 @@ inductive ReconcileOutcome where
   | stillUnknown
   deriving DecidableEq
 
-/-- #338 R-11. A read-only grant never confers write authority; only an active independent write grant does. -/
+/-- #338 R-14. A read-only grant never confers write authority; only an active independent write grant does. -/
 def writeGrantValid (kind : GrantKind) (status : WriteGrantStatus) : Bool :=
   kind == .writeGrant && status == .active
 
-/-- #338 R-11. Write authority binds session, app identity, app generation, container, executor, and live wiring. -/
+/-- #338 R-14. Write authority binds session, app identity, app generation, container, executor, and live wiring. -/
 def writeBindingsMatch
     (sameSession sameAppIdentity sameAppGeneration sameContainer sameExecutor wiringUsable : Bool) : Bool :=
   sameSession && sameAppIdentity && sameAppGeneration && sameContainer && sameExecutor && wiringUsable
 
-/-- #338 R-11 / R-12. Propose only validates and stages a diff card; it never writes to disk.
+/-- #338 R-14 / R-15. Propose only validates and stages a diff card; it never writes to disk.
 Delete is always denied; read-only grants cannot write; size (> 64 KiB) and per-turn pending cap (10)
 are enforced; stale base digests and revoked/inactive grants never display a diff card. -/
 def evaluatePropose
@@ -117,7 +117,7 @@ def evaluatePropose
   else if !baseDigestOk then .denyStaleDigest
   else .showCard
 
-/-- #338 R-11 / R-12. Accepting a pending diff card requires an explicit user click in all four access modes
+/-- #338 R-14 / R-15. Accepting a pending diff card requires an explicit user click in all four access modes
 (including `full`), a pending card, an active write grant on the same app generation, and an unchanged base digest.
 Agent, app page, and executor can never accept on behalf of the user. -/
 def evaluateAccept
@@ -129,7 +129,7 @@ def evaluateAccept
   else if !digestMatches then .denyDigestDrift
   else .issueReceipt
 
-/-- #338 R-12. Applying a write requires a user-accepted card, a fresh one-time receipt (lands at most once),
+/-- #338 R-15. Applying a write requires a user-accepted card, a fresh one-time receipt (lands at most once),
 a valid grant on the same generation, matching old digest at the provider, matching accepted content digest,
 and a non-delete operation. -/
 def evaluateApply
@@ -143,12 +143,12 @@ def evaluateApply
   else if !appliedContentMatches then .denyContentMismatch
   else .commitWrite
 
-/-- #338 R-11. Revocation, generation advance, or wiring break voids every pending proposal immediately. -/
+/-- #338 R-14. Revocation, generation advance, or wiring break voids every pending proposal immediately. -/
 def invalidateInFlight
     (card : CardStatus) (revoked generationChanged wiringBroken : Bool) : CardStatus :=
   if card == .pending && (revoked || generationChanged || wiringBroken) then .voided else card
 
-/-- #338 R-12. Unknown apply outcomes (timeout or killed worker) never auto-retry and never show as applied;
+/-- #338 R-15. Unknown apply outcomes (timeout or killed worker) never auto-retry and never show as applied;
 reconciliation probes the latest authoritative digest first. -/
 def reconcileUnknown
     (probeSucceeded matchesProposed matchesBefore : Bool) : ReconcileOutcome :=
@@ -157,7 +157,7 @@ def reconcileUnknown
   else if matchesBefore then .confirmedUnchanged
   else .driftedOther
 
-/-- #338 R-12 / Workbench R-60. UI modified status reflects only a verified applied receipt, never model prose. -/
+/-- #338 R-15 / Workbench R-60. UI modified status reflects only a verified applied receipt, never model prose. -/
 def isAppliedReceipt (card : CardStatus) (_modelClaimsModified : Bool) : Bool :=
   card == .applied
 

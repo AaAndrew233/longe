@@ -323,7 +323,7 @@ internal sealed class ShiyeStore
         return Wire(new { container, item = clipped, digest });
     }
 
-    // ---- longe.resource.write@1 (M15 #338, Shiye R-11 / R-12: propose never writes; apply checks digest & writes atomically) ----
+    // ---- longe.resource.write@1 (M15 #338, Shiye R-14 / R-15: propose never writes; apply checks digest & writes atomically) ----
 
     private async Task<JsonElement> HandleResourceWriteInterfaceAsync(string operation, JsonElement input, CancellationToken stop)
     {
