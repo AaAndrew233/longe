@@ -26,7 +26,7 @@
 | M12 | 原生桌面外壳、二期 NativeAOT 与性能基线 | 进行中 | 9 / 11 |
 | M13 | 团队主机与端到端远程接入 | 进行中 | 17 / 17 |
 | M14 | 选择性对齐 DeepSeek Harness v0.4 | 进行中 | 待拆分 |
-| M15 | 灯下联动：读书、笔记与书稿发布 | 进行中 | 14 / 14 |
+| M15 | 灯下联动：读书、笔记与书稿发布 | 进行中 | 17 / 17 |
 
 ## 主线
 
@@ -697,6 +697,18 @@
 | S-79 升级变宽与变更 `clientId` 重确认 | 完成 | #331　A-134、A-135。同一 `(profile, issuer, clientId)` 8 路并发 401 串行单飞刷新零重放违约；响应正文与响应头（原文/URL/Base64/Base64Url 及主刷新令牌）回显一律整条丢弃报 `ACCOUNT_TOKEN_ECHO_REFUSED`；磁盘账本、诊断与导出零令牌原文。 |
 | S-80 盲注入、防回显、并发串行换票与 401/断网分流 | 完成 | #331　A-136。401 换票精确分流：`invalid_target` 与 `invalid_scope` 保持已登录并返 `ACCOUNT_CONSENT_REQUIRED`，纯网络错误保持已登录返 `NETWORK_UNREACHABLE`，`invalid_grant` 回未登录并清本机主凭据与缓存且通知应用页。 |
 | S-81 受信「账户」页分组展示、单应用收回、全量退出、换钥与卸载清理 | 完成 | #331　A-137、A-139。受信「账户」页按 `(issuer, clientId)` 分组与条件展示 `clientId`、逐应用收回授权/换钥不影响兄弟应用、整组退出先清本机再请远端吊销（断网仍清本机并提示）、卸载重装不恢复同意及最后一款卸载删主凭据已通过单测与真实浏览器验证；真实 `id.xnoetic.com` 与灯下开放接口联调（A-141）未验证。 |
+
+### host/F-20　灯下应用接入与扩展指针种类
+
+**已实现**　M15、#334　扩展指针种类登记表分派（去 `note` 特判）、`dengxia` 指针（末冒号切分、Unicode 码点左闭右开、包 ID `ai.dengxia.reader` + 发布者指纹归属绑定）、`References.lean`（+14 条定理，372 向量，C# 与 JS 双端回放一致、过公理审计）、#329 第 1 项片段白名单清洗模块（`web/fragment-sanitizer.js`）、安装预检全量展示（发布者指纹/目的地/账户槽位/开放与使用接口）、本机假灯下服务（`tests/applications/dengxia-mock/`）、最小阅读应用（`tests/applications/dengxia-reader/`，不进随附目录）与幂等 `./lg data seed dengxia` 均已在 macOS arm64 通过单测、回放与真实浏览器验收；灯下正式签名应用包与真实 `dengxia.ai` / `id.xnoetic.com` 联调（A-148）及 Linux/Windows 实机未验证。
+
+[场景](../semantics/host/02-scenarios.md) · [规则](../semantics/host/03-rules.md) · [进度原文](../semantics/host/progress.md)
+
+| 场景 | 状态 | 当前说明 |
+| --- | --- | --- |
+| S-82 登记表分派扩展指针种类、归属校验与点击定位 | 完成 | #334　A-142、A-143。扩展指针种类登记表分派与 `dengxia` 种类（`References.lean` +14 定理 / 372 向量，C# `ReferenceProtocol`/`ReferenceAccess`/`NoteReferences` 与 JS `web/references.js` 双端回放全通），冒名包 ID 与错指纹均坍缩为 `(MISSING)`，点击定位至 `ai.dengxia.reader` 对应卷与段范围，卸载后清晰提示缺「灯下」（`ai.dengxia.reader`）。 |
+| S-83 远端片段白名单清洗、最小阅读应用与本机假灯下服务 | 完成 | #334　A-144、A-145、A-146。`web/fragment-sanitizer.js` 按 #329 白名单重建 DOM（恶意片段零脚本执行、零桥调用、零样式篡改）；本机假灯下服务（3 部合成书：2 同名、1 仅分组可见，含动态隐书/回显/超时/恶意模式与差异 README）、最小阅读应用（两卷阅读、搜索、仅存坐标/颜色/想法/版本、满 24,000 字符拒写不丢旧划线、交给 Agent 占位、断网提示不白屏）与幂等 `./lg data seed dengxia` 已在 macOS arm64 真实 Chromium 验收通过；正式包与真实服务联调（A-148）未验证。 |
+| S-84 安装预检全量展示发布者指纹、联网、账户与接口 | 完成 | #334　A-147。安装预检同屏直出发布者名称与公钥指纹、声明联网目的地、账户槽位、开放接口（`provides`）与使用接口（`consumes`），已在 macOS arm64 真实浏览器验收通过；灯下仓库正式签名包预检（A-148）未验证。 |
 
 ### shiye/F-7　收进笔记与按来源书目归类（#333）
 

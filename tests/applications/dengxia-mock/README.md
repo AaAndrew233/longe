@@ -1,0 +1,54 @@
+# 本机灯下假服务（`dengxia-mock`）
+
+本目录为 M15 #334 验收与开发联调提供纯合成数据的本机 HTTP 假灯下服务，**不包含任何真实古籍正文、样式或线上凭据**。
+
+## 启动方式
+
+```bash
+node tests/applications/dengxia-mock/server.mjs 17420
+```
+
+在 Longe 开发者模式下将 `http://127.0.0.1:17420` 加入回环白名单后，配合 `./lg data seed dengxia --write` 造出的最小阅读应用即可全链路联调。
+
+## 合成书目（3 部）
+
+| 书籍 ID | 书名 | 卷数 | 可见性 | 用途 |
+| --- | --- | ---: | --- | --- |
+| `shanlin-jia` | `山林考略`（甲本） | 2 | 公开 | 常规两卷阅读、搜索、按码点取文、四字节码点坐标测试 |
+| `shanlin-yi` | `山林考略`（乙本） | 2 | 公开 | 与甲本同名但 ID 不同，验证按 ID 区分、不按书名混写 |
+| `qunzu-miben` | `分组秘录` | 2 | 仅分组（`yanxi`） | 需要 `Authorization: Bearer mock-dengxia-token`；未登录时不可读、不可搜 |
+
+## 对外接口（`/open/v1/*`）
+
+- `GET /open/v1/books`：列出当前账号可见书目及各卷元数据（含 `contentVersion` 与 `codePointLength`）。
+- `GET /open/v1/books/{book}`：返回单书详情；无权限或已动态隐藏返回 `404`。
+- `GET /open/v1/books/{book}/{volume}`：返回排好 HTML 片段与 `contentVersion`（`malicious` 模式下追加脚本、内联事件、`style url(...)`、`iframe`、`form`、`javascript:`/`data:` 恶意负载）。
+- `GET /open/v1/books/{book}/{volume}/text?parts=0-18,20-35`：按 Unicode 码点左闭右开区间返回原文片段与 `longe://dengxia/{book}/{volume}:{start}-{end}` 指针。
+- `GET /open/v1/find?q=<词>&book=<可选书ID>`：在当前可见书目中全文检索，返回命中位置码点区间与指针。
+- `GET /open/v1/books/{book}/guide`：返回该书合成导读。
+- `GET /open/v1/style`：返回合成排版 CSS（不含外链 `url()`、`@import`、`@font-face`）。
+- `GET /open/v1/me`：验证 `Bearer` 令牌并返回合成账号与分组。
+- `GET|POST /open/v1/echo`：回显请求方法、查询参数、已收到的请求头与正文（验证宿主代发不带 Cookie）。
+- `GET /open/v1/timeout`：延迟响应，验证宿主代理超时返回 `NETWORK_TIMEOUT`。
+
+## 本机控制端点（`/__mock/*`，不在 `/open/v1/` 内，应用沙箱无法访问）
+
+- `POST /__mock/visibility`：`{ "bookId": "shanlin-jia", "visible": false }` — 运行中动态将某书改为不可见或恢复可见。
+- `POST /__mock/mode`：`{ "mode": "normal" | "malicious" | "timeout", "timeoutMs": 36000 }` — 切换正常、恶意片段注入或超时模式。
+- `GET /__mock/state`：查询当前模式、隐藏书目与最近请求记录。
+- `POST /__mock/reset`：恢复初始状态。
+
+## 与灯下真接口（`dengxia.ai/open/v1/`）的已知差异
+
+后续与真实 `dengxia.ai` / `id.xnoetic.com` 联调时，请逐项核对以下差异：
+
+| 项目 | 本机假服务（`dengxia-mock`） | 灯下真接口（`dengxia.ai/open/v1/`） |
+| --- | --- | --- |
+| 协议与域名 | `http://127.0.0.1:<port>`（需开发者回环白名单） | `https://dengxia.ai`（HTTPS 正式白名单） |
+| 登录与令牌 | 固定本机样例令牌 `mock-dengxia-token`，不走 OIDC/PKCE | `https://id.xnoetic.com` OAuth2 + PKCE 签发短期 JWT，由 Longe 账户层盲注 |
+| 分组可见性 | 仅单分组 `yanxi`，按请求是否携带样例令牌判定 | 按账号真实所属分组与书库授权实时鉴权，并随远端变更回收 |
+| 片段返回格式 | 返回 JSON `{ bookId, volumeId, contentVersion, html }` | `GET /open/v1/books/{book}/{volume}` 按内容协商/真实字段结构返回排好片段与版本标识；联调时按真实字段名适配 |
+| 坐标取文参数 | `GET /open/v1/books/{book}/{volume}/text?parts=start-end,...` 返回 `{ parts: [...] }` | 同样采用 `parts=` 码点区间，需核对真实响应字段名与最大单次字数上限 |
+| 搜索结果分页 | 单次返回前 50 条命中，无游标分页 | 支持真实索引检索、分页/上限及高亮结构，联调时补齐分页字段 |
+| 导读与样式 | 极简合成导读与 4 条合成 CSS | 完整书籍导读与正式去外链阅读样式表 |
+| 控制端点 | 提供 `/__mock/*` 供测试注入隐藏/恶意/超时 | 真服务不存在 `/__mock/*` |

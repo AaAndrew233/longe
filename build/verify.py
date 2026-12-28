@@ -299,8 +299,8 @@ def formal():
                                 ("developer-mode-vectors.json", "DeveloperModeFormalVectorTests", 158),
                                 ("local-agent-vectors.json", "LocalAgentFormalVectorTests", 376),
                                 ("memory-delivery-vectors.json", "MemoryDeliveryFormalVectorTests", 64),
-                                ("wiring-vectors.json", "WiringFormalVectorTests", 274),
-                                ("references-vectors.json", "ReferencesFormalVectorTests", 308),
+                                ("wiring-vectors.json", "WiringFormalVectorTests", 285),
+                                ("references-vectors.json", "ReferencesFormalVectorTests", 372),
                                 ("library-skill-vectors.json", "LibrarySkillFormalVectorTests", 40),
                                 ("app-worker-vectors.json", "AppWorkerFormalVectorTests", 1209),
                                 ("remote-access-vectors.json", "RemoteAccessFormalVectorTests", 333)):
@@ -355,13 +355,15 @@ def formal():
     org_runs = [r.attrib["testName"] for r in cases if "SessionOrganizationFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(org_cases) != 140 or len(org_runs) != len(org_cases) or len(set(org_runs)) != len(org_cases):
         raise ValueError("Incomplete or duplicate session-organization replay")
-    # #228 / R-56 / A-102: shared C#/JS reference parser parity vectors.
+    # #228 / #334 / R-56 / R-87 / R-89 / A-102 / A-142 / A-144: shared C#/JS reference parser + Lean parse/owner replay,
+    # fragment sanitizer whitelist parity, and local fake Dengxia server unit checks.
     run(["node", "--test", "--test-reporter=junit",
-         "--test-reporter-destination=" + str(OUT / "references-js.xml"), "tests/references.test.mjs"])
+         "--test-reporter-destination=" + str(OUT / "references-js.xml"),
+         "tests/references.test.mjs", "tests/fragment-sanitizer.test.mjs", "tests/dengxia-mock.test.mjs"])
     run(["python3", "-B", "build/check-results.py", "references-js.xml"])
     ref_js = len(list(ET.parse(output("references-js.xml")).iter("testcase")))
-    if ref_js < 5:
-        raise ValueError("Missing JS reference parser parity tests")
+    if ref_js < 9:
+        raise ValueError("Missing JS reference parser / fragment sanitizer / dengxia-mock parity tests")
     rearview = (ROOT / "formal/vectors/rearview-vectors.json").read_bytes()
     rearview_cases = json.loads(rearview)["vectors"]
     rearview_runs = [r.attrib["testName"] for r in cases if "RearviewFormalVectorTests.MatchesLean" in r.attrib["testName"]]
@@ -636,6 +638,15 @@ def browser():
     run(["python3","-B","build/check-results.py","app-accounts.xml"])
     if len(list(ET.parse(output("app-accounts.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing M15 #331 app-accounts browser checks")
+    # Host F-20 / S-82..S-84 / R-56 / R-87..R-89 (M15 #334). Fragment sanitizer DOMParser + Dengxia minimal reader,
+    # full install precheck, local mock service, pointer registry & owner binding, capacity refusal & offline UI.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "dengxia-app.xml"),
+         "tests/browser/fragment-sanitizer.test.mjs","tests/browser/dengxia-app.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","dengxia-app.xml"])
+    if len(list(ET.parse(output("dengxia-app.xml")).iter("testcase"))) < 2:
+        raise ValueError("Missing M15 #334 fragment sanitizer & dengxia-app browser checks")
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
                  "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
                  "agent-liupei-agent-1024","agent-liupei-agent-702",

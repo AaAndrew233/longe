@@ -18,6 +18,7 @@ import { createAppWorkers } from './appworker.js'
 import { createDeskband } from './deskband.js'
 import { agentMark } from './deskart.js'
 import { createRemoteController } from './remote.js'
+import { createStandardRegistry, matchesReferenceOwner, parseReferenceUri } from './references.js'
 const el = id => document.getElementById(id)
 const credential = 'longe:session'
 const pendingKey = 'longe:operation'
@@ -2065,6 +2066,45 @@ function accountsWideningNote(widening) {
   box.append(icon('alert'),copy)
   return box
 }
+// M15 #334 (S-82, R-56, R-88). Renders declared provided interfaces and operations in install precheck.
+function providesList(items) {
+  const list = node('ul',null,'relations')
+  for (const item of items) {
+    const line = node('li',null,'relation')
+    const body = node('div',null,'relationBody')
+    const head = node('div',null,'relationName')
+    head.append(node('span',item.interface,'mono'))
+    const ops = item.operations || []
+    const meta = node('div',null,'relationMeta')
+    if (ops.length) {
+      const desc = ops.map(op => op.name + '（' + (op.effect === 'write' ? '写入' : '只读') + '）').join('、')
+      meta.append('操作 ',node('span',desc,'mono'))
+    } else {
+      meta.append('无声明操作')
+    }
+    body.append(head,meta)
+    line.append(body)
+    list.append(line)
+  }
+  return list
+}
+// M15 #334 (S-82, R-56, R-88). Renders declared consumed interfaces, scope, and cardinality in install precheck.
+function consumesList(items) {
+  const list = node('ul',null,'relations')
+  for (const item of items) {
+    const line = node('li',null,'relation')
+    const body = node('div',null,'relationBody')
+    const head = node('div',null,'relationName')
+    head.append(node('span',item.interface,'mono'),
+      node('span',item.providers === 'many' ? '多个提供方' : '单个提供方','tag'))
+    const meta = node('div',null,'relationMeta')
+    meta.append('请求范围 ',node('span',(item.scope || []).join('、') || '全部','mono'))
+    body.append(head,meta)
+    line.append(body)
+    list.append(line)
+  }
+  return list
+}
 // R-6, M4 code table. The same explanation for preview, packing, a refused offer and a refused commit.
 // `context` is the action or 'preview' / 'pack'. The Host's detail is shown, never reinterpreted.
 function explanation(code,info,{ context,subject } = {}) {
@@ -2159,7 +2199,7 @@ function showReview(review,bundle,source,note) {
   const retry = review.action === 'restore' && review.generation === 0
   const facts = [...(note ? [node('p',note,'note')] : []),
     node('p',(retry ? '「'+app.name+'」上次没有装成，这次等于重新安装。' : '')+'签名验证通过。请核对这份本机安装包。'),
-    rows([['发布者',review.publisher],
+    rows([['发布者',review.publisher],['发布者指纹',review.fingerprint,true],
       ['版本',review.currentVersion && review.action !== 'replace' ? review.currentVersion+' → '+app.version : app.version],
       ['来源',source],['声明能力',permissions(app.capabilities)],
       // T-35. Not part of any contract version yet: it can change or be withdrawn later.
@@ -2172,6 +2212,9 @@ function showReview(review,bundle,source,note) {
   // R-82, D-118, D-119. Declared remote account slots and upgrade widening / clientId change reconfirmation.
   if (review.accountsWidened) facts.push(accountsWideningNote(review.accountsWidened))
   if (app.accounts?.length) facts.push(node('h3','账户槽位'),accountsList(app.accounts,app.network))
+  // M15 #334 (S-82, R-56, R-88). Declared interfaces this application provides and consumes.
+  if (app.provides?.length) facts.push(node('h3','开放的接口'),providesList(app.provides))
+  if (app.consumes?.length) facts.push(node('h3','使用的接口'),consumesList(app.consumes))
   // R-16, D-63 fifth point. Each dependency as it stands now; another publisher's is marked, confirmed with this install.
   if (deps.length) facts.push(node('h3','依赖'),relations(deps,{ subject:review }))
   // S-35, S-32. Whom it takes over from, and who loses an interface with it. Both are the Host's lists.
@@ -2366,7 +2409,7 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
             if (data.stopped === true) return stop()
             if (data.accountChanged === true) { window.dispatchEvent(new CustomEvent('longe:account',{detail:{changed:true}})); return }
             if (data.preferences?.theme) document.documentElement.dataset.theme = data.preferences.theme
-            if (data.selection || data.preferences || data.storage || data.legacyMigration || data.noteCaptured) return deliver(data)
+            if (data.selection || data.preferences || data.storage || data.legacyMigration || data.noteCaptured || data.reference) return deliver(data)
             if (data.request) return answer(port,data.request)
             const item = pending.get(data.id)
             if (!item) return
@@ -2449,6 +2492,8 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
         openShiyeMigration:()=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ openShiyeMigration:true }) }) },
         // M15 #333. User-triggered one-click capture of one Workbench Q&A answer into Shiye Notes via trusted Host flow.
         captureNote:(session,answerSeq)=>call('noteCapture',{session,answerSeq}),
+        // M15 #334 (R-87, S-84). Open a registered longe:// pointer via the Host kind registry (never spoofed apps).
+        openReference:uri=>call('openReference',uri),
         // S-27. Asks the Host window to check again or to show the details. It can change nothing else.
         storage:action=>call('storage',action),
         focus:()=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ focus:true }) }) },
@@ -3097,6 +3142,12 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
         catch (e) { reply({error:e.code || 'UNAVAILABLE', ...(typeof e.detail === 'string' && e.detail ? {detail:e.detail} : {})}) }
         return
       }
+      if (operation==='openReference') {
+        if (target.expired || typeof data.text !== 'string' || !data.text) return reply({error:'BAD_INPUT'})
+        try { reply({value:await handleOpenReference(data.text,target)}) }
+        catch (e) { reply({error:e.code || 'UNAVAILABLE', ...(typeof e.detail === 'string' && e.detail ? {detail:e.detail} : {})}) }
+        return
+      }
       if (operation==='service' || operation==='authority') {
         // Input events do not cross a frame boundary. Settle the rail when
         // the workbench starts work; initial reads and polling are not edits.
@@ -3156,6 +3207,11 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
         delete target.pendingSelection
         deliverSelection(target,pendingSelection)
       }
+      if (target.pendingReference) {
+        const pendingReference = target.pendingReference
+        delete target.pendingReference
+        deliverReference(target,pendingReference)
+      }
     }
   }
   window.addEventListener('message',target.bind)
@@ -3171,6 +3227,72 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
   pane.append(banner,frame)
   el('surface').append(pane)
   activate(target,side,keepRailFocus && railKeys.held)
+}
+// M15 #334 (R-56, R-87, S-84, A-144). Dispatch pointer clicks through the kind registry,
+// strictly verifying package ID + publisher fingerprint ownership; never opens spoofed apps.
+function liveReferenceRegistry() {
+  return createStandardRegistry({
+    dengxiaPublisherFingerprint: developer.enabled && developer.fingerprint ? developer.fingerprint : ''
+  })
+}
+function deliverReference(target,reference) {
+  if (!target || target.expired || !pages.has(target)) return
+  if (target.port) target.port.postMessage({ reference })
+  else target.pendingReference = reference
+}
+async function handleOpenReference(uri,sourcePage) {
+  const reg = liveReferenceRegistry()
+  const parsed = parseReferenceUri(uri,reg)
+  if (!parsed.ok || !parsed.reference) {
+    const msg = '指针格式无效，无法打开：' + uri
+    notice(msg,true)
+    return { ok:false, code:parsed.error || 'INVALID_PATH', message:msg }
+  }
+  const ref = parsed.reference
+  const spec = reg.get(ref.kind)
+  const apps = snapshot?.applications || []
+  let matched = null
+  let requiredPkg = null
+  let requiredName = spec?.label || ref.kind
+  if (spec?.owner) {
+    requiredPkg = spec.owner.packageId
+    requiredName = spec.owner.displayName || spec.label || ref.kind
+    matched = apps.find(a =>
+      a.id === spec.owner.packageId &&
+      matchesReferenceOwner(spec,a.id,a.installation?.fingerprint || ''))
+  } else if (ref.kind === 'note') {
+    requiredPkg = 'ai.longe.shiye'
+    requiredName = '拾页笔记'
+    matched = apps.find(a => a.id === 'ai.longe.shiye' && activeEntry(a)) ||
+      apps.find(a => a.id === 'ai.longe.shiye')
+  } else {
+    const msg = '当前指针类型「' + requiredName + '」不支持直接跳转。'
+    notice(msg,true)
+    return { ok:false, code:'UNSUPPORTED_KIND', message:msg }
+  }
+  if (!matched || matched.installation?.state === 'removed') {
+    const msg = '未安装「' + requiredName + '」（' + requiredPkg + '），无法打开此指针。请先到应用管理安装该应用。'
+    notice(msg,true)
+    return { ok:false, code:'APP_NOT_INSTALLED', message:msg, requiredApp:{ packageId:requiredPkg, name:requiredName } }
+  }
+  if (!activeEntry(matched)) {
+    const st = labels[matched.installation?.state] || '未启用'
+    const msg = '「' + (matched.name || requiredName) + '」（' + requiredPkg + '）当前' + st + '，无法打开此指针。请先到应用管理启用或修复。'
+    notice(msg,true)
+    return { ok:false, code:'APP_NOT_ACTIVE', message:msg, requiredApp:{ packageId:requiredPkg, name:matched.name || requiredName } }
+  }
+  const refPayload = {
+    raw:ref.raw,
+    kind:ref.kind,
+    id:ref.id,
+    itemId:ref.itemId,
+    span:ref.span ? { start:ref.span.start, end:ref.span.end } : null
+  }
+  const openSide = sourcePage === homePage() && !isDetachedWindow
+  await openApp(matched,openSide)
+  const dest = [...pages].find(p => !p.expired && p.key === matched.key && p.generation === matched.installation.generation)
+  if (dest) deliverReference(dest,refPayload)
+  return { ok:true, opened:matched.id, reference:refPayload }
 }
 el('pickSide').onclick = () => {
   sideRequest++
