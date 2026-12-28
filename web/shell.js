@@ -43,7 +43,7 @@ const situations = { present:'已启用', absent:'未安装', disabled:'已停�
 const blockers = { enabled:'启用中', range:'不接受这个版本', developer:'不能依赖靠开发者模式安装的应用' }
 // R-6. Refusals the page explains before any confirmation. Others keep their one sentence.
 const explained = new Set(['UNSUPPORTED_DECLARATION','INCOMPATIBLE','DATA_VERSION_CHANGED','OUTDATED_MANIFEST',
-  'DEPENDENCY_UNMET','DEPENDED_ON','DEPENDENCY_CYCLE'])
+  'DEPENDENCY_UNMET','DEPENDED_ON','DEPENDENCY_CYCLE','NETWORK_LOOPBACK_NOT_ALLOWED','NETWORK_RECONFIRM','ACCOUNT_RECONFIRM'])
 // R-24. Packing decides only on the folder. These come from the install preview that follows it.
 const previewOnly = new Set(['DEPENDENCY_UNMET','DEPENDED_ON','DEPENDENCY_CYCLE','VERSION_CONFLICT',
   'DATA_VERSION_CHANGED','PENDING'])
@@ -933,9 +933,72 @@ function optimisticPreferences(patch) {
 // page, Agent or lg can turn it on or off or pack: the Host takes only this UI client, after the
 // one confirmation below. The mode persists across restarts until the owner closes it here.
 let developer = { enabled:false, closing:false, relying:[], fingerprint:null }
+let loopbackAllowlist = { developerMode:false, origins:[] }
+let accountsState = { readable:true, vaultAvailable:true, revision:0, groups:[], pendingLogins:[] }
+function notifyPagesAccountChanged() {
+  for (const p of pages) {
+    if (!p.expired) p.port?.postMessage({ accountChanged: true })
+  }
+  changes.postMessage('accounts')
+}
+async function readAccounts() {
+  try {
+    const view = await api('accounts')
+    if (view && Array.isArray(view.groups)) {
+      accountsState = view
+      settingsPage?.sync({ reason:'accounts' })
+    }
+  } catch (error) { if (error.code === 'UNAUTHORIZED') throw error }
+  return accountsState
+}
+async function previewAccountConsent(appKey, slotId) {
+  return api('accounts/consent-preview', { appKey, slotId })
+}
+async function connectAccount(appKey, slotId) {
+  const res = await api('accounts/connect', { appKey, slotId })
+  await readAccounts()
+  if (res.phase === 'completed') notifyPagesAccountChanged()
+  return res
+}
+async function pollAccountLogin(loginId) {
+  return api('accounts/login/' + encodeURIComponent(loginId))
+}
+async function cancelAccountLogin(loginId) {
+  const res = await api('accounts/login/' + encodeURIComponent(loginId) + '/cancel', {})
+  await readAccounts()
+  return res
+}
+async function revokeAppAccount(appKey, slotId) {
+  const view = await api('accounts/revoke-app', { appKey, slotId })
+  if (view && Array.isArray(view.groups)) accountsState = view
+  notifyPagesAccountChanged()
+  settingsPage?.sync({ reason:'accounts' })
+  return accountsState
+}
+async function signOutAccount(issuer, clientId) {
+  const res = await api('accounts/sign-out', { issuer, clientId })
+  await readAccounts()
+  notifyPagesAccountChanged()
+  return res
+}
+async function readLoopback() {
+  try {
+    const view = await api('network/loopback')
+    if (Array.isArray(view?.origins)) loopbackAllowlist = view
+  } catch (error) { if (error.code === 'UNAUTHORIZED') throw error }
+}
+async function setLoopbackOrigin(origin, allowed) {
+  const view = await api('network/loopback', { origin, allowed })
+  if (Array.isArray(view?.origins)) loopbackAllowlist = view
+  changes.postMessage('developer')
+  settingsPage.sync({ reason:'state' })
+  return loopbackAllowlist
+}
 async function readDeveloper() {
-  try { applyDeveloper(await api('developer')) }
-  catch (error) { if (error.code === 'UNAUTHORIZED') throw error }
+  try {
+    const [dev] = await Promise.all([api('developer'), readLoopback()])
+    applyDeveloper(dev)
+  } catch (error) { if (error.code === 'UNAUTHORIZED') throw error }
 }
 let remoteSettingsRef = null
 const remote = createRemoteController({
@@ -1375,6 +1438,20 @@ const settingsPage=createSettingsPage({
   canExportApp:app=>exportable(app),
   developerState:()=>developer,
   developerHint,
+  loopbackState:()=>loopbackAllowlist,
+  setLoopbackOrigin:(origin,allowed)=>setLoopbackOrigin(origin,allowed),
+  accountsState:()=>accountsState,
+  readAccounts,
+  previewAccountConsent,
+  connectAccount,
+  pollAccountLogin,
+  cancelAccountLogin,
+  revokeAppAccount,
+  signOutAccount,
+  notifyPagesAccountChanged,
+  modal,
+  closeModal:close,
+  message,
   remoteState:()=>remote.getState(),
   remoteSection:args=>remote.renderSection(args),
   isBusy:()=>isBusy(),
@@ -1698,7 +1775,9 @@ function detail(app,note) {
   facts.push(rows([['状态',status],['当前版本',s.version],['发布者',s.publisher],
     ['数据',s.data.readable ? (exportable(app) ? '已保存在本机' : '尚无内容') : '无法读取'],
     ['后台程序',unknown ? null : appWorkers.state(app)],
-    ['声明能力',declared],['当前可用权限',available],['修复原因',reason]]))
+    ['声明能力',declared],['当前可用权限',available],
+    ['联网目的地',app.network?.length ? app.network.length+' 个目的地' : '无联网权限'],
+    ['修复原因',reason]]))
   if (reason) facts.push(node('p',(bundledOffers().some(item => item.key === app.key) ? '可以用随附应用恢复。' :
     '请选择新写法或重新打包的新版本。') + '恢复前仍可导出已保存的内容。','warning'))
   else if (s.diagnostic || app.problem) facts.push(node('p', message(app.problem || s.diagnostic),'warning'))
@@ -1709,6 +1788,18 @@ function detail(app,note) {
   const last = pendingId ? { phase:'reconciling',requestId:pendingId } : s.pending || s.latest
   if (last) facts.push(more('最近操作',[['动作',actionNames[last.action]],['结果',phases[last.phase]],
     ['目标版本',last.targetVersion],['安装代次',last.generation],['请求号',last.requestId,true]]))
+  // R-77. Declared outbound network destinations on record.
+  if (app.network?.length) {
+    const netSection = group('联网目的地',networkList(app.network))
+    netSection.open = true
+    facts.push(netSection)
+  }
+  // R-82. Declared remote account slots on record.
+  if (app.accounts?.length) {
+    const accSection = group('账户槽位',accountsList(app.accounts,app.network))
+    accSection.open = true
+    facts.push(accSection)
+  }
   // R-16, R-18. What this application needs, and which enabled applications need it.
   if (app.dependencies?.length) facts.push(group('依赖',relations(app.dependencies,{subject:s})))
   if (app.dependents?.length) facts.push(group('依赖它的应用',relations(app.dependents,{code:'DEPENDED_ON',subject:s})))
@@ -1734,6 +1825,8 @@ function detail(app,note) {
     }
     if (['repair','removed','active','fresh'].includes(s.state))
       options.append(button('选择安装包',() => { close(); choose(app.key) },'secondary'))
+    if (app.accounts?.length)
+      options.append(button('管理账户授权',() => { close(); readAccounts().catch(() => {}); settingsPage.open('accounts') },'secondary'))
     // Removal stays last and apart from the everyday actions.
     const removal = offered(app,'uninstall'), blocked = refused(app,'uninstall')
     if (removal) options.append(button(actionNames.uninstall,() => confirmAction(app,removal),'secondary remove'))
@@ -1877,6 +1970,101 @@ function bundledList(rows,select) {
   }
   return list
 }
+function isLoopbackOriginText(origin) {
+  return typeof origin === 'string' && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(origin)
+}
+// R-77. Renders declared outbound network destinations (origin, destination ID, path prefixes, methods).
+function networkList(destinations) {
+  const list = node('ul',null,'relations')
+  for (const dest of destinations) {
+    const line = node('li',null,'relation')
+    const body = node('div',null,'relationBody')
+    const head = node('div',null,'relationName')
+    head.append(node('span',dest.origin,'mono'),node('span',dest.id,'tag'))
+    if (isLoopbackOriginText(dest.origin)) head.append(node('span','开发者回环','tag'))
+    const meta = node('div',null,'relationMeta')
+    meta.append('路径前缀 ',node('span',(dest.paths || []).join('、'),'mono'),
+      ' · 方法 ',node('span',(dest.methods || []).join('、'),'mono'))
+    body.append(head,meta)
+    line.append(body)
+    list.append(line)
+  }
+  return list
+}
+// R-78. Prominent upgrade/replace network widening diff requiring explicit user reconfirmation.
+function networkWideningNote(widening) {
+  const box = node('div',null,'flagNote')
+  const copy = node('div')
+  copy.append(node('strong','联网范围变宽，需要重新确认'),
+    node('p','新版本扩大了联网目的地、路径前缀或请求方法。取消不会改变正在运行的旧版本。'))
+  const items = node('ul',null,'points')
+  for (const d of widening.addedDestinations || []) {
+    items.append(node('li','新增目的地 '+d.origin+'（'+d.id+'；路径 '+(d.paths || []).join('、')+'；方法 '+(d.methods || []).join('、')+'）'))
+  }
+  for (const p of widening.widenedPaths || []) {
+    items.append(node('li','放宽路径前缀 '+p.origin+'（'+p.destinationId+'）：'+(p.addedPaths || []).join('、')))
+  }
+  for (const m of widening.addedMethods || []) {
+    items.append(node('li','新增请求方法 '+m.origin+'（'+m.destinationId+'）：'+(m.addedMethods || []).join('、')))
+  }
+  if (items.childNodes.length) copy.append(items)
+  box.append(icon('alert'),copy)
+  return box
+}
+// R-82, D-118, D-119. Renders declared remote account slots (issuer, clientId, destination/audience, scopes, paths, methods).
+function accountsList(slots, destinations = []) {
+  const destMap = new Map((destinations || []).map(d => [d.id, d.origin]))
+  const list = node('ul',null,'relations')
+  for (const slot of slots) {
+    const destOrigin = destMap.get(slot.destination) || ''
+    const issuer = slot.issuer || destOrigin
+    const audience = slot.audience || destOrigin
+    const line = node('li',null,'relation')
+    const body = node('div',null,'relationBody')
+    const head = node('div',null,'relationName')
+    head.append(node('span',issuer,'mono'),node('span',slot.id,'tag'),node('span','clientId: ' + slot.clientId,'tag'))
+    if (isLoopbackOriginText(issuer)) head.append(node('span','开发者回环','tag'))
+    const meta = node('div',null,'relationMeta')
+    meta.append('目的地 ',node('span',slot.destination + (audience ? ' (' + audience + ')' : ''),'mono'),
+      ' · 范围 ',node('span',(slot.scopes || []).join('、'),'mono'),
+      ' · 路径 ',node('span',(slot.paths || []).join('、'),'mono'),
+      ' · 方法 ',node('span',(slot.methods || []).join('、'),'mono'))
+    body.append(head,meta)
+    line.append(body)
+    list.append(line)
+  }
+  return list
+}
+// R-82, D-119. Prominent upgrade/replace account widening or clientId change notice requiring explicit reconfirmation.
+function accountsWideningNote(widening) {
+  const box = node('div',null,'flagNote')
+  const copy = node('div')
+  copy.append(node('strong','账户权限变化，需要重新确认'),
+    node('p','新版本更改了账户槽位的身份提供方、客户端标识或授权范围。确认后旧三元组不再有其他应用使用时将清理旧主凭据；取消不会改变正在运行的旧版本。'))
+  const items = node('ul',null,'points')
+  for (const s of widening.addedSlots || []) {
+    items.append(node('li','新增账户槽位 '+s.id+'（身份提供方 '+s.issuer+'；clientId '+s.clientId+'；受众 '+s.audience+'；范围 '+(s.scopes || []).join('、')+'）'))
+  }
+  for (const c of widening.changedIdentities || []) {
+    const parts = []
+    if (c.oldClientId !== c.newClientId) parts.push('clientId '+c.oldClientId+' → '+c.newClientId)
+    if (c.oldIssuer !== c.newIssuer) parts.push('身份提供方 '+c.oldIssuer+' → '+c.newIssuer)
+    if (c.oldDestination !== c.newDestination) parts.push('目的地 '+c.oldDestination+' → '+c.newDestination)
+    items.append(node('li','槽位 '+c.slotId+' 变更：'+parts.join('，')))
+  }
+  for (const sc of widening.widenedScopes || []) {
+    items.append(node('li','槽位 '+sc.slotId+'（'+sc.issuer+' / '+sc.clientId+'）新增范围：'+(sc.addedScopes || []).join('、')))
+  }
+  for (const p of widening.widenedPaths || []) {
+    items.append(node('li','槽位 '+p.slotId+'（'+p.issuer+' / '+p.clientId+'）放宽路径：'+(p.addedPaths || []).join('、')))
+  }
+  for (const m of widening.addedMethods || []) {
+    items.append(node('li','槽位 '+m.slotId+'（'+m.issuer+' / '+m.clientId+'）新增方法：'+(m.addedMethods || []).join('、')))
+  }
+  if (items.childNodes.length) copy.append(items)
+  box.append(icon('alert'),copy)
+  return box
+}
 // R-6, M4 code table. The same explanation for preview, packing, a refused offer and a refused commit.
 // `context` is the action or 'preview' / 'pack'. The Host's detail is shown, never reinterpreted.
 function explanation(code,info,{ context,subject } = {}) {
@@ -1886,6 +2074,17 @@ function explanation(code,info,{ context,subject } = {}) {
     const named = [...Object.keys(declarations).filter(name => info.includes(name)),...info.filter(name => !declarations[name])]
     for (const name of named) list.append(node('li',declarations[name] || name))
     out.push(list)
+  } else if (code === 'NETWORK_LOOPBACK_NOT_ALLOWED') {
+    if (Array.isArray(info) && info.length) {
+      const list = node('ul',null,'points')
+      for (const origin of info) list.append(node('li',origin,'mono'))
+      out.push(list)
+    }
+    out.push(node('p','如需给本机假服务放行，请在「设置 → 应用管理 → 开发者模式」中逐个允许该回环来源。'))
+  } else if (code === 'NETWORK_RECONFIRM' && info) {
+    out.push(networkWideningNote(info))
+  } else if (code === 'ACCOUNT_RECONFIRM' && info) {
+    out.push(accountsWideningNote(info))
   } else if (code === 'INCOMPATIBLE' && info?.required) {
     out.push(rows([['需要的范围',info.required,true],['本机支持',(info.supported || []).join('、'),true]]))
   } else if (code === 'DATA_VERSION_CHANGED' && info && 'candidate' in info) {
@@ -1967,6 +2166,12 @@ function showReview(review,bundle,source,note) {
       ['试验接口',review.experimental?.length ? experimentalNote(review.experimental) : null]])]
   // R-37, R-38. What it adds to the machine besides a page.
   if (app.worker) facts.push(node('p','带一个后台程序，用到时以你的身份运行，闲下来自动停。'))
+  // R-77, R-78. Declared outbound network destinations and upgrade widening reconfirmation.
+  if (review.networkWidened) facts.push(networkWideningNote(review.networkWidened))
+  if (app.network?.length) facts.push(node('h3','联网目的地'),networkList(app.network))
+  // R-82, D-118, D-119. Declared remote account slots and upgrade widening / clientId change reconfirmation.
+  if (review.accountsWidened) facts.push(accountsWideningNote(review.accountsWidened))
+  if (app.accounts?.length) facts.push(node('h3','账户槽位'),accountsList(app.accounts,app.network))
   // R-16, D-63 fifth point. Each dependency as it stands now; another publisher's is marked, confirmed with this install.
   if (deps.length) facts.push(node('h3','依赖'),relations(deps,{ subject:review }))
   // S-35, S-32. Whom it takes over from, and who loses an interface with it. Both are the Host's lists.
@@ -1976,10 +2181,14 @@ function showReview(review,bundle,source,note) {
   const change = { action:review.action, digest:review.digest, generation:review.generation,
     revision:review.revision, requestId:nextId() }
   const ready = deps.every(item => item.status === 'present')
+  const confirmLabel = review.networkWidened || review.accountsWidened ? '重新确认并'+text :
+    retry && review.takeover?.length ? '恢复并接替' : '确认'+text
   modal(text+'「'+app.name+'」',facts,[button('取消',close,'secondary'),...(ready ? [
-    // R-34. The list just shown goes with the confirmation. If it is different by then, nothing is installed.
-    button(retry && review.takeover?.length ? '恢复并接替' : '确认'+text,() => commit({ key:review.key, change, package:bundle, seal:review.seal,
-      takeover:(review.takeover ?? []).map(line => ({ user:line.user, interface:line.interface })) },app.name,source),'primary')] : [])])
+    // R-34, R-78, R-82. The takeover list and widening digests just shown go with the confirmation.
+    button(confirmLabel,() => commit({ key:review.key, change, package:bundle, seal:review.seal,
+      takeover:(review.takeover ?? []).map(line => ({ user:line.user, interface:line.interface })),
+      ...(review.networkWidened ? { networkWideningDigest:review.networkWidened.digest } : {}),
+      ...(review.accountsWidened ? { accountWideningDigest:review.accountsWidened.digest } : {}) },app.name,source),'primary')] : [])])
 }
 function experimentalNote(names) {
   const box = node('span')
@@ -2155,6 +2364,7 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
           const port = event.ports[0]
           port.onmessage = ({data}) => {
             if (data.stopped === true) return stop()
+            if (data.accountChanged === true) { window.dispatchEvent(new CustomEvent('longe:account',{detail:{changed:true}})); return }
             if (data.preferences?.theme) document.documentElement.dataset.theme = data.preferences.theme
             if (data.selection || data.preferences || data.storage || data.legacyMigration || data.noteCaptured) return deliver(data)
             if (data.request) return answer(port,data.request)
@@ -2261,7 +2471,11 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
         call:(name,operation,input={},connection)=>call('wiring',{interface:name,operation,input,connection}),
         // R-39. Asks this application's own worker. There is no way to name another one.
         worker:(operation,input={})=>call('wiring',{operation,input},'worker'),
-        connections:name=>call('wiring',{interface:name},'connections')
+        connections:name=>call('wiring',{interface:name},'connections'),
+        // R-79, R-80, R-85. Proxied HTTP/HTTPS request strictly to a manifest-declared destination ID,
+        // with optional account slot ID for Host-side blind token injection, plus minimal slot status query.
+        request:(destination,options={})=>call('network',destination,options),
+        accountStatus:slot=>call('accountStatus',slot)
       })})
     })()</script>`
   // As with the bridge, only Host-owned static markup is added. The signed
@@ -2301,8 +2515,9 @@ function runTrial(copy) {
         if (typeof data?.ready === 'boolean') return stop(data.ready)
         if (!Number.isSafeInteger(data?.id)) return
         const reply = result => port.postMessage({ id:data.id,...result })
-        // R-34, R-38. Nothing is wired to a copy on trial, and its worker was tried apart from it.
+        // R-34, R-38, R-79. Nothing is wired and no outbound network request is allowed during trial.
         if (data.operation === 'wiring') return reply({error:data.revision === 'worker' ? 'PROVIDER_STOPPED' : 'WIRING_MISSING'})
+        if (data.operation === 'network' || data.operation === 'accountStatus') return reply({error:'DENIED'})
         if (!copy.capabilities.includes(data.operation)) return reply({error:'DENIED'})
         if (data.operation === 'data.write') {
           if (data.revision !== revision) return reply({error:'DRAFT_CONFLICT'})
@@ -2467,9 +2682,66 @@ async function reconfirm(key) {
     [node('p','原请求没有被受理，已作废。'+label+'尚未安装。')],
     [button('取消',close,'secondary'),button('选择安装包',() => { close(); choose(key) },'primary')])
 }
+// R-79..R-81, R-85. Proxied page network request helper shared by main shell and detached window.
+const forbiddenNetworkKeys = new Set(['url','headers','origin','host','proxy','credentials','redirect'])
+const allowedNetworkKeys = new Set(['path','query','method','body','contentType','account'])
+async function proxyNetworkCall(key, generation, leaseToken, data, signal) {
+  const destination = data.text
+  const opts = data.revision ?? {}
+  if (typeof destination !== 'string' || !destination || !opts || typeof opts !== 'object' || Array.isArray(opts))
+    throw failure('BAD_INPUT')
+  for (const k of Object.keys(opts)) {
+    if (forbiddenNetworkKeys.has(k) || !allowedNetworkKeys.has(k)) throw failure('BAD_INPUT')
+  }
+  const { path, query = null, method = 'GET', body = null, contentType = null, account = null } = opts
+  if (typeof path !== 'string' || !path || typeof method !== 'string' ||
+      (body !== null && typeof body !== 'string') ||
+      (contentType !== null && typeof contentType !== 'string') ||
+      (account !== null && (typeof account !== 'string' || !account)) ||
+      (query !== null && (typeof query !== 'object' || Array.isArray(query))))
+    throw failure('BAD_INPUT')
+  const payload = { key, generation, token: leaseToken, destination, path, method }
+  if (query !== null) payload.query = query
+  if (body !== null) payload.body = body
+  if (contentType !== null) payload.contentType = contentType
+  if (account !== null) payload.account = account
+  if (connection.ended) throw failure('UNAUTHORIZED')
+  const headers = { 'X-Longe-Client':'ui', 'Content-Type':'application/json' }
+  if (token) headers.Authorization = 'Bearer ' + token
+  const timer = AbortSignal.timeout(35000)
+  const combined = signal ? AbortSignal.any([signal, timer]) : timer
+  let response, value
+  try {
+    response = await fetch('/api/network/request', {
+      method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
+      headers, body: JSON.stringify(payload), signal: combined
+    })
+    value = await response.json()
+  } catch {
+    if (signal?.aborted) throw failure('NETWORK_CANCELLED')
+    if (timer.aborted) throw failure('NETWORK_TIMEOUT')
+    throw failure('OFFLINE')
+  }
+  if (connection.ended) throw failure('UNAUTHORIZED')
+  if (!response.ok) {
+    const code = value?.code || 'NETWORK_UNREACHABLE'
+    const error = Object.assign(failure(code), { status: response.status, info: value?.detail })
+    if (code === 'ACCOUNT_SIGNIN_REQUIRED') {
+      readAccounts().catch(() => {})
+      notifyPagesAccountChanged()
+    }
+    if (error.code === 'UNAUTHORIZED') {
+      if (onUnauthorized) onUnauthorized(error)
+      else stopped(error)
+    }
+    throw error
+  }
+  return value
+}
 // A page can be visible, beside another one, or parked in the same window. Closing the
 // page is the only navigation action that destroys it. Deactivation stops its authority.
 function releasePage(page) {
+  page.networkAbort?.abort()
   dismissAuthority(page)
   page.wiring?.leave()
   pages.delete(page)
@@ -2486,6 +2758,7 @@ function expirePages() {
     if (connection.ended) page.banner.hidden = true
     if (page.expired || (!connection.ended && runningVersion(page))) continue
     page.expired = true
+    page.networkAbort?.abort()
     dismissAuthority(page)
     page.wiring?.leave()
     page.port?.postMessage({stopped:true})
@@ -2728,6 +3001,7 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
   pane.hidden = true
   const nonce = nextId()
   const target = { key:app.key, name:app.name, generation:payload.generation,pane,banner,
+    networkAbort:new AbortController(),
     lease:{ key:app.key,generation:payload.generation,token:payload.token } }
   pages.add(target)
   // T-32, D-67. The same centre as the composer's picker opens, embedded inside full-screen Settings.
@@ -2831,6 +3105,28 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
         catch(e) { reply({error:e.code || 'DENIED', ...(typeof e.info === 'string' && e.info ? {detail:e.info} : {})}) }
         return
       }
+      if (operation==='network') {
+        try {
+          const value = await proxyNetworkCall(target.key,target.generation,payload.token,data,target.networkAbort.signal)
+          if (pages.has(target) && !target.expired) reply({ value })
+        } catch (error) {
+          if (error.code === 'NETWORK_CANCELLED' && !runningVersion(target)) expirePages()
+          reply({ error:error.code || 'NETWORK_UNREACHABLE', detail:message(error.code || 'NETWORK_UNREACHABLE') })
+        }
+        return
+      }
+      if (operation==='accountStatus') {
+        const slot = data.text
+        if (typeof slot !== 'string' || !slot) return reply({ error:'BAD_INPUT', detail:message('BAD_INPUT') })
+        try {
+          const value = await api('accounts/status',{ key:target.key,generation:target.generation,token:payload.token,slot })
+          if (pages.has(target) && !target.expired) reply({ value })
+        } catch (error) {
+          if (error.code === 'NETWORK_CANCELLED' && !runningVersion(target)) expirePages()
+          reply({ error:error.code || 'DENIED', detail:message(error.code || 'DENIED') })
+        }
+        return
+      }
       if (!['data.read','data.write'].includes(operation)) return reply({ error:'DENIED' })
       const edit = operation === 'data.write' ?
         { text:data.text, revision:data.revision, generation:target.generation } : null
@@ -2907,6 +3203,7 @@ function acceptState(data) {
   }
   expirePages()
   wirings.outdated()
+  readAccounts().catch(() => {})
   draw()
 }
 // M15 #333, Shiye R-11..R-13, Workbench R-59.
@@ -3261,7 +3558,7 @@ async function openWindow(home) {
   if (!retry.hidden) el('hint').textContent = '正在连接…'
   windowPhase = home ? 'launching' : 'booting'
   try {
-    const [state] = await Promise.all([api('state'),readPreferences(),readRail(),readRailGroups(),readDeveloper(),remote.refresh()])
+    const [state] = await Promise.all([api('state'),readPreferences(),readRail(),readRailGroups(),readDeveloper(),readAccounts(),remote.refresh()])
     if (connection.ended) return
     // R-61. This isolated Host has never held a profile lease. A damaged
     // existing profile has view=diagnostics and retains the recovery UI.
@@ -3407,6 +3704,7 @@ if (!isDetachedWindow) {
     if (event.data==='rail') { readRail();return }
     if (event.data==='railGroups') { readRailGroups();return }
     if (event.data==='remote') { remote.refresh().catch(report);return }
+    if (event.data==='accounts') { readAccounts().catch(report);return }
     if (event.data==='sessions') { homePage()?.port?.postMessage({selection:{action:'refresh',reason:'sync'}});return }
     pollUsageBadges()
     autoRefresh(true)

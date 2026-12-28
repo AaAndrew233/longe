@@ -70,3 +70,7 @@ import Formal.ContextBudget
 import Formal.ContextBudgetVectors
 import Formal.SessionDeletion
 import Formal.SessionDeletionVectors
+import Formal.AppNetwork
+import Formal.AppNetworkVectors
+import Formal.AppAccounts
+import Formal.AppAccountsVectors
