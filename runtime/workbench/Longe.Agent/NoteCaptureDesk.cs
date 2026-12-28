@@ -113,7 +113,7 @@ public sealed partial class AgentDesk
                     e.Seq < answerSeq &&
                     e.Item.Task == taskId &&
                     e.Item.Kind == "tool" &&
-                    e.Item.Code == ResourceGrantPolicy.ToolName);
+                    ResourceGrantPolicy.IsReadTool(e.Item.Code));
                 if (readInTurn)
                 {
                     var grant = FindLatestGrantBefore(s, answerSeq);

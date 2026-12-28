@@ -136,6 +136,7 @@ public sealed partial class AgentDesk
         var missingTarget = new ReferenceTargetObject(false, "note", s.Workspace, s.Id, false, SensitivityLevel.Public);
 
         if (reference.Kind != "note" || !reference.IsItemAddress || string.IsNullOrEmpty(reference.ItemId) ||
+            !ResourceGrantTools.TrySplitItemRange(reference.ItemId, out var resolvedItemId, out var rangeStart, out var rangeEnd) ||
             !SensitivityPolicy.AllowsEgress(NoteSensitivity, modelMaxSens))
             return (missingCtx, missingTarget);
 
@@ -177,8 +178,11 @@ public sealed partial class AgentDesk
         ExternalResourceItemResult fetched;
         try
         {
-            fetched = await bridge.ReadItemAsync(provider.AppKey, appGen, bookId, reference.ItemId, stillAllowed, token)
-                .ConfigureAwait(false);
+            fetched = rangeStart is not null || rangeEnd is not null
+                ? await bridge.ReadItemAsync(provider.AppKey, appGen, bookId, resolvedItemId, rangeStart, rangeEnd, stillAllowed, token)
+                    .ConfigureAwait(false)
+                : await bridge.ReadItemAsync(provider.AppKey, appGen, bookId, resolvedItemId, stillAllowed, token)
+                    .ConfigureAwait(false);
         }
         catch (DeskError err) when (err.Code == "PROVIDER_STOPPED")
         {
@@ -201,16 +205,22 @@ public sealed partial class AgentDesk
         }
         // Re-check revocation/generation post-await so late results never leak.
         token.ThrowIfCancellationRequested();
-        if (!stillAllowed() || fetched.Container?.Id != bookId || fetched.Item?.Id != reference.ItemId)
+        if (!stillAllowed() || fetched.Container?.Id != bookId || fetched.Item?.Id != resolvedItemId)
             return (missingCtx, missingTarget);
 
+        var bodyText = fetched.Item.Body ?? "";
+        if (rangeStart is null && rangeEnd is null && (fetched.NextStart is not null || fetched.Item.Truncated))
+        {
+            var total = fetched.TotalLength ?? bodyText.Length;
+            bodyText += $"\n\n[正文过长已截断，原文共 {total} 字；可使用 read_resource_item 分段继续读取]";
+        }
         var summary = ClipCardSummary(fetched.Item.Body);
         var fullTitle = $"{fetched.Container.Name} / {fetched.Item.Title}";
         var target = new ReferenceTargetObject(
             Exists: true, Kind: "note", TargetProject: s.Workspace, TargetSession: s.Id,
             TargetIncognito: false, Sensitivity: NoteSensitivity,
             Title: fullTitle, Summary: summary,
-            NextStepHint: "需要完整正文时请通过 Host 结构化只读 resolve 通道按需获取。",
+            NextStepHint: "需要完整正文时请通过 Host 结构化只读 resolve 通道或分段读取按需获取。",
             Fields: new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["bookId"] = fetched.Container.Id,
@@ -218,7 +228,7 @@ public sealed partial class AgentDesk
                 ["noteId"] = fetched.Item.Id,
                 ["noteTitle"] = fetched.Item.Title,
                 ["digest"] = fetched.Digest ?? "",
-                ["content"] = fetched.Item.Body ?? ""
+                ["content"] = bodyText
             });
         return (activeCtx, target);
     }

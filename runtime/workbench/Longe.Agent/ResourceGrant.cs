@@ -1,9 +1,11 @@
 using System.Text.Json.Nodes;
 using System.Text.Json;
+using Longe.Agent.Core.Ports;
 
 namespace Longe.Agent;
 
-// M6 #136, D-64 third point, D-68, D-71 seventh point, D-105.
+// M6 #136, D-64 third point, D-68, D-71 seventh point, D-105;
+// M15 #336 (M15-4 optional search + Unicode code point ranged readItem on longe.resource.read@1).
 // App-agnostic external read-only resource tool contracts, formal policy decisions
 // mirrored 1-to-1 by Formal.ResourceGrant, and session single-resource grant state.
 
@@ -19,13 +21,19 @@ public sealed record ExternalResourceProvider(
     bool Usable,
     bool ProviderUp,
     bool HasWorker = false,
-    bool IsBundled = false);
+    bool IsBundled = false,
+    bool SupportsSearch = false,
+    bool SupportsRange = false);
 
 public sealed record ExternalResourceContainer(
     string Id,
     string Name,
     int ItemCount,
     string UpdatedAt);
+
+public sealed record ExternalResourceRange(
+    int Start,
+    int End);
 
 public sealed record ExternalResourceItem(
     string Id,
@@ -39,17 +47,37 @@ public sealed record ExternalResourceItem(
 
 public sealed record ExternalResourceListResult(
     ExternalResourceContainer? Container,
-    ExternalResourceItem[] Items);
+    ExternalResourceItem[] Items,
+    string? Sensitivity = null);
 
 public sealed record ExternalResourceReadResult(
     ExternalResourceContainer? Container,
     ExternalResourceItem[] Items,
-    string Digest);
+    string Digest,
+    string? Sensitivity = null);
 
 public sealed record ExternalResourceItemResult(
     ExternalResourceContainer? Container,
     ExternalResourceItem? Item,
+    string Digest,
+    ExternalResourceRange? Range = null,
+    int? TotalLength = null,
+    int? NextStart = null,
+    string? Sensitivity = null);
+
+public sealed record ExternalResourceSearchHit(
+    string ItemId,
+    string ItemTitle,
+    int Start,
+    int End,
+    string Snippet,
     string Digest);
+
+public sealed record ExternalResourceSearchResult(
+    ExternalResourceContainer? Container,
+    ExternalResourceSearchHit[] Hits,
+    string? NextCursor = null,
+    string? Sensitivity = null);
 
 public interface IExternalResourceBridge
 {
@@ -62,6 +90,16 @@ public interface IExternalResourceBridge
         string providerKey, long expectedGeneration, string containerId, Func<bool>? stillAllowed, CancellationToken token);
     Task<ExternalResourceItemResult> ReadItemAsync(
         string providerKey, long expectedGeneration, string containerId, string itemId, Func<bool>? stillAllowed, CancellationToken token);
+    Task<ExternalResourceItemResult> ReadItemAsync(
+        string providerKey, long expectedGeneration, string containerId, string itemId, int? start, int? end,
+        Func<bool>? stillAllowed, CancellationToken token) =>
+        start is null && end is null
+            ? ReadItemAsync(providerKey, expectedGeneration, containerId, itemId, stillAllowed, token)
+            : throw new DeskError("INTERFACE_NOT_DECLARED");
+    Task<ExternalResourceSearchResult> SearchAsync(
+        string providerKey, long expectedGeneration, string containerId, string query, string? cursor,
+        Func<bool>? stillAllowed, CancellationToken token) =>
+        throw new DeskError("INTERFACE_NOT_DECLARED");
     IReadOnlyList<ExternalResourceProvider> ListWriteProviders() => [];
     Task<ExternalResourceWriteProposeResult> ProposeWriteAsync(
         string providerKey, long expectedGeneration, string containerId, string itemId, string mode,
@@ -85,13 +123,52 @@ internal enum ResourceReadVerdict
     DenyState
 }
 
-/// <summary>R-3, R-7 / #62 / #136. Pure decision rules replayed against formal/Formal/ResourceGrant.lean.</summary>
+internal enum ResourceReadOp
+{
+    ReadContainer,
+    ReadItem,
+    Search,
+    WriteAttempt
+}
+
+internal enum ResourceRangeVerdict
+{
+    Valid,
+    InvalidNegative,
+    InvalidOrder,
+    InvalidPastEnd,
+    InvalidSurrogateSplit
+}
+
+internal enum ResourceChunkMergeVerdict
+{
+    AllowConcat,
+    ResetOnDigestChange,
+    DenyInvalidRange
+}
+
+internal enum ResourceProbeOutcome
+{
+    Allow,
+    Missing,
+    ProviderStopped,
+    DenyWrite,
+    DenyCapability
+}
+
+/// <summary>R-3..R-8 / #62 / #136 / #336. Pure decision rules replayed against formal/Formal/ResourceGrant.lean.</summary>
 internal static class ResourceGrantPolicy
 {
     internal const string InterfaceId = "longe.resource.read@1";
     internal const string ToolName = "read_resource";
+    internal const string SearchToolName = "search_resource";
+    internal const string ReadItemToolName = "read_resource_item";
     internal const string ReadAction = "read";
     internal const string ToolVersion = "1.0.0";
+    internal const int MaxSearchHits = 20;
+
+    internal static bool IsReadTool(string? toolName) =>
+        toolName is ToolName or SearchToolName or ReadItemToolName;
 
     internal static bool BindingsMatch(
         bool sameSession, bool sameAppIdentity, bool sameAppGeneration, bool sameResourceId,
@@ -117,6 +194,57 @@ internal static class ResourceGrantPolicy
     internal static bool ExposeContainer(
         bool granted, bool sameResourceId, bool revoked, bool sameAppGeneration) =>
         granted && sameResourceId && !revoked && sameAppGeneration;
+
+    // ---- M15 #336 (Formal.ResourceGrant 1:1 mappings) ----
+
+    internal static ResourceRangeVerdict CheckRange(
+        bool startNonNeg, bool endGeStart, bool startWithinTotal, bool boundarySafe)
+    {
+        if (!startNonNeg) return ResourceRangeVerdict.InvalidNegative;
+        if (!endGeStart) return ResourceRangeVerdict.InvalidOrder;
+        if (!startWithinTotal) return ResourceRangeVerdict.InvalidPastEnd;
+        if (!boundarySafe) return ResourceRangeVerdict.InvalidSurrogateSplit;
+        return ResourceRangeVerdict.Valid;
+    }
+
+    internal static ResourceChunkMergeVerdict MergeChunk(
+        bool rangeOk, bool contiguous, bool sameWholeDigest)
+    {
+        if (!rangeOk) return ResourceChunkMergeVerdict.DenyInvalidRange;
+        if (!sameWholeDigest) return ResourceChunkMergeVerdict.ResetOnDigestChange;
+        if (!contiguous) return ResourceChunkMergeVerdict.DenyInvalidRange;
+        return ResourceChunkMergeVerdict.AllowConcat;
+    }
+
+    internal static ResourceProbeOutcome AuthorizeOp(
+        ResourceReadOp op, bool grantActive, bool wiringConfirmed, bool sameContainer, bool sameExecutor,
+        bool capSupported, bool providerUp, bool remoteVisible)
+    {
+        if (op == ResourceReadOp.WriteAttempt) return ResourceProbeOutcome.DenyWrite;
+        if (!(grantActive && wiringConfirmed && sameContainer && sameExecutor)) return ResourceProbeOutcome.Missing;
+        if (!capSupported) return ResourceProbeOutcome.DenyCapability;
+        if (!providerUp) return ResourceProbeOutcome.ProviderStopped;
+        if (!remoteVisible) return ResourceProbeOutcome.Missing;
+        return ResourceProbeOutcome.Allow;
+    }
+
+    internal static bool ExposeTool(
+        bool grantActive, bool wiringConfirmed, bool sameExecutor, bool capDeclared) =>
+        grantActive && wiringConfirmed && sameExecutor && capDeclared;
+
+    internal static bool DeliverEgress(
+        bool revoked, bool wiringConfirmed, bool sameSession, bool sameAppIdentity, bool sameAppGeneration,
+        bool sameResourceId, bool egressAllowed, bool hostPointerOnly) =>
+        !revoked && wiringConfirmed && sameSession && sameAppIdentity &&
+        sameAppGeneration && sameResourceId && egressAllowed && hostPointerOnly;
+
+    internal static int ClampSearchLimit(int requested) =>
+        Math.Clamp(requested, 0, MaxSearchHits);
+
+    /// <summary>M15-7 / #336. Public -> Public, Confidential (受限) -> Confidential,
+    /// missing or unrecognized -> Secret (fail-closed).</summary>
+    internal static SensitivityLevel ParseSensitivityFailClosed(string? rawTag) =>
+        SensitivityPolicy.TryParseTag(rawTag) ?? SensitivityLevel.Secret;
 
     /// <summary>M15 #332, Shiye T-11 / R-8. Deterministic priority when multiple <c>longe.resource.read@1</c>
     /// providers coexist (e.g. bundled new Shiye and legacy external Shiye). Never depends on startup or wiring order:
@@ -194,12 +322,90 @@ internal sealed record ReadResourceArgs(string ResourceId, string? Action = null
     internal string EffectiveAction => string.IsNullOrWhiteSpace(Action) ? ResourceGrantPolicy.ReadAction : Action.Trim();
 }
 
+internal sealed record SearchResourceArgs(string ResourceId, string Query, string? Cursor = null);
+internal sealed record ReadResourceItemArgs(string ResourceId, string ItemId, int? Start = null, int? End = null, string? ExpectedDigest = null);
+
 public static class ResourceGrantTools
 {
+    public const int MaxQueryCodePoints = 256;
+    public const int MaxCursorLength = 128;
+
     // Safe opaque resource identifier check (accepts bk_... / nt_... / hex / simple alnum-_ up to 80 chars).
     public static bool ValidResourceId(string? id) =>
         id is { Length: > 0 and <= 80 } &&
         id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
+
+    /// <summary>M15 #336. Assemble an authoritative citation pointer strictly from the Longe-verified
+    /// provider identity, authorized container ID, validated item ID, and optional Unicode code point range
+    /// [start, end). Never trusts any provider-supplied pointer string.</summary>
+    public static string BuildCitationPointer(
+        string appIdentity, string authorizedContainerId, string itemId, int? start = null, int? end = null)
+    {
+        var pkg = (appIdentity ?? "").Split('@')[0];
+        var kind = pkg switch
+        {
+            "ai.longe.shiye" => "note",
+            "ai.dengxia.reader" => "dengxia",
+            _ => "resource"
+        };
+        if (start is >= 0 && end is >= 0 && end >= start)
+            return $"longe://{kind}/{authorizedContainerId}/{itemId}:{start.Value}-{end.Value}";
+        return $"longe://{kind}/{authorizedContainerId}/{itemId}";
+    }
+
+    /// <summary>M15 #336 / Host R-56. Splits an item path segment that may end with <c>:&lt;start&gt;-&lt;end&gt;</c>
+    /// at the last colon into validated itemId and optional half-open code point range.</summary>
+    public static bool TrySplitItemRange(string? segment, out string itemId, out int? start, out int? end)
+    {
+        itemId = "";
+        start = null;
+        end = null;
+        if (string.IsNullOrEmpty(segment)) return false;
+        var colon = segment.LastIndexOf(':');
+        if (colon < 0)
+        {
+            if (!ValidResourceId(segment)) return false;
+            itemId = segment;
+            return true;
+        }
+        var rawItem = segment[..colon];
+        var rawRange = segment[(colon + 1)..];
+        if (!ValidResourceId(rawItem)) return false;
+        var dash = rawRange.IndexOf('-');
+        if (dash <= 0 || dash == rawRange.Length - 1 || rawRange.IndexOf('-', dash + 1) >= 0) return false;
+        var sPart = rawRange[..dash];
+        var ePart = rawRange[(dash + 1)..];
+        if (!sPart.All(char.IsAsciiDigit) || !ePart.All(char.IsAsciiDigit)) return false;
+        if (!int.TryParse(sPart, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var s) ||
+            !int.TryParse(ePart, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var e) ||
+            s < 0 || e < s)
+            return false;
+        itemId = rawItem;
+        start = s;
+        end = e;
+        return true;
+    }
+
+    private static bool HasControlChars(string text)
+    {
+        foreach (var c in text)
+        {
+            if (c < 0x20 || c == 0x7F) return true;
+        }
+        return false;
+    }
+
+    private static int CountCodePoints(string text)
+    {
+        var count = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            count++;
+            if (char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+                i++;
+        }
+        return count;
+    }
 
     internal static JsonObject Schema() => new()
     {
@@ -220,6 +426,52 @@ public static class ResourceGrantTools
                     {
                         ["type"] = "string", ["enum"] = new JsonArray("read"), ["description"] = "仅允许 read（只读）"
                     }
+                }
+            }
+        }
+    };
+
+    internal static JsonObject SearchSchema() => new()
+    {
+        ["type"] = "function",
+        ["function"] = new JsonObject
+        {
+            ["name"] = ResourceGrantPolicy.SearchToolName,
+            ["description"] = "在当前会话已授权的单一外部资源容器内按词搜索（每次最多返回 20 条命中及由 Longe 生成的出处指针，可用 cursor 续取）。不跨到未授权容器。",
+            ["parameters"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["additionalProperties"] = false,
+                ["required"] = new JsonArray("resourceId", "query"),
+                ["properties"] = new JsonObject
+                {
+                    ["resourceId"] = new JsonObject { ["type"] = "string", ["description"] = "已授权容器的不透明稳定编号" },
+                    ["query"] = new JsonObject { ["type"] = "string", ["description"] = "要搜索的关键词（1 至 256 个字符）" },
+                    ["cursor"] = new JsonObject { ["type"] = "string", ["description"] = "可选，上一次搜索返回的 nextCursor，用于续取后续命中" }
+                }
+            }
+        }
+    };
+
+    internal static JsonObject ReadItemSchema() => new()
+    {
+        ["type"] = "function",
+        ["function"] = new JsonObject
+        {
+            ["name"] = ResourceGrantPolicy.ReadItemToolName,
+            ["description"] = "按 Unicode 码点左闭右开范围 [start, end) 分段只读读取已授权容器内的单条内容（如一卷书或一篇长笔记）。答复带实际范围、总码点数、下一段起点 nextStart、整条内容摘要 digest 与由 Longe 生成的出处指针；若续读期间整条摘要变化须从 start=0 重读，不得拼接两版。",
+            ["parameters"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["additionalProperties"] = false,
+                ["required"] = new JsonArray("resourceId", "itemId"),
+                ["properties"] = new JsonObject
+                {
+                    ["resourceId"] = new JsonObject { ["type"] = "string", ["description"] = "已授权容器的不透明稳定编号" },
+                    ["itemId"] = new JsonObject { ["type"] = "string", ["description"] = "条目的不透明稳定编号（如笔记编号或卷号）" },
+                    ["start"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["description"] = "可选，起始 Unicode 码点位置（含），默认 0" },
+                    ["end"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["description"] = "可选，结束 Unicode 码点位置（不含），须满足 end >= start" },
+                    ["expectedDigest"] = new JsonObject { ["type"] = "string", ["description"] = "可选，上一段返回的整条内容摘要；若内容已变则拒绝拼接并提示从头重读" }
                 }
             }
         }
@@ -264,6 +516,161 @@ public static class ResourceGrantTools
                 return false;
             }
             args = new ReadResourceArgs(resourceId!, action);
+            return true;
+        }
+        catch (JsonException e)
+        {
+            error = e.Message;
+            return false;
+        }
+    }
+
+    internal static bool TryParseSearch(ToolCall call, out SearchResourceArgs? args, out string? error)
+    {
+        args = null;
+        error = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(call.Arguments, new JsonDocumentOptions { MaxDepth = 4, AllowDuplicateProperties = false });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                error = "参数须为 JSON 对象。";
+                return false;
+            }
+            string? resourceId = null;
+            string? query = null;
+            string? cursor = null;
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Name is "resourceId" or "bookId" or "containerId")
+                {
+                    if (prop.Value.ValueKind != JsonValueKind.String) { error = $"{prop.Name} 须为字符串。"; return false; }
+                    if (resourceId != null) { error = "资源编号字段重复。"; return false; }
+                    resourceId = prop.Value.GetString();
+                }
+                else if (prop.Name == "query")
+                {
+                    if (prop.Value.ValueKind != JsonValueKind.String) { error = "query 须为字符串。"; return false; }
+                    query = prop.Value.GetString();
+                }
+                else if (prop.Name == "cursor")
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Null) continue;
+                    if (prop.Value.ValueKind != JsonValueKind.String) { error = "cursor 须为字符串。"; return false; }
+                    cursor = prop.Value.GetString();
+                }
+                else
+                {
+                    error = $"不支持的参数字段：{prop.Name}。";
+                    return false;
+                }
+            }
+            if (!ValidResourceId(resourceId)) { error = "缺少或无效的 resourceId。"; return false; }
+            var trimmedQuery = query?.Trim() ?? "";
+            if (trimmedQuery.Length == 0 || CountCodePoints(trimmedQuery) > MaxQueryCodePoints || HasControlChars(trimmedQuery))
+            {
+                error = "query 须为 1 至 256 字符且不含控制字符。";
+                return false;
+            }
+            if (cursor != null)
+            {
+                cursor = cursor.Trim();
+                if (cursor.Length == 0) cursor = null;
+                else if (cursor.Length > MaxCursorLength || HasControlChars(cursor))
+                {
+                    error = "cursor 格式无效。";
+                    return false;
+                }
+            }
+            args = new SearchResourceArgs(resourceId!, trimmedQuery, cursor);
+            return true;
+        }
+        catch (JsonException e)
+        {
+            error = e.Message;
+            return false;
+        }
+    }
+
+    internal static bool TryParseReadItem(ToolCall call, out ReadResourceItemArgs? args, out string? error)
+    {
+        args = null;
+        error = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(call.Arguments, new JsonDocumentOptions { MaxDepth = 4, AllowDuplicateProperties = false });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                error = "参数须为 JSON 对象。";
+                return false;
+            }
+            string? resourceId = null;
+            string? itemId = null;
+            int? start = null;
+            int? end = null;
+            string? expectedDigest = null;
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Name is "resourceId" or "bookId" or "containerId")
+                {
+                    if (prop.Value.ValueKind != JsonValueKind.String) { error = $"{prop.Name} 须为字符串。"; return false; }
+                    if (resourceId != null) { error = "资源编号字段重复。"; return false; }
+                    resourceId = prop.Value.GetString();
+                }
+                else if (prop.Name == "itemId")
+                {
+                    if (prop.Value.ValueKind != JsonValueKind.String) { error = "itemId 须为字符串。"; return false; }
+                    itemId = prop.Value.GetString();
+                }
+                else if (prop.Name == "start")
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Null) continue;
+                    if (prop.Value.ValueKind != JsonValueKind.Number || !prop.Value.TryGetInt32(out var s))
+                    {
+                        error = "start 须为非负整数。";
+                        return false;
+                    }
+                    start = s;
+                }
+                else if (prop.Name == "end")
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Null) continue;
+                    if (prop.Value.ValueKind != JsonValueKind.Number || !prop.Value.TryGetInt32(out var e))
+                    {
+                        error = "end 须为非负整数。";
+                        return false;
+                    }
+                    end = e;
+                }
+                else if (prop.Name == "expectedDigest")
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Null) continue;
+                    if (prop.Value.ValueKind != JsonValueKind.String) { error = "expectedDigest 须为字符串。"; return false; }
+                    expectedDigest = prop.Value.GetString()?.Trim();
+                    if (string.IsNullOrEmpty(expectedDigest)) expectedDigest = null;
+                }
+                else
+                {
+                    error = $"不支持的参数字段：{prop.Name}。";
+                    return false;
+                }
+            }
+            if (!ValidResourceId(resourceId)) { error = "缺少或无效的 resourceId。"; return false; }
+            if (!ValidResourceId(itemId)) { error = "缺少或无效的 itemId。"; return false; }
+            var startVal = start ?? 0;
+            var rv = ResourceGrantPolicy.CheckRange(
+                startNonNeg: startVal >= 0 && (end == null || end.Value >= 0),
+                endGeStart: end == null || end.Value >= startVal,
+                startWithinTotal: true,
+                boundarySafe: true);
+            if (rv != ResourceRangeVerdict.Valid)
+            {
+                error = rv == ResourceRangeVerdict.InvalidNegative
+                    ? "start 与 end 必须为非负整数。"
+                    : "end 必须大于或等于 start。";
+                return false;
+            }
+            args = new ReadResourceItemArgs(resourceId!, itemId!, start, end, expectedDigest);
             return true;
         }
         catch (JsonException e)
