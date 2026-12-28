@@ -208,6 +208,18 @@ internal sealed record WiringFrame(
 [JsonSerializable(typeof(List<string>))]
 [JsonSerializable(typeof(IReadOnlyList<string>))]
 [JsonSerializable(typeof(JsonElement))]
+[JsonSerializable(typeof(NetworkDestination))]
+[JsonSerializable(typeof(NetworkDestination[]))]
+[JsonSerializable(typeof(WidenedPathItem))]
+[JsonSerializable(typeof(WidenedMethodItem))]
+[JsonSerializable(typeof(NetworkWidening))]
+[JsonSerializable(typeof(AppNetworkRequest))]
+[JsonSerializable(typeof(AppNetworkResponse))]
+[JsonSerializable(typeof(NetworkDiagnosticRecord))]
+[JsonSerializable(typeof(NetworkDiagnosticsView))]
+[JsonSerializable(typeof(LoopbackAllowlistView))]
+[JsonSerializable(typeof(LoopbackAllowlistChange))]
+[JsonSerializable(typeof(Dictionary<string, string>))]
 internal sealed partial class HostJsonContext : JsonSerializerContext
 {
     private static HostJsonContext? strictInstance;

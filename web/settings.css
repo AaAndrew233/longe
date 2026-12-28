@@ -920,3 +920,14 @@ button.spRowAction svg { width:16px;height:16px;color:var(--muted);flex:none }
 #remoteRelayUrl { width:100%; max-width:100%; box-sizing:border-box }
 .remoteInputError:empty { display:none }
 [data-setting-id="remote-pairing"] .spRowControl { flex-wrap:wrap }
+
+/* M15 R-77. Developer-mode per-origin loopback allowlist controls. */
+.spLoopbackBox { display:flex;flex-direction:column;gap:8px;width:100%;max-width:440px }
+.spLoopbackForm { display:flex;align-items:center;gap:8px;width:100% }
+.spLoopbackInput {
+  flex:1;min-width:0;min-height:36px;padding:0 12px;border-radius:var(--r);
+  border:1px solid var(--control);background:var(--paper);color:var(--ink);
+  font-family:var(--font-mono);font-size:var(--text-sm);
+}
+.spLoopbackInput:focus { outline:2px solid var(--focus);outline-offset:1px }
+.spLoopbackBox .relations { margin:0 }
