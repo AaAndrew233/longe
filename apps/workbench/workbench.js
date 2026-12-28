@@ -53,7 +53,13 @@ const causes={NO_TURN:'当前会话还没有已结束的轮次。',WORKSPACE:'�
   BAD_CREDENTIAL:'保存的密钥格式有误，请在模型提供方里重新保存。',
   SAME_ORIGIN:'所选复核模型与作者同源，请先在受信确认页明确勾选确认。',
   CROSS_PROJECT:'不能把不同项目的会话放进同一个会话组。请先移出冲突项目会话，或单独建组。',
-  DUPLICATE_NAME:'已存在同名标签（忽略大小写），请换一个名称。'}
+  DUPLICATE_NAME:'已存在同名标签（忽略大小写），请换一个名称。',
+  CAPTURE_TOO_LARGE:'单条内容超过 64 KiB 上限，已拒绝收进拾页笔记，未做截断。',
+  CONFIRM_REQUIRED:'收进笔记需先在受信确认框中确认。',
+  WIRING_MISSING:'工作台与拾页笔记尚未接线，请在确认框中点击「接上并收进」。',
+  WIRING_RECONFIRM:'收进笔记接线需要重新确认，请在确认框中确认。',
+  PROVIDER_STOPPED:'拾页后台程序暂不可用，请到应用管理检查或重试。',
+  PROVIDER_FAILED:'拾页笔记未能完成答复，请重试。'}
 const noteLabels={accepted:'你',answer:'Longe Agent',plan:'拟定计划',declined:'未采纳',published:'已发布',
   review:'文档提案',access:'访问模式',approvedPlan:'已接受计划',revisePlan:'修改计划的意见',answered:'访谈已确认',retry:'等待重试',failed:'执行中断',attemptFailed:'已中断的片段',
   interrupt:'上次执行已中断',stopped:'已终止',route:'模型',revoke:'授权',summary:'历史摘录',receipt:'发布回执',

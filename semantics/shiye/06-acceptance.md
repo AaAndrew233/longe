@@ -27,6 +27,15 @@
 | A-21 | 随附拾页写入 300,000 字长笔记（页面与工作进程每次往返 ≤ 64 KiB 分段存取），保存、重开与 R-43 导出压缩包（含 `files/` 原始文件与人可读文本）内容逐字一致；Agent 读超过 64 KiB 笔记截断并注明。 | `ShiyeWorkerMigrationTests` + `tests/browser/shiye.test.mjs` |
 | A-22 | 随附拾页停用、卸载、重装后私有目录内容完好留存，旧授权与旧接线不恢复；新拾页首次打开发现旧内容时提示一次「把旧笔记搬过来」，点「以后再说」不再弹、入口留在新拾页内。 | `ShiyeWorkerMigrationTests` + `tests/browser/shiye.test.mjs` |
 | A-23 | `./lg data seed shiye` 同步更新（输出旧身份纯页面样例包、双同名合成数据与损坏样例）；`ResourceGrant` / `AppWorker` Lean 向量回放一致，`bash build/verify.sh` 通过。 | `tests/lg.test.mjs` + `formal/gate/formal-gate.sh` + `bash build/verify.sh` |
+| A-24 | 语义包定稿，`Formal/Wiring.lean` 补充调用方身份性质与定理（零 `sorry`），公理审计通过且向量回放一致。 | `formal/gate/formal-gate.sh` + `WiringFormalVectorTests` |
+| A-25 | 收一条带出处的问答，拾页出现以书名命名的笔记本和这一条副本（含出处与会话指针）；再点一次返回 `existing` 不重复；原会话删后笔记仍在。 | `NoteCaptureTests` + `tests/browser/note-capture.test.mjs` |
+| A-26 | 两部同名的书各收一次，按不同 `sourceKey` 落在两本独立笔记本里；把其中一本改名后再收仍落回该本；一问涉及多部书落在第一条出处那部书下并保留其余出处；拾页「把这本关联到新来源」可手动换绑。 | `NoteCaptureTests` + `tests/browser/note-capture.test.mjs` |
+| A-27 | 不带书的问答落在「未归类」；拾页窗口关着时照样经工作进程收得进。 | `NoteCaptureTests` + `tests/browser/note-capture.test.mjs` |
+| A-28 | 测试应用自报工作台或灯下的身份（或冒写他人 `sourceKey`）去写被拒；页面与工作进程两条路径均由宿主填入真实 `callerIdentity`；答复不暴露拾页已有内容或原笔记本在不在。 | `NoteCaptureTests` + `WiringScenarios` |
+| A-29 | 撤回接线或卸载拾页后点工作台入口，确认前零写入；点「接上并收进」/「装上并收进」后这一条到了且只有一条；取消则什么都没变。 | `NoteCaptureTests` + `tests/browser/note-capture.test.mjs` |
+| A-30 | 无痕会话里收一条：首次点击先有「会在拾页留下这一条的副本」说明，收进拾页的那条查不出来自哪段会话（无 `sessionPointer`、内存随机去重键），会话日志与倒后镜足迹里无新痕迹；涉及未授权给拾页的其他应用材料时先弹窗写明来源应用再收。 | `NoteCaptureTests` + `NoteCaptureAgentTests` + `tests/browser/note-capture.test.mjs` |
+| A-31 | Agent 工具清单不含收进笔记工具；模型输出看似调用「收进笔记」或伪造出处的文字时什么也不发生。 | `NoteCaptureAgentTests` + `NoteCaptureTests` + `tests/browser/note-capture.test.mjs` |
+| A-32 | 单条超 64 KiB 拒绝并明确说明、绝不截断；用户已在拾页编辑过的条目再收绝不覆盖；`./lg data seed shiye` 补上带 `sourceKey` 的合成笔记本。 | `NoteCaptureTests` + `tests/lg.test.mjs` |
 
 ## 明确未覆盖（留给后续 M6 任务）
 

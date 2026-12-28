@@ -77,7 +77,7 @@ function currentHelpState() {
 }
 
 export async function startDetachedWindow({
-  viewId, api, getToken, message, failure, applicationDocument, wiring, present, dismissAuthority, changes, storage, getDark, syncTheme, setDark, onUnauthorized
+  viewId, api, getToken, message, failure, applicationDocument, wiring, present, dismissAuthority, changes, storage, captureNote, getDark, syncTheme, setDark, onUnauthorized
 }) {
   const root = el('layout')
   root.classList.add('detachedWindow')
@@ -576,6 +576,15 @@ export async function startDetachedWindow({
         if (view.objectKind !== 'session' || data.text !== 'recheck' || !userActed()) return reply({ error: 'DENIED' })
         try { reply({ value: brief(await storage.recheck(), false) }) }
         catch (error) { reply({ error: error.code || 'OFFLINE' }) }
+        return
+      }
+      if (operation === 'noteCapture') {
+        if (view.objectKind !== 'session' || phase !== 'active' || !captureNote) return reply({ error: 'DENIED' })
+        const sId = data.text?.session, seq = data.text?.answerSeq
+        if (typeof sId !== 'string' || !/^[a-f0-9]{32}$/.test(sId) || !Number.isSafeInteger(seq) || seq <= 0)
+          return reply({ error: 'BAD_INPUT' })
+        try { reply({ value: await captureNote(sId, seq) }) }
+        catch (error) { reply({ error: error.code || 'UNAVAILABLE', ...(typeof error.detail === 'string' && error.detail ? { detail: error.detail } : {}) }) }
         return
       }
       if (operation === 'service' || operation === 'authority') {

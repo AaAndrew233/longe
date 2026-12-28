@@ -294,6 +294,32 @@ function renderEvent(entry,replay=false){
     actions.dataset.task=e.task
     if(type!=='done'){
       actions.append(button('复制',()=>copyValue(e.text),null,'copy'))
+      if(type==='answer'){
+        let openNoteBtn=null
+        const captureBtn=button('收进笔记',async()=>{
+          if(!session||captureBtn.disabled)return
+          captureBtn.disabled=true
+          try{
+            const res=await window.Longe.captureNote(session,entry.seq)
+            if(res?.cancelled)return
+            const openShiye=()=>{if(res?.shiyeKey&&window.Longe.openProvider)window.Longe.openProvider(res.shiyeKey)}
+            if(!openNoteBtn&&res?.shiyeKey){
+              openNoteBtn=button('去看看',openShiye,'noteOpenLink')
+              captureBtn.after(openNoteBtn)
+            }
+            captureBtn.dataset.captured='true'
+            if(res?.status==='existing')toast('已收，去看看','去看看',openShiye)
+            else toast('已收进拾页笔记','去看看',openShiye)
+          }catch(err){
+            toast(msg(err))
+          }finally{
+            captureBtn.disabled=false
+          }
+        },'noteCaptureBtn')
+        captureBtn.prepend(symbol('book'))
+        captureBtn.dataset.answerSeq=String(entry.seq)
+        actions.append(captureBtn)
+      }
       for(const [value,label] of [['up','好的回答'],['down','有问题的回答']]){
         const rate=button(label,()=>editSession('rating',{at:entry.seq,text:traceModel.ratings.get(entry.seq)===value?'clear':value}),null,'like')
         rate.dataset.rating=value

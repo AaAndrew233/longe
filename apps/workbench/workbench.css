@@ -85,6 +85,9 @@ pre{max-width:100%}
 .messageButtons button{padding:0 6px;min-height:28px;font-size:var(--text-xs);color:inherit}
 .messageButtons button:hover:not(:disabled){color:var(--ink)}
 .messageButtons button[aria-pressed=true]{color:var(--accent)}
+.messageButtons .noteCaptureBtn{gap:4px}
+.messageButtons .noteCaptureBtn[data-captured=true]{color:var(--accent)}
+.messageButtons .noteOpenLink{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
 .messageButtons [data-rating=down] svg{transform:rotate(180deg)}
 .userMeta{align-self:flex-end;margin:5px 0 14px}
 .messageButtons time{margin:0 8px}

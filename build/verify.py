@@ -600,6 +600,13 @@ def browser():
     run(["python3","-B","build/check-results.py","shiye-pointers.xml"])
     if len(list(ET.parse(output("shiye-pointers.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing Shiye pointer references browser check")
+    # M15 #333, M15-8, M15-9. Workbench one-click note capture into Shiye, sourceKey grouping, rewire/reinstall, incognito & rebind.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "note-capture.xml"),"tests/browser/note-capture.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","note-capture.xml"])
+    if len(list(ET.parse(output("note-capture.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing M15 note capture browser check")
     # D-106 / F-14 / S-91..S-94 (#261). Session groups, custom tags, preferred target, top bar, @ cross-quoting,
     # pending intent, detached window, two-window STALE and broken catalog degradation on the prebuilt Host.
     run(["node","--test","--test-reporter=junit",
@@ -659,6 +666,9 @@ def browser():
                  "shiye-app-light","shiye-app-dark","shiye-grant-light","shiye-grant-dark",
                  # M6 #229. Shiye @note: picker, PROVIDER_STOPPED prompt and isolated listing, light and dark.
                  "shiye-pointers-light","shiye-pointers-dark",
+                 # M15 #333. Workbench one-click note capture, trusted rewire/incognito modals, and Shiye rebind UI, light and dark.
+                 "note-capture-workbench-light","note-capture-workbench-dark","note-capture-shiye-rebind-light",
+                 "note-capture-rewire-modal-light","note-capture-incognito-modal-light",
                  # M4, S-19..S-24. Developer mode, packing, dependencies and refusals, light and dark.
                  "developer-dialog-1120","developer-empty-390","developer-preview-1120","developer-refused-1120",
                  "developer-dependencies-1120","developer-dependencies-390","developer-depended-1120","developer-close-1120",

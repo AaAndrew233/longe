@@ -87,5 +87,7 @@
   "ACCOUNT_LOGIN_TIMEOUT": "远端账户登录超过 5 分钟未完成，临时回环监听已关闭，请重试。",
   "ACCOUNT_LOGIN_CANCELLED": "已取消本次远端账户登录，临时回环监听已关闭。",
   "ACCOUNT_TOKEN_ECHO_REFUSED": "远端服务在响应正文或响应头中回显了账户令牌，Longe 已整条丢弃以防泄露。",
-  "ACCOUNT_VAULT_UNAVAILABLE": "本机系统安全存储不可用，无法安全保存或读取账户主凭据。"
+  "ACCOUNT_VAULT_UNAVAILABLE": "本机系统安全存储不可用，无法安全保存或读取账户主凭据。",
+  "CAPTURE_TOO_LARGE": "单条内容超过 64 KiB 上限，已拒绝收进拾页笔记，未做截断。",
+  "CONFIRM_REQUIRED": "此操作需先在受信确认界面由用户确认。"
 }

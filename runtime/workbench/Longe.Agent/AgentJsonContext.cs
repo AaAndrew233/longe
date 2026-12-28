@@ -475,6 +475,8 @@ internal sealed record WorktreeChoiceView(bool Ok, string Choice, string? Branch
 [JsonSerializable(typeof(Journal.Frame))]
 [JsonSerializable(typeof(Journal.Cursor))]
 [JsonSerializable(typeof(Journal.DeletionMarker))]
+[JsonSerializable(typeof(TurnMaterialSource))]
+[JsonSerializable(typeof(TurnMaterialSource[]))]
 [JsonSerializable(typeof(AnthropicMessagesWire.Thought[]))]
 [JsonSerializable(typeof(SuggestionRecord))]
 [JsonSerializable(typeof(TodoItem[]))]

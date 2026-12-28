@@ -163,7 +163,7 @@ try
     await using var teams = new Longe.Host.Team.TeamWorkspace(home, new Longe.Host.Team.TeamPrivateDesk(services));
     var rail = new RailSettings(home);
     HostRoutes.MapAll(app, access, center, terminals, settings, rail, health, cleaner, rearview,
-        remoteStore, remoteTunnel, teams);
+        remoteStore, remoteTunnel, teams, borrowDesk: services.BorrowWorkbenchDesk);
 
     if (shellPipe is not null)
     {

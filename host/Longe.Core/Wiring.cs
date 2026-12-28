@@ -98,6 +98,10 @@ public enum WiringStatus { Usable, Stopped, Reconfirm, Void }
 /// <summary>R-36. An accepted call: which consent, and which generation each side was.</summary>
 public sealed record WiringCall(WiringConsent Consent, long UserGeneration, long ProviderGeneration);
 
+/// <summary>R-36, #333. Envelope dispatched to a provider (page or worker). <c>CallerIdentity</c> is always filled by
+/// Host from the verified requesting application and never taken from caller input.</summary>
+public sealed record WiringDispatch(string CallerIdentity, string Provider, string Interface);
+
 /// <summary>R-6. Why a wiring cannot be used now, one item at a time. For the owner only.</summary>
 public sealed record WiringReason(string Side, string Reason, string[] Items);
 
@@ -237,6 +241,40 @@ public static class Wiring
     public static WiringCall? Begin(WiringNode user, WiringNode provider, WiringLedger ledger, WiringConsent c) =>
         ledger.Consents.Any(x => x.Serial == c.Serial) && Status(user,provider,c) == WiringStatus.Usable ?
             new WiringCall(c,user.Generation,provider.Generation) : null;
+
+    /// <summary>R-36, #333 (dispatch). Cross-application dispatch envelope for both page and worker channels:
+    /// requires requester == consent.User and usable consent; always fills CallerIdentity with the real requester
+    /// and ignores any caller-claimed identity.</summary>
+    public static WiringDispatch? Dispatch(WiringNode user, WiringNode provider, WiringLedger ledger, WiringConsent c,
+        string requester) =>
+        requester == c.User && Begin(user,provider,ledger,c) != null ?
+            new WiringDispatch(requester,c.Provider,c.Interface) : null;
+
+    /// <summary>M15-9 (#333). Validates a notebook <c>sourceKey</c> in <c>&lt;providerIdentity&gt;/&lt;containerId&gt;</c>
+    /// format where <c>providerIdentity</c> is <c>&lt;packageId&gt;@&lt;64-hex&gt;</c>.</summary>
+    public static bool TryParseSourceKey(string? sourceKey, out string providerIdentity, out string containerId)
+    {
+        providerIdentity = "";
+        containerId = "";
+        if (string.IsNullOrEmpty(sourceKey) || sourceKey.Length > 320) return false;
+        var slash = sourceKey.IndexOf('/');
+        if (slash <= 0 || slash == sourceKey.Length - 1 || sourceKey.IndexOf('/', slash + 1) >= 0) return false;
+        var provider = sourceKey[..slash];
+        var container = sourceKey[(slash + 1)..];
+        var at = provider.LastIndexOf('@');
+        if (at <= 0 || at == provider.Length - 1) return false;
+        var pkg = provider[..at];
+        var fp = provider[(at + 1)..];
+        if (!WiringConsent.Identity(provider) || !Hex(fp)) return false;
+        if (pkg.Length is 0 or > 128 || !pkg.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_'))
+            return false;
+        if (container.Length is 0 or > 128 || container is "." or ".." ||
+            !container.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.' or ':'))
+            return false;
+        providerIdentity = provider;
+        containerId = container;
+        return true;
+    }
 
     /// <summary>R-36 (delivers). Checked again when the result comes back: the same consent, usable now, and
     /// both sides still the generation that was accepted.</summary>

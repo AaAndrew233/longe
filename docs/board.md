@@ -26,7 +26,7 @@
 | M12 | 原生桌面外壳、二期 NativeAOT 与性能基线 | 进行中 | 9 / 11 |
 | M13 | 团队主机与端到端远程接入 | 进行中 | 17 / 17 |
 | M14 | 选择性对齐 DeepSeek Harness v0.4 | 进行中 | 待拆分 |
-| M15 | 灯下联动：读书、笔记与书稿发布 | 进行中 | 9 / 9 |
+| M15 | 灯下联动：读书、笔记与书稿发布 | 进行中 | 14 / 14 |
 
 ## 主线
 
@@ -697,6 +697,29 @@
 | S-79 升级变宽与变更 `clientId` 重确认 | 完成 | #331　A-134、A-135。同一 `(profile, issuer, clientId)` 8 路并发 401 串行单飞刷新零重放违约；响应正文与响应头（原文/URL/Base64/Base64Url 及主刷新令牌）回显一律整条丢弃报 `ACCOUNT_TOKEN_ECHO_REFUSED`；磁盘账本、诊断与导出零令牌原文。 |
 | S-80 盲注入、防回显、并发串行换票与 401/断网分流 | 完成 | #331　A-136。401 换票精确分流：`invalid_target` 与 `invalid_scope` 保持已登录并返 `ACCOUNT_CONSENT_REQUIRED`，纯网络错误保持已登录返 `NETWORK_UNREACHABLE`，`invalid_grant` 回未登录并清本机主凭据与缓存且通知应用页。 |
 | S-81 受信「账户」页分组展示、单应用收回、全量退出、换钥与卸载清理 | 完成 | #331　A-137、A-139。受信「账户」页按 `(issuer, clientId)` 分组与条件展示 `clientId`、逐应用收回授权/换钥不影响兄弟应用、整组退出先清本机再请远端吊销（断网仍清本机并提示）、卸载重装不恢复同意及最后一款卸载删主凭据已通过单测与真实浏览器验证；真实 `id.xnoetic.com` 与灯下开放接口联调（A-141）未验证。 |
+
+### shiye/F-7　收进笔记与按来源书目归类（#333）
+
+**验收通过**　#333（M15 05）收进笔记接口 `longe.note.capture@1`、宿主调用方身份注入（`Wiring.lean` 7 条定理零 `sorry` 与 285 条向量回放）、按来源书目归类、工作台入口、原处补装/补接与无痕保护已在本机 darwin-arm64 通过单测、形式化门禁与真实 Chromium 浏览器验收。
+
+[场景](../semantics/shiye/02-scenarios.md) · [规则](../semantics/shiye/03-rules.md) · [进度原文](../semantics/shiye/progress.md)
+
+| 场景 | 状态 | 当前说明 |
+| --- | --- | --- |
+| S-13 带出处问答一键收进、同名书隔离、改名保键与无书落未归类 | 完成 | #333 带出处与无书问答收进笔记、同名隔离、改名保键、去重幂等、编辑保护与 64 KiB 拒绝（Host/Agent 单测与 `note-capture.test.mjs` 通过）。 |
+| S-14 拾页卸载或撤回接线后原处补装与补接 | 完成 | #333 卸载或撤回接线后的原处「装上并收进」/「接上并收进」受信确认与取消零写入（Host 单测与 `note-capture.test.mjs` 通过）。 |
+| S-15 无痕会话收进笔记与未授权材料跨应用确认 | 完成 | #333 无痕会话首次明示留副本、零会话指针与零日志足迹新痕迹，以及未授权材料跨应用确认（Host/Agent 单测与 `note-capture.test.mjs` 通过）。 |
+| S-16 宿主注入调用方身份防冒充与换钥手动关联新来源 | 完成 | #333 宿主注入真实调用方身份防冒充（`Wiring.lean` 7 条定理零 `sorry` 与 285 条向量对拍）、模型伪造无动作与换钥手动关联新来源（Host/Agent 单测与 `note-capture.test.mjs` 通过）。 |
+
+### workbench/F-15　回答一键收进拾页笔记（#333）
+
+**验收通过**　M15-8、M15-9、#333。工作台回答上的「收进笔记」按钮、原处补装/补接受信确认、跨应用未授权材料确认与无痕会话保护已通过单测与真实 Chromium 浏览器验收（darwin-arm64）。
+
+[场景](../semantics/workbench/02-scenarios.md) · [规则](../semantics/workbench/03-rules.md) · [进度原文](../semantics/workbench/progress.md)
+
+| 场景 | 状态 | 当前说明 |
+| --- | --- | --- |
+| S-96 回答上的「收进笔记」、原处补接与无痕会话提醒 | 完成 | #333 / F-15　回答上的「收进笔记」按钮（Agent 零工具）、原处补装补接、未授权材料跨应用确认与无痕会话零指针/零痕迹保护，已通过 `NoteCaptureAgentTests`、`NoteCaptureTests` 与 `note-capture.test.mjs` 浏览器验收。 |
 
 ## M1 的 GitHub 任务
 

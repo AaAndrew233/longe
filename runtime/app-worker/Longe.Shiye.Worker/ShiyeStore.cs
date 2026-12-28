@@ -16,6 +16,13 @@ namespace Longe.Shiye.Worker;
 internal sealed class ShiyeStore
 {
     internal const string ResourceReadInterface = "longe.resource.read@1";
+    internal const string NoteCaptureInterface = "longe.note.capture@1";
+    private const int CaptureMaxBytes = 64 * 1024;
+    private const int MaxDedupeKeyLength = 256;
+    private const int MaxSourceKeyLength = 320;
+    private const int MaxSourcePointers = 64;
+    private const int MaxCaptureEntries = 32;
+    private const string UncategorizedBookName = "未归类";
     private const int RowRoom = 40 * 1024;
     private const int TextRoom = 44 * 1024;
     private const int ResourceRoom = 48 * 1024;
@@ -59,12 +66,21 @@ internal sealed class ShiyeStore
         public long Revision { get; set; }
         public bool MigrationDismissed { get; set; }
         public List<BookMeta> Books { get; set; } = [];
+        public Dictionary<string, CaptureIndexEntry>? Captures { get; set; }
+    }
+
+    private sealed class CaptureIndexEntry
+    {
+        public string BookId { get; set; } = "";
+        public string NoteId { get; set; } = "";
     }
 
     private sealed class BookMeta
     {
         public string Id { get; set; } = "";
         public string Name { get; set; } = "";
+        public string? SourceKey { get; set; }
+        public bool IsUncategorized { get; set; }
         public string CreatedAt { get; set; } = "";
         public string UpdatedAt { get; set; } = "";
         public int NoteCount { get; set; }
@@ -76,9 +92,30 @@ internal sealed class ShiyeStore
         public int Schema { get; set; } = 2;
         public string Id { get; set; } = "";
         public string Name { get; set; } = "";
+        public string? SourceKey { get; set; }
+        public bool IsUncategorized { get; set; }
         public string CreatedAt { get; set; } = "";
         public string UpdatedAt { get; set; } = "";
         public List<NoteDoc> Notes { get; set; } = [];
+    }
+
+    private sealed class CaptureEntryDoc
+    {
+        public string Role { get; set; } = "";
+        public string Text { get; set; } = "";
+    }
+
+    private sealed class CaptureMetaDoc
+    {
+        public string CallerIdentity { get; set; } = "";
+        public string DedupeKey { get; set; } = "";
+        public string[]? SourcePointers { get; set; }
+        public string? SessionPointer { get; set; }
+        public CaptureEntryDoc[]? Entries { get; set; }
+        public string? Color { get; set; }
+        public string? ContentVersion { get; set; }
+        public bool Deleted { get; set; }
+        public bool UserEdited { get; set; }
     }
 
     private sealed class NoteDoc
@@ -88,6 +125,7 @@ internal sealed class ShiyeStore
         public string Body { get; set; } = "";
         public string CreatedAt { get; set; } = "";
         public string UpdatedAt { get; set; } = "";
+        public CaptureMetaDoc? Capture { get; set; }
     }
 
     private sealed class PendingUpload(string bookId, string? noteId, int total, DateTimeOffset created)
@@ -121,9 +159,15 @@ internal sealed class ShiyeStore
         var input = request.Input;
         if (request.Interface != null)
         {
-            if (request.Interface != ResourceReadInterface)
-                throw new InvalidOperationException(request.Interface);
-            return await HandleResourceInterfaceAsync(request.Operation, input, stop).ConfigureAwait(false);
+            if (request.Interface == ResourceReadInterface)
+                return await HandleResourceInterfaceAsync(request.Operation, input, stop).ConfigureAwait(false);
+            if (request.Interface == NoteCaptureInterface)
+            {
+                if (request.Operation != "capture")
+                    throw new InvalidOperationException(request.Operation);
+                return await CaptureAsync(request.CallerIdentity, request.CallerTrustedProxy, input, stop).ConfigureAwait(false);
+            }
+            throw new InvalidOperationException(request.Interface);
         }
 
         try
@@ -135,6 +179,7 @@ internal sealed class ShiyeStore
                 "note" => await NoteAsync(RequiredText(input, "bookId"), RequiredText(input, "noteId"), OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
                 "createBook" => await CreateBookAsync(RequiredText(input, "name"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
                 "renameBook" => await RenameBookAsync(RequiredText(input, "bookId"), RequiredText(input, "name"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
+                "rebindSource" => await RebindSourceAsync(RequiredText(input, "bookId"), OptionalText(input, "sourceKey"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
                 "deleteBook" => await DeleteBookAsync(RequiredText(input, "bookId"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
                 "saveNote" => await SaveNoteAsync(input, stop).ConfigureAwait(false),
                 "deleteNote" => await DeleteNoteAsync(RequiredText(input, "bookId"), RequiredText(input, "noteId"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
@@ -313,6 +358,452 @@ internal sealed class ShiyeStore
         return Wire(new { container, item = clipped, digest });
     }
 
+    // ---- longe.note.capture@1 (M15 #333, Shiye R-11, R-12) ----
+
+    private async Task<JsonElement> CaptureAsync(string? callerIdentity, bool callerTrustedProxy, JsonElement input, CancellationToken stop)
+    {
+        if (!ValidAppIdentity(callerIdentity))
+            return Wire(new { status = "refused", refused = "denied", detail = "缺少有效的调用方应用身份。" });
+        if (input.ValueKind != JsonValueKind.Object)
+            return Wire(new { status = "refused", refused = "bad_input", detail = "输入必须为对象。" });
+        if (Encoding.UTF8.GetByteCount(input.GetRawText()) > CaptureMaxBytes)
+            return Wire(new { status = "refused", refused = "too_large", detail = "单条内容超过 64 KiB 上限，已拒绝收进，未做截断。" });
+
+        var dedupeKey = OptionalText(input, "dedupeKey")?.Trim();
+        if (string.IsNullOrEmpty(dedupeKey) || dedupeKey.Length > MaxDedupeKeyLength || HasControlChars(dedupeKey))
+            return Wire(new { status = "refused", refused = "bad_input", detail = "去重键（dedupeKey）缺失或格式无效。" });
+
+        string? sourceKey = null;
+        string? containerId = null;
+        if (input.TryGetProperty("sourceKey", out var skEl) && skEl.ValueKind != JsonValueKind.Null)
+        {
+            if (skEl.ValueKind != JsonValueKind.String)
+                return Wire(new { status = "refused", refused = "bad_input", detail = "来源书目键（sourceKey）类型无效。" });
+            var rawSk = skEl.GetString()?.Trim() ?? "";
+            if (rawSk.Length > 0)
+            {
+                if (!TryParseSourceKey(rawSk, out var providerId, out var cid))
+                    return Wire(new { status = "refused", refused = "bad_source_key", detail = "来源书目键格式应为 <提供方应用身份>/<容器编号>。" });
+                // R-11: Only Host-verified bundled workbench proxy may write another provider's sourceKey.
+                // Every other caller may only write under its own verified <callerIdentity>/... prefix.
+                if (!string.Equals(providerId, callerIdentity, StringComparison.Ordinal) && !callerTrustedProxy)
+                    return Wire(new { status = "refused", refused = "forbidden_source_key", detail = "无权冒充其他应用写入其来源书目键。" });
+                sourceKey = rawSk;
+                containerId = cid;
+            }
+        }
+
+        string? bookTitle = null;
+        if (input.TryGetProperty("bookTitle", out var btEl) && btEl.ValueKind != JsonValueKind.Null)
+        {
+            if (btEl.ValueKind != JsonValueKind.String)
+                return Wire(new { status = "refused", refused = "bad_input", detail = "书名（bookTitle）类型无效。" });
+            var bt = btEl.GetString()?.Trim();
+            if (!string.IsNullOrEmpty(bt)) bookTitle = bt;
+        }
+
+        var sourcePointers = new List<string>();
+        var pointerLabels = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (input.TryGetProperty("sourcePointers", out var spEl) && spEl.ValueKind != JsonValueKind.Null)
+        {
+            if (spEl.ValueKind != JsonValueKind.Array)
+                return Wire(new { status = "refused", refused = "bad_input", detail = "出处指针（sourcePointers）必须为数组。" });
+            foreach (var item in spEl.EnumerateArray())
+            {
+                if (sourcePointers.Count >= MaxSourcePointers) break;
+                string? ptr = null;
+                string? label = null;
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    ptr = item.GetString()?.Trim();
+                }
+                else if (item.ValueKind == JsonValueKind.Object)
+                {
+                    ptr = (OptionalText(item, "pointer") ?? OptionalText(item, "uri"))?.Trim();
+                    label = OptionalText(item, "label")?.Trim();
+                }
+                else
+                {
+                    return Wire(new { status = "refused", refused = "bad_input", detail = "出处指针条目格式无效。" });
+                }
+                if (string.IsNullOrEmpty(ptr) || ptr.Length > 512 || HasControlChars(ptr))
+                    return Wire(new { status = "refused", refused = "bad_input", detail = "出处指针内容无效。" });
+                if (!sourcePointers.Contains(ptr, StringComparer.Ordinal))
+                    sourcePointers.Add(ptr);
+                if (!string.IsNullOrEmpty(label) && !HasControlChars(label))
+                    pointerLabels[ptr] = label;
+            }
+        }
+
+        var deleted = false;
+        if (input.TryGetProperty("deleted", out var delEl) && delEl.ValueKind != JsonValueKind.Null)
+        {
+            if (delEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return Wire(new { status = "refused", refused = "bad_input", detail = "已删标记（deleted）类型无效。" });
+            deleted = delEl.GetBoolean();
+        }
+
+        if (!input.TryGetProperty("entries", out var entriesEl) || entriesEl.ValueKind != JsonValueKind.Array)
+            return Wire(new { status = "refused", refused = "bad_input", detail = "缺少条目列表（entries）。" });
+
+        var entries = new List<CaptureEntryDoc>();
+        foreach (var entryEl in entriesEl.EnumerateArray())
+        {
+            if (entryEl.ValueKind != JsonValueKind.Object)
+                return Wire(new { status = "refused", refused = "bad_input", detail = "条目格式无效。" });
+            var role = OptionalText(entryEl, "role")?.Trim();
+            if (role is not ("question" or "answer" or "quote" or "thought"))
+                return Wire(new { status = "refused", refused = "bad_input", detail = "条目角色仅支持 question、answer、quote、thought。" });
+            if (!entryEl.TryGetProperty("text", out var textEl) || textEl.ValueKind != JsonValueKind.String)
+                return Wire(new { status = "refused", refused = "bad_input", detail = "条目正文必须为字符串。" });
+            var text = textEl.GetString() ?? "";
+            entries.Add(new CaptureEntryDoc { Role = role, Text = text });
+            if (entries.Count > MaxCaptureEntries)
+                return Wire(new { status = "refused", refused = "bad_input", detail = "条目数量超出上限。" });
+        }
+        if (entries.Count == 0 || (!deleted && entries.All(e => string.IsNullOrWhiteSpace(e.Text))))
+            return Wire(new { status = "refused", refused = "bad_input", detail = "条目列表不能为空。" });
+
+        string? sessionPointer = null;
+        if (input.TryGetProperty("sessionPointer", out var sessEl) && sessEl.ValueKind != JsonValueKind.Null)
+        {
+            if (sessEl.ValueKind != JsonValueKind.String)
+                return Wire(new { status = "refused", refused = "bad_input", detail = "来源会话指针（sessionPointer）类型无效。" });
+            var sp = sessEl.GetString()?.Trim();
+            if (!string.IsNullOrEmpty(sp))
+            {
+                if (sp.Length > 512 || HasControlChars(sp))
+                    return Wire(new { status = "refused", refused = "bad_input", detail = "来源会话指针格式无效。" });
+                sessionPointer = sp;
+            }
+        }
+
+        string? color = null;
+        if (input.TryGetProperty("color", out var colorEl) && colorEl.ValueKind != JsonValueKind.Null)
+        {
+            if (colorEl.ValueKind != JsonValueKind.String)
+                return Wire(new { status = "refused", refused = "bad_input", detail = "颜色（color）类型无效。" });
+            var c = colorEl.GetString()?.Trim();
+            if (!string.IsNullOrEmpty(c))
+            {
+                if (c.Length > 64 || HasControlChars(c))
+                    return Wire(new { status = "refused", refused = "bad_input", detail = "颜色（color）格式无效。" });
+                color = c;
+            }
+        }
+
+        string? contentVersion = null;
+        if (input.TryGetProperty("contentVersion", out var cvEl) && cvEl.ValueKind != JsonValueKind.Null)
+        {
+            if (cvEl.ValueKind == JsonValueKind.String)
+                contentVersion = cvEl.GetString()?.Trim();
+            else if (cvEl.ValueKind == JsonValueKind.Number)
+                contentVersion = cvEl.GetRawText();
+            else
+                return Wire(new { status = "refused", refused = "bad_input", detail = "内容版本（contentVersion）类型无效。" });
+            if (contentVersion is { Length: > 64 } || (contentVersion != null && HasControlChars(contentVersion)))
+                return Wire(new { status = "refused", refused = "bad_input", detail = "内容版本（contentVersion）格式无效。" });
+            if (string.IsNullOrEmpty(contentVersion)) contentVersion = null;
+        }
+
+        var title = DeriveCaptureTitle(entries);
+        var body = FormatCapturedBody(entries, sourcePointers, pointerLabels, sessionPointer, deleted);
+        if (Encoding.UTF8.GetByteCount(body) > CaptureMaxBytes ||
+            Encoding.UTF8.GetByteCount(title) + Encoding.UTF8.GetByteCount(body) > CaptureMaxBytes)
+        {
+            return Wire(new { status = "refused", refused = "too_large", detail = "单条内容超过 64 KiB 上限，已拒绝收进，未做截断。" });
+        }
+
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            var mapKey = CaptureMapKey(callerIdentity!, dedupeKey);
+
+            // Dedupe strictly by (callerIdentity, dedupeKey): never touch another caller's note.
+            if ((FindCapturedNote(index, mapKey, callerIdentity!, dedupeKey) ??
+                RecoverCapturedNote(index, mapKey, callerIdentity!, dedupeKey, sourceKey)) is { } found)
+            {
+                var (existingBook, existingNote) = found;
+                var pointer = $"longe://note/{existingBook.Id}/{existingNote.Id}";
+                if (existingNote.Capture!.UserEdited)
+                {
+                    if (deleted && !existingNote.Capture.Deleted)
+                    {
+                        existingNote.Capture.Deleted = true;
+                        existingNote.UpdatedAt = NowIso();
+                        WriteBookAtomic(existingBook);
+                        ReplaceMeta(index, existingBook);
+                        index.Revision++;
+                        WriteIndexAtomic(index);
+                        WriteReadableAtomic(index);
+                    }
+                    return Wire(new { status = "existing", pointer });
+                }
+
+                var changed = existingNote.Title != title ||
+                    existingNote.Body != body ||
+                    existingNote.Capture.Deleted != deleted ||
+                    existingNote.Capture.Color != color ||
+                    existingNote.Capture.ContentVersion != contentVersion;
+                if (!changed)
+                    return Wire(new { status = "existing", pointer });
+
+                // Update ONLY this caller's own previously captured note (never delete even when deleted==true).
+                var tsUpdate = NowIso();
+                existingNote.Title = title;
+                existingNote.Body = body;
+                existingNote.UpdatedAt = tsUpdate;
+                existingNote.Capture.SourcePointers = sourcePointers.Count > 0 ? [.. sourcePointers] : null;
+                existingNote.Capture.SessionPointer = sessionPointer;
+                existingNote.Capture.Entries = [.. entries];
+                existingNote.Capture.Color = color;
+                existingNote.Capture.ContentVersion = contentVersion;
+                existingNote.Capture.Deleted = deleted;
+                existingBook.UpdatedAt = tsUpdate;
+                WriteBookAtomic(existingBook);
+                ReplaceMeta(index, existingBook);
+                index.Revision++;
+                WriteIndexAtomic(index);
+                WriteReadableAtomic(index);
+                return Wire(new { status = "updated", pointer });
+            }
+
+            // Route by sourceKey (auto-create book if missing) or fall into 「未归类」.
+            var ts = NowIso();
+            BookDoc targetBook;
+            if (sourceKey != null)
+            {
+                var existingMeta = index.Books.FirstOrDefault(b => string.Equals(b.SourceKey, sourceKey, StringComparison.Ordinal));
+                if (existingMeta != null)
+                {
+                    targetBook = LoadBookRequired(index, existingMeta.Id);
+                }
+                else
+                {
+                    targetBook = new BookDoc
+                    {
+                        Schema = 2,
+                        Id = MakeId("bk_"),
+                        Name = NormalizeBookName(string.IsNullOrWhiteSpace(bookTitle) ? containerId : bookTitle),
+                        SourceKey = sourceKey,
+                        IsUncategorized = false,
+                        CreatedAt = ts,
+                        UpdatedAt = ts,
+                        Notes = []
+                    };
+                }
+            }
+            else
+            {
+                var uncatMeta = index.Books.FirstOrDefault(b => b.IsUncategorized)
+                    ?? index.Books.FirstOrDefault(b => b.SourceKey == null && b.Name == UncategorizedBookName);
+                if (uncatMeta != null)
+                {
+                    targetBook = LoadBookRequired(index, uncatMeta.Id);
+                }
+                else
+                {
+                    targetBook = new BookDoc
+                    {
+                        Schema = 2,
+                        Id = MakeId("bk_"),
+                        Name = UncategorizedBookName,
+                        SourceKey = null,
+                        IsUncategorized = true,
+                        CreatedAt = ts,
+                        UpdatedAt = ts,
+                        Notes = []
+                    };
+                }
+            }
+
+            var note = new NoteDoc
+            {
+                Id = MakeId("nt_"),
+                Title = title,
+                Body = body,
+                CreatedAt = ts,
+                UpdatedAt = ts,
+                Capture = new CaptureMetaDoc
+                {
+                    CallerIdentity = callerIdentity!,
+                    DedupeKey = dedupeKey,
+                    SourcePointers = sourcePointers.Count > 0 ? [.. sourcePointers] : null,
+                    SessionPointer = sessionPointer,
+                    Entries = [.. entries],
+                    Color = color,
+                    ContentVersion = contentVersion,
+                    Deleted = deleted,
+                    UserEdited = false
+                }
+            };
+            targetBook.Notes.Add(note);
+            targetBook.UpdatedAt = ts;
+            WriteBookAtomic(targetBook);
+            ReplaceMeta(index, targetBook);
+            index.Captures ??= new Dictionary<string, CaptureIndexEntry>(StringComparer.Ordinal);
+            index.Captures[mapKey] = new CaptureIndexEntry { BookId = targetBook.Id, NoteId = note.Id };
+            index.Revision++;
+            WriteIndexAtomic(index);
+            WriteReadableAtomic(index);
+            // Boundary redline: never reveal whether the notebook previously existed or any existing Shiye content.
+            return Wire(new { status = "created", pointer = $"longe://note/{targetBook.Id}/{note.Id}" });
+        }
+        finally { gate.Release(); }
+    }
+
+    private (BookDoc Book, NoteDoc Note)? FindCapturedNote(IndexDoc index, string mapKey, string callerIdentity, string dedupeKey)
+    {
+        if (index.Captures != null && index.Captures.TryGetValue(mapKey, out var entry))
+        {
+            var book = LoadBookOrNull(index, entry.BookId);
+            var note = book?.Notes.FirstOrDefault(n => n.Id == entry.NoteId);
+            if (book != null && note?.Capture != null &&
+                string.Equals(note.Capture.CallerIdentity, callerIdentity, StringComparison.Ordinal) &&
+                string.Equals(note.Capture.DedupeKey, dedupeKey, StringComparison.Ordinal))
+            {
+                return (book, note);
+            }
+            index.Captures.Remove(mapKey);
+        }
+        return null;
+    }
+
+    // The book is written before the index. A stop between the two leaves the note in its book without an entry, and
+    // the caller, who got no answer, sends it again: take that note up instead of adding a second one.
+    private (BookDoc Book, NoteDoc Note)? RecoverCapturedNote(IndexDoc index, string mapKey, string callerIdentity,
+        string dedupeKey, string? sourceKey)
+    {
+        var meta = sourceKey != null
+            ? index.Books.FirstOrDefault(b => string.Equals(b.SourceKey, sourceKey, StringComparison.Ordinal))
+            : index.Books.FirstOrDefault(b => b.IsUncategorized)
+                ?? index.Books.FirstOrDefault(b => b.SourceKey == null && b.Name == UncategorizedBookName);
+        if (meta == null) return null;
+        var book = LoadBookRequired(index, meta.Id);
+        var note = book.Notes.FirstOrDefault(n => n.Capture != null &&
+            string.Equals(n.Capture.CallerIdentity, callerIdentity, StringComparison.Ordinal) &&
+            string.Equals(n.Capture.DedupeKey, dedupeKey, StringComparison.Ordinal));
+        if (note == null) return null;
+        ReplaceMeta(index, book);
+        index.Captures ??= new Dictionary<string, CaptureIndexEntry>(StringComparer.Ordinal);
+        index.Captures[mapKey] = new CaptureIndexEntry { BookId = book.Id, NoteId = note.Id };
+        index.Revision++;
+        WriteIndexAtomic(index);
+        return (book, note);
+    }
+
+    private static void PruneCaptureIndexForBook(IndexDoc index, string bookId)
+    {
+        if (index.Captures == null) return;
+        foreach (var key in index.Captures.Where(kv => kv.Value.BookId == bookId).Select(kv => kv.Key).ToArray())
+            index.Captures.Remove(key);
+    }
+
+    private static void PruneCaptureIndexForNote(IndexDoc index, string bookId, string noteId)
+    {
+        if (index.Captures == null) return;
+        foreach (var key in index.Captures.Where(kv => kv.Value.BookId == bookId && kv.Value.NoteId == noteId).Select(kv => kv.Key).ToArray())
+            index.Captures.Remove(key);
+    }
+
+    private static string CaptureMapKey(string callerIdentity, string dedupeKey) =>
+        Sha256Hex(callerIdentity + "\0" + dedupeKey);
+
+    private static string DeriveCaptureTitle(List<CaptureEntryDoc> entries)
+    {
+        var primary = entries.FirstOrDefault(e => e.Role == "question" && !string.IsNullOrWhiteSpace(e.Text))
+            ?? entries.FirstOrDefault(e => !string.IsNullOrWhiteSpace(e.Text));
+        if (primary == null) return "摘录笔记";
+        var firstLine = primary.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+        return NormalizeNoteTitle(firstLine.Length > 0 ? ClipChars(firstLine, 60) : "摘录笔记");
+    }
+
+    private static string FormatCapturedBody(
+        List<CaptureEntryDoc> entries,
+        List<string> sourcePointers,
+        Dictionary<string, string> pointerLabels,
+        string? sessionPointer,
+        bool deleted)
+    {
+        var sb = new StringBuilder();
+        if (deleted)
+        {
+            sb.AppendLine("[原划线已删]");
+            sb.AppendLine();
+        }
+        for (var i = 0; i < entries.Count; i++)
+        {
+            if (i > 0) sb.AppendLine();
+            var label = entries[i].Role switch
+            {
+                "question" => "问",
+                "answer" => "答",
+                "quote" => "引文",
+                "thought" => "想法",
+                _ => "记录"
+            };
+            sb.Append("【").Append(label).AppendLine("】");
+            sb.AppendLine(entries[i].Text);
+        }
+        if (sourcePointers.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("出处：");
+            foreach (var ptr in sourcePointers)
+            {
+                if (pointerLabels.TryGetValue(ptr, out var lbl) && !string.IsNullOrEmpty(lbl))
+                    sb.Append("- ").Append(lbl).Append(" (").Append(ptr).AppendLine(")");
+                else
+                    sb.Append("- ").AppendLine(ptr);
+            }
+        }
+        if (!string.IsNullOrEmpty(sessionPointer))
+        {
+            sb.AppendLine();
+            sb.Append("来源会话：").AppendLine(sessionPointer);
+        }
+        return sb.ToString().TrimEnd();
+    }
+
+    internal static bool ValidAppIdentity(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length is <= 65 or > 193) return false;
+        var at = value.LastIndexOf('@');
+        if (at <= 0 || at == value.Length - 1) return false;
+        var pkg = value[..at];
+        var fp = value[(at + 1)..];
+        if (fp.Length != 64 || !fp.All(char.IsAsciiHexDigitLower)) return false;
+        return pkg.Length is > 0 and <= 128 && pkg.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_');
+    }
+
+    internal static bool TryParseSourceKey(string? sourceKey, out string providerIdentity, out string containerId)
+    {
+        providerIdentity = "";
+        containerId = "";
+        if (string.IsNullOrEmpty(sourceKey) || sourceKey.Length > MaxSourceKeyLength) return false;
+        var slash = sourceKey.IndexOf('/');
+        if (slash <= 0 || slash == sourceKey.Length - 1 || sourceKey.IndexOf('/', slash + 1) >= 0) return false;
+        var provider = sourceKey[..slash];
+        var container = sourceKey[(slash + 1)..];
+        if (!ValidAppIdentity(provider)) return false;
+        if (container.Length is 0 or > 128 || container is "." or ".." ||
+            !container.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.' or ':'))
+            return false;
+        providerIdentity = provider;
+        containerId = container;
+        return true;
+    }
+
+    private static bool HasControlChars(string text)
+    {
+        foreach (var c in text)
+        {
+            if (c < 0x20 || c == 0x7F) return true;
+        }
+        return false;
+    }
+
     // ---- Page <-> Worker operations (<= 64 KiB per round-trip, chunked long notes) ----
 
     private async Task<JsonElement> StateAsync(int from, CancellationToken stop)
@@ -325,6 +816,8 @@ internal sealed class ShiyeStore
             {
                 id = b.Id,
                 name = b.Name,
+                sourceKey = b.SourceKey,
+                isUncategorized = b.IsUncategorized ? (bool?)true : null,
                 createdAt = b.CreatedAt,
                 updatedAt = b.UpdatedAt,
                 noteCount = b.NoteCount
@@ -359,7 +852,16 @@ internal sealed class ShiyeStore
             return Wire(new
             {
                 revision = index.Revision,
-                book = new { id = book.Id, name = book.Name, createdAt = book.CreatedAt, updatedAt = book.UpdatedAt, noteCount = book.Notes.Count },
+                book = new
+                {
+                    id = book.Id,
+                    name = book.Name,
+                    sourceKey = book.SourceKey,
+                    isUncategorized = book.IsUncategorized ? (bool?)true : null,
+                    createdAt = book.CreatedAt,
+                    updatedAt = book.UpdatedAt,
+                    noteCount = book.Notes.Count
+                },
                 notes = rows,
                 next
             });
@@ -380,7 +882,18 @@ internal sealed class ShiyeStore
             return Wire(new
             {
                 revision = index.Revision,
-                note = new { id = note.Id, title = note.Title, createdAt = note.CreatedAt, updatedAt = note.UpdatedAt, digest = NoteDigest(book.Id, note) },
+                note = new
+                {
+                    id = note.Id,
+                    title = note.Title,
+                    createdAt = note.CreatedAt,
+                    updatedAt = note.UpdatedAt,
+                    digest = NoteDigest(book.Id, note),
+                    sourcePointers = note.Capture?.SourcePointers,
+                    sessionPointer = note.Capture?.SessionPointer,
+                    userEdited = note.Capture?.UserEdited == true ? (bool?)true : null,
+                    sourceDeleted = note.Capture?.Deleted == true ? (bool?)true : null
+                },
                 text,
                 next,
                 totalLength = note.Body.Length
@@ -432,7 +945,63 @@ internal sealed class ShiyeStore
             return Wire(new
             {
                 revision = index.Revision,
-                book = new { id = book.Id, name = book.Name, createdAt = book.CreatedAt, updatedAt = book.UpdatedAt, noteCount = book.Notes.Count }
+                book = new
+                {
+                    id = book.Id,
+                    name = book.Name,
+                    sourceKey = book.SourceKey,
+                    isUncategorized = book.IsUncategorized ? (bool?)true : null,
+                    createdAt = book.CreatedAt,
+                    updatedAt = book.UpdatedAt,
+                    noteCount = book.Notes.Count
+                }
+            });
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>M15 #333, Shiye R-12. Manual user action to rebind a notebook's <c>sourceKey</c>
+    /// (e.g. after a source publisher rotates keys under D-15).</summary>
+    private async Task<JsonElement> RebindSourceAsync(string bookId, string? rawSourceKey, long expectedRevision, CancellationToken stop)
+    {
+        if (!ValidId(bookId)) throw new Refusal("bad_id");
+        var trimmed = (rawSourceKey ?? "").Trim();
+        string? normalized = null;
+        if (trimmed.Length > 0)
+        {
+            if (!TryParseSourceKey(trimmed, out _, out _))
+                throw new Refusal("bad_source_key", "来源书目键格式应为 <提供方应用身份>/<容器编号>。");
+            normalized = trimmed;
+        }
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            if (index.Revision != expectedRevision) throw new Refusal("stale");
+            var book = LoadBookRequired(index, bookId);
+            if (normalized != null && index.Books.Any(b => b.Id != bookId && string.Equals(b.SourceKey, normalized, StringComparison.Ordinal)))
+                throw new Refusal("duplicate_source_key", "另一本笔记本已关联到该来源书目键，请先解除原关联。");
+            book.SourceKey = normalized;
+            if (normalized != null) book.IsUncategorized = false;
+            book.UpdatedAt = NowIso();
+            WriteBookAtomic(book);
+            ReplaceMeta(index, book);
+            index.Revision++;
+            WriteIndexAtomic(index);
+            WriteReadableAtomic(index);
+            return Wire(new
+            {
+                revision = index.Revision,
+                book = new
+                {
+                    id = book.Id,
+                    name = book.Name,
+                    sourceKey = book.SourceKey,
+                    isUncategorized = book.IsUncategorized ? (bool?)true : null,
+                    createdAt = book.CreatedAt,
+                    updatedAt = book.UpdatedAt,
+                    noteCount = book.Notes.Count
+                }
             });
         }
         finally { gate.Release(); }
@@ -448,6 +1017,7 @@ internal sealed class ShiyeStore
             if (index.Revision != expectedRevision) throw new Refusal("stale");
             var removed = index.Books.RemoveAll(b => b.Id == bookId);
             if (removed == 0) throw new Refusal("not_found");
+            PruneCaptureIndexForBook(index, bookId);
             index.Revision++;
             WriteIndexAtomic(index);
             var path = BookPath(bookId);
@@ -503,7 +1073,10 @@ internal sealed class ShiyeStore
                 var existing = book.Notes.FirstOrDefault(n => n.Id == noteId);
                 if (existing != null)
                 {
-                    existing.Title = NormalizeNoteTitle(title ?? existing.Title);
+                    var nextTitle = NormalizeNoteTitle(title ?? existing.Title);
+                    if (existing.Capture != null && (existing.Title != nextTitle || existing.Body != body))
+                        existing.Capture.UserEdited = true;
+                    existing.Title = nextTitle;
                     existing.Body = body;
                     existing.UpdatedAt = ts;
                     note = existing;
@@ -545,6 +1118,7 @@ internal sealed class ShiyeStore
             if (index.Revision != expectedRevision) throw new Refusal("stale");
             var book = LoadBookRequired(index, bookId);
             if (book.Notes.RemoveAll(n => n.Id == noteId) == 0) throw new Refusal("not_found");
+            PruneCaptureIndexForNote(index, bookId, noteId);
             book.UpdatedAt = NowIso();
             WriteBookAtomic(book);
             ReplaceMeta(index, book);
@@ -842,6 +1416,8 @@ internal sealed class ShiyeStore
                 var book = LoadBookOrNull(index, meta.Id);
                 if (book == null) continue;
                 sb.Append("## ").Append(book.Name).Append(" (").Append(book.Id).AppendLine(")");
+                if (!string.IsNullOrEmpty(book.SourceKey))
+                    sb.Append("来源书目键：").AppendLine(book.SourceKey);
                 sb.AppendLine();
                 if (book.Notes.Count == 0)
                 {
@@ -931,6 +1507,8 @@ internal sealed class ShiyeStore
     {
         Id = book.Id,
         Name = book.Name,
+        SourceKey = book.SourceKey,
+        IsUncategorized = book.IsUncategorized,
         CreatedAt = book.CreatedAt,
         UpdatedAt = book.UpdatedAt,
         NoteCount = book.Notes.Count,

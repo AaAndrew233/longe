@@ -9,7 +9,7 @@ import { connect, info, root, status, validateEndpoint, tokenFile } from '../too
 import { explainCalls, explainWorkers } from '../tools/lg/wiring.mjs'
 import { explainRequests } from '../tools/lg/network.mjs'
 import { standIns } from '../tools/lg/desk.mjs'
-import { shiyeSeedData } from '../tools/lg/shiye.mjs'
+import { shiyeSeedData, shiyeSourceKeySeedData } from '../tools/lg/shiye.mjs'
 
 const record = { port: 19231, instance: '9'.repeat(32) }
 const health = { ok: true, instance: record.instance, environment: 'development' }
@@ -342,6 +342,15 @@ test('data seed shiye previews without writing and seed data isolates two same-n
     assert.equal(sameName.length,2)
     assert.notEqual(sameName[0].id,sameName[1].id)
     assert.ok(sameName[1].notes.some(n => n.body.includes('SHIYEX-UNAUTH-BETA-99142')))
+    // M15 #333: synthetic notebooks with sourceKey distinguish same-name books and keep an uncategorized book.
+    const skData = shiyeSourceKeySeedData()
+    const sameSkBooks = skData.books.filter(b => b.name === '黄帝内经·素问')
+    assert.equal(sameSkBooks.length, 2)
+    assert.notEqual(sameSkBooks[0].sourceKey, sameSkBooks[1].sourceKey)
+    assert.ok(sameSkBooks.every(b => typeof b.sourceKey === 'string' && b.sourceKey.includes('@') && b.sourceKey.includes('/')))
+    const uncat = skData.books.find(b => b.isUncategorized === true)
+    assert.equal(uncat?.name, '未归类')
+    assert.equal(uncat?.sourceKey, null)
   } finally {
     rmSync(dir,{ recursive:true,force:true })
   }

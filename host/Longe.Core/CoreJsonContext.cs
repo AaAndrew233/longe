@@ -5,7 +5,9 @@ namespace Longe.Core;
 
 // Keep nullable interface explicit on the D-99 line protocol, even for direct requests.
 internal sealed record WorkerStartMessage(int Longe, string Home);
-internal sealed record WorkerCallMessage(long Id, string? Interface, string Operation, JsonElement Input);
+internal sealed record WorkerCallMessage(long Id, string? Interface, string Operation, JsonElement Input,
+    string? CallerIdentity = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CallerTrustedProxy = false);
 internal sealed record CanonicalOperation(string Name, string Effect, string[] Input, string[] Output);
 internal sealed record ConnectionTag(string Kind, string User, string Interface, long Serial);
 internal sealed record SealPayload(string Key, string Action, string Digest, long Revision, long Generation);
@@ -141,6 +143,9 @@ internal sealed record TrialStampPayload(string Key, Command Change, Draft Copy)
 [JsonSerializable(typeof(ShiyeMigrateResult))]
 [JsonSerializable(typeof(MigrateBookPayload))]
 [JsonSerializable(typeof(MigrateNotePayload))]
+[JsonSerializable(typeof(ShiyeCaptureWiringStatus))]
+[JsonSerializable(typeof(NoteCaptureEntryPayload))]
+[JsonSerializable(typeof(NoteCapturePayload))]
 internal sealed partial class CoreJsonContext : JsonSerializerContext
 {
     private static CoreJsonContext? strictInstance;
