@@ -6179,7 +6179,8 @@ test('#159 independent cold review host sheet, card and bring-back-to-draft',
   await access(page).locator('.apRow[data-mode="full"]').click()
   await access(page).waitFor({state:'hidden'})
 
-  await say(page,'历史机密消息_NO_LEAK',false)
+  await say(page,'历史机密消息_NO_LEAK')
+  await desk.locator('#phase').filter({hasText:'已完成'}).waitFor()
   await say(page,'动手改通知',false)
   const coldBtn=desk.locator('.coldReviewBtn').last()
   await coldBtn.waitFor({state:'visible'})
