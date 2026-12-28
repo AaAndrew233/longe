@@ -307,3 +307,33 @@
 | A-119 | S-71，R-74 | 经 `127.0.0.1` 环回模拟中继建立 `relayE2E/v1` 隧道后，`RemoteTunnel` 调用 `TerminalHub`、开发者打包、安装、卸载、修改模型密钥（R-8）及新增本机目录授权均确定性返回 `403 REMOTE_CAPABILITY_FORBIDDEN`。 |
 | A-120 | S-71，R-75 | `RemoteTunnel` 请求 `fullAccess` 始终被收窄且不进入完全访问；涉及文件修改或外部副作用的请求缺少匹配 `(targetVersion, payloadHash)` 的确认卡时返回 `403 REMOTE_CONFIRMATION_REQUIRED`，匹配确认卡仅可消费一次，重放拒收。界面醒目标明「远端连接 · 受限能力」。 |
 | A-121 | S-72，R-76 | 在桌面本机一键吊销单设备或全局紧急断开后，经 `relayE2E/v1` 发出绑定存活会话 `n_r` 的吊销通知，活跃隧道即刻断开，后续帧、在途请求与旧代次重连均返回 `403 REMOTE_DEVICE_REVOKED` 并拒连；吊销单设备不影响其他未吊销设备。另将配对响应延迟到取消、紧急断开之后，验证无需等待配对即可断开，旧码不出现，开关保持关闭。 |
+
+## 应用联网与宿主代发验收（M15-3，#330）
+
+| 样例 | 场景与规则 | 期望 |
+| --- | --- | --- |
+| A-122 | S-73，R-11、R-77 | 含通配来源（`https://*.example.com`）、IP 字面量（`https://1.1.1.1`）、用户信息（`https://u:p@example.com`）、非默认端口（`https://example.com:8443`）或非法路径段（`..`、`%2f`、`\`）的 `network` 清单均在确认前按 `BAD_PACKAGE` 拒绝且零写入；随附签名包声明回环来源无论开发者模式开关均按 `NETWORK_LOOPBACK_NOT_ALLOWED` 拒绝；本机开发密钥包在开发者模式下声明未逐个允许的回环来源按 `NETWORK_LOOPBACK_NOT_ALLOWED` 拒绝，逐个允许该确切回环来源后通过准入。Lean `Admission` 与 `AppNetwork` 全部定理零 `sorry`、仅标准公理，向量回放 100% 一致。 |
+| A-123 | S-74，R-79 | 未声明 `network` 的应用调用 `window.Longe.request` 返回 `NETWORK_DESTINATION_UNDECLARED`；已声明的应用可正常访问白名单内路径与方法，查询参数由 Longe 正确编码；越界路径返回 `NETWORK_PATH_REFUSED`，越界方法返回 `NETWORK_METHOD_REFUSED`；`/open/v1/../admin`、`%2f`、`%2F`、`\`、`%5c`、`%5C`、`%2e%2e` 等变体均返回 `NETWORK_PATH_REFUSED`；传入 `url` 或自定义 `headers` 被拒；请求正文超 1 MiB 返回 `NETWORK_REQUEST_TOO_LARGE`；单应用每分钟超 60 次返回 `NETWORK_RATE_LIMITED`；工作进程无任何联网入口。 |
+| A-124 | S-74、S-75，R-80 | 目标返回 301/302/307/308 重定向时绝不跟随，返回 `NETWORK_REDIRECT_REFUSED`；直连域名解析命中回环、私网（`10.x`、`172.16.x`、`192.168.x`）、链路本地（`169.254.x`、`fe80::`）或混入一个非公网地址时返回 `NETWORK_ADDRESS_REFUSED` 且不建连；TLS 证书签名不受信任或域名不匹配时返回 `NETWORK_CERT_INVALID`；响应超过 1 MiB 返回 `NETWORK_RESPONSE_TOO_LARGE`；响应为非 JSON/文本类型返回 `NETWORK_CONTENT_TYPE_REFUSED`；超过 30 秒返回 `NETWORK_TIMEOUT`。每个错误码 `./lg code` 查得到，页面收到清晰说明。 |
+| A-125 | S-75，R-80 | 配置本机假 HTTP `CONNECT` 代理后发往声明 HTTPS 域名：正文经 TLS 加密隧道传输，假代理记录仅看到 `CONNECT <host>:443` 域名、未见路径/查询/正文，证书校验通过并返回响应；关掉代理后再次请求立刻返回 `NETWORK_PROXY_FAILED`，绝不偷偷降级直连。回环假服务目的地配置系统代理时仍直连，永不经代理。 |
+| A-126 | S-74、S-75，R-80、R-81 | 抓包核验：远端收到的请求不含 `Cookie`、不含 `Longe` 或用户标识头、不含应用自定义头；即使服务返回 `Set-Cookie`，响应头表也不含 `set-cookie` 且后续请求不回传 cookie。请求停在远端响应之前，分别停用应用、进入修复、卸载、升级换代次，在途请求立刻取消、迟到响应被丢弃不交付（`NETWORK_CANCELLED`），停用后没有新请求发出。 |
+| A-127 | S-73，R-78、R-32 | 已装应用升级时新增目的地、放宽路径前缀或新增方法：预检标出「联网范围变宽，需要重新确认」并列出变化项；未带重确认提交升级被拒（`NETWORK_RECONFIRM`），旧版本与原代次照常运行且原有请求仍可用；经用户显式重确认后升级生效；若该应用参与了接线，升级后接线同步进入 `WIRING_RECONFIRM`。安装预检与详情页完整列出声明的目的地、路径前缀与方法。 |
+| A-128 | S-74，R-81 | `./lg why request` 能解释一次被拒请求的代码与原因及各应用声明的目的地；`./lg data seed network` 预览不写盘，加 `--write` 在临时目录造出带目的地的测试应用、变宽升级包和本机假服务脚本。 |
+
+## 远端账户槽位与受信登录验收（M15-3，#331）
+
+| 样例 | 场景与规则 | 期望 |
+| --- | --- | --- |
+| A-129 | S-76，R-82 | 语义包定稿；Lean `Admission`（`accounts` 准入与变宽重确认）与 `AppAccounts`（四条安全性质）全部定理零 `sorry`、仅标准公理，`admission-vectors.json` 与 `app-accounts-vectors.json` 在 C# 实现上 100% 回放一致。 |
+| A-130 | S-77，R-83、R-84、R-86 | 两款测试应用共用同一假 `issuer`、同一 `clientId`、指向同一假业务服务：登录一次后安全存储中仅 1 条主凭据；第二款权限已被覆盖时在受信界面点一次确认即用（弹窗明确写出「将使用已登录的账户」及账户标识，不重输密码）；收回第一款授权后第二款照常请求。 |
+| A-131 | S-77，R-83、R-84、R-85 | 两款测试应用共用同一假 `issuer`、同一 `clientId`、分别指向假业务服务 A 与 B：第二款申请 B 时触发系统浏览器免密增量同意；抓包确认发往 A 的令牌 `aud=A`、发往 B 的令牌 `aud=B`，把 B 的令牌拿去调 A 被拒（401）；主刷新令牌从未发往 A 或 B。 |
+| A-132 | S-78，R-83、R-84、R-86 | 两款测试应用指向同一假 `issuer`、声明不同 `clientId`（`a` 与 `b`）：各自独立登录，安全存储中 2 条主凭据；抓包确认每条主凭据只随自身 `client_id` 发往 `issuer`；受信「账户」页并列写出 `clientId`；退出 `a` 后 `b` 照常；假身份提供方核验带错 `client_id` 刷新回 `invalid_grant` 并作废整串。 |
+| A-133 | S-79，R-82、R-86 | 升级将 `clientId` 从 `a` 改为 `b`：预检标出变更并停在重新确认态（`ACCOUNT_RECONFIRM`），旧版照常；确认后需对 `b` 重新登录；若 `a` 已无别的应用使用，旧主凭据已删除并请远端吊销。 |
+| A-134 | S-76，R-82、R-83 | 省略 `issuer` 的单站测试应用默认取 `destination.origin` 为 `issuer`，同样走通登录、刷新与盲注入代发（向后兼容）。 |
+| A-135 | S-77，R-82、R-85 | 只声明读路径与 `GET` 方法的应用，即使主连接已获写范围，请求写路径或 `POST` 方法仍被拒（`NETWORK_PATH_REFUSED` / `NETWORK_METHOD_REFUSED`）且零发包。 |
+| A-136 | S-76、S-77，R-83、R-85 | 第三款冒用同一 `issuer` 或 `clientId` 的应用未经用户同意时，调 `request` 返回 `ACCOUNT_CONSENT_REQUIRED` 不带令牌，调 `accountStatus` 返回与未登录不可区分的 `available=false`；受信同意界面明示其自身发布者与将借用的已登录账户。 |
+| A-137 | S-76、S-80，R-83、R-84 | 假身份提供方走通登录、超 4,096 字节主刷新令牌分条存取（不放宽上限）、同三元组并发串行刷新（无单次轮换重放作废）与退出；`state` 不对或无 PKCE `S256` 校验串时换不到令牌；登录超时或取消后 Kestrel 临时回环端口立即关闭（连接被拒）。 |
+| A-138 | S-80，R-85 | 假业务服务把访问令牌或主刷新令牌原文（及编码变体）回显在响应正文或响应头里时，宿主整条丢弃并返回 `ACCOUNT_TOKEN_ECHO_REFUSED`，应用页拿不到任何令牌；导出包、足迹与日志中搜不到任何令牌原文。 |
+| A-139 | S-80，R-86 | 远端吊销后下一次请求/换票返回 `invalid_grant`，该 `(issuer, clientId)` 下所有依赖应用立即回到未登录并收到通知；纯断网时保持已登录不误判未登录；假身份提供方对未同意受众回 `invalid_target`、对超出范围回 `invalid_scope` 时，主连接仍保持已登录，仅返回 `ACCOUNT_CONSENT_REQUIRED` 拉起增量同意。 |
+| A-140 | S-81，R-86 | 卸载再重装一款应用不恢复旧同意（D-8），需重新同意；所有声明该 `(issuer, clientId)` 的应用全部卸载后，主凭据自动删除并请远端吊销，再装需重新登录；发布者换钥清除该应用同意且不影响同三元组其他应用。 |
+| A-141 | S-76 至 S-81 | 对着真实的 `id.xnoetic.com` 与灯下开放接口联调一次（远端真实服务未上线或不在本机验收范围时诚实标注「未验证」）。 |

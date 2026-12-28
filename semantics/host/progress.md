@@ -21,6 +21,8 @@
 | F-15 | 已实现 | #228　统一双链指针引用协议（`longe://<kind>/<id>`）：无 IO 纯解析器（C# 与 `web/references.js` 共用对拍向量）、`<referenced_objects>` 实时水位门与 `Journal` 只存引用、`PROVIDER_STOPPED` vs `(MISSING)` 边界与单写者 `slotId` 寻址；308 条 Lean 向量覆盖授权与笔记隔离（D-110 已裁定跨项目公开四列）。 |
 | F-16 | 语义定稿 | M12、#238/#240/#241　D-76、D-77、D-103。原生桌面外壳、正式档案、双匿名管道、偏好迁出、D-77 退出协调与 Sparkle 2 本地演练。P0 正式档案与管道在 macOS arm64 完成，桌面窗口和发行检查另记。 |
 | F-17 | 形式化对拍通过 | D-104、#247　个人桌面远端接入宿主准入隔离、默认能力天花板、设备账本与一键吊销；`RemoteAccess.lean`（14 条定理，仅标准公理）+ 333 条穷尽向量回放、`RemoteAccessIntegrationTests` 与亮/暗双主题界面测试均已通过。 |
+| F-18 | 验收通过 | M15、#330　D-116、D-117、#329 实测维持 1 MiB 上限。`Admission.lean`（+8 条定理，692 向量）与 `AppNetwork.lean`（27 条定理，87 向量）经 Lean 4 公理审计与 13,313 条 C# 回放对拍全通；`AppNetworkTests`（11 项含真实 HTTPS/TLS、假 CONNECT 代理隧道、直连 IP 固定、重定向拒收、1 MiB 上限、限流、升级变宽重确认与在途取消）、`tests/browser/app-network.test.mjs` 与 `tests/lg.test.mjs` 已在 macOS arm64 通过（Linux 未在本机验证）。 |
+| F-19 | 已实现 | M15、#331　D-118、D-119、#329 实测采用 Kestrel `Listen(IPAddress.Loopback, 0)` / `[::1]:0` 临时回环回调与 `xnoetic/id` 精确三码（`invalid_target`/`invalid_scope`/`invalid_grant`）。`Admission.lean`（+8 条账户定理，718 向量）与 `AppAccounts.lean`（24 条定理，51 向量）经 Lean 4 公理审计与 13,391 条 C# 回放对拍全通；`AppAccountTests`（11 项含假 IdP/双业务服务、10 KB 分块存不放宽 4,096 B 上限、并发单飞换票、回显拦截与全量生命周期清理）、`tests/browser/app-accounts.test.mjs` 与 `tests/lg.test.mjs` 已在 macOS arm64 通过。与真实 `id.xnoetic.com` / 灯下开放接口的在线联调及 Linux/Windows 实机未验证。 |
 
 ## 场景
 
@@ -98,3 +100,12 @@
 | S-70 | 完成 | #247　A-118。默认关闭、显式开启、`LocalServer` 保持 `127.0.0.1` 回环隔离，`lg` 与 `RemoteTunnel` 无法管理远端开关。 |
 | S-71 | 完成 | #247　A-119、A-120。默认能力天花板（高危能力确定性 `403`）、禁完全访问、绑定版本与载荷哈希的逐次确认卡与「远端连接 · 受限能力」标识（亮/暗双主题已截图核验）。 |
 | S-72 | 完成 | #247　A-121。设备账本、单设备一键吊销与全局紧急断开经 `n_r` 绑定通知即时切断活跃隧道并拒连。 |
+| S-73 | 完成 | #330　A-122、A-127。清单 `network` 准入、开发者模式回环逐个允许、升级变宽重确认（含接线重确认）与预检/详情展示已在 macOS arm64 通过单测、向量回放与浏览器验收。 |
+| S-74 | 完成 | #330　A-123、A-124、A-128。页面 `window.Longe.request` 代发、路径规范化与前缀/方法校验、1 MiB 上限与 60 次/分限流、16 项错误码及 `lg why request` / `lg data seed network` 已在 macOS arm64 验证通过。 |
+| S-75 | 完成 | #330　A-125、A-126。单次直连/系统代理决策、直连地址固定与非公网拒绝、本机假 CONNECT 代理加密隧道不降级直连、无 cookie 封闭响应头及停用/卸载/换代次/移除回环在途取消已在 macOS arm64 验证通过（真实系统代理环境变量切换与 Linux 未验证）。 |
+| S-76 | 完成 | #331　A-129、A-130、A-134。清单 `accounts` 准入与省略 `issuer`/`audience` 单站兼容、同源发现文档校核、Kestrel `127.0.0.1:0`/`[::1]:0` 临时回环回调、PKCE `S256`、`state` 校验、取消与超时即时关端口及 10 KB 分块存（保持 4,096 B 上限）已在 macOS arm64 通过单测、向量回放与浏览器验收。 |
+| S-77 | 完成 | #331　A-130、A-131。共用 `(issuer, clientId)` 同服借用确认（明示「将使用已登录的账户」）、跨服免密增量同意与严格受众隔离（`aud=A` 不发往 B，主刷新令牌永不发业务端），以及同 `issuer` 下不同 `clientId` 独立主凭据与错 `client_id` 作废整链均已实测通过。 |
+| S-78 | 完成 | #331　A-132、A-133。升级改 `clientId`（或扩范围）触发 `ACCOUNT_RECONFIRM`，确认后自动清理并请远端吊销无其他应用声明的旧主凭据；只读应用调写路径/写方法被拒；第三款未同意应用查状态不可区分未登录与未同意且永不带令牌。 |
+| S-79 | 完成 | #331　A-134、A-135。同一 `(profile, issuer, clientId)` 8 路并发 401 串行单飞刷新零重放违约；响应正文与响应头（原文/URL/Base64/Base64Url 及主刷新令牌）回显一律整条丢弃报 `ACCOUNT_TOKEN_ECHO_REFUSED`；磁盘账本、诊断与导出零令牌原文。 |
+| S-80 | 完成 | #331　A-136。401 换票精确分流：`invalid_target` 与 `invalid_scope` 保持已登录并返 `ACCOUNT_CONSENT_REQUIRED`，纯网络错误保持已登录返 `NETWORK_UNREACHABLE`，`invalid_grant` 回未登录并清本机主凭据与缓存且通知应用页。 |
+| S-81 | 完成 | #331　A-137、A-139。受信「账户」页按 `(issuer, clientId)` 分组与条件展示 `clientId`、逐应用收回授权/换钥不影响兄弟应用、整组退出先清本机再请远端吊销（断网仍清本机并提示）、卸载重装不恢复同意及最后一款卸载删主凭据已通过单测与真实浏览器验证；真实 `id.xnoetic.com` 与灯下开放接口联调（A-141）未验证。 |

@@ -32,6 +32,8 @@ internal static class HostRoutes
         UsageRoutes.Map(app, center);
         WiringRoutes.Map(app, access, center);
         AppWorkerRoutes.Map(app, center);
+        AppNetworkRoutes.Map(app, center);
+        AppAccountRoutes.Map(app, center);
         ReferenceRoutes.Map(app, center);
         DeskRoutes.Map(app, center);
         Team.TeamRoutes.Map(app, teams);
