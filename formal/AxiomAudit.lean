@@ -445,6 +445,13 @@ import Formal
 #print axioms Formal.Wiring.wiring_never_blocks_stopping
 #print axioms Formal.Wiring.wiring_only_refuses_stale_takeover
 #print axioms Formal.Wiring.second_write_revives
+#print axioms Formal.Wiring.dispatch_caller_is_requester
+#print axioms Formal.Wiring.dispatch_ignores_claimed_caller
+#print axioms Formal.Wiring.dispatch_same_across_channels
+#print axioms Formal.Wiring.dispatch_cannot_impersonate
+#print axioms Formal.Wiring.dispatch_rejects_wrong_requester
+#print axioms Formal.Wiring.dispatch_requires_usable
+#print axioms Formal.Wiring.claimed_caller_spoofs_naive
 #print axioms Formal.AppWorker.settled_init
 #print axioms Formal.AppWorker.sound_apply
 #print axioms Formal.AppWorker.settled_settle

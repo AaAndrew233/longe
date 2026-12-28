@@ -29,6 +29,13 @@
       "providers": "many"
     },
     {
+      "interface": "longe.note.capture@1",
+      "scope": [
+        "capture"
+      ],
+      "providers": "one"
+      },
+      {
       "interface": "longe.resource.write@1",
       "scope": [
         "propose",

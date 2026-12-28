@@ -60,5 +60,7 @@
   "LG_ROUTE_FORBIDDEN": "正式版已禁用该调试控制入口。",
   "DEV_CERT_FORBIDDEN": "正式版拒绝开发签名证书。",
   "DELETING": "该会话正在删除占位中，拒绝并发修改。",
-  "NOT_ARCHIVED": "只能永久删除已归档的空闲会话。"
+  "NOT_ARCHIVED": "只能永久删除已归档的空闲会话。",
+  "CAPTURE_TOO_LARGE": "单条内容超过 64 KiB 上限，已拒绝收进拾页笔记，未做截断。",
+  "CONFIRM_REQUIRED": "此操作需先在受信确认界面由用户确认。"
 }

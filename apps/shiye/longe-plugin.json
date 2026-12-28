@@ -17,6 +17,17 @@
       ]
     },
     {
+      "interface": "longe.note.capture@1",
+      "operations": [
+        {
+          "name": "capture",
+          "effect": "write",
+          "input": ["sourceKey", "bookTitle", "sourcePointers", "entries", "sessionPointer", "dedupeKey", "color", "contentVersion", "deleted"],
+          "output": ["status", "pointer", "refused", "detail"]
+        }
+      ]
+    },
+    {
       "interface": "longe.resource.write@1",
       "operations": [
         { "name": "propose", "effect": "read", "input": ["containerId", "itemId", "mode", "expectedDigest", "title", "proposedDigest", "proposedBytes"], "output": ["ok", "code", "container", "item", "currentDigest", "detail"] },
@@ -32,6 +43,7 @@
       { "name": "note", "effect": "read", "input": ["bookId", "noteId", "from"], "output": ["revision", "note", "text", "next", "totalLength", "refused", "detail"] },
       { "name": "createBook", "effect": "write", "input": ["name", "revision"], "output": ["revision", "book", "refused", "detail"] },
       { "name": "renameBook", "effect": "write", "input": ["bookId", "name", "revision"], "output": ["revision", "book", "refused", "detail"] },
+      { "name": "rebindSource", "effect": "write", "input": ["bookId", "sourceKey", "revision"], "output": ["revision", "book", "refused", "detail"] },
       { "name": "deleteBook", "effect": "write", "input": ["bookId", "revision"], "output": ["revision", "refused", "detail"] },
       { "name": "saveNote", "effect": "write", "input": ["bookId", "noteId", "title", "chunk", "offset", "total", "uploadId", "commit", "revision"], "output": ["revision", "uploadId", "note", "refused", "detail"] },
       { "name": "deleteNote", "effect": "write", "input": ["bookId", "noteId", "revision"], "output": ["revision", "refused", "detail"] },

@@ -50,7 +50,7 @@ SECURITY_HEADERS = (
 POST_SAMPLES = {
     200: ("ticket", "terminal/model", "terminal/sources", "preferences", "rail", "rail/groups",
           "references/resolve", "storage/audit", "storage/recheck", "storage/scan", "void"),
-    400: ("developer", "developer/pack", "preview", "shiye/migrate", "source/{key}"),
+    400: ("developer", "developer/pack", "preview", "shiye/migrate", "shiye/capture/prepare", "shiye/capture", "source/{key}"),
     401: ("session",),
     403: ("shutdown", "authority", "developer/folder", "preferences/instructions-folder",
           "remote/cards/{cardId}/confirm", "remote/cards/{cardId}/reject", "remote/devices/{deviceId}/revoke",
