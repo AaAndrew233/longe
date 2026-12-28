@@ -448,21 +448,32 @@ public sealed partial class AgentDesk
         }
     }
 
+    // What a recorded card means once its process is gone, card by card: a new card in the same session does not bring
+    // the old ones back. One still waiting is void. One accepted without a recorded outcome may or may not have been
+    // written, so it is unknown and can be reconciled; it is never called done.
+    private static ResourceWriteCardMeta WithoutLiveCard(ResourceWriteCardMeta m) => m.Status switch
+    {
+        "pending" => m with { Status = "voided", Decision = "voided", Code = "STALE",
+            Message = "工作台已重启，原有待决差异卡已作废，请重新提议。" },
+        "accepted" => m with { Status = "outcome_unknown", Decision = "unknown", ReconciledState = "unknown", Code = "OUTCOME_UNKNOWN",
+            Message = "已接受，但工作台在得到结果前中断，不知道有没有落盘。请核对最新内容（不会自动重试）。" },
+        _ => m
+    };
+
     private ResourceWriteCardSummaryView[] ProjectWriteCards(Conversation s)
     {
         Dictionary<string, ResourceWriteCardSummaryView> byId = new(StringComparer.Ordinal);
         List<string> order = [];
         foreach (var e in s.OwnEvents)
         {
-            if (e.Item.ResourceWriteCard is not { } m) continue;
-            var status = m.Status;
-            var decision = m.Decision;
+            if (e.Item.ResourceWriteCard is not { } recorded) continue;
+            var m = WithoutLiveCard(recorded);
             if (!byId.ContainsKey(m.CardId)) order.Add(m.CardId);
             byId[m.CardId] = new ResourceWriteCardSummaryView(
                 m.CardId, m.TaskId, m.Proposer, m.AppName, m.AppIdentity, m.AppPublisher, m.AppGeneration,
                 m.ContainerId, m.ContainerName, m.ItemId, m.Mode, m.BeforeTitle, m.AfterTitle,
                 m.BeforeChars, m.AfterChars, m.CharDelta, m.MajorChange, m.BeforeDigest, m.ProposedDigest,
-                m.NewDigest, m.ReceiptId, status, decision, status == "applied", m.ReconciledState, m.Code, m.Message);
+                m.NewDigest, m.ReceiptId, m.Status, m.Decision, m.Status == "applied", m.ReconciledState, m.Code, m.Message);
         }
         lock (resourceWriteSync)
         {
@@ -472,25 +483,6 @@ public sealed partial class AgentDesk
                 {
                     if (!byId.ContainsKey(c.CardId)) order.Add(c.CardId);
                     byId[c.CardId] = c.ToSummary();
-                }
-            }
-            else
-            {
-                // Process restarted: any previously pending card without an in-memory live object is voided, never resurrected!
-                foreach (var id in order)
-                {
-                    var item = byId[id];
-                    if (item.Status == "pending")
-                    {
-                        byId[id] = item with
-                        {
-                            Status = "voided",
-                            Decision = "voided",
-                            Applied = false,
-                            Code = "STALE",
-                            Message = "工作台已重启，原有待决差异卡已作废，请重新提议。"
-                        };
-                    }
                 }
             }
         }
@@ -549,15 +541,14 @@ public sealed partial class AgentDesk
         }
         var meta = s.OwnEvents.LastOrDefault(e => e.Item.ResourceWriteCard?.CardId == input.CardId)?.Item.ResourceWriteCard
             ?? throw new DeskError("NOT_FOUND");
-        var status = meta.Status == "pending" ? "voided" : meta.Status;
-        var decision = meta.Status == "pending" ? "voided" : meta.Decision;
+        meta = WithoutLiveCard(meta);
         return new ResourceWriteCardDetailView(
             meta.CardId, meta.TaskId, meta.Proposer, meta.AppKey, meta.AppName, meta.AppIdentity, meta.AppPublisher,
             meta.AppGeneration, meta.ContainerId, meta.ContainerName, meta.ItemId, meta.Mode,
             meta.BeforeTitle, meta.AfterTitle, "", "", meta.BeforeChars, meta.AfterChars, meta.CharDelta,
             meta.MajorChange ? 1.0 : 0.0, meta.MajorChange, null, meta.BeforeDigest, meta.ProposedDigest,
-            meta.NewDigest, meta.ReceiptId, status, decision, status == "applied",
-            meta.ReconciledState, meta.Code, meta.Message ?? (status == "voided" ? "工作台已重启，该待决差异卡已作废。" : null));
+            meta.NewDigest, meta.ReceiptId, meta.Status, meta.Decision, meta.Status == "applied",
+            meta.ReconciledState, meta.Code, meta.Message);
     }
 
     // M15 #338, R-11 / R-12. Executes one Agent propose_resource_write tool call.
@@ -1067,6 +1058,7 @@ public sealed partial class AgentDesk
             {
                 persistedMeta = s.OwnEvents.LastOrDefault(e => e.Item.ResourceWriteCard?.CardId == input.CardId)?.Item.ResourceWriteCard
                     ?? throw new DeskError("NOT_FOUND");
+                persistedMeta = WithoutLiveCard(persistedMeta);
                 if (persistedMeta.Status != "outcome_unknown") throw new DeskError("STALE");
             }
             var appIdentity = liveCard?.AppIdentity ?? persistedMeta!.AppIdentity;

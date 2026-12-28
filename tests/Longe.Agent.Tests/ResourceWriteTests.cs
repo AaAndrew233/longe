@@ -724,6 +724,88 @@ public sealed class ResourceWriteTests : IDisposable
         Assert.Equal(bridge.Books["bk_alpha"]["nt_a1"].Digest, recB.GetProperty("card").GetProperty("newDigest").GetString());
     }
 
+    // R-12. The process ends with one card waiting and one accepted but unanswered. The first is void and stays void
+    // after a newer card; the second is unknown and is settled by looking, not by writing again.
+    [Fact]
+    public async Task RestartVoidsWaitingCards_AndLeavesAnUnansweredAcceptUnknownUntilReconciled()
+    {
+        var bridge = new MockWriteBridge();
+        var round = 0;
+        ScriptedModel Model() => new(turn =>
+        {
+            if (turn.Messages.LastOrDefault()?.Role == "tool") return Comp("已提议。");
+            round++;
+            return Comp("", new ToolCall($"r{round}", "propose_resource_write", JsonSerializer.Serialize(new
+            {
+                containerId = "bk_alpha", mode = "update", itemId = "nt_a1",
+                expectedDigest = bridge.Books["bk_alpha"]["nt_a1"].Digest, title = "冬季书单", body = $"第 {round} 版"
+            })));
+        });
+        var sid = "";
+        JsonElement Cards(AgentDesk desk) => Call(desk, "resourceWriteState", new { session = sid }).GetProperty("cards");
+        string waiting, accepted;
+        var hold = new TaskCompletionSource();
+        var reached = new TaskCompletionSource();
+        var first = new AgentDesk(Binding(bridge, sub: "first"), [Model()], workspaceTools: false);
+        sid = NewSession(first);
+        await GrantWriteAsync(first, bridge, sid);
+        await SubmitAndWaitAsync(first, sid, "第一次修改");
+        await SubmitAndWaitAsync(first, sid, "第二次修改");
+        waiting = Cards(first)[0].GetProperty("cardId").GetString()!;
+        accepted = Cards(first)[1].GetProperty("cardId").GetString()!;
+        bridge.CustomApply = (cid, _, iid, _, _, title, body, _) =>
+        {
+            bridge.MutateOutside(cid, iid, title, body);
+            reached.SetResult();
+            hold.Task.Wait();
+            throw new DeskError("PROVIDER_FAILED");
+        };
+        var deciding = Task.Run(() => first.ResourceWriteDecideHostAsync(
+            Elem(new { session = sid, cardId = accepted, accept = true }), default));
+        await reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+        // What is on disk at this moment is what a killed process leaves behind.
+        CopyTree(Path.Combine(root, "first"), Path.Combine(root, "second"));
+        hold.SetResult();
+        try { await deciding; } catch (DeskError) { }
+        await first.DisposeAsync();
+        bridge.CustomApply = null;
+        var applies = bridge.ApplyCalls;
+
+        await using var desk = new AgentDesk(Binding(bridge, sub: "second"), [Model()], workspaceTools: false);
+        void Settled()
+        {
+            var cards = Cards(desk).EnumerateArray().ToDictionary(c => c.GetProperty("cardId").GetString()!);
+            Assert.Equal("voided", cards[waiting].GetProperty("status").GetString());
+            Assert.Equal("outcome_unknown", cards[accepted].GetProperty("status").GetString());
+            Assert.False(cards[accepted].GetProperty("applied").GetBoolean());
+        }
+        Settled();
+        await GrantWriteAsync(desk, bridge, sid);
+        await SubmitAndWaitAsync(desk, sid, "第三次修改");
+        Assert.Equal(3, Cards(desk).GetArrayLength());
+        Settled();
+        var detail = Call(desk, "resourceWriteCard", new { session = sid, cardId = accepted }, true);
+        Assert.Equal("outcome_unknown", detail.GetProperty("status").GetString());
+
+        var settled = Assert.IsType<JsonElement>(await desk.ResourceWriteReconcileHostAsync(
+            Elem(new { session = sid, cardId = accepted }), default));
+        Assert.Equal("confirmed_applied", settled.GetProperty("outcome").GetString());
+        Assert.Equal(applies, bridge.ApplyCalls);
+    }
+
+    private static void CopyTree(string from, string to)
+    {
+        foreach (var dir in Directory.GetDirectories(from, "*", SearchOption.AllDirectories).Prepend(from))
+            Directory.CreateDirectory(Path.Combine(to, Path.GetRelativePath(from, dir)));
+        foreach (var file in Directory.GetFiles(from, "*", SearchOption.AllDirectories))
+        {
+            using var source = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var copy = File.Create(Path.Combine(to, Path.GetRelativePath(from, file)));
+            source.CopyTo(copy);
+        }
+    }
+
     [Fact]
     public async Task ModelClaimingAlreadyModifiedWithoutAcceptedDiff_NeverShowsApplied()
     {
