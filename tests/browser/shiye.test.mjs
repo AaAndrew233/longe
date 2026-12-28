@@ -245,6 +245,8 @@ test('M6 #136 + M15 #332 / Bundled Shiye worker, legacy migration, 300k note, cl
   await shFrame.locator('#noteBody').fill('原文')
   await press(page, shFrame.locator('#saveBtn'))
   await shFrame.locator('#status').getByText('已保存').waitFor()
+  // Written first: a page with nothing unsaved takes in the other save by itself, and there is no conflict.
+  await write(shFrame, '，甲处添')
   run('./desktop/应用管理.command')
   const rival = await ctx.newPage()
   await rival.goto(readFileSync(env.LONGE_TEST_FILE, 'utf8'))
@@ -256,7 +258,6 @@ test('M6 #136 + M15 #332 / Bundled Shiye worker, legacy migration, 300k note, cl
   await press(rival, rivalFrame.locator('#saveBtn'))
   await rivalFrame.locator('#status').getByText('已保存').waitFor()
   await rival.close()
-  await write(shFrame, '，甲处添')
   await press(page, shFrame.locator('#saveBtn'))
   await shFrame.locator('#status').getByText('两份都留').waitFor()
   assert.equal(await bodyOf(shFrame), '原文，甲处添')
