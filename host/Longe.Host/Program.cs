@@ -305,7 +305,7 @@ static Task<object?> HandleControlRequestAsync(
         {
             var reason = frame.Params is { ValueKind: JsonValueKind.Object } p &&
                 p.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String
-                ? HostLifecycleLog.NormalizeQuitReason(r.GetString())
+                ? HostLifecycleLog.ShellQuitReason(r.GetString())
                 : HostLifecycleLog.ReasonApi;
             lifecycle?.RecordQuitRequested(reason);
             // ShellPipe stops the application after writing this response.

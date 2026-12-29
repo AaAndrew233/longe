@@ -172,6 +172,14 @@ internal sealed class HostLifecycleLog
     internal static string NormalizeLaunchReason(string? reason) =>
         reason is not null && LaunchReasons.Contains(reason) ? reason : ReasonUnknown;
 
+    // D-77. macOS sends its own pipe tokens for manual quit and power-off.
+    internal static string ShellQuitReason(string? reason) => reason switch
+    {
+        "quit" or "force_quit" => ReasonQuitMenu,
+        "system_power_off" => ReasonOsShutdown,
+        _ => NormalizeQuitReason(reason)
+    };
+
     internal static string NormalizeQuitReason(string? reason) =>
         reason is not null && QuitReasons.Contains(reason) ? reason : ReasonUnknown;
 

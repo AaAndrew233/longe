@@ -108,6 +108,11 @@ public sealed class HostLifecycleLogTests : IDisposable
         Assert.Equal("unknown", HostLifecycleLog.ResolveLaunchReason(["--launch-reason=/Users/alice/secret"]));
         Assert.Equal("unknown", HostLifecycleLog.ResolveLaunchReason([], envReason: "freeform;injected\nline"));
 
+        Assert.Equal("menu", HostLifecycleLog.ShellQuitReason("quit"));
+        Assert.Equal("menu", HostLifecycleLog.ShellQuitReason("force_quit"));
+        Assert.Equal("os-shutdown", HostLifecycleLog.ShellQuitReason("system_power_off"));
+        Assert.Equal("unknown", HostLifecycleLog.ShellQuitReason("unrecognized"));
+
         var quitInputs = new (string? Raw, string Expected)[]
         {
             ("menu", "menu"),
