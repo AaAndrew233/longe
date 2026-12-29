@@ -41,7 +41,8 @@ async function tbRefresh(quiet=false){
   try{
     const next=await call('taskBoard',{action:'snapshot'})
     if(aborted||next.boardRevision<tbSnapshot?.boardRevision)return
-    if(quiet&&next.boardRevision===tbSnapshot?.boardRevision&&next.broken===tbSnapshot.broken)return
+    if(quiet&&next.boardRevision===tbSnapshot?.boardRevision&&next.broken===tbSnapshot.broken&&
+       next.cards.every((card,i)=>card.anomaly===tbSnapshot.cards[i]?.anomaly))return
     tbSnapshot=next
     syncTaskBoardHeader()
     renderTaskBoard()
@@ -186,7 +187,7 @@ function renderTaskBoardCard(c,snap){
   const chips=node('div',null,'tbChips')
   if(c.dispatching)chips.append(node('span','派发中','tbChip'))
   if(c.needsYou)chips.append(node('span','需要你确认','tbChip needsYou'))
-  if(c.anomaly)chips.append(node('span','异常：'+(c.anomalyCode||'未正常结束'),'tbChip anomaly'))
+  if(c.anomaly)chips.append(node('span',c.anomalyCode==='interrupted'?'执行已中断，请核对会话。':'异常：'+(c.anomalyCode||'未正常结束'),'tbChip anomaly'))
   if(c.pendingReviewSeq!=null)chips.append(node('span','即将转入待验收','tbChip'))
   if(c.errorReceipt)chips.append(node('span','上次派发失败','tbChip anomaly'))
   if(c.worktreeBranch)chips.append(node('span',c.worktreeBranch,'tbChip branch'))

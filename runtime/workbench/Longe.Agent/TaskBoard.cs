@@ -648,7 +648,8 @@ internal sealed record TaskBoardSessionLive(
     bool Exists,
     long HeadSeq,
     bool TurnRunning,
-    string? LastReply);
+    string? LastReply,
+    bool Interrupted = false);
 
 internal sealed record TaskBoardAuthCheck(
     bool Valid,
@@ -1321,7 +1322,23 @@ internal sealed class TaskBoardEngine : IDisposable
             SerialDegradeReason: degrade,
             DoingCount: CountDoingLocked(board),
             DebounceMs: (int)debounceDelay.TotalMilliseconds,
-            Cards: board.Cards.OrderBy(c => c.Order).ToArray());
+            Cards: board.Cards.OrderBy(c => c.Order).Select(WithLiveInterruption).ToArray());
+    }
+
+    private TaskBoardCardRecord WithLiveInterruption(TaskBoardCardRecord card)
+    {
+        // R-27: the journal can record an interruption while the board cannot write.
+        if (card.Column != TaskBoardColumn.Doing || card.Anomaly || card.SessionId is not { } id ||
+            !adapter.ReadSession(id).Interrupted)
+            return card;
+        return card with
+        {
+            Anomaly = true,
+            AnomalyCode = "interrupted",
+            NeedsYou = false,
+            PendingReviewSeq = null,
+            PendingReviewDueAt = null
+        };
     }
 
     private PersistedBoard BeginWriteLocked(long expectedBoardRevision)

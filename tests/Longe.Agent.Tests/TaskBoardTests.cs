@@ -63,6 +63,7 @@ public sealed class TaskBoardTests : IDisposable
     private sealed class FakeAdapter : ITaskBoardHostAdapter
     {
         public object SessionSync { get; } = new();
+        public bool Interrupted { get; set; }
         public bool FailNextStart { get; set; }
         public string FailCode { get; set; } = "MODEL";
         public bool ModelExternal { get; set; }
@@ -101,7 +102,7 @@ public sealed class TaskBoardTests : IDisposable
         {
             Assert.True(Monitor.IsEntered(SessionSync));
             return Sessions.TryGetValue(sessionId, out var s)
-                ? new(true, s.HeadSeq, s.Running, s.Reply)
+                ? new(true, s.HeadSeq, s.Running, s.Reply, Interrupted)
                 : new(false, -1, false, null);
         }
 
@@ -328,6 +329,30 @@ public sealed class TaskBoardTests : IDisposable
         fail = true;
         Assert.Throws<IOException>(() => board.CreateCard(s.BoardRevision, "未保存"));
         Assert.Empty(board.Snapshot().Cards);
+    }
+
+    [Fact]
+    public void CA32_JournalInterruptionSurvivesRejectedBoardWrite()
+    {
+        var fail = false;
+        var adapter = new FakeAdapter();
+        using var board = new TaskBoardEngine(dir, () =>
+        {
+            if (fail) throw new DeskError(StorageRules.Code);
+        }, OpenStorage.Instance, adapter, clock: clock);
+        var s = board.ConfigureAuth(LocalAuth(0));
+        s = board.CreateCard(s.BoardRevision, "存储暂停");
+        s = board.StartCard(s.BoardRevision, s.Cards[0].Id, s.Cards[0].Revision);
+        var id = s.Cards[0].SessionId!;
+        adapter.Sessions[id] = (11, false, null);
+        adapter.Interrupted = true;
+        fail = true;
+        Assert.Throws<DeskError>(() => board.OnSessionTurnEnded(id, TaskBoardTurnEnd.Interrupted, 11));
+        fail = false;
+        var after = board.Snapshot();
+        Assert.Equal(s.BoardRevision, after.BoardRevision);
+        Assert.True(after.Cards[0].Anomaly);
+        Assert.Equal("interrupted", after.Cards[0].AnomalyCode);
     }
 
     [Fact]

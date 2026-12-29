@@ -286,7 +286,8 @@ public sealed partial class AgentDesk : ITaskBoardHostAdapter
             var s = log.Read(sessionId);
             var running = s.Busy || active.ContainsKey(s.Id);
             var lastReply = s.OwnEvents.LastOrDefault(e => e.Item.Kind == "answer")?.Item.Text;
-            return new(true, s.Seq, running, lastReply);
+            var interrupted = s.Phase == JobState.Interrupted && !running;
+            return new(true, s.Seq, running, lastReply, interrupted);
         }
         catch (DeskError)
         {
