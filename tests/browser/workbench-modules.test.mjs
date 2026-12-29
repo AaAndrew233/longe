@@ -178,6 +178,8 @@ test('M5 S-85..S-89 / replaceable workbench modules takeover, fallback, zero-sec
   assert.equal(byKind(await trusted(page, '/api/workbench/modules'), 'models').provider.packageId, 'dev.longe.m5.models.b')
 
   // R-93. Keep the settings slot mounted over the workbench in a second window.
+  await visit(page, '测试模型面板乙')
+  await manage(page)
   own.run('./desktop/Longe.command')
   const observer = await own.context.newPage()
   await observer.goto(readFileSync(own.env.LONGE_TEST_FILE, 'utf8'))
