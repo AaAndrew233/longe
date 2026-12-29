@@ -991,7 +991,7 @@ internal sealed class ProviderHub : IAsyncDisposable
         var refused=status is 400 or 401 or 403 or 404 or 413 or 415 or 422 or 429;
         if (classified.Code=="QUOTA")
         {
-            throw new ModelError("QUOTA",settled:false,after:null,refused:refused,resetAt:classified.ResetAt,
+            throw new ModelError("QUOTA",settled:true,after:null,refused:refused,resetAt:classified.ResetAt,
                 detail:FormatQuotaDetail(classified.ResetAt,clock),
                 providerRequestId:ids.RequestId,providerTraceId:ids.TraceId);
         }

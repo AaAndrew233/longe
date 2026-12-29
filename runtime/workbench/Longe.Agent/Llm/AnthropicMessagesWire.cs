@@ -201,7 +201,7 @@ internal static class AnthropicMessagesWire
                         {
                             var now=(clock ?? TimeProvider.System).GetUtcNow();
                             var resetAt=ProviderErrorClass.TryParseResetFromText(rawErr,now);
-                            throw new ModelError("QUOTA",settled:false,usage:SnapshotUsage(),resetAt:resetAt,
+                            throw new ModelError("QUOTA",settled:blocks.Count==0,usage:SnapshotUsage(),resetAt:resetAt,
                                 detail:ProviderHub.FormatQuotaDetail(resetAt,clock ?? TimeProvider.System));
                         }
                         throw new ModelError(code switch

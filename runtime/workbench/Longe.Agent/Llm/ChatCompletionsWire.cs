@@ -240,7 +240,7 @@ internal static class ChatCompletionsWire
                     {
                         var now=(clock ?? TimeProvider.System).GetUtcNow();
                         var resetAt=ProviderErrorClass.TryParseResetFromText(rawErr,now);
-                        throw new ModelError("QUOTA",settled:false,usage:usage,resetAt:resetAt,
+                        throw new ModelError("QUOTA",settled:text.Length==0 && reasoning.Length==0 && calls.Count==0 && !refused,usage:usage,resetAt:resetAt,
                             detail:ProviderHub.FormatQuotaDetail(resetAt,clock ?? TimeProvider.System));
                     }
                     throw new ModelError("SERVER",true);

@@ -274,8 +274,8 @@ internal sealed class GroupTask : IModel
     private Action? onCommit;
     // D-108 (#273, #274, #275): UNREACHABLE (0 bytes sent), QUOTA (refused before output), and STREAM_IDLE (only when settled/!emitted)
     // may fail over in-group. LOOP_REPEATED_CALL, LOOP_REASONING, and LOOP_TOOL_INPUT never trigger source switches.
-    private static readonly string[] SettledMovable=["RATE_LIMIT","SERVER","TIMEOUT","STREAM_IDLE","TRANSPORT","UNREACHABLE"];
-    private static readonly string[] RefusalMovable=["AUTH","FORBIDDEN","MODEL","QUOTA"];
+    private static readonly string[] SettledMovable=["RATE_LIMIT","SERVER","TIMEOUT","STREAM_IDLE","TRANSPORT","UNREACHABLE","QUOTA"];
+    private static readonly string[] RefusalMovable=["AUTH","FORBIDDEN","MODEL"];
 
     internal GroupTask(ProviderHub hub,string selection,ModelGroup group,IReadOnlyList<RouteModel> sources,
         RouteModel first,string? effort=null,Action? onCommit=null,int requiredImageDimension=0)
