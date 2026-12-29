@@ -1294,7 +1294,7 @@ internal sealed class ProviderHub : IAsyncDisposable
                 {
                     await using var body=await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
                     var reply=messages ? await AnthropicMessagesWire.ReadAsync(body,display,timeout.Token,Generated,sseDetector).ConfigureAwait(false) :
-                        await ChatCompletionsWire.ReadAsync(body,display,timeout.Token,Generated,sseDetector).ConfigureAwait(false);
+                        await ChatCompletionsWire.ReadAsync(body,display,timeout.Token,Generated,sseDetector,turn.Tools).ConfigureAwait(false);
                     return reply with { ProviderRequestId=ids.RequestId,ProviderTraceId=ids.TraceId };
                 }
                 catch (RefusedFieldSignal signal) when (!emitted && canFallback)
@@ -1311,7 +1311,7 @@ internal sealed class ProviderHub : IAsyncDisposable
                     err.Code is "SERVER" or "RATE_LIMIT" or "AUTH" or "FORBIDDEN" or "MODEL_ERROR")
                 {
                     // R-9 covers SSE error events. A completed max_tokens stop remains settled for #300.
-                    throw new ModelError(err.Code,false,err.RetryAfter,err.Usage,err.Refused,
+                    throw new ModelError(err.Code,false,err.RetryAfter,err.Usage,err.Refused,err.LeakedToolCall,err.LeakSummary,
                         err.ProviderRequestId ?? ids.RequestId,err.ProviderTraceId ?? ids.TraceId);
                 }
                 catch (ModelError err) when (ids.Any && (err.ProviderRequestId==null || err.ProviderTraceId==null))

@@ -101,7 +101,8 @@ internal sealed record ExportEvent(
     long? Generation, CapabilityStamp? Capability, AuthorizationProvenance? Provenance,
     ArtifactRef[]? Artifacts, TurnCheckpointRecord? Checkpoint, string? Executor,
     LiupeiOptions? MethodOptions, LiupeiCaseRecord? Liupei,
-    string[]? ReferencedUris, Longe.Agent.Core.Ports.SensitivityLevel? ReferenceWatermark);
+    string[]? ReferencedUris, Longe.Agent.Core.Ports.SensitivityLevel? ReferenceWatermark,
+    string? AnnouncedAction=null);
 internal sealed record ExportProjection(
     int Version, string Owner, string Session, long Sequence, string Digest, string Status,
     string Title, string Draft, AttachmentStamp[]? DraftAttachments, string Model, string Workspace,

@@ -624,8 +624,11 @@
       "issues": [
         276
       ],
-      "status": "实现中（PR #294；落地移植正则时须署名）",
-      "portedTargets": []
+      "status": "PR #294 已登记识别逻辑和测试向量",
+      "portedTargets": [
+        "runtime/workbench/Longe.Agent.Core/LeakedToolCallDetector.cs",
+        "tests/Longe.Agent.Core.Tests/LeakedToolCallDetectorTests.cs"
+      ]
     },
     {
       "path": "electron/dsml-tool-calls.test.ts",
@@ -650,8 +653,11 @@
       "issues": [
         276
       ],
-      "status": "实现中（PR #294；落地移植正则时须署名）",
-      "portedTargets": []
+      "status": "PR #294 已登记识别逻辑和测试向量",
+      "portedTargets": [
+        "runtime/workbench/Longe.Agent.Core/LeakedToolCallDetector.cs",
+        "tests/Longe.Agent.Core.Tests/LeakedToolCallDetectorTests.cs"
+      ]
     },
     {
       "path": "server-go/internal/turns/dsml.go",
@@ -676,8 +682,11 @@
       "issues": [
         277
       ],
-      "status": "实现中（PR #294；落地移植正则时须署名）",
-      "portedTargets": []
+      "status": "PR #294 已登记识别逻辑和测试向量",
+      "portedTargets": [
+        "runtime/workbench/Longe.Agent.Core/AnnouncedNextStep.cs",
+        "tests/Longe.Agent.Core.Tests/AnnouncedNextStepTests.cs"
+      ]
     },
     {
       "path": "server-go/internal/turns/runner.go",

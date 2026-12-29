@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Longe.Agent.Core;
 
 namespace Longe.Agent;
 
@@ -38,19 +39,23 @@ internal sealed record Turn(string Session,string Task,string Step,Stage Stage,s
 }
 internal sealed record Completion(string Text,ToolCall[] Calls,Usage Usage,bool NeedsInput=false,
     [property:System.Text.Json.Serialization.JsonIgnore] string? PrivateReasoning=null,
+    string? FinishReason=null,
     string? ProviderRequestId=null,string? ProviderTraceId=null);
 internal sealed class ModelError(string code,bool settled=false,TimeSpan? after=null,Usage? usage=null,
-    bool refused=false,string? providerRequestId=null,string? providerTraceId=null) : Exception(code)
+    bool refused=false,LeakedToolCallMatch? leakedToolCall=null,string? leakSummary=null,
+    string? providerRequestId=null,string? providerTraceId=null) : Exception(code)
 {
     internal string Code { get; }=code;
     internal bool Settled=>settled;
     internal bool Refused=>refused;
     internal TimeSpan? RetryAfter=>after;
     internal Usage? Usage=>usage;
+    internal LeakedToolCallMatch? LeakedToolCall=>leakedToolCall;
+    internal string? LeakSummary=>leakSummary;
     internal string? ProviderRequestId { get; }=providerRequestId;
     internal string? ProviderTraceId { get; }=providerTraceId;
     internal ModelError WithProviderIds(string? requestId,string? traceId)=>
-        new(Code,Settled,RetryAfter,Usage,Refused,ProviderRequestId ?? requestId,ProviderTraceId ?? traceId);
+        new(Code,Settled,RetryAfter,Usage,Refused,LeakedToolCall,LeakSummary,ProviderRequestId ?? requestId,ProviderTraceId ?? traceId);
 }
 
 internal interface IModel
@@ -516,6 +521,7 @@ internal static class Contracts
     }
 
     // A02/A11. Unknown use or unknown effects never reach the retry classifier.
+    // #276 Step 1: LEAKED_TOOL_CALL intentionally returns null (never auto-retried under R-9).
     internal static TimeSpan? Backoff(ModelError error,int attempt,bool enabled,double jitter)
     {
         if (!enabled || !error.Settled || attempt is <1 or >5 ||
