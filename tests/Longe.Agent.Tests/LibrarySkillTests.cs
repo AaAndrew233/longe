@@ -42,7 +42,7 @@ public sealed class LibrarySkillTests
                 value=new {current=!Corrupt && input.GetProperty("revision").GetInt64()==Revision,
                     name="写周报",version="1."+Revision,others=2,text=from==0?"步骤一":Method+Extra,next=from==0?3:(int?)null};
             }
-            return Task.FromResult(JsonSerializer.SerializeToElement(value,Wire.Json));
+            return Task.FromResult(JsonSerializer.SerializeToElement(value,TestWire.Json));
         }
     }
 
@@ -59,7 +59,7 @@ public sealed class LibrarySkillTests
     }
 
     private static Task<Func<object>> Prepare(TestSession t,string op,object input)=>
-        t.Desk.PrepareLibraryAsync(op,JsonSerializer.SerializeToElement(input,Wire.Json));
+        t.Desk.PrepareLibraryAsync(op,JsonSerializer.SerializeToElement(input,TestWire.Json));
 
     private static async Task<SkillChoice> Choose(TestSession t)
     {
@@ -68,7 +68,7 @@ public sealed class LibrarySkillTests
 
     internal static async Task<SkillChoice> Choose(AgentDesk desk)
     {
-        var query=JsonSerializer.SerializeToElement(new {library=true,view=Wire.Id()},Wire.Json);
+        var query=JsonSerializer.SerializeToElement(new {library=true,view=Wire.Id()},TestWire.Json);
         var snapshot=(JsonElement)(await desk.PrepareLibraryAsync("skills",query))();
         Assert.DoesNotContain(Source.Method,snapshot.GetRawText());
         var rows=snapshot.GetProperty("library");

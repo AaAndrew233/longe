@@ -9,7 +9,7 @@ using Longe.Agent.Memory;
 namespace Longe.Agent.Tests;
 
 // M11 (#215), D-102, D-107, Memory R-1..R-8, A-1, A-3..A-12 (Desktop side).
-public sealed class DesktopMemoryTests
+public sealed partial class DesktopMemoryTests
 {
     private sealed class ScriptedModel : IModel
     {
@@ -84,7 +84,7 @@ public sealed class DesktopMemoryTests
         }
 
         internal JsonElement Call(string op, object input, bool owner = false) =>
-            (JsonElement)Desk.Invoke(op, JsonSerializer.SerializeToElement(input, Wire.Json), owner);
+            (JsonElement)Desk.Invoke(op, JsonSerializer.SerializeToElement(input, TestWire.Json), owner);
 
         internal string CreateSession(bool incognito = false)
         {
@@ -111,7 +111,7 @@ public sealed class DesktopMemoryTests
             Call("route", new { session = sessionId, expected = seq, model = modelId, references = Array.Empty<long>(), external }, owner: true);
         }
 
-        internal async Task<JsonElement> SendAndWaitAsync(string sessionId, string text)
+        internal async Task<JsonElement> SendAndWaitAsync(string sessionId, string text, string? executor = null)
         {
             var snap = Call("snapshot", new { session = sessionId });
             var ver = snap.GetProperty("draftVersion").GetInt64();
@@ -125,7 +125,7 @@ public sealed class DesktopMemoryTests
                 snap.GetProperty("revision").GetString()!,
                 snap.GetProperty("model").GetString()!,
                 text,
-                false);
+                false, Executor: executor);
             Assert.Equal("accepted", Call("submit", req).GetProperty("state").GetString());
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -277,14 +277,14 @@ public sealed class DesktopMemoryTests
                         content = verbatimPref,
                         category = "preference",
                         scope = "global"
-                    }, Wire.Json)),
+                    }, TestWire.Json)),
                     new ToolCall("c_hallucinate", DesktopMemoryTools.SaveMemory, JsonSerializer.Serialize(new
                     {
                         sourceSeq = userSeq,
                         content = "模型编造的未出现偏好：请用全英文回答",
                         category = "preference",
                         scope = "global"
-                    }, Wire.Json))
+                    }, TestWire.Json))
                 ], new Usage(10, 10));
             },
             _ => new Completion("已记住你的评审表格偏好。", [], new Usage(10, 10)),
@@ -408,7 +408,7 @@ public sealed class DesktopMemoryTests
             "local",
             // Turn on Project A: propose a candidate derived from search_past_sessions (tool output -> external warning)
             _ => new Completion("", [
-                new ToolCall("c_search", DesktopMemoryTools.SearchPastSessions, JsonSerializer.Serialize(new { query = "部署端口" }, Wire.Json))
+                new ToolCall("c_search", DesktopMemoryTools.SearchPastSessions, JsonSerializer.Serialize(new { query = "部署端口" }, TestWire.Json))
             ], new Usage(10, 5)),
             _ => new Completion("", [
                 new ToolCall("c_propose", DesktopMemoryTools.ProposeMemory, JsonSerializer.Serialize(new
@@ -417,7 +417,7 @@ public sealed class DesktopMemoryTests
                     category = "lesson",
                     reason = "从过往会话检索归纳",
                     scope = "project"
-                }, Wire.Json))
+                }, TestWire.Json))
             ], new Usage(10, 5)),
             _ => new Completion("已提交建议记住，等你确认。", [], new Usage(10, 5)));
 
@@ -554,14 +554,14 @@ public sealed class DesktopMemoryTests
                         content = "记住我喜欢浅色主题",
                         category = "preference",
                         scope = "project"
-                    }, Wire.Json)),
+                    }, TestWire.Json)),
                     new ToolCall("c_propose_big", DesktopMemoryTools.ProposeMemory, JsonSerializer.Serialize(new
                     {
                         content = "大体积待转正记忆：" + new string('数', 400),
                         category = "lesson",
                         reason = "测试置顶预算",
                         scope = "global"
-                    }, Wire.Json))
+                    }, TestWire.Json))
                 ], new Usage(10, 5));
             },
             _ => new Completion("已处理。", [], new Usage(10, 5)));
@@ -649,7 +649,7 @@ public sealed class DesktopMemoryTests
             // Turn 1 in sesCurrent: call search_past_sessions for "极光密钥"
             _ => new Completion("", [
                 new ToolCall("c_search_wm", DesktopMemoryTools.SearchPastSessions,
-                    JsonSerializer.Serialize(new { query = "极光密钥" }, Wire.Json))
+                    JsonSerializer.Serialize(new { query = "极光密钥" }, TestWire.Json))
             ], new Usage(10, 5)),
             _ => new Completion("已检索完成。", [], new Usage(10, 5)));
         var remoteModel = new ScriptedModel("remote-ext", "外部模型", external: true, "https://api.example.com/v1");
@@ -758,6 +758,8 @@ public sealed class DesktopMemoryTests
         internal readonly ConcurrentQueue<string> Seen = new();
         internal string Base { get; }
 
+        // IsListening may still be true when Close cancels the pending accept, so the loop needs its own flag.
+        private volatile bool closing;
         internal LoopbackLlmEndpoint(string answer)
         {
             (server, var address) = LoopbackHttpFixture.Start();
@@ -776,16 +778,17 @@ public sealed class DesktopMemoryTests
                         if (Status != 200) continue;
                         reply.ContentType = "text/event-stream";
                         await reply.OutputStream.WriteAsync(Wire.Utf8.GetBytes(
-                            "data: " + Wire.Text(new { choices = new[] { new { index = 0, delta = new { content = answer }, finish_reason = "stop" } } }) +
+                            "data: " + TestWire.Text(new { choices = new[] { new { index = 0, delta = new { content = answer }, finish_reason = "stop" } } }) +
                             "\n\ndata: [DONE]\n\n"));
                     }
                 }
-                catch (Exception ex) when (!server.IsListening && ex is HttpListenerException or ObjectDisposedException) { }
+                catch (Exception ex) when (closing && ex is (HttpListenerException or ObjectDisposedException)) { }
             });
         }
 
         public async ValueTask DisposeAsync()
         {
+            closing = true;
             try { server.Close(); } catch (HttpListenerException) { }
             await loop;
         }

@@ -21,7 +21,12 @@ public sealed class HttpCoreModelClient(Uri endpoint, IRoutedModelClient routed)
         CoreModelRequest request,
         Func<string, CancellationToken, Task> onTextDelta,
         CancellationToken ct = default) =>
-        routed.CompleteRoutedAsync(request, new ModelCallRoute(endpoint, request.ModelAlias), onTextDelta, ct);
+        CompleteCheckedAsync(request, onTextDelta, null, ct);
+
+    internal Task<CoreModelResponse> CompleteCheckedAsync(CoreModelRequest request,
+        Func<string, CancellationToken, Task> onTextDelta, Func<CancellationToken, Task<bool>>? allowRetry,
+        CancellationToken ct) =>
+        routed.CompleteRoutedAsync(request, new ModelCallRoute(endpoint, request.ModelAlias) { AllowRetry = allowRetry }, onTextDelta, ct);
 }
 
 /// <summary>
@@ -36,6 +41,8 @@ public readonly record struct RefusedFieldProbeResult(bool Matched, IReadOnlyLis
 public sealed class HttpRoutedModelClient : IRoutedModelClient, IDisposable
 {
     private readonly HttpClient httpClient = new(WorkerEndpointPolicy.CreateHandler()) { Timeout = TimeSpan.FromSeconds(60) };
+    // #235 / #227: Endpoint+model cache_control rejection memory keyed by (endpoint, modelName).
+    private readonly CacheControlRejectionCache cacheControlRejections = new();
 
     public async Task<CoreModelResponse> CompleteRoutedAsync(
         CoreModelRequest request,
@@ -79,109 +86,124 @@ public sealed class HttpRoutedModelClient : IRoutedModelClient, IDisposable
         Func<string, CancellationToken, Task> onTextDelta,
         CancellationToken ct)
     {
-        using var httpReq = new HttpRequestMessage(HttpMethod.Post, route.Endpoint)
-        {
-            Content = new StringContent(BuildBody(request, route), Encoding.UTF8, "application/json")
-        };
-        if (route.Credential is { } credential)
-        {
-            // R-8: Checked here because the framework's own format error would quote the value.
-            if (credential.Any(c => c is <= ' ' or > '~'))
-                throw new AgentCoreException("MODEL_CREDENTIAL_INVALID", "模型来源的凭据格式无效，请联系配置者更新。");
-            httpReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
-        }
+        var scopeKey = route.Endpoint.AbsoluteUri;
+        var includeCacheControl = !cacheControlRejections.IsRejected(scopeKey, route.ModelName);
 
-        using var resp = await httpClient.SendAsync(httpReq, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        var status = (int)resp.StatusCode;
-        if (status is >= 300 and < 400)
-            throw new AgentCoreException("REDIRECT_FORBIDDEN", "上游模型端点返回禁止的 3xx 重定向（R-8）。");
-        if (resp.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout)
-            throw new ModelSourceTransientException($"MODEL_HTTP_{status}", $"模型服务暂不可用（HTTP {status}）。", status);
-        if (!resp.IsSuccessStatusCode)
+        for (var pass = 0; pass < 2; pass++)
         {
-            // Worker R-8 (#282, #227): Bounded 4 KiB refusal inspection produces strictly closed field kinds / bool;
-            // upstream error body and endpoint URL must never enter AgentCoreException.
-            if (status is 400 or 422)
-                _ = await InspectRefusalAsync(resp, ct).ConfigureAwait(false);
-            throw new AgentCoreException($"MODEL_HTTP_{status}", $"模型服务拒绝了请求（HTTP {status}）。");
-        }
-
-        var contentType = resp.Content.Headers.ContentType?.MediaType ?? string.Empty;
-
-        // Support NDJSON streaming chunks (`application/x-ndjson`) OR standard JSON completion.
-        if (contentType.Contains("ndjson", StringComparison.OrdinalIgnoreCase))
-        {
-            await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            var fullText = new StringBuilder();
-            var toolCalls = new List<CoreToolCall>();
-            var inputTokens = 0;
-            var outputTokens = 0;
-
-            while (true)
+            ct.ThrowIfCancellationRequested();
+            if (pass > 0 && route.AllowRetry is not null && !await route.AllowRetry(ct).ConfigureAwait(false))
+                throw new AgentCoreException("MODEL_POLICY_CHANGED", "当前权限或模型配置已变化，未再次发送。");
+            using var httpReq = new HttpRequestMessage(HttpMethod.Post, route.Endpoint)
             {
-                var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-                if (line is null)
-                    break;
-                if (string.IsNullOrWhiteSpace(line))
+                Content = new StringContent(BuildBody(request, route, includeCacheControl), Encoding.UTF8, "application/json")
+            };
+            if (route.Credential is { } credential)
+            {
+                // R-8: Checked here because the framework's own format error would quote the value.
+                if (credential.Any(c => c is <= ' ' or > '~'))
+                    throw new AgentCoreException("MODEL_CREDENTIAL_INVALID", "模型来源的凭据格式无效，请联系配置者更新。");
+                httpReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
+            }
+
+            using var resp = await httpClient.SendAsync(httpReq, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var status = (int)resp.StatusCode;
+            if (status is >= 300 and < 400)
+                throw new AgentCoreException("REDIRECT_FORBIDDEN", "上游模型端点返回禁止的 3xx 重定向（R-8）。");
+            if (resp.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout)
+                throw new ModelSourceTransientException($"MODEL_HTTP_{status}", $"模型服务暂不可用（HTTP {status}）。", status);
+            if (status is 400 or 422 && includeCacheControl && pass == 0)
+            {
+                var refusal = await InspectRefusalAsync(resp, ct).ConfigureAwait(false);
+                if (refusal.Fields.Contains(RefusedFieldKind.CacheControl))
+                {
+                    cacheControlRejections.MarkRejected(scopeKey, route.ModelName);
+                    includeCacheControl = false;
                     continue;
-
-                using var doc = JsonDocument.Parse(line);
-                var root = doc.RootElement;
-                if (root.TryGetProperty("delta", out var deltaEl) && deltaEl.ValueKind == JsonValueKind.String)
-                {
-                    var piece = deltaEl.GetString() ?? string.Empty;
-                    fullText.Append(piece);
-                    await onTextDelta(piece, ct).ConfigureAwait(false);
-                }
-                if (root.TryGetProperty("toolCalls", out var tcEl) && tcEl.ValueKind == JsonValueKind.Array)
-                    ParseToolCalls(tcEl, toolCalls);
-                if (root.TryGetProperty("usage", out var uEl) && uEl.ValueKind == JsonValueKind.Object)
-                {
-                    if (uEl.TryGetProperty("inputTokens", out var it) && it.TryGetInt32(out var iv)) inputTokens = iv;
-                    if (uEl.TryGetProperty("outputTokens", out var ot) && ot.TryGetInt32(out var ov)) outputTokens = ov;
                 }
             }
+            if (!resp.IsSuccessStatusCode)
+                throw new AgentCoreException($"MODEL_HTTP_{status}", $"模型服务拒绝了请求（HTTP {status}）。");
 
-            return new CoreModelResponse(fullText.ToString(), toolCalls, new CoreModelUsage(inputTokens, outputTokens));
-        }
+            var contentType = resp.Content.Headers.ContentType?.MediaType ?? string.Empty;
 
-        var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        using var jsonDoc = JsonDocument.Parse(raw);
-        var r = jsonDoc.RootElement;
-
-        var calls = new List<CoreToolCall>();
-        if (r.TryGetProperty("toolCalls", out var tcArray) && tcArray.ValueKind == JsonValueKind.Array)
-            ParseToolCalls(tcArray, calls);
-
-        var sb = new StringBuilder();
-        if (r.TryGetProperty("chunks", out var chunksEl) && chunksEl.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var c in chunksEl.EnumerateArray())
+            // Support NDJSON streaming chunks (`application/x-ndjson`) OR standard JSON completion.
+            if (contentType.Contains("ndjson", StringComparison.OrdinalIgnoreCase))
             {
-                var piece = c.GetString() ?? string.Empty;
-                sb.Append(piece);
-                if (!string.IsNullOrEmpty(piece))
-                    await onTextDelta(piece, ct).ConfigureAwait(false);
+                await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                var fullText = new StringBuilder();
+                var toolCalls = new List<CoreToolCall>();
+                var inputTokens = 0;
+                var outputTokens = 0;
+
+                while (true)
+                {
+                    var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+                    if (line is null)
+                        break;
+                    if (string.IsNullOrWhiteSpace(line))
+                        continue;
+
+                    using var doc = JsonDocument.Parse(line);
+                    var root = doc.RootElement;
+                    if (root.TryGetProperty("delta", out var deltaEl) && deltaEl.ValueKind == JsonValueKind.String)
+                    {
+                        var piece = deltaEl.GetString() ?? string.Empty;
+                        fullText.Append(piece);
+                        await onTextDelta(piece, ct).ConfigureAwait(false);
+                    }
+                    if (root.TryGetProperty("toolCalls", out var tcEl) && tcEl.ValueKind == JsonValueKind.Array)
+                        ParseToolCalls(tcEl, toolCalls);
+                    if (root.TryGetProperty("usage", out var uEl) && uEl.ValueKind == JsonValueKind.Object)
+                    {
+                        if (uEl.TryGetProperty("inputTokens", out var it) && it.TryGetInt32(out var iv)) inputTokens = iv;
+                        if (uEl.TryGetProperty("outputTokens", out var ot) && ot.TryGetInt32(out var ov)) outputTokens = ov;
+                    }
+                }
+
+                return new CoreModelResponse(fullText.ToString(), toolCalls, new CoreModelUsage(inputTokens, outputTokens));
             }
-        }
-        else if (r.TryGetProperty("text", out var textEl) && textEl.ValueKind == JsonValueKind.String)
-        {
-            var text = textEl.GetString() ?? string.Empty;
-            sb.Append(text);
-            if (!string.IsNullOrEmpty(text))
-                await onTextDelta(text, ct).ConfigureAwait(false);
+
+            var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            using var jsonDoc = JsonDocument.Parse(raw);
+            var r = jsonDoc.RootElement;
+
+            var calls = new List<CoreToolCall>();
+            if (r.TryGetProperty("toolCalls", out var tcArray) && tcArray.ValueKind == JsonValueKind.Array)
+                ParseToolCalls(tcArray, calls);
+
+            var sb = new StringBuilder();
+            if (r.TryGetProperty("chunks", out var chunksEl) && chunksEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var c in chunksEl.EnumerateArray())
+                {
+                    var piece = c.GetString() ?? string.Empty;
+                    sb.Append(piece);
+                    if (!string.IsNullOrEmpty(piece))
+                        await onTextDelta(piece, ct).ConfigureAwait(false);
+                }
+            }
+            else if (r.TryGetProperty("text", out var textEl) && textEl.ValueKind == JsonValueKind.String)
+            {
+                var text = textEl.GetString() ?? string.Empty;
+                sb.Append(text);
+                if (!string.IsNullOrEmpty(text))
+                    await onTextDelta(text, ct).ConfigureAwait(false);
+            }
+
+            var inTok = 10;
+            var outTok = 5;
+            if (r.TryGetProperty("usage", out var usageEl) && usageEl.ValueKind == JsonValueKind.Object)
+            {
+                if (usageEl.TryGetProperty("inputTokens", out var iEl) && iEl.TryGetInt32(out var iv)) inTok = iv;
+                if (usageEl.TryGetProperty("outputTokens", out var oEl) && oEl.TryGetInt32(out var ov)) outTok = ov;
+            }
+
+            return new CoreModelResponse(sb.ToString(), calls, new CoreModelUsage(inTok, outTok));
         }
 
-        var inTok = 10;
-        var outTok = 5;
-        if (r.TryGetProperty("usage", out var usageEl) && usageEl.ValueKind == JsonValueKind.Object)
-        {
-            if (usageEl.TryGetProperty("inputTokens", out var iEl) && iEl.TryGetInt32(out var iv)) inTok = iv;
-            if (usageEl.TryGetProperty("outputTokens", out var oEl) && oEl.TryGetInt32(out var ov)) outTok = ov;
-        }
-
-        return new CoreModelResponse(sb.ToString(), calls, new CoreModelUsage(inTok, outTok));
+        throw new AgentCoreException("MODEL_HTTP_400", "模型服务拒绝了请求（HTTP 400）。");
     }
 
     /// <summary>
@@ -198,14 +220,17 @@ public sealed class HttpRoutedModelClient : IRoutedModelClient, IDisposable
         try
         {
             await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            var buf = new byte[RefusedFieldFallback.MaxErrorBodyBytes];
-            var read = await stream.ReadAtLeastAsync(buf, buf.Length, throwOnEndOfStream: false, ct).ConfigureAwait(false);
-            if (read <= 0)
+            // Reject truncated errors. The extra byte is only an overflow sentinel (#227).
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            var buf = new byte[RefusedFieldFallback.MaxErrorBodyBytes + 1];
+            var read = await stream.ReadAtLeastAsync(buf, buf.Length, throwOnEndOfStream: false, deadline.Token).ConfigureAwait(false);
+            if (read <= 0 || read == buf.Length)
                 return RefusedFieldProbeResult.None;
             var fields = RefusedFieldFallback.DetectUnsupportedFields(status, buf.AsSpan(0, read));
             return fields.Count > 0 ? new RefusedFieldProbeResult(true, fields) : RefusedFieldProbeResult.None;
         }
-        catch (Exception ex) when (ex is IOException or HttpRequestException or OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or HttpRequestException or OperationCanceledException)
         {
             return RefusedFieldProbeResult.None;
         }
@@ -229,7 +254,7 @@ public sealed class HttpRoutedModelClient : IRoutedModelClient, IDisposable
         }
     }
 
-    private static string BuildBody(CoreModelRequest request, ModelCallRoute route) =>
+    private static string BuildBody(CoreModelRequest request, ModelCallRoute route, bool includeCacheControl) =>
         JsonSerializer.Serialize(new
         {
             sessionId = request.SessionId,
@@ -237,6 +262,7 @@ public sealed class HttpRoutedModelClient : IRoutedModelClient, IDisposable
             modelAlias = request.ModelAlias,
             modelName = route.ModelName,
             modelMaxSensitivity = request.ModelMaxSensitivity.ToString(),
+            cacheControl = includeCacheControl ? new { type = "ephemeral" } : null,
             systemPrompt = request.SystemPrompt,
             messages = request.Messages.Select(m => new
             {

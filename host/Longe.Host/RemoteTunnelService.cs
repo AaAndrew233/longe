@@ -6,6 +6,15 @@ using Longe.Relay;
 
 namespace Longe.Host;
 
+internal sealed record RemoteTransportError(string Code);
+internal sealed record RemoteDenied(string Code, string Banner);
+internal sealed record RemoteChallenge(string Code, string Banner, RemoteConfirmationCard ConfirmationCard);
+internal sealed record RemoteSummary(string Banner, string AccessMode, int ApplicationCount);
+internal sealed record RemoteGrant(bool Authorized, bool Applied, string Banner, string AccessMode,
+    string? CardId, string? TargetVersion, string PayloadHash);
+internal sealed record RemoteCapabilities(string Banner, string Caller, string DeviceId, long SessionGen,
+    string AccessMode, string[] AllowedCapabilities, string[] ForbiddenCapabilities);
+
 internal sealed record PairingTicket(
     string PairingId,
     string RoutingTokenHex,
@@ -344,7 +353,7 @@ internal sealed class RemoteTunnelService(RemoteAccessStore store, ApplicationCe
             try { return Task.FromResult(Dispatch(identity, request)); }
             catch (HostError error)
             {
-                return Task.FromResult(JsonResponse(request.Id, error.HttpStatus, new { code = error.Code }));
+                return Task.FromResult(JsonResponse(request.Id, error.HttpStatus, new RemoteTransportError(error.Code)));
             }
         }
     }
@@ -424,17 +433,13 @@ internal sealed class RemoteTunnelService(RemoteAccessStore store, ApplicationCe
         if (decision == RemoteDecision.DenyNeedsConfirmation && id == null)
         {
             var card = store.CreatePendingCard(identity.DeviceId, identity.SessionGen, action, target!, hash);
-            return JsonResponse(request.Id, 403, new
-            {
-                code = "REMOTE_CONFIRMATION_REQUIRED",
-                banner = RemoteAccessPolicy.RestrictedBanner,
-                confirmationCard = card
-            });
+            return JsonResponse(request.Id, 403, new RemoteChallenge("REMOTE_CONFIRMATION_REQUIRED",
+                RemoteAccessPolicy.RestrictedBanner, card));
         }
         if (decision is not (RemoteDecision.Allow or RemoteDecision.AllowConfirmed))
         {
             var (status, code) = RemoteAccessPolicy.ToHttpError(decision);
-            return JsonResponse(request.Id, status, new { code, banner = RemoteAccessPolicy.RestrictedBanner });
+            return JsonResponse(request.Id, status, new RemoteDenied(code, RemoteAccessPolicy.RestrictedBanner));
         }
         return ExecuteAllowed(request.Id, identity, method, path, decision, id, target, hash);
     }
@@ -449,55 +454,19 @@ internal sealed class RemoteTunnelService(RemoteAccessStore store, ApplicationCe
         string? targetVersion,
         string payloadHash)
     {
+        const string mode = "ask";
+        var banner = RemoteAccessPolicy.RestrictedBanner;
         if (method == "GET" && path == "/api/remote/status")
-        {
-            return JsonResponse(reqId, 200, new
-            {
-                banner = RemoteAccessPolicy.RestrictedBanner,
-                caller = "remoteTunnel",
-                deviceId = identity.DeviceId,
-                sessionGen = identity.SessionGen,
-                accessMode = "ask",
-                allowedCapabilities = AllowedCapabilityNames,
-                forbiddenCapabilities = ForbiddenCapabilityNames
-            });
-        }
+            return JsonResponse(reqId, 200, new RemoteCapabilities(banner, "remoteTunnel", identity.DeviceId,
+                identity.SessionGen, mode, AllowedCapabilityNames, ForbiddenCapabilityNames));
         if (method == "GET" && path == "/api/state")
-        {
-            return JsonResponse(reqId, 200, new
-            {
-                banner = RemoteAccessPolicy.RestrictedBanner,
-                accessMode = "ask",
-                applicationCount = center.State().Applications.Length
-            });
-        }
+            return JsonResponse(reqId, 200, new RemoteSummary(banner, mode, center.State().Applications.Length));
         if (method == "GET" && path == "/api/catalogue")
-        {
-            return JsonResponse(reqId, 200, new
-            {
-                banner = RemoteAccessPolicy.RestrictedBanner,
-                accessMode = "ask",
-                applicationCount = center.Catalogue().Length
-            });
-        }
+            return JsonResponse(reqId, 200, new RemoteSummary(banner, mode, center.Catalogue().Length));
+        // Authorization is only a receipt. It never executes a local command or file write.
         if (decision == RemoteDecision.AllowConfirmed)
-        {
-            return JsonResponse(reqId, 200, new
-            {
-                authorized = true,
-                applied = false, // This admission endpoint never executes a local command or file write.
-                banner = RemoteAccessPolicy.RestrictedBanner,
-                accessMode = "ask",
-                cardId,
-                targetVersion,
-                payloadHash
-            });
-        }
-        return JsonResponse(reqId, 403, new
-        {
-            code = "REMOTE_CAPABILITY_FORBIDDEN",
-            banner = RemoteAccessPolicy.RestrictedBanner
-        });
+            return JsonResponse(reqId, 200, new RemoteGrant(true, false, banner, mode, cardId, targetVersion, payloadHash));
+        return JsonResponse(reqId, 403, new RemoteDenied("REMOTE_CAPABILITY_FORBIDDEN", banner));
     }
 
     private static TunnelMessage JsonResponse(string? id, int status, object payload) => new()
@@ -506,7 +475,7 @@ internal sealed class RemoteTunnelService(RemoteAccessStore store, ApplicationCe
         Id = id,
         Status = status,
         Headers = new() { ["content-type"] = "application/json; charset=utf-8" },
-        BodyBase64 = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(payload, DevelopmentProfile.Json))
+        BodyBase64 = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(payload, HostJsonContext.ResolveStrict(payload.GetType())))
     };
 
     public async ValueTask DisposeAsync()
