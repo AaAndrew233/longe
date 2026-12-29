@@ -475,6 +475,21 @@ public sealed class WebTests
         Assert.Single(s.Sent);
     }
 
+    [Theory]
+    [InlineData("read_resource", true)]
+    [InlineData("search_resource", true)]
+    [InlineData("read_resource_item", true)]
+    [InlineData("propose_resource_write", true)]
+    [InlineData("search_past_sessions", true)]
+    [InlineData(ProjectTools.ReadFile, true)]
+    [InlineData(ProjectTools.Run, true)]
+    [InlineData(WebTools.Search, false)]
+    [InlineData(WebTools.Fetch, false)]
+    [InlineData("save_memory", false)]
+    [InlineData(null, false)]
+    public void EveryToolThatReadsLocalMaterialEndsSessionWideApproval(string? tool, bool reads) =>
+        Assert.Equal(reads, AgentDesk.ReadsProject(tool));
+
     [Fact]
     public async Task ChildDoesNotShareParentAuthorization()
     {
