@@ -1,6 +1,7 @@
 // Instruction health, interview/compare, turn check, plan contract, skills linkage, cold review & ThreadStateLedger (split from workbench.test.mjs for #146).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { press } from './apps-harness.mjs'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
@@ -595,7 +596,8 @@ test('#175-#179 requisite variety: 3-tier plan, pre-approval cold review, amend_
   assert.match(await preCard.locator('.coldReviewHead').innerText(),/同源/)
 
   // 2. Manual triage: dismiss pre-approval review with explicit reason.
-  await button(preCard,'人工驳回').click()
+  // #147: after the host sheet closes, verify the frame receives the pointer before toggling once.
+  await press(page,button(preCard,'人工驳回'))
   await preCard.locator('.crDismissBox input').fill('草案已补充反例')
   await button(preCard,'确认驳回').click()
   await preCard.locator('.coldReviewTag').filter({hasText:'已人工驳回'}).waitFor()

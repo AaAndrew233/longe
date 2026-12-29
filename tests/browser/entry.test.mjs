@@ -1583,6 +1583,8 @@ test('A-34..36 / multiple pages retain drafts, resize and stop independently', {
   await (await openNote(page)).fill(saved)
   // D-29. A normal signed app must not inherit the workbench's appearance.
   assert.equal(await frame(page).locator('style[data-longe-home]').count(),0)
+  await frame(page).getByText('有修改未保存',{exact:true}).waitFor()
+  await routed(page,frame(page).locator('#save'))
   await frame(page).locator('#save').click()
   await frame(page).getByText('已保存',{exact:true}).waitFor()
   await frame(page).getByLabel('正文').fill(draft)

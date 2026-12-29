@@ -8,6 +8,7 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright-core'
+import { press } from './apps-harness.mjs'
 import { root } from '../../tools/lg/client.mjs'
 import { meetingSeed } from '../../tools/lg/meeting.mjs'
 import { liupeiAgentSeed, liupeiSeed } from '../../tools/lg/liupei.mjs'
@@ -221,7 +222,8 @@ async function loopbackModel(t){
   const baseURL=`http://127.0.0.1:${server.address().port}/v1`
   return {tools,release:()=>{for(const finish of [...held])finish()},waiting:()=>held.size,bodies,lines,async connect(page,more=[]){
     const desk=app(page),view=centre(page)
-    await desk.locator('#model').click()
+    // #147: wait for pointer routing back into the frame after the project sheet closes.
+    await press(page,desk.locator('#model'))
     await button(models(page),'添加模型提供方').or(button(models(page),'管理模型提供方')).click()
     await button(view,'添加提供方').first().click()
     await button(sheet(page),'没找到？添加自定义').click()
