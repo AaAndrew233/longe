@@ -751,6 +751,8 @@ public static partial class RefusedFieldFallback
             case "output_config.effort":
                 kind = RefusedFieldKind.OutputConfig;
                 return true;
+            case "cachecontrol":
+            case "cachecontrol.type":
             case "cache_control":
             case "cache_control.type":
                 kind = RefusedFieldKind.CacheControl;
@@ -759,7 +761,9 @@ public static partial class RefusedFieldFallback
 
         // Nested cache_control path (e.g. "messages[0].system.cache_control", "messages.0.content.0.cache_control",
         // "system[0].cache_control", "tools[0].cache_control").
-        if (token.EndsWith(".cache_control", StringComparison.Ordinal) ||
+        if (token.EndsWith(".cachecontrol", StringComparison.Ordinal) ||
+            token.EndsWith(".cachecontrol.type", StringComparison.Ordinal) ||
+            token.EndsWith(".cache_control", StringComparison.Ordinal) ||
             token.EndsWith(".cache_control.type", StringComparison.Ordinal))
         {
             kind = RefusedFieldKind.CacheControl;

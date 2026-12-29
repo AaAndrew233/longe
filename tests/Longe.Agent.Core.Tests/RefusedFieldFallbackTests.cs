@@ -16,6 +16,8 @@ public sealed class RefusedFieldFallbackTests
 {
     public static TheoryData<string, RefusedFieldKind[]> PositiveGatewayVectors => new()
     {
+        { "Unknown parameter: 'cacheControl'", [RefusedFieldKind.CacheControl] },
+        { "Unsupported field 'messages[0].cacheControl'", [RefusedFieldKind.CacheControl] },
         // LiteLLM list and dict phrasings
         {
             """{"error":{"message":"litellm.UnsupportedParamsError: anthropic does not support parameters: ['stream_options'], for model=claude-sonnet-5-6. To drop these, set `litellm.drop_params=True`","code":"400"}}""",
