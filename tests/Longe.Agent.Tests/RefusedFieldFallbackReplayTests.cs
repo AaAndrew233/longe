@@ -610,7 +610,7 @@ public sealed class RefusedFieldFallbackReplayTests
             profile = new
             {
                 kind = "deepseek", api = Protocols.Messages, baseURL = gw.Base + "v1",
-                models = new[] { new { id = "ds", reasoningEfforts = new[] { "high" }, defaultReasoningEffort = "high" } }
+                models = new[] { new { id = "ds", reasoningEfforts = new[] { "off", "low", "high", "max" }, defaultReasoningEffort = "high" } }
             }
         }, true);
         await ((RouteModel)hub.Find("ds-gw/ds")!).BeginAsync(SampleTurn(), _ => { }, default);
@@ -618,7 +618,12 @@ public sealed class RefusedFieldFallbackReplayTests
         t.Call("provider", new { action = "applyCompat", route = "ds-gw", model = "ds" }, true);
 
         await using var reloaded = new ProviderHub(t.App, _ => new FixtureSecret());
-        await ((RouteModel)reloaded.Find("ds-gw/ds")!).BeginAsync(SampleTurn(), _ => { }, default);
+        var model = (RouteModel)reloaded.Find("ds-gw/ds")!;
+        if (refused == "output_config")
+            Assert.Equal(["off", "high"], model.Descriptor.ReasoningEfforts.ToArray());
+        else
+            Assert.Equal(["off", "low", "high", "max"], model.Descriptor.ReasoningEfforts.ToArray());
+        await model.BeginAsync(SampleTurn(), _ => { }, default);
         Assert.Equal(3, gw.Seen.Count);
         foreach (var request in gw.Seen.Skip(1))
         {

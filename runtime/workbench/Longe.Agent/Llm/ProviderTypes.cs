@@ -301,6 +301,16 @@ internal static class ModelCatalog
     {
         return ConfiguredCatalog(profile).Select(model=>{
             var compat=profile.ResolveCompat(model.Id);
+            // With only a binary switch left, expose at most one configured level for each state.
+            if (profile.Kind==ProviderKind.DeepSeek && compat.SupportsReasoningEffort==false &&
+                compat.ThinkingFormat is null or "deepseek")
+            {
+                var levels=model.ReasoningEfforts;
+                var off=levels.FirstOrDefault(level=>level is "off" or "none");
+                var on=model.DefaultReasoningEffort is not (null or "off" or "none")
+                    ? model.DefaultReasoningEffort : levels.FirstOrDefault(level=>level is not ("off" or "none"));
+                return model with { ReasoningEfforts=levels.Where(level=>level==off || level==on).ToArray() };
+            }
             var effortDisabled=profile.Api==Protocols.Chat && compat.SupportsReasoningEffort==false &&
                 compat.ThinkingFormat is null or "" or "none" or "openai";
             var thinkingDisabled=compat.ThinkingFormat=="none" && !compat.EffortWithoutThinking(profile.Kind);
