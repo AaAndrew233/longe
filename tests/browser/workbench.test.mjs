@@ -5401,6 +5401,38 @@ test('S-63 S-64 S-65 / D-43 token usage sidebar entry, modal centre, exhausted c
   void desk
 })
 
+test('D-108 / Advanced settings guard bounds, keyboard adjustment and reset',
+  {skip:!chrome,timeout:60000},async t=>{
+  const {launch,errors,outside}=await entry(t)
+  const page=await launch()
+  await openApp(page)
+  await checkGeometry(page,1280,800)
+  await page.locator('#openSettings').click()
+  const sp=page.locator('#settingsPage')
+  // D-108 (#273, #274). Verify the lower bound, keyboard adjustment and reset
+  // through the trusted settings page, including the host-confirmed rerenders.
+  await sp.locator('#advancedSettingsFold summary').click()
+  const repeated=sp.locator('#guardRepeatedCallInput')
+  await repeated.fill('19')
+  await repeated.press('Enter')
+  await sp.locator('#advancedSettingsNotice[role=alert]').waitFor()
+  assert.equal(await repeated.inputValue(),'20')
+  const idle=sp.locator('#streamIdleTimeoutInput')
+  await idle.press('ArrowUp')
+  await idle.press('Enter')
+  await sp.locator('#resetAdvancedGuards:enabled').waitFor()
+  assert.equal(await idle.inputValue(),'65')
+  await sp.locator('#resetAdvancedGuards').click()
+  await sp.locator('#resetAdvancedGuards:disabled').waitFor()
+  assert.equal(await idle.inputValue(),'60')
+  await shot(page,'settings-advanced-light')
+  await page.setViewportSize({width:390,height:844})
+  await idle.scrollIntoViewIfNeeded()
+  await shot(page,'settings-advanced-mobile')
+  assert.deepEqual(errors,[])
+  assert.deepEqual(outside,[])
+})
+
 test('D-67 / Cindy-style full-screen Settings: search, new preferences, send shortcut, apps entry, terminal & about',
   {skip:!chrome,timeout:120000},async t=>{
   const {launch,down,errors,outside}=await entry(t)

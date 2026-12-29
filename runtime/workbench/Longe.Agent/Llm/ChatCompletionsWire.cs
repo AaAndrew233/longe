@@ -25,8 +25,9 @@ internal sealed class RefusedFieldSignal(IReadOnlyList<RefusedFieldKind> fields)
 internal static class Sse
 {
     // Shared limits with GoStream: 5 MiB per response, 1 MiB per line.
+    // D-108 (#274): SSE comment lines (": keepalive") signal transport keepalive without yielding a data frame.
     internal static async IAsyncEnumerable<(string? Event,string Data)> ReadAsync(Stream body,
-        [EnumeratorCancellation] CancellationToken token)
+        [EnumeratorCancellation] CancellationToken token,Action? onKeepalive=null)
     {
         var bytes=new byte[8192];
         using var line=new MemoryStream();
@@ -42,7 +43,8 @@ internal static class Sse
                 {
                     var tail=Wire.Utf8.GetString(line.GetBuffer(),0,(int)line.Length).TrimEnd('\r');
                     line.SetLength(0);
-                    if (tail.StartsWith("event:",StringComparison.Ordinal)) kind=tail[6..].Trim();
+                    if (tail.StartsWith(':')) onKeepalive?.Invoke();
+                    else if (tail.StartsWith("event:",StringComparison.Ordinal)) kind=tail[6..].Trim();
                     else if (tail.StartsWith("data:",StringComparison.Ordinal))
                     {
                         if (data.Length>0) data.Append('\n');
@@ -69,7 +71,7 @@ internal static class Sse
                     kind=null;
                     data.Clear();
                 }
-                else if (text.StartsWith(':')) continue;
+                else if (text.StartsWith(':')) { onKeepalive?.Invoke(); continue; }
                 else if (text.StartsWith("event:",StringComparison.Ordinal)) kind=text[6..].Trim();
                 else if (text.StartsWith("data:",StringComparison.Ordinal))
                 {
@@ -277,8 +279,12 @@ internal static class ChatCompletionsWire
 
     internal static async Task<Completion> ReadAsync(Stream body,Action<string> display,CancellationToken token,
         Action? generated=null,Func<string?,string,IReadOnlyList<RefusedFieldKind>?>? detectRefusedSseError=null,
-        IReadOnlyCollection<string>? offeredTools=null)
+        IReadOnlyCollection<string>? offeredTools=null,
+        Action? onDataFrame=null,Action? onKeepalive=null,AgentGuardSettings? guardSettings=null,TimeProvider? clock=null)
     {
+        var guards=(guardSettings ?? AgentGuardSettings.Default).Normalize();
+        var reasoningGuard=new ReasoningLoopGuard(guards.ReasoningLoopMinSpan);
+        var runawayGuard=new RunawayArgsGuard(guards.RunawayArgsWindow);
         var calls=new SortedDictionary<int,Part>();
         var text=new StringBuilder();
         var displayed=new StringBuilder();
@@ -298,20 +304,33 @@ internal static class ChatCompletionsWire
         }
         try
         {
-            await foreach (var (kind,data) in Sse.ReadAsync(body,token).ConfigureAwait(false))
+            await foreach (var (evt,data) in Sse.ReadAsync(body,token,onKeepalive).ConfigureAwait(false))
             {
-                if (data=="[DONE]") { phase=StreamPhase.Done; break; }
+                if (evt is "ping" or "keepalive" or "heartbeat") { onKeepalive?.Invoke(); continue; }
+                if (data=="[DONE]") { onDataFrame?.Invoke(); phase=StreamPhase.Done; break; }
                 if (++frames>131_072) throw new ModelError("BAD_STREAM");
                 var root=Sse.Parse(data);
-                var hasErrorProp=root.TryGetProperty("error",out var errEl) && errEl.ValueKind!=JsonValueKind.Null;
-                var isErrorEvent=hasErrorProp ||
-                    string.Equals(kind,"error",StringComparison.OrdinalIgnoreCase) ||
-                    (root.TryGetProperty("type",out var typeEl) && typeEl.ValueKind==JsonValueKind.String &&
-                     string.Equals(typeEl.GetString(),"error",StringComparison.OrdinalIgnoreCase));
-                if (isErrorEvent)
+                var type=root.TryGetProperty("type",out var typeEl) && typeEl.ValueKind==JsonValueKind.String ? typeEl.GetString() : null;
+                if (type is "ping" or "keepalive" or "heartbeat")
                 {
-                    if (frames==1 && detectRefusedSseError?.Invoke(kind,data) is { Count:>0 } refusedFields)
+                    onKeepalive?.Invoke();
+                    continue;
+                }
+                onDataFrame?.Invoke();
+                var hasErrorProp=root.TryGetProperty("error",out var errEl) && errEl.ValueKind!=JsonValueKind.Null;
+                if (hasErrorProp || string.Equals(evt,"error",StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(type,"error",StringComparison.OrdinalIgnoreCase))
+                {
+                    if (frames==1 && detectRefusedSseError?.Invoke(evt,data) is { Count:>0 } refusedFields)
                         throw new RefusedFieldSignal(refusedFields);
+                    var rawErr=hasErrorProp ? errEl.GetRawText() : data;
+                    if (ProviderErrorClass.MatchesQuota(rawErr))
+                    {
+                        var now=(clock ?? TimeProvider.System).GetUtcNow();
+                        var resetAt=ProviderErrorClass.TryParseResetFromText(rawErr,now);
+                        throw new ModelError("QUOTA",settled:text.Length==0 && reasoning.Length==0 && calls.Count==0 && !refused,usage:usage,resetAt:resetAt,
+                            detail:ProviderHub.FormatQuotaDetail(resetAt,clock ?? TimeProvider.System));
+                    }
                     throw new ModelError("SERVER",true);
                 }
                 if (root.TryGetProperty("choices",out var choices) && choices.ValueKind==JsonValueKind.Array)
@@ -350,6 +369,10 @@ internal static class ChatCompletionsWire
                                 {
                                     generated?.Invoke();
                                     reasoning.Append(chunk);
+                                    // R-9, D-108 (#273): stop verbatim reasoning loops inside the stream.
+                                    if (reasoningGuard.Append(chunk) is { } loopHit)
+                                        throw new ModelError("LOOP_REASONING",settled:false,usage:usage,
+                                            detail:$"模型在思考中反复逐字复读同一段话（连续重复 {loopHit.Span} 字符、约 {loopHit.Repeats} 遍），已停下。可以重试，或换一个模型。");
                                     break;
                                 }
                             if (delta.TryGetProperty("refusal",out var refusal) && refusal.ValueKind==JsonValueKind.String &&
@@ -401,7 +424,14 @@ internal static class ChatCompletionsWire
                                             part.Name=tool;
                                         }
                                         if (fn.TryGetProperty("arguments",out var a) && a.ValueKind==JsonValueKind.String)
-                                            part.Arguments.Append(a.GetString());
+                                        {
+                                            var argChunk=a.GetString()!;
+                                            part.Arguments.Append(argChunk);
+                                            // R-9, D-108 (#273): stop runaway repeating tool arguments before hitting 256 KiB LIMIT.
+                                            if (runawayGuard.Append(at.ToString(),part.Name,argChunk) is { } runaway)
+                                                throw new ModelError("LOOP_TOOL_INPUT",settled:false,usage:usage,
+                                                    detail:$"模型调用 {Contracts.PlainName(runaway.ToolName ?? part.Name ?? "工具")} 的参数尾部连续 {runaway.Window} 字符都在重复 {runaway.QuotedUnit}，已停下。可以换个说法、换模型，或直接点继续。");
+                                        }
                                     }
                                     if (part.Arguments.Length>256*1024) throw new ModelError("LIMIT");
                                 }
@@ -421,6 +451,7 @@ internal static class ChatCompletionsWire
                 if (root.TryGetProperty("usage",out var meter) && meter.ValueKind==JsonValueKind.Object) usage=ReadUsage(meter);
             }
         }
+        catch (ModelError) { throw; }
         catch (Exception ex) when (Sse.BadPayload(ex)) { throw new ModelError("BAD_STREAM"); }
         if (finish==null) throw new ModelError(phase==StreamPhase.Done ? "BAD_STREAM" : "TRUNCATED");
         // Providers that do not stream usage are marked, never counted as zero cost.

@@ -40,10 +40,12 @@ internal sealed record Turn(string Session,string Task,string Step,Stage Stage,s
 internal sealed record Completion(string Text,ToolCall[] Calls,Usage Usage,bool NeedsInput=false,
     [property:System.Text.Json.Serialization.JsonIgnore] string? PrivateReasoning=null,
     string? FinishReason=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] long? LocalStallMs=null,
     string? ProviderRequestId=null,string? ProviderTraceId=null);
 internal sealed class ModelError(string code,bool settled=false,TimeSpan? after=null,Usage? usage=null,
     bool refused=false,LeakedToolCallMatch? leakedToolCall=null,string? leakSummary=null,
-    string? providerRequestId=null,string? providerTraceId=null) : Exception(code)
+    string? detail=null,DateTimeOffset? resetAt=null,int? idleSeconds=null,bool localStall=false,
+    long? localStallMs=null,string? providerRequestId=null,string? providerTraceId=null) : Exception(code)
 {
     internal string Code { get; }=code;
     internal bool Settled=>settled;
@@ -52,10 +54,16 @@ internal sealed class ModelError(string code,bool settled=false,TimeSpan? after=
     internal Usage? Usage=>usage;
     internal LeakedToolCallMatch? LeakedToolCall=>leakedToolCall;
     internal string? LeakSummary=>leakSummary;
+    internal string? Detail=>detail;
+    internal DateTimeOffset? ResetAt=>resetAt;
+    internal int? IdleSeconds=>idleSeconds;
+    internal bool LocalStall=>localStall;
+    internal long? LocalStallMs=>localStallMs;
     internal string? ProviderRequestId { get; }=providerRequestId;
     internal string? ProviderTraceId { get; }=providerTraceId;
-    internal ModelError WithProviderIds(string? requestId,string? traceId)=>
-        new(Code,Settled,RetryAfter,Usage,Refused,LeakedToolCall,LeakSummary,ProviderRequestId ?? requestId,ProviderTraceId ?? traceId);
+    internal ModelError WithProviderIds(string? requestId,string? traceId,bool? settled=null)=>
+        new(Code,settled ?? Settled,RetryAfter,Usage,Refused,LeakedToolCall,LeakSummary,Detail,ResetAt,IdleSeconds,LocalStall,LocalStallMs,
+            ProviderRequestId ?? requestId,ProviderTraceId ?? traceId);
 }
 
 internal interface IModel
@@ -520,13 +528,15 @@ internal static class Contracts
         }
     }
 
-    // A02/A11. Unknown use or unknown effects never reach the retry classifier.
+    // A02/A11, D-108 (#273, #274, #275). Unknown use or unknown effects never reach the retry classifier.
+    // LOOP_REPEATED_CALL, LOOP_REASONING, LOOP_TOOL_INPUT, UNREACHABLE, and QUOTA are intentionally excluded.
+    // STREAM_IDLE retries only when settled == true (!emitted), per R-9.
     // #276 Step 1: LEAKED_TOOL_CALL intentionally returns null (never auto-retried under R-9).
     internal static TimeSpan? Backoff(ModelError error,int attempt,bool enabled,double jitter)
     {
         if (!enabled || !error.Settled || attempt is <1 or >5 ||
             error.Code is not ("EMPTY_RESPONSE" or "INVALID_TOOL_ARGUMENTS" or "RATE_LIMIT" or
-                "SERVER" or "TIMEOUT" or "TRANSPORT")) return null;
+                "SERVER" or "TIMEOUT" or "STREAM_IDLE" or "TRANSPORT")) return null;
         if (error.RetryAfter is { } after && after>=TimeSpan.Zero)
             return after.TotalSeconds>10 ? null : after;
         return TimeSpan.FromMilliseconds(Math.Min(10000,500*(1<<(attempt-1))*(.9+.2*Math.Clamp(jitter,0,1))));

@@ -47,11 +47,14 @@
 
 - [335-ask-agent.md](335-ask-agent.md) — 问 Agent 首次接线中断、选段与回查不一致（PR #362）
 - [293-refused-field-scope.md](293-refused-field-scope.md) — 来源隔离、部分输出与推理档位固化（PR #293）
+- [275-turn-guard-boundaries.md](275-turn-guard-boundaries.md) — 工具完成、流式超时与换源边界（PR #295）
+- [273-reasoning-loop-period.md](273-reasoning-loop-period.md) — 推理段落内部的重复尾缀掩盖整段复读（PR #295）
 
 - [003-turn-check-interrupted-exit-zero-and-redraw-error.md](003-turn-check-interrupted-exit-zero-and-redraw-error.md) — 宿主中断后未闭合工具误报「均退出 0」与「只读」，无答复回合重绘核对卡抛 `NotFoundError`（PR #162）
 
 ### Workbench / UI
 
+- [274-advanced-settings-refresh.md](274-advanced-settings-refresh.md) — 后台刷新使高级设置折回（PR #295）
 - [087-interview-first-option.md](087-interview-first-option.md) — 紧凑窗访谈首个选项的反例被操作栏截断（D-87）
 
 - [004-workbench-esc-stop-swallowed-during-submit-settle.md](004-workbench-esc-stop-swallowed-during-submit-settle.md) — 停止按钮已可点但发送收尾标记仍为真时第一次 `Esc` 被吞，需按三次才能停止（PR #201）

@@ -283,7 +283,7 @@ internal sealed record BrowserFindResultsView(
     string Workspace, BrowserEntryView[] Matches, bool Partial, int Tag);
 internal sealed record ProviderGroupSourceView(
     string Id, string Provider, string Model, bool Off, int Weight, string Tier, string? Effort,
-    string Name, string ProviderLabel, string[] Efforts, string? Block);
+    string Name, string ProviderLabel, string[] Efforts, string? Block, DateTimeOffset? Until=null);
 internal sealed record ProviderGroupHoursView(int From, int To, int[] Days, string Group, string? Name);
 internal sealed record ProviderGroupTraceView(
     string Id, string Name, string ProviderLabel, string State, string Why, DateTimeOffset? Until);

@@ -88,7 +88,8 @@ public sealed partial class AgentDesk
         PinnedInstructionsSnapshot? pinnedInstructions=null,
         ProjectPlanRecord? activePlan=null,
         bool memoryToolsEnabled=false,
-        RenderedReferencesBlock? referencesBlock=null)
+        RenderedReferencesBlock? referencesBlock=null,
+        Longe.Agent.Core.AgentGuardSettings? guardSettings=null)
     {
         internal readonly Conversation Session=s;
         internal readonly string Id=id;
@@ -138,6 +139,9 @@ public sealed partial class AgentDesk
         internal readonly string Executor=executor;
         internal readonly LiupeiOptions? MethodOptions=methodOptions;
         internal readonly bool MemoryToolsEnabled=memoryToolsEnabled;
+        // D-108, R-9 (#273): spans the entire task including post-#64 checkpoint continuation and Full access mode.
+        internal readonly Longe.Agent.Core.RepeatedCallGuard RepeatedCalls=
+            new((guardSettings ?? Longe.Agent.Core.AgentGuardSettings.Default).Normalize().RepeatedCallThreshold);
         internal Longe.Agent.Core.Memory.MemoryProjectionResult? MemoryProjection;
         internal HistoryItem[] PreTurnHistoryRows=[];
         // The floor before a new attempt includes earlier steps of this turn.
@@ -354,16 +358,22 @@ public sealed partial class AgentDesk
         return result;
     }
 
+    private static ModelError RepeatedCallError(Longe.Agent.Core.RepeatedCallHit hit)=>
+        new("LOOP_REPEATED_CALL",settled:false,
+            detail:$"模型连续 {hit.ConsecutiveCount} 次用同样的参数调用 {Contracts.PlainName(hit.ToolName)} 并得到同样的结果，已停下。可以换个说法、换模型，或直接点继续。");
+
     private void Move(Job job,JobSignal signal,string kind,string text="",string? code=null,
         DocumentFact? document=null,AuthorizationProvenance? provenance=null,LiupeiCaseRecord? liupei=null,
-        ProjectPlanDraft? projectPlanDraft=null,ProjectPlanRecord? projectPlan=null,string? announcedAction=null)
+        ProjectPlanDraft? projectPlanDraft=null,ProjectPlanRecord? projectPlan=null,string? announcedAction=null,
+        string? detail=null,DateTimeOffset? resetAt=null)
     {
         var s=job.Session;
         if (s.Task!=job.Id || s.Phase==null) throw new DeskError("STALE");
         var next=Decisions.Advance(s.Phase.Value,signal) ?? throw new DeskError("STALE");
         log.Append(s,new Note(kind,text,job.Id,next,Code:code,Document:document,Step:job.Step,
             Generation:binding.Generation,Provenance:provenance,Liupei:liupei,
-            ProjectPlanDraft:projectPlanDraft,ProjectPlan:projectPlan,AnnouncedAction:announcedAction));
+            ProjectPlanDraft:projectPlanDraft,ProjectPlan:projectPlan,AnnouncedAction:announcedAction,
+            Detail:detail,ResetAt:resetAt));
     }
 
     private async Task DriveAsync(Job job)
@@ -674,6 +684,8 @@ public sealed partial class AgentDesk
                         ModelError e=>e.Code, DeskError e=>e.Code,
                         TimeoutException=>"EXPIRED", _=>"INTERRUPTED"
                     };
+                    var modelErr=err as ModelError;
+                    var detailText=modelErr?.Detail is {Length:>0} d ? d : "执行中断。";
                     // Host R-27. Paused storage is not a failure of the task. It waits for the user to check it.
                     if (code==StorageRules.Code)
                     {
@@ -688,7 +700,8 @@ public sealed partial class AgentDesk
                     else
                     {
                         binding.Trace.Mark(job.RearviewId,"turn",RearviewMark.Failed);
-                        Move(job,JobSignal.Fail,"failed","执行中断。",code,s.RecoveredDocument());
+                        Move(job,JobSignal.Fail,"failed",detailText,code,s.RecoveredDocument(),
+                            detail:modelErr?.Detail,resetAt:modelErr?.ResetAt);
                     }
                 }
                 catch (Exception e) when (e is not OutOfMemoryException) { s.MarkBroken(); }
@@ -1093,9 +1106,10 @@ public sealed partial class AgentDesk
             string? providerRequestId=null,providerTraceId=null;
             MeasuredContext measurement=default;
             long Elapsed()=>Math.Max(0,(long)time.GetElapsedTime(started!.Value).TotalMilliseconds);
-            RequestTime? Measured()=>started==null ? null : new RequestTime(Elapsed(),firstText,
+            RequestTime? Measured(long? localStallMs=null)=>started==null ? null : new RequestTime(Elapsed(),firstText,
                 measurement.Boundary!=null && reply?.Usage.Input>measurement.Reading.Input
-                    ? reply.Usage.Input-measurement.Reading.Input : null);
+                    ? reply.Usage.Input-measurement.Reading.Input : null,
+                LocalStallMs:localStallMs is >0 ? localStallMs : null);
             // Never persist an admission-time projection. Confirm exactly once,
             // before partial output becomes visible or a tool reply can be used.
             var observed=false;
@@ -1247,7 +1261,7 @@ public sealed partial class AgentDesk
                         reply.ProviderTraceId ?? providerTraceId);
                     log.Append(job.Session,new Note("settled",Task:job.Id,Step:step,
                         Usage:reply.Usage,Code:job.Snapshot.External ? "PROVIDER" : "LOCAL_BYTES",
-                        Timing:Measured(),Generation:binding.Generation,
+                        Timing:Measured(reply.LocalStallMs),Generation:binding.Generation,
                         ProviderRequestId:reqId,ProviderTraceId:traceId));
                     binding.Trace.Mark(job.RearviewId,job.Model is LocalAgent ? "local_agent" : "provider",RearviewMark.Ok);
                     phase=AttemptPhase.Settled;
@@ -1278,11 +1292,11 @@ public sealed partial class AgentDesk
                         err.ProviderRequestId ?? reply?.ProviderRequestId ?? providerRequestId,
                         err.ProviderTraceId ?? reply?.ProviderTraceId ?? providerTraceId);
                     log.Append(job.Session,new Note("attemptFailed",visible,job.Id,
-                        Code:err.Code,Step:step,Usage:reply?.Usage ?? err.Usage,Timing:Measured(),
+                        Code:err.Code,Step:step,Usage:reply?.Usage ?? err.Usage,Timing:Measured(err.LocalStallMs),
                         Delivery:observed ? MemoryDelivery.Received :
                             phase!=AttemptPhase.Dispatched || ProviderHub.WasNotSent(err) ? MemoryDelivery.NotSent :
                             err.Refused ? MemoryDelivery.Refused : MemoryDelivery.Uncertain,
-                        Generation:binding.Generation,
+                        Generation:binding.Generation,Detail:err.Detail,ResetAt:err.ResetAt,
                         ProviderRequestId:reqId,ProviderTraceId:traceId));
                     binding.Trace.Mark(job.RearviewId,job.Model is LocalAgent ? "local_agent" : "provider",RearviewMark.Failed);
                     phase=AttemptPhase.Failed;
@@ -1447,6 +1461,7 @@ public sealed partial class AgentDesk
         // Project tools of the same step follow in WorkAsync, under the same assistant message.
         var calls=all.Where(c=>c.Call.Name!=Dialogue.Todo && !ResourceGrantPolicy.IsReadTool(c.Call.Name) && c.Call.Name!=ResourceWritePolicy.ToolName && !ProjectTools.Known(c.Call.Name) && !Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).Select(c=>(c.Call,Id:Contracts.Parse<Contracts.ReadArgs>(c.Call).MaterialId,
             c.Key,Graph:c.Call.Name==Contracts.Graph,Harness:c.Call.Name==Contracts.Harness)).ToArray();
+        Longe.Agent.Core.RepeatedCallHit? repeatedHit=null;
         lock (sync)
         {
             Check(job);
@@ -1462,16 +1477,12 @@ public sealed partial class AgentDesk
                     Step:ext.Key,Code:ext.Call.Name,Generation:binding.Generation));
                 job.PendingTools.Add(ext.Key);
             }
-            foreach (var ext in externalCalls)
-                log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:ext.Key,Generation:binding.Generation));
             foreach (var extW in externalWriteCalls)
             {
                 log.Append(job.Session,new Note("tool","提议修改外部资料",job.Id,
                     Step:extW.Key,Code:ResourceWritePolicy.ToolName,Generation:binding.Generation));
                 job.PendingTools.Add(extW.Key);
             }
-            foreach (var extW in externalWriteCalls)
-                log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:extW.Key,Generation:binding.Generation));
             foreach (var call in calls)
             {
                 var source=turn.Sources.Single(m=>m.Id==call.Id);
@@ -1481,9 +1492,6 @@ public sealed partial class AgentDesk
                     Generation:binding.Generation,Executor:job.Executor=="longe" ? null : job.Executor));
                 job.PendingTools.Add(call.Key);
             }
-            foreach (var call in calls)
-                log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:call.Key,
-                    Generation:binding.Generation));
             job.Messages.Add(new("assistant",reply.Text,reply.Calls,PrivateReasoning:reply.PrivateReasoning));
             // R-27. A to-do update is complete as soon as the journal has it.
             foreach (var note in notes)
@@ -1494,17 +1502,30 @@ public sealed partial class AgentDesk
                 log.Append(job.Session,new Note("toolResult",text,job.Id,Step:note.Key,Generation:binding.Generation));
                 SaveTodoSidecar(job.Session,note.Items,job.Session.Seq-2);
                 job.Messages.Add(new("tool",text,Correlation:note.Call.Id));
+                repeatedHit??=job.RepeatedCalls.Observe(note.Key,note.Call.Name,note.Call.Arguments,true,null,text);
             }
             foreach (var mc in memCalls)
             {
                 log.Append(job.Session,new Note("tool",mc.Call.Name,job.Id,Step:mc.Key,Code:mc.Call.Name,Generation:binding.Generation));
-                log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:mc.Key,Generation:binding.Generation));
+                job.PendingTools.Add(mc.Key);
+            }
+        }
+        // D-108. Only an actual dispatch starts a sequential tool. DriveAsync closes
+        // any remaining registered calls as TOOL_NOT_STARTED after a guard hit.
+        void StartSequential(string key)
+        {
+            lock (sync)
+            {
+                Check(job);
+                if (repeatedHit!=null) throw RepeatedCallError(repeatedHit);
+                log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:key,Generation:binding.Generation));
             }
         }
         if (externalCalls.Length>0 || externalWriteCalls.Length>0 || calls.Length>0 || all.Any(c=>ProjectTools.Known(c.Call.Name))) job.TurnHadExternalOrToolOutput=true;
         // M6 #136, M15 #336. Execute single-resource read/search/ranged-read tool calls with strict pre- & post-await checks.
         foreach (var ext in externalCalls)
         {
+            StartSequential(ext.Key);
             var (output,stamps,failed,watermark)=ext.Call.Name switch
             {
                 ResourceGrantPolicy.SearchToolName => await ExecuteResourceSearchAsync(job,ext.Call,job.Cancel.Token).ConfigureAwait(false),
@@ -1530,6 +1551,7 @@ public sealed partial class AgentDesk
                         Watermark:raised,ReferenceWatermark:raisedRef));
                     job.PendingTools.Remove(ext.Key);
                     job.Messages.Add(new("tool",output,Correlation:ext.Call.Id));
+                    repeatedHit??=job.RepeatedCalls.Observe(ext.Key,ext.Call.Name,ext.Call.Arguments,!failed,null,output);
                     if (!failed) job.ReceivedEvidence=true;
                 }
             }
@@ -1537,6 +1559,7 @@ public sealed partial class AgentDesk
         // M15 #338. Execute external resource write proposal calls (propose NEVER writes; stages diff card only).
         foreach (var extW in externalWriteCalls)
         {
+            StartSequential(extW.Key);
             var (output,stamps,failed)=await ExecuteResourceWriteProposeAsync(job,extW.Call,extW.Key,job.Cancel.Token).ConfigureAwait(false);
             lock (sync)
             {
@@ -1551,19 +1574,31 @@ public sealed partial class AgentDesk
                         Code:failed ? "TOOL_FAILED" : null,Generation:binding.Generation));
                     job.PendingTools.Remove(extW.Key);
                     job.Messages.Add(new("tool",output,Correlation:extW.Call.Id));
+                    repeatedHit??=job.RepeatedCalls.Observe(extW.Key,extW.Call.Name,extW.Call.Arguments,!failed,null,output);
                 }
             }
         }
         foreach (var mc in memCalls)
         {
+            StartSequential(mc.Key);
             var memResult=await ExecuteDesktopMemoryToolAsync(job,mc.Call,mc.Key).ConfigureAwait(false);
             lock (sync)
             {
+                job.PendingTools.Remove(mc.Key);
                 Check(job);
                 job.Messages.Add(new("tool",memResult,Correlation:mc.Call.Id));
+                repeatedHit??=job.RepeatedCalls.Observe(mc.Key,mc.Call.Name,mc.Call.Arguments,true,null,memResult);
             }
         }
+        if (repeatedHit!=null) throw RepeatedCallError(repeatedHit);
         if (calls.Length==0) return;
+        lock (sync)
+        {
+            Check(job);
+            foreach (var call in calls)
+                log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:call.Key,
+                    Generation:binding.Generation));
+        }
         // Run independent reads concurrently. Never let completion order reassign a correlation.
         var token=job.Cancel.Token;
         var tasks=calls.Select(call=>Task.Run<(SourceStamp Source,Material? Item,MethodFact? Fact)>(()=>
@@ -1603,6 +1638,7 @@ public sealed partial class AgentDesk
                     catch { stoppingOnly=false; }
                 }
                 if (!stoppingOnly) Check(job);
+                Longe.Agent.Core.RepeatedCallHit? readHit=null;
                 for (int i=0;i<calls.Length;i++)
                 {
                     if (!tasks[i].IsCompletedSuccessfully)
@@ -1626,12 +1662,14 @@ public sealed partial class AgentDesk
                         job.PendingTools.Remove(call.Key);
                         if (!stoppingOnly)
                         {
-                            job.Messages.Add(new("tool",Wire.Text(fact),Correlation:call.Call.Id));
+                            var factJson=Wire.Text(fact);
+                            job.Messages.Add(new("tool",factJson,Correlation:call.Call.Id));
                             if (call.Harness)
                             {
                                 job.ReceivedEvidence=true;
                                 job.HarnessFacts.Add(fact);
                             }
+                            readHit??=job.RepeatedCalls.Observe(call.Key,call.Call.Name,call.Call.Arguments,true,null,factJson);
                         }
                         continue;
                     }
@@ -1646,11 +1684,14 @@ public sealed partial class AgentDesk
                     if (artifact!=null) job.Artifacts.Add(artifact);
                     if (!stoppingOnly)
                     {
-                        job.Messages.Add(new("tool",Wire.Text(data),Correlation:call.Call.Id));
+                        var readJson=Wire.Text(data);
+                        job.Messages.Add(new("tool",readJson,Correlation:call.Call.Id));
                         job.ReceivedEvidence=true;
+                        readHit??=job.RepeatedCalls.Observe(call.Key,call.Call.Name,call.Call.Arguments,true,null,readJson);
                     }
                 }
                 if (stoppingOnly) throw new OperationCanceledException();
+                if (readHit!=null) throw RepeatedCallError(readHit);
             }
         }
     }
