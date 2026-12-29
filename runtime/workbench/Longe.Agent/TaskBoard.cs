@@ -1030,7 +1030,7 @@ internal sealed class TaskBoardEngine : IDisposable
             };
             SaveLocked(board);
             if (endKind == TaskBoardTurnEnd.Completed)
-                ArmDebounceTimerLocked(card.Id, completedHeadSeq);
+                ArmDebounceTimerLocked(card.Id, completedHeadSeq, debounceDelay);
         }
     }
 
@@ -1247,7 +1247,7 @@ internal sealed class TaskBoardEngine : IDisposable
         return false;
     }
 
-    private void ArmDebounceTimerLocked(string cardId, long completedSeq)
+    private void ArmDebounceTimerLocked(string cardId, long completedSeq, TimeSpan delay)
     {
         CancelTimerLocked(cardId);
         if (disposed) return;
@@ -1262,7 +1262,7 @@ internal sealed class TaskBoardEngine : IDisposable
                 try { FireDebounceCoreLocked(cardId, completedSeq); }
                 catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException or JsonException) { }
             }
-        }, null, debounceDelay, Timeout.InfiniteTimeSpan);
+        }, null, delay, Timeout.InfiniteTimeSpan);
         timers[cardId] = created;
     }
 
@@ -1361,6 +1361,12 @@ internal sealed class TaskBoardEngine : IDisposable
                 return state;
             }
             state = loaded;
+            var now = clock.GetUtcNow();
+            foreach (var card in loaded.Cards)
+            {
+                if (card is { Column: TaskBoardColumn.Doing, PendingReviewSeq: { } seq, PendingReviewDueAt: { } due })
+                    ArmDebounceTimerLocked(card.Id, seq, due <= now ? TimeSpan.Zero : due - now > debounceDelay ? debounceDelay : due - now);
+            }
             return state;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or DeskError)

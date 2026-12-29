@@ -294,6 +294,26 @@ public sealed class TaskBoardTests : IDisposable
     }
 
     [Fact]
+    public void CA32_RestartResumesRemainingDebounce()
+    {
+        var adapter = new FakeAdapter();
+        using (var board = CreateEngine(adapter))
+        {
+            var s = board.ConfigureAuth(LocalAuth(0));
+            s = board.CreateCard(s.BoardRevision, "重启后转审");
+            s = board.StartCard(s.BoardRevision, s.Cards[0].Id, s.Cards[0].Revision);
+            var session = s.Cards[0].SessionId!;
+            adapter.Sessions[session] = (10, false, "完成");
+            board.OnSessionTurnEnded(session, TaskBoardTurnEnd.Completed, 10);
+            clock.Advance(TimeSpan.FromSeconds(3));
+        }
+        using var restored = CreateEngine(adapter);
+        Assert.Equal(TaskBoardColumn.Doing, restored.Snapshot().Cards[0].Column);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(TaskBoardColumn.Review, restored.Snapshot().Cards[0].Column);
+    }
+
+    [Fact]
     public void CA34_ReviewReworkPrioritizedWithoutExtraAutoFill_AndReviewReleasesQuota()
     {
         var adapter = new FakeAdapter();
