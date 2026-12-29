@@ -61,24 +61,26 @@
 
 > **上游套件复跑**：在 Linux x86_64、Node `v24.24.0` 上按 `22f5e5ba` 重新取源（15,037 个文件逐项核对 Git blob），`tests/workbench/reference/run.py` 全部通过：上游原断言 679 条（旧固定版本 644 条，25 份文件不变，六份各有新增用例），共享输入 14 组，跳过 0。`build/review-workbench.py` 对 54 份 `dshFiles` 的校验、随库 `tests/workbench/dsh`（40 条 + 9 条）、Longe 侧 `PairedTests` 与 `CrashForkRegressionTests` 也已通过。**未验证**：该固定版本在 macOS 上的上游套件复跑（当时本机 Node 为 `v24.19.0`，低于要求）。
 
-## 怎样复验
+## rc.2 与 master 增量对标（#73，2026-12-27 历史回放）
 
-支持完整验证时，在本机从仓库根运行 `bash build/verify.sh`。其他环境按[工作台验收](m2-verification.md)分项运行，记录系统、提交和未验项。自动检查锁定的原样文件和裁剪结果，保留两套测试报告，不访问 GitHub 或真实模型来生成答案。首次安装构建依赖可能需要依赖源。
+下表记录 Longe 候选 [`242ff7e4`](https://github.com/xnoetic/longe/commit/242ff7e4f72099ba2c97cc12b27209789e2db79b) 的取舍和测试结果。当时工作台基线为 `rc.1`。对比 `rc.2` 和 `5cbf6b8d` 后，未发现需要调整 M2 行为的缺口。本文的 `origin/master` 专指当时取样的 `22f5e5ba`。
 
-## rc.2 与 master 增量对标（#73）
+工作台现已按上方 M14 复核记录固定到 `22f5e5ba`。复验时以[现行裁定](../semantics/decisions.md)为准：
 
-本轮复核基于 Longe 候选 [`242ff7e4`](https://github.com/xnoetic/longe/commit/242ff7e4f72099ba2c97cc12b27209789e2db79b)（`#256` 合入后 `origin/main`），并**保留 `tests/workbench/baselines.json`、`build/check-cordis.py` 与 `tests/workbench/reference/run.py` 锁定在 `dsh-v0.3.0-rc.1`（`bb6cdc38265d7e445b9ae6e18ff025cc918a9b87`），不空改基线 SHA**——原因如下文分类与取舍所示：`rc.2` 与 `5cbf6b8d` 无影响 Longe M2 的核心行为缺口，而 `origin/master`（`dsh-v0.4.0-alpha.2`）的实质变更均属刻意收窄、需所有者裁定或归入其他里程碑。
+- A07、A12（D-111）按窗口调整输出上限，成对保留近期原文。确认超长且无输出，或实发上限确曾调低且发生截断，才可在安全边界内压缩恢复，每类至多一次，计入重试预算。未调低上限的截断仍停下。
+- A08、A12（D-112）按提供方限定头名，清洗后分次记录请求号与追踪号。无痕会话不持久化这两个字段。
+- A10（D-113）仅允许在受信界面二次确认后永久删除已归档的空闲会话，删除前先占位。
 
 ### 不可变 SHA 与全量树增量
 
-所有计数来自本机隔离只读克隆 `/tmp/dsh-audit-73` 的完整 `git diff --no-renames --name-status` 与 `git ls-tree -r` 遍历（未采用 GitHub compare 300 条截断列表；移动记为删除加新增）。
+所有计数来自本机隔离只读克隆的完整 `git diff --no-renames --name-status` 与 `git ls-tree -r` 遍历（未采用 GitHub compare 300 条截断列表；移动记为删除加新增）。
 
 | 快照 | 完整 40 位 SHA | 提交时间 | 相对前一行增量 |
 | --- | --- | --- | --- |
 | 旧基线 `dsh-v0.3.0-rc.1` | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` | 2026-12-12 | 基线（26,028 文件） |
 | 发行候选 `dsh-v0.3.0-rc.2` | `3c8592f5417a5cb74e52832ac656260f3a3b58ee` | 2026-12-14 | 68 提交（43 非合并）；1,872 增 / 1,745 改 / 1,920 删（25,980 文件） |
 | issue 点名 `master` | `5cbf6b8d614020bb10f4c1343b0f26c61a40767f` | 2026-12-14 | 40 提交（27 非合并）；17 增 / 163 改 / 1 删（25,996 文件） |
-| 当前 `origin/master`（`dsh-v0.4.0-alpha.2`） | `22f5e5ba5fe4990824a6d5101e75d752763d9ac0` | 2026-12-26 | 1,141 提交（916 非合并）；1,085 增 / 5,188 改 / 555 删（26,526 文件） |
+| 复核时的 `origin/master`（`dsh-v0.4.0-alpha.2`） | `22f5e5ba5fe4990824a6d5101e75d752763d9ac0` | 2026-12-26 | 1,141 提交（916 非合并）；1,085 增 / 5,188 改 / 555 删（26,526 文件） |
 
 - `rc.1` 至 `origin/master` 之间可达的其余官方标签：`dsh-v0.3.0-rc.3`（`181d6850adc0aee018af2e4d66def7f42f23e3be`）、`dsh-v0.3.0-rc.4`（`22a53e17f6b4c38096bfa655da76c46f2f9887b3`）、`dsh-v0.3.0-rc.5`（`42235f1263a2e7bd2e07617d27f498dcbb77a261`）、`dsh-v0.4.0-alpha.1`（`e018ed8b99eca2bef24dcd5299146e4e9ab002c4`）。总增量 `rc.1 -> origin/master` 为 1,249 提交（986 非合并），2,972 增 / 5,721 改 / 2,474 删。
 - 安全与范围红线：`rc.2` 转入 builtin 的 Computer Use（`cua`、`cua-windows`、`cua-mcp`、`computer-use.zh.md`）与 `5cbf6b8d` 的外部连接器扩展（MCP 导入去重、`client-ui-connectors`）一律**不带入 M2**；Longe 的授权、撤权、未知结果按原号核对及默认无外发规则优先，上游行为不得扩大 Longe 权限。
@@ -87,7 +89,7 @@
 
 1. **运行中归档准入**（`packages/core/agent/src/archive-admission.ts`、`tests/archive-admission.spec.ts`）：`rc.1`、`rc.2` 与 `5cbf6b8d` 实现字节完全相同，仅测试把 `ctx.agents.register` 迁为 `registerTestAgent`（`f64ef0b8bf`）。`origin/master` 将 `workspace/session-stop` 改为批量 `{ sessionIds }`，取消时仍不传 `keepInbox` 直接丢弃排队输入。Longe 按 D-28 / R-12 规定运行中任务须由用户先停止至终态再归档（否则报 `BUSY`），且 `SessionCatalog.cs` 的 `AppendArchive` 在持久化落盘后即便投影失败也先撤权——属**刻意收窄**。
 2. **会话迁移与原始记录保留**（`packages/session/session-persistence-jsonl/tests/generation.spec.ts`）：`rc.1` 与 `rc.2` 无改动；`5cbf6b8d`（`53e734d522`）仅修正 Node 26 上 zstd 单次压缩帧与流式迁移帧的字节差异测试样本。Longe 不使用 Node zstd JSONL 迁移。`origin/master` 另增 `deletion.ts` 删除预留、`session-persistence/flush`、`fork-cut.ts` 精确切点及 `f0a1488d07`（读完父前缀才认领子写入者）；Longe `Journal.cs` `Fork` 已在读完并核验 `Balanced` 与 `Head` 后原子发布子文件与头游标。
-3. **图像输入限额**（`packages/llm/llm-pi-ai/src/image-policy.ts`）：`rc.1` 与 `rc.2` 无改动；`5cbf6b8d`（`3a35a9249d`）在路由与目录均未声明尺寸时默认回退 `DEFAULT_REQUEST_IMAGE_MAX_WIDTH = 2000` / `DEFAULT_REQUEST_IMAGE_MAX_HEIGHT = 2000`；`origin/master`（`c45608b4ba`）把 DeepSeek `low` 预设对齐 `544×544` 放大下限。Longe `R-25` / `Attachments.cs` 已有无缩放硬限（存放与发送 3.5 MiB、`2048×2048` 总像素、单边 `8192`、每请求 `20` 张），并在容器级拒绝畸形/越界图片；若单边硬砍为 `2000` 会拒收 `R-25` 允许的 `4096×1024` 截屏，未经所有者裁定不静默收紧 `R-25`。
+3. **图像输入限额**（`packages/llm/llm-pi-ai/src/image-policy.ts`）：`rc.1` 与 `rc.2` 无改动；`5cbf6b8d`（`3a35a9249d`）在路由与目录均未声明尺寸时默认回退 `DEFAULT_REQUEST_IMAGE_MAX_WIDTH = 2000` / `DEFAULT_REQUEST_IMAGE_MAX_HEIGHT = 2000`；`origin/master`（`c45608b4ba`）把 DeepSeek `low` 预设对齐 `544×544` 放大下限。Longe `R-25` / `Attachments.cs` 对存放和发送的图片设硬限（存放与发送 3.5 MiB、`2048×2048` 总像素、单边 `8192`、每请求 `20` 张），并在容器级拒绝畸形/越界图片；若单边硬砍为 `2000` 会拒收 `R-25` 允许的 `4096×1024` 截屏，未经所有者裁定不静默收紧 `R-25`。
 
 ### A01–A14 分类与取舍表
 
@@ -112,7 +114,7 @@
 
 ### 本机多侧同输入合成回放证据（macOS arm64，2026-12-27 北京）
 
-本机安装 Node 为 `v24.19.0`（含 Node-API 头文件与 `clang`），**低于**四版上游 `package.json` 声明的 `engines.node: ^24.22.3 || >=26.13.1`，因此 `tests/workbench/reference/run.py` 的引擎版本门槛未放行；以下 DSH 侧数据是在隔离目录 `/tmp/dsh-replay-73` 内以锁定依赖（`tests/workbench/reference/package.json` / `package-lock.json`、`--ignore-scripts --legacy-peer-deps`）、编译各版 `flock.c` 与 `build-holder.mjs` 后，在 macOS `sandbox-exec`（仅放行回环 TCP）下用 `Node v24.19.0` 实跑的真实上游源码结果。
+当时本机安装的 Node 为 `v24.19.0`（含 Node-API 头文件与 `clang`），**低于**四版上游 `package.json` 声明的 `engines.node: ^24.22.3 || >=26.13.1`，因此 `tests/workbench/reference/run.py` 的引擎版本门槛未放行；以下 DSH 侧数据是在隔离目录内以锁定依赖（`tests/workbench/reference/package.json` / `package-lock.json`、`--ignore-scripts --legacy-peer-deps`）、编译各版 `flock.c` 与 `build-holder.mjs` 后，在 macOS `sandbox-exec`（仅放行回环 TCP）下用 `Node v24.19.0` 实跑的真实上游源码结果。
 
 | 侧 / 快照 | 共享合成输入 `A01–A14` | W12 25 份原测套件 | 重点补充套件（`archive-admission` / `generation` / `request-pricing` 等） | `image-policy.spec.ts` |
 | --- | --- | --- | --- | --- |
@@ -122,13 +124,16 @@
 | DSH `origin/master`（`22f5e5ba5f`） | `14/14` 通过（0 失败 0 跳过） | `679/679` 通过（`compaction-loop-repro` +8、`cancel` +2、`approval` +1、`stream` +2、`working-directory` +11） | `archive-admission` 3/3、`generation` 74/74、`request-pricing` 12/12、`llm/output-cap` 14/14、`compaction-basic/output-cap` 10/10、`recent-messages` 31/31 | `未验证`（同上） |
 | Longe（`242ff7e4`） | `PairedTests` `14/14` 通过 | 复用 W02 `#19` / W12 `#29` 与 `#60`–`#63`：`HarnessProtocolTests`、`ContextTests`、`AttachmentTests`、`SessionOrganizationTests`、`RetentionTests`、`StateMachineTests`、`OrderingTests`、`AttemptTests` 共 `335/335` 通过 | — | 另见 `AttachmentTests` 覆盖 `R-25` 硬限与容器校验 |
 
-### 未验项与后续门槛
+### 这次历史回放的未验项
 
-- 上游 `run.py` 要求 Node `^24.22.3 || >=26.13.1`，本机仅装 `v24.19.0`，完整 `LONGE_VERIFY_DSH_SOURCES=1 ./lg verify --write` 记为**未验证**。
+- 上游 `run.py` 要求 Node `^24.22.3 || >=26.13.1`，当时本机仅装 `v24.19.0`，完整 `LONGE_VERIFY_DSH_SOURCES=1 ./lg verify --write` 记为**未验证**。
 - `packages/llm/llm-pi-ai/tests/image-policy.spec.ts` 在隔离引用锁下缺 `@earendil-works/pi-ai/providers/all`，在四版快照上均记为**未验证**（其源码变更已人工核对）。
 - Node 26 上 `generation.spec.ts` 的 zstd 流式帧字节差未在 Node 26 环境复跑（本机为 Node `v24.19.0`）。
 - 真实模型计费/推理（W13 `#30`）、实体设备断网（`#31`）、Windows 硬杀锁与 `R-25` 单边 `2000` vs `8192` 政策取舍均不属本轮离线回放结论。
-- 若后续上游 `origin/master` 的「不扣输出上限 + 截断重发」或 `R-25` 单边 2000px 限额需纳入 Longe，须先经所有者裁定并更新语义包 `R-9`/`R-10`/`R-25` 与 `semantics/decisions.md`。
+
+## 怎样复验
+
+支持完整验证时，在本机从仓库根运行 `bash build/verify.sh`。其他环境按[工作台验收](m2-verification.md)分项运行，记录系统、提交和未验项。自动检查锁定的原样文件和裁剪结果，保留两套测试报告，不访问 GitHub 或真实模型来生成答案。首次安装构建依赖可能需要依赖源。
 
 只有重新核对来源时需要旧仓 Git 对象和已下载的 DSH 树清单。在本机执行以下只读检查。需要刷新引用时才使用 `--write` 并审查差异。
 
