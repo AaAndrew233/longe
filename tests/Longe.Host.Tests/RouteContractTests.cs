@@ -20,6 +20,7 @@ namespace Longe.Host.Tests;
 // route: GET /
 // route: GET /apps
 // route: GET /references.js
+// route: GET /fragment-sanitizer.js
 // route: GET /relay-e2e.js
 // route: GET /remote.js
 // route: GET /team
