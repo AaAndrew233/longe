@@ -137,4 +137,36 @@ public sealed class ManuscriptProvenanceFormalVectorTests
         Assert.Equal(64, counts["mergeVolumeDiffCard"]);
         Assert.Equal(128, counts.Values.Sum());
     }
+
+    private static string Reconciled(string newBody, params (string Id, string Text, string From)[] old)
+    {
+        var next = 0;
+        var rows = ManuscriptProvenance.ReconcileAcceptedModelBody(
+            [.. old.Select(o => new ParagraphState(o.Id, o.Text,
+                ManuscriptProvenance.TryParse(o.From, out var p) ? p : throw new InvalidOperationException(o.From)))],
+            newBody, () => "n" + ++next);
+        Assert.Equal(newBody, ManuscriptProvenance.JoinCanonical(rows.Select(r => r.Text)));
+        return string.Join(' ', rows.Select(r => r.Id + ":" + ManuscriptProvenance.Format(r.Provenance)));
+    }
+
+    /// <summary>Which paragraph an accepted model text continues. Not formalized: Lean covers how marks evolve, not
+    /// how two texts are lined up.</summary>
+    [Fact]
+    public void AnAcceptedTextIsLinedUpWithTheParagraphsItRewrites()
+    {
+        const string spring = "春山多胜事，赏玩夜忘归。", water = "掬水月在手，弄花香满衣。";
+        (string, string, string)[] two = [("a", spring, "human"), ("b", water, "human")];
+        // A new paragraph in front of an edited one is the model's; the edited one stays the user's own, edited.
+        Assert.Equal("n1:model a:model_edited b:human", Reconciled("模型新写的开篇。\n\n春山多胜事，赏玩不知归。\n\n" + water, two));
+        Assert.Equal("a:model_edited n1:model b:model_edited",
+            Reconciled("春山多胜事，赏玩不知归。\n\n中间新添一段话。\n\n掬水月在手，弄花香满身。", two));
+        // Rewritten beyond recognition: never the model's alone, never the user's.
+        Assert.Equal("a:model_edited", Reconciled("完全不同的内容。", ("a", spring, "human")));
+        Assert.Equal("a:model_edited", Reconciled("合成一段。", two));
+        Assert.Equal("a:model", Reconciled("另写。", ("a", spring, "model")));
+        // Text filling an empty paragraph is new text.
+        Assert.Equal("n1:model", Reconciled("模型写的正文。", ("a", "", "human")));
+        Assert.Equal("a:human n1:model", Reconciled(spring + "\n\n模型写的正文。", ("a", spring, "human"), ("b", "", "human")));
+        Assert.Equal("", Reconciled("", two));
+    }
 }

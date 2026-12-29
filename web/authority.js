@@ -1573,7 +1573,7 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
             renderCard(refreshed,res?.message||null)
           },'secondary',true),
           button('接受并写入',async()=>{
-            const res=await call('resourceWriteDecide',{session,cardId:data.cardId,accept:true})
+            const res=await call('resourceWriteDecide',{session,cardId:data.cardId,accept:true,proposedDigest:data.proposedDigest})
             if(res?.ok&&res.status==='applied'){finish(true);return}
             const refreshed=await call('resourceWriteCard',{session,cardId:data.cardId})
             renderCard(refreshed,res?.message||null)

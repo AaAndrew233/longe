@@ -77,6 +77,9 @@ internal sealed partial class ShiyeStore
 
     private sealed class SaveVolumePayload
     {
+        /// <summary>Set when a volume changed elsewhere and the text on screen is kept as a new one: the volume the
+        /// paragraph numbers belong to.</summary>
+        public string? SourceVolumeId { get; set; }
         public List<SaveParagraphInput>? Paragraphs { get; set; }
     }
 
@@ -367,7 +370,7 @@ internal sealed partial class ShiyeStore
             // R-17: Reconcile accepted model edits against existing paragraphs so unchanged paragraphs preserve
             // stable IDs & provenance, modified human paragraphs become model_edited, and new paragraphs become model.
             var oldStates = existing.Paragraphs
-                .Select(p => new ParagraphState(p.Id, p.Text, ParseProvenanceSafe(p.Provenance)))
+                .Select(p => new ParagraphState(p.Id, p.Text, ParseProvenance(p.Provenance)))
                 .ToArray();
             var reconciled = ManuscriptProvenance.ReconcileAcceptedModelBody(oldStates, body, () => MakeId("p_"));
             existing.Title = title;
@@ -484,7 +487,7 @@ internal sealed partial class ShiyeStore
             {
                 id = p.Id,
                 text = p.Text,
-                provenance = ManuscriptProvenance.Format(ParseProvenanceSafe(p.Provenance))
+                provenance = ManuscriptProvenance.Format(ParseProvenance(p.Provenance))
             });
             return Wire(new
             {
@@ -582,6 +585,7 @@ internal sealed partial class ShiyeStore
             {
                 foreach (var note in book.Notes)
                 {
+                    var provenanceOf = NoteParagraphProvenance(note);
                     var normalizedBody = (note.Body ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
                     var rawParts = ManuscriptProvenance.SplitCanonical(normalizedBody);
                     var paras = new List<ParagraphDoc>(rawParts.Length);
@@ -593,7 +597,7 @@ internal sealed partial class ShiyeStore
                             {
                                 Id = MakeId("p_"),
                                 Text = piece,
-                                Provenance = ManuscriptProvenance.Format(ManuscriptProvenance.OnUserNew(isPaste: false))
+                                Provenance = ManuscriptProvenance.Format(provenanceOf(piece))
                             });
                         }
                     }
@@ -630,6 +634,30 @@ internal sealed partial class ShiyeStore
             return Wire(new { revision = index.Revision, manuscript = ManuscriptWire(ms) });
         }
         finally { gate.Release(); }
+    }
+
+    /// <summary>R-17: what a paragraph copied out of a note is known to be. A note an accepted proposal wrote keeps
+    /// that mark on every paragraph, because notes do not record it one by one. In a note taken from a conversation,
+    /// text found in the captured answer is the model's; once such a note was edited, the rest may be a rewritten
+    /// answer. Everything else, including notes from before the mark existed, counts as written by the user.</summary>
+    private static Func<string, ParagraphProvenance> NoteParagraphProvenance(NoteDoc note)
+    {
+        const int Telling = 4; // Shorter text also turns up inside an answer by chance.
+        var floor = note.Provenance == null ? ParagraphProvenance.Human : ParseProvenance(note.Provenance);
+        var answers = (note.Capture?.Entries ?? [])
+            .Where(e => e.Role == "answer" && !string.IsNullOrWhiteSpace(e.Text))
+            .Select(e => e.Text.Replace("\r\n", "\n").Replace('\r', '\n').Trim())
+            .ToArray();
+        var parts = answers.SelectMany(ManuscriptProvenance.SplitCanonical).Select(t => t.Trim()).Where(t => t.Length > 0).ToArray();
+        var rest = answers.Length > 0 && note.Capture!.UserEdited ? ParagraphProvenance.ModelEdited : ParagraphProvenance.Human;
+        return piece =>
+        {
+            var text = piece.Trim();
+            if (text.Length == 0) return floor;
+            var answered = parts.Any(t => t == text || (t.Length >= Telling && text.Contains(t, StringComparison.Ordinal))) ||
+                (text.Length >= Telling && answers.Any(a => a.Contains(text, StringComparison.Ordinal)));
+            return ManuscriptProvenance.Merge(floor, answered ? ParagraphProvenance.Model : rest);
+        };
     }
 
     private async Task<JsonElement> UpdateManuscriptAsync(JsonElement input, CancellationToken stop)
@@ -770,8 +798,19 @@ internal sealed partial class ShiyeStore
             // Authoritative disk lookup: never trust page to downgrade any non-human paragraph back to human (R-17).
             var diskById = vol.Paragraphs.ToDictionary(
                 p => p.Id,
-                p => new ParagraphState(p.Id, p.Text, ParseProvenanceSafe(p.Provenance)),
+                p => new ParagraphState(p.Id, p.Text, ParseProvenance(p.Provenance)),
                 StringComparer.Ordinal);
+            var sourceById = diskById;
+            if (!string.IsNullOrEmpty(payload.SourceVolumeId) && payload.SourceVolumeId != vol.Id)
+            {
+                sourceById = new Dictionary<string, ParagraphState>(diskById, StringComparer.Ordinal);
+                foreach (var p in ms.Volumes.FirstOrDefault(v => v.Id == payload.SourceVolumeId)?.Paragraphs ?? [])
+                    sourceById.TryAdd(p.Id, new ParagraphState(p.Id, p.Text, ParseProvenance(p.Provenance)));
+            }
+            // A paragraph that says it came from an existing one which cannot be found any more is not proof of human writing.
+            ParagraphState Source(string id) => sourceById.TryGetValue(id, out var known)
+                ? known
+                : new ParagraphState(id, "", ParagraphProvenance.ModelEdited);
             var claimedIds = new HashSet<string>(StringComparer.Ordinal);
             var nextParagraphs = new List<ParagraphDoc>(payload.Paragraphs.Count);
 
@@ -788,16 +827,17 @@ internal sealed partial class ShiyeStore
                 {
                     foreach (var sid in incoming.SourceIds)
                     {
-                        if (!string.IsNullOrEmpty(sid) && seenSrc.Add(sid) && diskById.TryGetValue(sid, out var st))
-                            sources.Add(st);
+                        if (!string.IsNullOrEmpty(sid) && seenSrc.Add(sid)) sources.Add(Source(sid));
                     }
                 }
-                if (!string.IsNullOrEmpty(incoming.Id) && seenSrc.Add(incoming.Id) && diskById.TryGetValue(incoming.Id, out var own))
-                    sources.Add(own);
+                if (!string.IsNullOrEmpty(incoming.Id) && seenSrc.Add(incoming.Id)) sources.Add(Source(incoming.Id));
 
                 var authoritativeProv = ManuscriptProvenance.ReconcileUserParagraph(
                     sources, incoming.OriginOp, text, incoming.UserEdited);
 
+                // Paragraphs are joined by a blank line (R-17), so a blank line inside one makes it several. Stored
+                // that way, what the model later reads and sends back still lines up with what is on disk.
+                var pieces = ManuscriptProvenance.SplitCanonical(text.TrimEnd('\n'));
                 string assignedId;
                 if (!string.IsNullOrEmpty(incoming.Id) && ValidId(incoming.Id) &&
                     diskById.ContainsKey(incoming.Id) && claimedIds.Add(incoming.Id))
@@ -813,9 +853,18 @@ internal sealed partial class ShiyeStore
                 nextParagraphs.Add(new ParagraphDoc
                 {
                     Id = assignedId,
-                    Text = text,
+                    Text = pieces.Length == 0 ? "" : pieces[0],
                     Provenance = ManuscriptProvenance.Format(authoritativeProv)
                 });
+                foreach (var piece in pieces.Skip(1))
+                {
+                    nextParagraphs.Add(new ParagraphDoc
+                    {
+                        Id = MakeId("p_"),
+                        Text = piece,
+                        Provenance = ManuscriptProvenance.Format(ManuscriptProvenance.Split(authoritativeProv).Right)
+                    });
+                }
             }
 
             var ts = NowIso();
@@ -919,6 +968,9 @@ internal sealed partial class ShiyeStore
                 ?? throw new InvalidDataException("null manuscript");
             if (doc.Schema != 2 || doc.Id != manuscriptId || doc.Volumes == null)
                 throw new InvalidDataException("bad manuscript");
+            // An unreadable source mark is damage; it must not quietly turn into human writing (R-17).
+            if (doc.Volumes.Any(v => v.Paragraphs == null || v.Paragraphs.Any(p => !ManuscriptProvenance.TryParse(p.Provenance, out _))))
+                throw new InvalidDataException("bad provenance");
             return doc;
         }
         catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException or UnauthorizedAccessException)
@@ -956,7 +1008,7 @@ internal sealed partial class ShiyeStore
                 sb.AppendLine();
                 foreach (var p in vol.Paragraphs)
                 {
-                    var label = ParseProvenanceSafe(p.Provenance) switch
+                    var label = ParseProvenance(p.Provenance) switch
                     {
                         ParagraphProvenance.Model => "[模型写]",
                         ParagraphProvenance.ModelEdited => "[模型写经人修改]",
@@ -1016,7 +1068,7 @@ internal sealed partial class ShiyeStore
         int human = 0, model = 0, modelEdited = 0;
         foreach (var p in vol.Paragraphs)
         {
-            switch (ParseProvenanceSafe(p.Provenance))
+            switch (ParseProvenance(p.Provenance))
             {
                 case ParagraphProvenance.Model: model++; break;
                 case ParagraphProvenance.ModelEdited: modelEdited++; break;
@@ -1039,8 +1091,8 @@ internal sealed partial class ShiyeStore
         };
     }
 
-    private static ParagraphProvenance ParseProvenanceSafe(string? value) =>
-        ManuscriptProvenance.TryParse(value, out var p) ? p : ParagraphProvenance.Human;
+    private static ParagraphProvenance ParseProvenance(string? value) =>
+        ManuscriptProvenance.TryParse(value, out var p) ? p : throw new Refusal("corrupted", "provenance");
 
     private static string VolumeBody(VolumeDoc vol) =>
         ManuscriptProvenance.JoinCanonical(vol.Paragraphs.Select(p => p.Text));

@@ -171,36 +171,7 @@ internal static class ManuscriptProvenance
             var gOld = oldLimit - oldPos;
             var gNew = newLimit - newPos;
 
-            if (gNew > 0)
-            {
-                if (gOld == 0)
-                {
-                    for (var j = newPos; j < newLimit; j++)
-                        result.Add(new ParagraphState(makeId(), nextTexts[j], OnModelInsert(ProvenanceDiffDecision.Accepted)!.Value));
-                }
-                else if (gNew == 1 && gOld > 1)
-                {
-                    var folded = oldParagraphs[oldPos].Provenance;
-                    for (var i = oldPos + 1; i < oldLimit; i++)
-                        folded = Merge(folded, oldParagraphs[i].Provenance);
-                    var (nextProv, _) = OnModelEdit(folded, ProvenanceDiffDecision.Accepted, changed: true);
-                    result.Add(new ParagraphState(oldParagraphs[oldPos].Id, nextTexts[newPos], nextProv));
-                }
-                else
-                {
-                    var paired = Math.Min(gOld, gNew);
-                    for (var k = 0; k < paired; k++)
-                    {
-                        var oldItem = oldParagraphs[oldPos + k];
-                        var (nextProv, _) = OnModelEdit(oldItem.Provenance, ProvenanceDiffDecision.Accepted, changed: true);
-                        result.Add(new ParagraphState(oldItem.Id, nextTexts[newPos + k], nextProv));
-                    }
-                    for (var k = paired; k < gNew; k++)
-                    {
-                        result.Add(new ParagraphState(makeId(), nextTexts[newPos + k], OnModelInsert(ProvenanceDiffDecision.Accepted)!.Value));
-                    }
-                }
-            }
+            if (gNew > 0) ReconcileGap(oldParagraphs, oldPos, oldLimit, nextTexts, newPos, newLimit, makeId, result);
 
             if (a < anchors.Count)
             {
@@ -212,6 +183,97 @@ internal static class ManuscriptProvenance
         }
 
         return result;
+    }
+
+    /// <summary>Text between two unchanged paragraphs. Rewritten paragraphs are first recognised by likeness, in
+    /// order, so that a new paragraph in front of an edited one does not take its place. What stays unrecognised is
+    /// paired by position: a human paragraph rewritten beyond recognition is still not called purely the model's.
+    /// Blank paragraphs take no part, because text filling one is new text.</summary>
+    private static void ReconcileGap(
+        IReadOnlyList<ParagraphState> oldParagraphs, int oldFrom, int oldTo,
+        string[] nextTexts, int newFrom, int newTo,
+        Func<string> makeId, List<ParagraphState> result)
+    {
+        var olds = new List<ParagraphState>();
+        for (var i = oldFrom; i < oldTo; i++)
+            if (!string.IsNullOrWhiteSpace(oldParagraphs[i].Text)) olds.Add(oldParagraphs[i]);
+
+        ParagraphState Rewritten(ParagraphState old, ParagraphProvenance from, string text) =>
+            new(old.Id, text, OnModelEdit(from, ProvenanceDiffDecision.Accepted, changed: true).Provenance);
+
+        if (newTo - newFrom == 1 && olds.Count > 1)
+        {
+            var folded = olds.Select(o => o.Provenance).Aggregate(Merge);
+            result.Add(Rewritten(olds[0], folded, nextTexts[newFrom]));
+            return;
+        }
+
+        var pairs = AlikePairs(olds, nextTexts, newFrom, newTo);
+        int oldAt = 0, newAt = newFrom;
+        for (var k = 0; k <= pairs.Count; k++)
+        {
+            var oldEnd = k < pairs.Count ? pairs[k].OldIndex : olds.Count;
+            var newEnd = k < pairs.Count ? pairs[k].NewIndex : newTo;
+            for (; newAt < newEnd; newAt++)
+            {
+                result.Add(oldAt < oldEnd && !string.IsNullOrWhiteSpace(nextTexts[newAt])
+                    ? Rewritten(olds[oldAt], olds[oldAt++].Provenance, nextTexts[newAt])
+                    : new ParagraphState(makeId(), nextTexts[newAt], OnModelInsert(ProvenanceDiffDecision.Accepted)!.Value));
+            }
+            if (k == pairs.Count) break;
+            result.Add(Rewritten(olds[oldEnd], olds[oldEnd].Provenance, nextTexts[newEnd]));
+            oldAt = oldEnd + 1;
+            newAt = newEnd + 1;
+        }
+    }
+
+    /// <summary>In-order pairs with the greatest total likeness, by shared neighbouring characters. Gaps too large to
+    /// compare give no pairs and fall back to position.</summary>
+    private static List<(int OldIndex, int NewIndex)> AlikePairs(
+        List<ParagraphState> olds, string[] nextTexts, int newFrom, int newTo)
+    {
+        const double Alike = 0.3;
+        const int MaxComparisons = 40_000;
+        int m = olds.Count, n = newTo - newFrom;
+        var pairs = new List<(int OldIndex, int NewIndex)>();
+        if (m == 0 || n == 0 || (long)m * n > MaxComparisons) return pairs;
+
+        var oldGrams = olds.Select(o => Grams(o.Text)).ToArray();
+        var newGrams = Enumerable.Range(newFrom, n).Select(j => Grams(nextTexts[j])).ToArray();
+        var score = new double[m, n];
+        var best = new double[m + 1, n + 1];
+        for (var i = m - 1; i >= 0; i--)
+        {
+            for (var j = n - 1; j >= 0; j--)
+            {
+                var likeness = Likeness(oldGrams[i], newGrams[j]);
+                score[i, j] = likeness >= Alike ? likeness : 0;
+                best[i, j] = Math.Max(Math.Max(best[i + 1, j], best[i, j + 1]),
+                    score[i, j] > 0 ? best[i + 1, j + 1] + score[i, j] : 0);
+            }
+        }
+        for (int i = 0, j = 0; i < m && j < n;)
+        {
+            if (score[i, j] > 0 && best[i, j] == best[i + 1, j + 1] + score[i, j]) pairs.Add((i++, newFrom + j++));
+            else if (best[i + 1, j] >= best[i, j + 1]) i++;
+            else j++;
+        }
+        return pairs;
+    }
+
+    private static HashSet<int> Grams(string text)
+    {
+        var grams = new HashSet<int>();
+        if (text.Length == 1) grams.Add(text[0]);
+        for (var i = 1; i < text.Length; i++) grams.Add((text[i - 1] << 16) | text[i]);
+        return grams;
+    }
+
+    private static double Likeness(HashSet<int> a, HashSet<int> b)
+    {
+        if (a.Count == 0 || b.Count == 0) return 0;
+        var (small, large) = a.Count <= b.Count ? (a, b) : (b, a);
+        return 2.0 * small.Count(large.Contains) / (a.Count + b.Count);
     }
 
     /// <summary>Worker-authoritative provenance calculation for a user-saved paragraph (R-17).

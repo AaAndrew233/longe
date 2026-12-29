@@ -49,6 +49,13 @@ public sealed class ShiyeManuscriptTests : IDisposable
 
     private static JsonElement Elem(object o) => JsonSerializer.SerializeToElement(o);
 
+    /// <summary>What the trusted dialog sends: the decision together with the digest of the text it is showing.</summary>
+    private static JsonElement AcceptInput(AgentDesk desk, string session, string cardId)
+    {
+        var shown = AsJson(desk.Invoke("resourceWriteCard", Elem(new { session, cardId }), true));
+        return Elem(new { session, cardId, accept = true, proposedDigest = shown.GetProperty("proposedDigest").GetString() });
+    }
+
     private static JsonElement AsJson(object value) =>
         value is JsonElement je ? je : JsonSerializer.SerializeToElement(value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
@@ -350,7 +357,7 @@ public sealed class ShiyeManuscriptTests : IDisposable
         var cards2 = AsJson(desk.Invoke("resourceWriteState", Elem(new { session = sid }), false)).GetProperty("cards");
         var card2Id = cards2[1].GetProperty("cardId").GetString()!;
         Assert.Equal(2, cards2[1].GetProperty("mergedEdits").GetInt32());
-        var accepted = AsJson(await desk.ResourceWriteDecideHostAsync(Elem(new { session = sid, cardId = card2Id, accept = true }), default));
+        var accepted = AsJson(await desk.ResourceWriteDecideHostAsync(AcceptInput(desk, sid, card2Id), default));
         Assert.True(accepted.GetProperty("ok").GetBoolean());
         Assert.Equal("applied", accepted.GetProperty("status").GetString());
 
@@ -435,6 +442,99 @@ public sealed class ShiyeManuscriptTests : IDisposable
             var finalPs = volFinal.GetProperty("paragraphs");
             Assert.Equal("model_edited", finalPs[1].GetProperty("provenance").GetString());
             Assert.Equal("model_edited", finalPs[2].GetProperty("provenance").GetString()); // Anti-downgrade held!
+        }
+        finally
+        {
+            center.LeaveWiring(page);
+        }
+    }
+
+    [Fact]
+    public async Task SavingKeepsTheParagraphFormAndNeverGuessesHuman()
+    {
+        var services = new BuiltinServices(home);
+        await using var runtime = new HostRuntime();
+        await runtime.StartAsync();
+        await using var center = new ApplicationCenter(home, runtime, services) { WorkerLimits = Quick, RestLimit = TimeSpan.FromSeconds(3) };
+        services.ResourceBridge = (userKey, userGen) => new HostResourceBridge(center, userKey, userGen);
+        await center.StartAsync();
+        var (_, shiyeKey) = await InstallBundledAsync(center, services);
+        var open = await center.OpenAsync(shiyeKey);
+        var page = center.AttendWiring(shiyeKey, open.Generation, open.Token, _ => { });
+        try
+        {
+            async Task<JsonElement> Ask(string operation, object input) => await center.CallWorkerAsync(page, operation, Elem(input));
+            async Task<long> Revision() => (await Ask("state", new { from = 0 })).GetProperty("revision").GetInt64();
+            async Task Save(string ms, string vol, object payload)
+            {
+                var text = JsonSerializer.Serialize(payload);
+                await Ask("saveVolume", new
+                {
+                    manuscriptId = ms, volumeId = vol, title = "卷", chunk = text, offset = 0, total = text.Length,
+                    commit = true, revision = await Revision()
+                });
+            }
+            async Task<(string Id, string Text, string From)[]> Read(string ms, string vol) =>
+                [.. (await Ask("volume", new { manuscriptId = ms, volumeId = vol, from = 0 })).GetProperty("paragraphs").EnumerateArray()
+                    .Select(p => (p.GetProperty("id").GetString()!, p.GetProperty("text").GetString()!, p.GetProperty("provenance").GetString()!))];
+            string DiskFile(string id) => Directory.EnumerateFiles(home, id + ".json", SearchOption.AllDirectories).Single();
+
+            // A note taken from a conversation, and one the model wrote through an accepted proposal.
+            var bookId = (await Ask("createBook", new { name = "来源", revision = await Revision() })).GetProperty("book").GetProperty("id").GetString()!;
+            foreach (var body in new[] { "【问题】\n茶怎么煎？\n\n【回答】\n先候汤，再投茶。\n\n水沸三次即止。", "模型新建的一条。" })
+                await Ask("saveNote", new { bookId, title = "条", chunk = body, offset = 0, total = body.Length, commit = true, revision = await Revision() });
+            var bookFile = DiskFile(bookId);
+            var disk = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(bookFile))!;
+            disk["notes"]![0]!["capture"] = System.Text.Json.Nodes.JsonNode.Parse("""
+                {"callerIdentity":"a","dedupeKey":"k","entries":[{"role":"question","text":"茶怎么煎？"},{"role":"answer","text":"先候汤，再投茶。\n\n水沸三次即止。"}]}
+                """);
+            disk["notes"]![1]!["provenance"] = "model";
+            File.WriteAllText(bookFile, disk.ToJsonString());
+
+            var ms = (await Ask("copyBookToManuscript", new { bookId, revision = await Revision() })).GetProperty("manuscript").GetProperty("id").GetString()!;
+            var vols = (await Ask("manuscript", new { manuscriptId = ms, from = 0 })).GetProperty("volumes");
+            var first = vols[0].GetProperty("id").GetString()!;
+            var copied = await Read(ms, first);
+            Assert.Equal(["human", "model", "model"], copied.Select(p => p.From));
+            Assert.Equal(["model"], (await Read(ms, vols[1].GetProperty("id").GetString()!)).Select(p => p.From));
+
+            // A blank line inside a paragraph makes it two, so the stored form equals the text the model reads.
+            await Save(ms, first, new
+            {
+                paragraphs = new object[]
+                {
+                    new { id = (string?)null, text = "人写一。\n\n人写二。\n", originOp = "paste", sourceIds = Array.Empty<string>(), userEdited = false },
+                    new { id = copied[1].Id, text = copied[1].Text + "\n\n添一段。", originOp = "edit", sourceIds = new[] { copied[1].Id }, userEdited = true },
+                    new { id = (string?)null, text = "说来自一段已不存在的。", originOp = "edit", sourceIds = new[] { "p_gone" }, userEdited = false }
+                }
+            });
+            var saved = await Read(ms, first);
+            Assert.Equal(["人写一。", "人写二。", copied[1].Text, "添一段。", "说来自一段已不存在的。"], saved.Select(p => p.Text));
+            Assert.Equal(["human", "human", "model_edited", "model_edited", "model_edited"], saved.Select(p => p.From));
+            Assert.Equal(copied[1].Id, saved[2].Id);
+            Assert.Equal(5, saved.Select(p => p.Id).Distinct().Count());
+
+            // Kept as a new volume after a conflict: sources are looked up in the volume they came from.
+            var other = (await Ask("createVolume", new { manuscriptId = ms, title = "另存", revision = await Revision() })).GetProperty("volume").GetProperty("id").GetString()!;
+            await Save(ms, other, new
+            {
+                sourceVolumeId = first,
+                paragraphs = saved.Take(3).Select(p => new { id = (string?)null, text = p.Text, originOp = "edit", sourceIds = new[] { p.Id }, userEdited = false })
+            });
+            Assert.Equal(["human", "human", "model_edited"], (await Read(ms, other)).Select(p => p.From));
+
+            // An unreadable mark is damage, not human writing, and the file is left as it is.
+            var msFile = DiskFile(ms);
+            File.WriteAllText(msFile, File.ReadAllText(msFile).Replace("\"model_edited\"", "\"modle\"", StringComparison.Ordinal));
+            var damaged = File.ReadAllText(msFile);
+            Assert.Contains("modle", damaged, StringComparison.Ordinal);
+            var refusal = await Record.ExceptionAsync(async () =>
+            {
+                var reply = await Ask("volume", new { manuscriptId = ms, volumeId = first, from = 0 });
+                Assert.False(reply.TryGetProperty("paragraphs", out _));
+            });
+            Assert.False(refusal is Xunit.Sdk.XunitException, refusal?.Message);
+            Assert.Equal(damaged, File.ReadAllText(msFile));
         }
         finally
         {

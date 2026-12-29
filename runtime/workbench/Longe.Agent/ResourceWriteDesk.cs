@@ -449,17 +449,21 @@ public sealed partial class AgentDesk
         }
     }
 
-    private LiveResourceWriteCard? FindPendingUpdateCardForItem(string sessionId, string taskId, string containerId, string itemId)
+    private LiveResourceWriteCard? FindPendingUpdateCardForItem(
+        string sessionId, string taskId, string containerId, string itemId, string? beforeDigest = null)
     {
+        // Only a card that can really take the merge is exempt from the per-turn cap (R-18).
         lock (resourceWriteSync)
         {
             if (!resourceWriteCards.TryGetValue(sessionId, out var list)) return null;
             return list.FirstOrDefault(c =>
                 c.TaskId == taskId &&
                 c.Status == ResourceWriteCardStatus.Pending &&
+                !c.Busy &&
                 c.Mode == "update" &&
                 c.ContainerId == containerId &&
-                c.ItemId == itemId);
+                c.ItemId == itemId &&
+                (beforeDigest == null || c.BeforeDigest == beforeDigest));
         }
     }
 
@@ -711,7 +715,7 @@ public sealed partial class AgentDesk
                     return (Wire.Text(new ResourceWriteToolFailure(false, false, "REVOKED", "写入授权已撤回或代次已变化，迟到提议未生成差异卡。")), [], true);
                 Check(job, files: false);
                 var existingPending = op == ResourceWriteOp.Update
-                    ? FindPendingUpdateCardForItem(job.Session.Id, job.Id, args.ContainerId, itemId)
+                    ? FindPendingUpdateCardForItem(job.Session.Id, job.Id, args.ContainerId, itemId, beforeDigest)
                     : null;
                 var underPendingNow = existingPending != null || CountPendingCards(job.Session.Id, job.Id) < ResourceWritePolicy.MaxPendingCardsPerTurn;
                 var finalVerdict = ResourceWritePolicy.EvaluatePropose(
@@ -727,7 +731,7 @@ public sealed partial class AgentDesk
                 }
 
                 // M15 #339 Part 1, Shiye R-18: merge multiple same-turn edits to the same container/volume into ONE diff card.
-                if (existingPending != null && !existingPending.Busy)
+                if (existingPending != null)
                 {
                     var mergedBody = ResourceWriteTools.MergeSameItemBody(existingPending.BeforeBody, existingPending.AfterBody, args.Body);
                     var mergedTitle = !string.Equals(args.Title, beforeTitle, StringComparison.Ordinal) ? args.Title : existingPending.AfterTitle;
@@ -889,6 +893,11 @@ public sealed partial class AgentDesk
                 if (card.Busy) throw new DeskError("BUSY");
                 if (card.Status != ResourceWriteCardStatus.Pending)
                     throw new DeskError("STALE");
+                // R-18: a later proposal in the same turn may have changed this card while it was open. Consent covers
+                // only the text that was on screen, so accepting must name it; the card itself stays pending.
+                if (input.Accept && !string.Equals(input.ProposedDigest, card.ProposedDigest, StringComparison.Ordinal))
+                    return new ResourceWriteDecideReply(false, "pending", "CHANGED",
+                        "你查看期间，这张差异卡又合并了新的修改，尚未写入。请核对下面的最新内容后再决定。", card.ToSummary());
                 if (!input.Accept)
                 {
                     card.Status = ResourceWriteCardStatus.Rejected;

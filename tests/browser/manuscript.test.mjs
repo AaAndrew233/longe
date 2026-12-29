@@ -420,6 +420,69 @@ test('M15 #339 Part 1 / Manuscript container, notebook deep copy, provenance evo
   const diskAfterMerge = readDiskJson(`${msId}.json`).volumes[0].paragraphs
   assert.equal(diskAfterMerge[1].provenance, 'model_edited')
 
+  // Typing that goes on during a save is kept and stays unsaved, with the caret where it was.
+  const box = n => shFrame2.locator('#paragraphList .paraCard').nth(n).locator('.paraInput')
+  const holdSave = async () => {
+    let release, entered
+    const reached = new Promise(resolve => { entered = resolve })
+    const gate = new Promise(resolve => { release = resolve })
+    const handler = async route => {
+      if ((route.request().postData() || '').includes('saveVolume')) { entered(); await gate }
+      await route.continue()
+    }
+    await page.route('**/*', handler)
+    return { reached, release: async () => { release(); await page.waitForTimeout(100); await page.unroute('**/*', handler) } }
+  }
+  const saveNow = async () => {
+    await press(page, shFrame2.locator('#saveBtn'))
+    await shFrame2.locator('#status').getByText('已保存').waitFor()
+  }
+  await box(0).fill('甲段。\n\n乙段。')
+  const held = await holdSave()
+  await press(page, shFrame2.locator('#saveBtn'))
+  await held.reached
+  await box(2).click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('存时续写')
+  await held.release()
+  await shFrame2.locator('#status').getByText('有修改未保存').waitFor()
+  assert.equal(await shFrame2.locator('#paragraphList .paraCard').count(), 4, 'a blank line splits the saved paragraph')
+  assert.ok((await box(3).inputValue()).endsWith('存时续写'))
+  await page.keyboard.type('，再续')
+  assert.ok((await box(3).inputValue()).endsWith('存时续写，再续'), 'the caret stays after what was typed')
+  await saveNow()
+  const typedDisk = readDiskJson(`${msId}.json`).volumes[0].paragraphs
+  assert.deepEqual(typedDisk.slice(0, 2).map(p => p.text), ['甲段。', '乙段。'])
+  assert.ok(typedDisk[3].text.endsWith('存时续写，再续'))
+  assert.ok(typedDisk.every(p => p.provenance === 'model_edited'))
+
+  // The volume changes elsewhere: nothing is written over, and saving again keeps the text on screen as a new volume.
+  const msFile = findFile(env.LONGE_DEV_HOME, `${msId}.json`)
+  const elsewhere = JSON.parse(readFileSync(msFile, 'utf8'))
+  elsewhere.volumes[0].paragraphs[0].text = '别处改过的甲段。'
+  writeFileSync(msFile, JSON.stringify(elsewhere))
+  await box(1).fill('我这边改的乙段。')
+  await press(page, shFrame2.locator('#saveBtn'))
+  await shFrame2.locator('#status').getByText('两份都留').waitFor()
+  assert.equal(readDiskJson(`${msId}.json`).volumes[0].paragraphs[1].text, '乙段。')
+  await page.screenshot({ path: join(report, 'manuscript-conflict-light.png') })
+  const volumesBefore = elsewhere.volumes.length
+  await saveNow()
+  const kept = readDiskJson(`${msId}.json`).volumes
+  assert.equal(kept.length, volumesBefore + 1)
+  assert.equal(kept[0].paragraphs[0].text, '别处改过的甲段。')
+  assert.equal(kept.at(-1).paragraphs[1].text, '我这边改的乙段。')
+  assert.ok(kept.at(-1).paragraphs.every(p => p.provenance === 'model_edited'), 'kept text does not turn into human writing')
+
+  // Deleting a volume takes a second press.
+  const deleteVolume = shFrame2.locator('#deleteVolumeBtn')
+  await press(page, deleteVolume)
+  await deleteVolume.getByText('再点一次').waitFor()
+  assert.equal(readDiskJson(`${msId}.json`).volumes.length, volumesBefore + 1)
+  await press(page, deleteVolume)
+  await shFrame2.locator('#status').getByText('已删除分卷').waitFor()
+  assert.equal(readDiskJson(`${msId}.json`).volumes.length, volumesBefore)
+
   // Dark mode screenshot!
   await page.locator('#arrange').click()
   await page.locator('#settingsPage').waitFor()

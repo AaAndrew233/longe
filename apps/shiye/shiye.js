@@ -93,6 +93,7 @@ let activeVolume = null // { id, title, updatedAt, digest, paragraphs: [...] }
 let manuscriptDirty = false
 let volumeDirty = false
 let draftSeq = 0
+let armedDelete = null
 
 let busy = false
 let migrationDismissed = false
@@ -474,7 +475,39 @@ function renderCoverPicker(selectedColor) {
   }
 }
 
-function renderParagraphList() {
+// Where the caret is, counted in the whole volume. Paragraphs are joined by a blank line, so the count still holds
+// after a save has turned one paragraph with blank lines into several.
+function volumeCaret() {
+  const box = document.activeElement
+  const index = box?.classList?.contains('paraInput') ? Number(box.closest('.paraCard')?.dataset.index) : NaN
+  if (!activeVolume || !Number.isInteger(index)) return null
+  let before = 0
+  for (const p of activeVolume.paragraphs.slice(0, index)) before += p.text.length + 2
+  return [before + box.selectionStart, before + box.selectionEnd]
+}
+
+function placeVolumeCaret(start, end = start) {
+  let before = 0
+  const paras = activeVolume?.paragraphs || []
+  for (let i = 0; i < paras.length; i++) {
+    const length = paras[i].text.length
+    if (start <= before + length + 1 || i === paras.length - 1) {
+      const box = paragraphListEl.querySelector(`.paraCard[data-index="${i}"] .paraInput`)
+      const at = n => Math.max(0, Math.min(length, n - before))
+      box?.focus()
+      box?.setSelectionRange(at(start), at(end))
+      return
+    }
+    before += length + 2
+  }
+}
+
+function renderParagraphList(caret = volumeCaret()) {
+  drawParagraphList()
+  if (caret) placeVolumeCaret(...caret)
+}
+
+function drawParagraphList() {
   paragraphListEl.textContent = ''
   if (!activeVolume) return
   const paras = activeVolume.paragraphs
@@ -540,7 +573,6 @@ function renderParagraphList() {
     ta.value = p.text
     ta.placeholder = '输入或粘贴本段正文…（直接输入与粘贴新段按人写记）'
     ta.setAttribute('aria-label', `第 ${idx + 1} 段正文`)
-    ta.disabled = busy
 
     const syncCardProvenance = () => {
       card.dataset.provenance = p.provenance
@@ -627,7 +659,7 @@ function splitParagraphAt(index, cursor) {
   volumeDirty = true
   setStatus('已拆段，有修改未保存', 'dirty')
   saveBtn.disabled = busy
-  renderParagraphList()
+  renderParagraphList(null)
   const rightTa = paragraphListEl.querySelector(`.paraCard[data-index="${index + 1}"] .paraInput`)
   if (rightTa) rightTa.focus()
 }
@@ -654,7 +686,7 @@ function mergeParagraphWithNext(index) {
   volumeDirty = true
   setStatus('已合并段落，有修改未保存', 'dirty')
   saveBtn.disabled = busy
-  renderParagraphList()
+  renderParagraphList(null)
   const ta = paragraphListEl.querySelector(`.paraCard[data-index="${index}"] .paraInput`)
   if (ta) ta.focus()
 }
@@ -677,7 +709,7 @@ function insertParagraphAfter(index) {
   volumeDirty = true
   setStatus('有修改未保存', 'dirty')
   saveBtn.disabled = busy
-  renderParagraphList()
+  renderParagraphList(null)
   const ta = paragraphListEl.querySelector(`.paraCard[data-index="${at}"] .paraInput`)
   if (ta) ta.focus()
 }
@@ -688,7 +720,7 @@ function deleteParagraphAt(index) {
   volumeDirty = true
   setStatus('有修改未保存', 'dirty')
   saveBtn.disabled = busy
-  renderParagraphList()
+  renderParagraphList(null)
 }
 
 function renderManuscriptEditor() {
@@ -725,6 +757,7 @@ function renderManuscriptEditor() {
 }
 
 function render() {
+  disarmDelete()
   updateMigrationChrome()
   renderModeChrome()
   renderBooks()
@@ -927,6 +960,13 @@ async function refreshOutside(bookId = selectedBookId, noteId = selectedNoteId) 
   } catch { /* Keep current view; saving explains itself. */ }
 }
 
+// #336. A range counts Unicode code points; the text field counts UTF-16 units.
+function units(text, points) {
+  let at = 0
+  for (let n = 0; n < points && at < text.length; n++) at += text.codePointAt(at) > 0xffff ? 2 : 1
+  return at
+}
+
 async function openPointer(reference) {
   if (busy || hasDirty()) return setStatus('当前有未保存内容，请先保存，再点一次指针', 'error')
   if (typeof reference.id === 'string' && reference.id.startsWith('ms_')) {
@@ -940,6 +980,10 @@ async function openPointer(reference) {
     if (reference.itemId && selectedVolumeId !== reference.itemId) {
       return setStatus('找不到这一卷，它可能已被删除', 'error')
     }
+    if (reference.span && activeVolume?.id === reference.itemId) {
+      const text = activeVolume.paragraphs.map(p => p.text).join('\n\n')
+      placeVolumeCaret(units(text, reference.span.start), units(text, reference.span.end))
+    }
     return
   }
   viewMode = 'books'
@@ -947,11 +991,6 @@ async function openPointer(reference) {
   const known = selectedBookId === reference.id && (!reference.itemId || notes.some(n => n.id === reference.itemId))
   if (!known) return setStatus('找不到这条笔记，它可能已被删除', 'error')
   if (!reference.span || activeNote?.id !== reference.itemId) return
-  const units = (text, points) => {
-    let at = 0
-    for (let n = 0; n < points && at < text.length; n++) at += text.codePointAt(at) > 0xffff ? 2 : 1
-    return at
-  }
   const text = noteBody.value
   noteBody.focus()
   noteBody.setSelectionRange(units(text, reference.span.start), units(text, reference.span.end))
@@ -1126,8 +1165,22 @@ async function sendNote(note, title, body) {
   }
 }
 
+// The volume changed elsewhere, so the text on screen becomes a volume of its own. If only the first half of that
+// succeeds, the new volume is already the one being edited and the next save goes on from there.
+async function keepAsNewVolume(manuscriptId, vol) {
+  const res = await change('createVolume', { manuscriptId, title: (vol.title || '').trim().slice(0, 120) || '无题分卷' })
+  revision = res.revision
+  vol.sourceVolumeId = vol.id
+  vol.id = res.volume.id
+  vol.digest = res.volume.digest
+  vol.changedElsewhere = false
+  for (const p of vol.paragraphs) p.isNew = true
+  selectedVolumeId = vol.id
+}
+
 async function sendVolume(manuscriptId, vol) {
   const serialized = JSON.stringify({
+    sourceVolumeId: vol.sourceVolumeId || null,
     paragraphs: vol.paragraphs.map(p => ({
       id: p.isNew ? null : p.id,
       text: p.text,
@@ -1172,6 +1225,27 @@ async function sendVolume(manuscriptId, vol) {
   }
 }
 
+// What came back from the worker, plus what was typed while it was saving. Paragraphs cannot be added, moved or
+// removed during a save, so the sent ones line up with the stored ones; one with blank lines became several.
+function withLaterTyping(saved, live, sent) {
+  if (live.title === sent.title && live.paragraphs.every((p, i) => p.text === sent.texts[i])) return saved
+  let at = 0
+  const paragraphs = live.paragraphs.flatMap((p, i) => {
+    const stored = saved.paragraphs.slice(at, at += sent.texts[i].replace(/\n+$/, '').split('\n\n').length)
+    if (p.text === sent.texts[i] || !stored.length) return stored
+    const provenance = stored[0].provenance
+    return [{
+      ...stored[0],
+      text: p.text,
+      provenance: Prov.onUserEdit(provenance, true),
+      sourceIds: stored.map(s => s.id),
+      originOp: stored.length > 1 ? 'merge' : 'edit',
+      userEdited: true
+    }]
+  })
+  return { ...saved, title: live.title === sent.title ? saved.title : live.title, paragraphs }
+}
+
 async function saveAll() {
   if (busy || !hasDirty()) return
   busy = true
@@ -1198,6 +1272,7 @@ async function saveAll() {
       await fetchBookNotes(selectedBookId)
     }
     if (manuscriptDirty && activeManuscript && selectedManuscriptId) {
+      const typed = { ...activeManuscript }
       const updated = await change('updateManuscript', {
         manuscriptId: selectedManuscriptId,
         title: activeManuscript.title.trim().slice(0, 64) || '未命名书稿',
@@ -1206,22 +1281,28 @@ async function saveAll() {
         coverColor: activeManuscript.coverColor
       })
       revision = updated.revision
-      activeManuscript = {
-        ...activeManuscript,
-        title: updated.manuscript.title,
-        author: updated.manuscript.author,
-        summary: updated.manuscript.summary,
-        coverColor: updated.manuscript.coverColor
-      }
+      // What was typed while it was being saved is still unsaved.
       manuscriptDirty = false
+      for (const field of ['title', 'author', 'summary', 'coverColor']) {
+        if (activeManuscript[field] === typed[field]) activeManuscript[field] = updated.manuscript[field]
+        else manuscriptDirty = true
+      }
       await fetchManuscripts()
     }
     if (volumeDirty && activeVolume && selectedManuscriptId) {
-      await sendVolume(selectedManuscriptId, activeVolume)
-      volumeDirty = false
+      if (activeVolume.changedElsewhere) await keepAsNewVolume(selectedManuscriptId, activeVolume)
+      const sent = { title: activeVolume.title, texts: activeVolume.paragraphs.map(p => p.text) }
+      const stored = await sendVolume(selectedManuscriptId, activeVolume)
+      activeVolume.digest = stored.digest
       await fetchManuscripts()
+      const shown = activeManuscript
       await fetchManuscriptDetail(selectedManuscriptId)
-      activeVolume = await fetchVolumeDetail(selectedManuscriptId, selectedVolumeId)
+      if (manuscriptDirty) activeManuscript = { ...activeManuscript, title: shown.title, author: shown.author, summary: shown.summary, coverColor: shown.coverColor }
+      const saved = await fetchVolumeDetail(selectedManuscriptId, selectedVolumeId)
+      const caret = volumeCaret()
+      activeVolume = withLaterTyping(saved, activeVolume, sent)
+      volumeDirty = activeVolume !== saved
+      renderParagraphList(caret)
     }
     if (hasDirty()) setStatus('有修改未保存', 'dirty')
     else setStatus('已保存', 'ok')
@@ -1233,7 +1314,9 @@ async function saveAll() {
         setStatus('这条笔记已在别处改过。再按保存，会把你写的另存为一条，两份都留。', 'error')
         await fetchBookNotes(selectedBookId).catch(() => {})
       } else {
-        setStatus('本卷刚在别处改过，请刷新核对后再保存，未覆盖别处改动。', 'error')
+        // The same for a volume: nothing is written over, and what is on screen can still be saved.
+        if (activeVolume) activeVolume.changedElsewhere = true
+        setStatus('这一卷已在别处改过。再按保存，会把你写的另存为新的一卷，两份都留。', 'error')
       }
     } else {
       setStatus(explain(err), 'error')
@@ -1367,7 +1450,7 @@ async function moveVolume(volumeId, toIndex) {
   try {
     const res = await change('reorderVolume', { manuscriptId: ms.id, volumeId, toIndex })
     revision = res.revision
-    volumes = res.volumes || volumes
+    await fetchManuscriptDetail(ms.id)
     busy = false
     setStatus('已调整分卷顺序', 'ok')
     render()
@@ -1378,9 +1461,25 @@ async function moveVolume(volumeId, toIndex) {
   }
 }
 
+// A volume or a manuscript is a lot of writing and there is no undo, so removing one takes a second press.
+function disarmDelete() {
+  if (!armedDelete) return
+  clearTimeout(armedDelete.timer)
+  armedDelete.button.textContent = armedDelete.label
+  armedDelete = null
+}
+
+function confirmedDelete(button, question) {
+  if (armedDelete?.button === button) { disarmDelete(); return true }
+  disarmDelete()
+  armedDelete = { button, label: button.textContent, timer: setTimeout(disarmDelete, 5000) }
+  button.textContent = question
+  return false
+}
+
 deleteVolumeBtn.onclick = async () => {
   const ms = currentManuscript()
-  if (!ms || !activeVolume || busy) return
+  if (!ms || !activeVolume || busy || !confirmedDelete(deleteVolumeBtn, '再点一次，删除整卷')) return
   busy = true
   setStatus('正在删除分卷…')
   render()
@@ -1403,7 +1502,7 @@ deleteVolumeBtn.onclick = async () => {
 
 deleteManuscriptBtn.onclick = async () => {
   const ms = currentManuscript()
-  if (!ms || busy) return
+  if (!ms || busy || !confirmedDelete(deleteManuscriptBtn, '再点一次，删除整部书稿')) return
   busy = true
   setStatus('正在删除书稿…')
   render()

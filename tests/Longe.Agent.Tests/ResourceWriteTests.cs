@@ -239,6 +239,13 @@ public sealed class ResourceWriteTests : IDisposable
 
     private static JsonElement Elem(object o) => JsonSerializer.SerializeToElement(o, TestWire.Json);
 
+    /// <summary>What the trusted dialog sends: the decision together with the digest of the text it is showing.</summary>
+    private static JsonElement AcceptInput(AgentDesk desk, string session, string cardId)
+    {
+        var shown = Call(desk, "resourceWriteCard", new { session, cardId }, true);
+        return Elem(new { session, cardId, accept = true, proposedDigest = shown.GetProperty("proposedDigest").GetString() });
+    }
+
     private static JsonElement Call(AgentDesk desk, string operation, object input, bool trusted = false) =>
         Elem(desk.Invoke(operation, Elem(input), trusted));
 
@@ -373,7 +380,7 @@ public sealed class ResourceWriteTests : IDisposable
         Assert.False(detail2.GetProperty("majorChange").GetBoolean());
 
         var acceptRes = Assert.IsType<JsonElement>(await desk.ResourceWriteDecideHostAsync(
-            Elem(new { session = sid, cardId = card2Id, accept = true }), default));
+            AcceptInput(desk, sid, card2Id), default));
         Assert.True(acceptRes.GetProperty("ok").GetBoolean());
         Assert.Equal("applied", acceptRes.GetProperty("status").GetString());
         Assert.Equal(1, bridge.ApplyCalls);
@@ -386,7 +393,7 @@ public sealed class ResourceWriteTests : IDisposable
 
         // Re-deciding an already applied card must fail (one-time receipt cannot be reused).
         var replayEx = await Assert.ThrowsAsync<DeskError>(() =>
-            desk.ResourceWriteDecideHostAsync(Elem(new { session = sid, cardId = card2Id, accept = true }), default));
+            desk.ResourceWriteDecideHostAsync(AcceptInput(desk, sid, card2Id), default));
         Assert.Equal("STALE", replayEx.Code);
         Assert.Equal(1, bridge.ApplyCalls);
 
@@ -397,7 +404,7 @@ public sealed class ResourceWriteTests : IDisposable
         var card3Id = card3.GetProperty("cardId").GetString()!;
         Assert.Equal("create", card3.GetProperty("mode").GetString());
         var createRes = Assert.IsType<JsonElement>(await desk.ResourceWriteDecideHostAsync(
-            Elem(new { session = sid, cardId = card3Id, accept = true }), default));
+            AcceptInput(desk, sid, card3Id), default));
         Assert.True(createRes.GetProperty("ok").GetBoolean());
         Assert.Equal("applied", createRes.GetProperty("status").GetString());
         Assert.Equal(2, bridge.Books["bk_alpha"].Count);
@@ -435,7 +442,7 @@ public sealed class ResourceWriteTests : IDisposable
         var userDigest = bridge.MutateOutside("bk_alpha", "nt_a1", "冬季书单", "用户刚亲手改过的新内容，绝不可覆盖！");
 
         var res = Assert.IsType<JsonElement>(await desk.ResourceWriteDecideHostAsync(
-            Elem(new { session = sid, cardId, accept = true }), default));
+            AcceptInput(desk, sid, cardId), default));
         Assert.False(res.GetProperty("ok").GetBoolean());
         Assert.Equal("voided", res.GetProperty("status").GetString());
         Assert.Equal("DIGEST_MISMATCH", res.GetProperty("code").GetString());
@@ -686,7 +693,7 @@ public sealed class ResourceWriteTests : IDisposable
         bridge.CustomApply = (_, _, _, _, _, _, _, _) => throw new DeskError("PROVIDER_FAILED");
 
         var decideA = Assert.IsType<JsonElement>(await desk.ResourceWriteDecideHostAsync(
-            Elem(new { session = sid, cardId = cardA, accept = true }), default));
+            AcceptInput(desk, sid, cardA), default));
         Assert.False(decideA.GetProperty("ok").GetBoolean());
         Assert.Equal("outcome_unknown", decideA.GetProperty("status").GetString());
         Assert.False(decideA.GetProperty("card").GetProperty("applied").GetBoolean());
@@ -710,7 +717,7 @@ public sealed class ResourceWriteTests : IDisposable
         };
 
         var decideB = Assert.IsType<JsonElement>(await desk.ResourceWriteDecideHostAsync(
-            Elem(new { session = sid, cardId = cardB, accept = true }), default));
+            AcceptInput(desk, sid, cardB), default));
         Assert.False(decideB.GetProperty("ok").GetBoolean());
         Assert.Equal("outcome_unknown", decideB.GetProperty("status").GetString());
         Assert.False(decideB.GetProperty("card").GetProperty("applied").GetBoolean());
@@ -761,7 +768,7 @@ public sealed class ResourceWriteTests : IDisposable
             throw new DeskError("PROVIDER_FAILED");
         };
         var deciding = Task.Run(() => first.ResourceWriteDecideHostAsync(
-            Elem(new { session = sid, cardId = accepted, accept = true }), default));
+            AcceptInput(first, sid, accepted), default));
         await reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
 
         // What is on disk at this moment is what a killed process leaves behind.
@@ -959,10 +966,94 @@ public sealed class ResourceWriteTests : IDisposable
 
         // Accept single merged card -> applies ALL 3 edits in ONE atomic apply!
         var accepted = Assert.IsType<JsonElement>(await desk2.ResourceWriteDecideHostAsync(
-            Elem(new { session = sid2, cardId = vol1CardId, accept = true }), default));
+            AcceptInput(desk2, sid2, vol1CardId), default));
         Assert.True(accepted.GetProperty("ok").GetBoolean());
         Assert.Equal("applied", accepted.GetProperty("status").GetString());
         Assert.Equal(1, bridge.ApplyCalls);
         Assert.Equal(mergedAll, bridge.Books["bk_alpha"]["vol_1"].Body);
+    }
+
+    [Theory]
+    // The earlier edit touches two paragraphs that the later one also touches separately.
+    [InlineData("A\nB\nC\nD\nE", "A\nx\nE", "A\nB1\nC\nD1\nE", "A\nB1\nC\nD1\nE")]
+    // The later edit spans two earlier ones.
+    [InlineData("A\nB\nC\nD\nE", "A\nB1\nC\nD1\nE", "A\nx\nE", "A\nx\nE")]
+    // A new line right before, or right after, a line the other proposal rewrites.
+    [InlineData("A\nB\nC", "A\nn\nB\nC", "A\nB1\nC", "A\nn\nB1\nC")]
+    [InlineData("A\nB\nC", "A\nB1\nC", "A\nn\nB\nC", "A\nn\nB1\nC")]
+    [InlineData("A\nB\nC", "A\nB\nn\nC", "A\nB1\nC", "A\nB1\nn\nC")]
+    [InlineData("A\nB\nC", "A\nB1\nC", "A\nB\nn\nC", "A\nB1\nn\nC")]
+    // The later proposal already contains the earlier insertion.
+    [InlineData("A\nB", "A\nB\nn", "A\nB1\nn", "A\nB1\nn")]
+    [InlineData("A", "A\nn", "A\nn\nm", "A\nn\nm")]
+    [InlineData("A\nB", "A", "A\nB1", "A\nB1")]
+    public void MergingTwoProposalsNeverMisplacesOrDropsText(string origin, string earlier, string later, string expected) =>
+        Assert.Equal(expected, ResourceWriteTools.MergeSameItemBody(origin, earlier, later));
+
+    [Fact]
+    public void ProposalsThatShareNoParagraphMergeExactlyLikeApplyingBoth()
+    {
+        var random = new Random(339);
+        for (var round = 0; round < 4000; round++)
+        {
+            var count = random.Next(1, 9);
+            var origin = Enumerable.Range(0, count).Select(i => $"第{i}段").ToArray();
+            List<string> mine = [], theirs = [], both = [];
+            for (var i = 0; i < count; i++)
+            {
+                // Each paragraph is left alone, rewritten, deleted or followed by a new one, by one side only.
+                var action = random.Next(4);
+                var byFirst = random.Next(2) == 0;
+                string[] changed = action switch
+                {
+                    1 => [$"改{i}"],
+                    2 => [],
+                    3 => [origin[i], $"增{i}"],
+                    _ => [origin[i]]
+                };
+                mine.AddRange(byFirst ? changed : [origin[i]]);
+                theirs.AddRange(byFirst ? [origin[i]] : changed);
+                both.AddRange(changed);
+            }
+            if (mine.Count == 0 || theirs.Count == 0 || both.Count == 0) continue;
+            string Text(IEnumerable<string> rows) => string.Join("\n\n", rows);
+            var merged = ResourceWriteTools.MergeSameItemBody(Text(origin), Text(mine), Text(theirs));
+            string[] Rows(string text) => text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(both, Rows(merged));
+        }
+    }
+
+    [Fact]
+    public async Task ACardThatChangedWhileOpenIsNotAcceptedUnseen()
+    {
+        var bridge = new MockWriteBridge();
+        var model = new ScriptedModel(turn => turn.Messages.Any(m => m.Role == "tool")
+            ? Comp("已提交。")
+            : Comp("", new ToolCall("w1", "propose_resource_write", JsonSerializer.Serialize(new
+            {
+                containerId = "bk_alpha", mode = "update", itemId = "nt_a1",
+                expectedDigest = bridge.Books["bk_alpha"]["nt_a1"].Digest, title = "冬季书单", body = "改后的新内容。"
+            }))));
+        await using var desk = new AgentDesk(Binding(bridge), [model], workspaceTools: false);
+        var sid = NewSession(desk);
+        await GrantWriteAsync(desk, bridge, sid);
+        await SubmitAndWaitAsync(desk, sid, "改一下");
+        var cardId = Call(desk, "resourceWriteState", new { session = sid }).GetProperty("cards")[0].GetProperty("cardId").GetString()!;
+        var before = bridge.Books["bk_alpha"]["nt_a1"].Body;
+
+        foreach (var seen in new[] { null, new string('0', 64) })
+        {
+            var refused = Assert.IsType<JsonElement>(await desk.ResourceWriteDecideHostAsync(
+                Elem(new { session = sid, cardId, accept = true, proposedDigest = seen }), default));
+            Assert.False(refused.GetProperty("ok").GetBoolean());
+            Assert.Equal("CHANGED", refused.GetProperty("code").GetString());
+            Assert.Equal("pending", refused.GetProperty("status").GetString());
+            Assert.Equal(0, bridge.ApplyCalls);
+            Assert.Equal(before, bridge.Books["bk_alpha"]["nt_a1"].Body);
+        }
+
+        var accepted = Assert.IsType<JsonElement>(await desk.ResourceWriteDecideHostAsync(AcceptInput(desk, sid, cardId), default));
+        Assert.True(accepted.GetProperty("ok").GetBoolean());
+        Assert.Equal("改后的新内容。", bridge.Books["bk_alpha"]["nt_a1"].Body);
     }
 }

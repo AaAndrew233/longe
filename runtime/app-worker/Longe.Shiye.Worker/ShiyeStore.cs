@@ -138,6 +138,11 @@ internal sealed partial class ShiyeStore
         public string CreatedAt { get; set; } = "";
         public string UpdatedAt { get; set; } = "";
         public CaptureMetaDoc? Capture { get; set; }
+
+        /// <summary>R-17: set when an accepted model proposal wrote this note, and never cleared. <c>model</c> for a
+        /// note the model created, <c>model_edited</c> once both have written in it. Absent on notes written before
+        /// this was recorded.</summary>
+        public string? Provenance { get; set; }
     }
 
     private sealed class PendingUpload(string bookId, string? noteId, int total, DateTimeOffset created)
@@ -1084,6 +1089,8 @@ internal sealed partial class ShiyeStore
                 var curItem = new { id = existing.Id, title = existing.Title, updatedAt = existing.UpdatedAt, digest = previousDigest };
                 return Wire(new { ok = false, code = "DIGEST_MISMATCH", container = curContainer, item = curItem, previousDigest, detail = "写入前条目摘要已变化，已拒绝覆盖。" });
             }
+            if (existing.Body != body && existing.Provenance != ManuscriptProvenance.ModelWire)
+                existing.Provenance = ManuscriptProvenance.ModelEditedWire;
             existing.Title = title!;
             existing.Body = body;
             existing.UpdatedAt = ts;
@@ -1096,7 +1103,11 @@ internal sealed partial class ShiyeStore
             if (book.Notes.Any(n => n.Id == itemId))
                 return Wire(new { ok = false, code = "CONFLICT", detail = "目标条目编号已存在。" });
             previousDigest = "";
-            note = new NoteDoc { Id = itemId!, Title = title!, Body = body, CreatedAt = ts, UpdatedAt = ts };
+            note = new NoteDoc
+            {
+                Id = itemId!, Title = title!, Body = body, CreatedAt = ts, UpdatedAt = ts,
+                Provenance = ManuscriptProvenance.ModelWire
+            };
             book.Notes.Add(note);
         }
 
@@ -1408,6 +1419,8 @@ internal sealed partial class ShiyeStore
                     var nextTitle = NormalizeNoteTitle(title ?? existing.Title);
                     if (existing.Capture != null && (existing.Title != nextTitle || existing.Body != body))
                         existing.Capture.UserEdited = true;
+                    if (existing.Provenance == ManuscriptProvenance.ModelWire && existing.Body != body)
+                        existing.Provenance = ManuscriptProvenance.ModelEditedWire;
                     existing.Title = nextTitle;
                     existing.Body = body;
                     existing.UpdatedAt = ts;
@@ -1919,7 +1932,7 @@ internal sealed partial class ShiyeStore
     }
 
     private static string TruncationNotice(int totalChars) =>
-        $"\n\n[正文过长已截断，原文共 {totalChars} 字；完整内容待分段读取支持]";
+        $"\n\n[正文过长已截断，原文共 {totalChars} 字；完整内容请分段读取]";
 
     private static string TruncateBodyForWire(string body, int maxEscapedBytes)
     {

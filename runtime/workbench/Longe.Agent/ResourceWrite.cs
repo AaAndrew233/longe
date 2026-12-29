@@ -258,7 +258,7 @@ internal sealed record ResourceWriteContainersInput(string Session, string Provi
 internal sealed record ResourceWriteGrantInput(string Session, string ProviderKey, string ResourceId, string ResourceLabel = "", string? Executor = null, string? Choice = null);
 internal sealed record ResourceWriteRevokeInput(string Session, string? GrantId = null);
 internal sealed record ResourceWriteCardInput(string Session, string CardId);
-internal sealed record ResourceWriteDecideInput(string Session, string CardId, bool Accept);
+internal sealed record ResourceWriteDecideInput(string Session, string CardId, bool Accept, string? ProposedDigest = null);
 internal sealed record ResourceWriteReconcileInput(string Session, string CardId);
 
 internal sealed record ResourceWriteCardSummaryView(
@@ -369,8 +369,10 @@ internal static class ResourceWriteTools
 
     /// <summary>M15 #339 Part 1, Shiye R-18. Deterministic 3-way line-hunk merge for combining multiple
     /// same-turn proposed edits targeting the same volume/item relative to the common disk baseline <paramref name="baseBody"/>.
-    /// Disjoint hunks are both preserved; same-point appends concatenate cleanly without duplication; overlapping
-    /// hunks take the newer incoming edit.</summary>
+    /// Hunks that share no baseline line are both kept. Where they overlap, the whole connected region takes the
+    /// newer incoming version. Insertions at the edge of a replacement, or two insertions at one point, are both
+    /// kept, except that an earlier insertion the incoming text already repeats is not written twice. Incoming text
+    /// is never dropped.</summary>
     internal static string MergeSameItemBody(string baseBody, string currentAfter, string incomingAfter)
     {
         if (string.Equals(currentAfter, incomingAfter, StringComparison.Ordinal)) return incomingAfter;
@@ -378,92 +380,81 @@ internal static class ResourceWriteTools
         if (string.Equals(incomingAfter, baseBody, StringComparison.Ordinal)) return currentAfter;
 
         var baseLines = baseBody.Split('\n');
-        var curLines = currentAfter.Split('\n');
-        var incLines = incomingAfter.Split('\n');
+        var cur = DiffHunks(baseLines, currentAfter.Split('\n'));
+        var inc = DiffHunks(baseLines, incomingAfter.Split('\n'));
 
-        var curHunks = DiffHunks(baseLines, curLines);
-        var incHunks = DiffHunks(baseLines, incLines);
-        if (curHunks.Count == 0) return incomingAfter;
-        if (incHunks.Count == 0) return currentAfter;
-
-        var merged = new List<string>(Math.Max(curLines.Length, incLines.Length));
-        var pos = 0;
-        var ci = 0;
-        var ii = 0;
-
-        while (ci < curHunks.Count || ii < incHunks.Count)
+        var merged = new List<string>();
+        int pos = 0, ci = 0, ii = 0;
+        while (ci < cur.Count || ii < inc.Count)
         {
-            var hasC = ci < curHunks.Count;
-            var hasI = ii < incHunks.Count;
-
-            if (hasC && (!hasI || curHunks[ci].BaseEnd < incHunks[ii].BaseStart ||
-                (curHunks[ci].BaseEnd == incHunks[ii].BaseStart && curHunks[ci].BaseStart < incHunks[ii].BaseStart)))
+            // Two insertions at one point (for example two appends): keep both unless the later one is cumulative.
+            if (ci < cur.Count && ii < inc.Count && cur[ci].Inserts && inc[ii].Inserts && cur[ci].BaseStart == inc[ii].BaseStart)
             {
-                var h = curHunks[ci++];
-                AppendSlice(merged, baseLines, pos, h.BaseStart);
-                merged.AddRange(h.Replacement);
-                pos = h.BaseEnd;
-                continue;
-            }
-            if (hasI && (!hasC || incHunks[ii].BaseEnd < curHunks[ci].BaseStart ||
-                (incHunks[ii].BaseEnd == curHunks[ci].BaseStart && incHunks[ii].BaseStart < curHunks[ci].BaseStart)))
-            {
-                var h = incHunks[ii++];
-                AppendSlice(merged, baseLines, pos, h.BaseStart);
-                merged.AddRange(h.Replacement);
-                pos = h.BaseEnd;
-                continue;
-            }
-
-            // Same-point pure insertions (e.g., two separate appends at the end of a volume): combine unless cumulative.
-            var ch = curHunks[ci];
-            var ih = incHunks[ii];
-            if (ch.BaseStart == ch.BaseEnd && ih.BaseStart == ih.BaseEnd && ch.BaseStart == ih.BaseStart)
-            {
-                ci++;
-                ii++;
-                AppendSlice(merged, baseLines, pos, ch.BaseStart);
-                if (StartsWithLines(ih.Replacement, ch.Replacement))
+                var earlier = cur[ci++].Replacement;
+                var later = inc[ii++];
+                AppendSlice(merged, baseLines, pos, later.BaseStart);
+                if (!StartsWithLines(later.Replacement, earlier) && !EndsWithLines(later.Replacement, earlier))
                 {
-                    merged.AddRange(ih.Replacement);
+                    merged.AddRange(earlier);
+                    if (!string.IsNullOrEmpty(earlier[^1]) && !string.IsNullOrEmpty(later.Replacement[0])) merged.Add("");
                 }
-                else
-                {
-                    merged.AddRange(ch.Replacement);
-                    if (ch.Replacement.Length > 0 && ih.Replacement.Length > 0 &&
-                        !string.IsNullOrEmpty(ch.Replacement[^1]) && !string.IsNullOrEmpty(ih.Replacement[0]))
-                    {
-                        merged.Add("");
-                    }
-                    merged.AddRange(ih.Replacement);
-                }
-                pos = ch.BaseEnd;
+                merged.AddRange(later.Replacement);
+                pos = later.BaseStart;
                 continue;
             }
 
-            // Overlapping hunks on the same baseline region: consume all overlapping curHunks and take incoming.
-            var regionEnd = Math.Max(ch.BaseEnd, ih.BaseEnd);
-            var regionStart = Math.Min(ch.BaseStart, ih.BaseStart);
-            ii++;
-            while (ci < curHunks.Count && curHunks[ci].BaseStart < regionEnd)
+            // Grow one region from the first hunk until no remaining hunk of either side overlaps it.
+            var fromCurrent = ii >= inc.Count || (ci < cur.Count && Precedes(cur[ci], inc[ii]));
+            var first = fromCurrent ? cur[ci] : inc[ii];
+            var start = first.BaseStart;
+            var end = first.BaseEnd;
+            int cEnd = fromCurrent ? ci + 1 : ci, iEnd = fromCurrent ? ii : ii + 1;
+            while (true)
             {
-                regionEnd = Math.Max(regionEnd, curHunks[ci].BaseEnd);
-                ci++;
+                if (cEnd < cur.Count && cur[cEnd].BaseStart < end) end = Math.Max(end, cur[cEnd++].BaseEnd);
+                else if (iEnd < inc.Count && inc[iEnd].BaseStart < end) end = Math.Max(end, inc[iEnd++].BaseEnd);
+                else break;
             }
-            AppendSlice(merged, baseLines, pos, regionStart);
-            if (ih.BaseStart > regionStart)
-                AppendSlice(merged, baseLines, regionStart, ih.BaseStart);
-            merged.AddRange(ih.Replacement);
-            if (regionEnd > ih.BaseEnd)
-                AppendSlice(merged, baseLines, ih.BaseEnd, regionEnd);
-            pos = regionEnd;
+
+            AppendSlice(merged, baseLines, pos, start);
+            if (iEnd == ii)
+            {
+                // Only the earlier proposal touched this region. Skip an insertion the touching incoming hunk repeats.
+                var repeated = first.Inserts && inc.Any(h => !h.Inserts &&
+                    ((h.BaseEnd == start && EndsWithLines(h.Replacement, first.Replacement)) ||
+                     (h.BaseStart == start && StartsWithLines(h.Replacement, first.Replacement))));
+                if (!repeated) merged.AddRange(first.Replacement);
+            }
+            else
+            {
+                var at = start;
+                for (var k = ii; k < iEnd; k++)
+                {
+                    AppendSlice(merged, baseLines, at, inc[k].BaseStart);
+                    merged.AddRange(inc[k].Replacement);
+                    at = inc[k].BaseEnd;
+                }
+                AppendSlice(merged, baseLines, at, end);
+            }
+            pos = end;
+            ci = cEnd;
+            ii = iEnd;
         }
 
         AppendSlice(merged, baseLines, pos, baseLines.Length);
         return string.Join('\n', merged);
     }
 
-    private readonly record struct LineHunk(int BaseStart, int BaseEnd, string[] Replacement);
+    private readonly record struct LineHunk(int BaseStart, int BaseEnd, string[] Replacement)
+    {
+        internal bool Inserts => BaseStart == BaseEnd;
+    }
+
+    private static bool Precedes(LineHunk a, LineHunk b) =>
+        a.BaseStart < b.BaseStart || (a.BaseStart == b.BaseStart && a.BaseEnd < b.BaseEnd);
+
+    private static bool EndsWithLines(string[] full, string[] suffix) =>
+        suffix.Length <= full.Length && full.AsSpan(full.Length - suffix.Length).SequenceEqual(suffix);
 
     private static void AppendSlice(List<string> target, string[] source, int from, int to)
     {
