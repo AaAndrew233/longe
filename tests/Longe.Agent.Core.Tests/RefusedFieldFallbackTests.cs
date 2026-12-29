@@ -129,6 +129,8 @@ public sealed class RefusedFieldFallbackTests
     public static TheoryData<string> NegativeGatewayVectors => new()
     {
         // Refused values must remain user-visible errors
+        "Value 'xhigh' for parameter 'reasoning_effort' is not supported",
+        "Value 'a long custom value exceeding the previous prefix window' for field 'tool_choice' is unsupported",
         "Unsupported value: 'reasoning_effort' does not support 'xhigh' with this model. Supported values are: 'low', 'medium', and 'high'.",
         """{"error":{"message":"Unsupported value: 'reasoning_effort' is not supported with this model.","code":"invalid_value"}}""",
         "Value 'xhigh' for 'reasoning_effort' is not supported",

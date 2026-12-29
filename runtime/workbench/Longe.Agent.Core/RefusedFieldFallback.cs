@@ -176,7 +176,7 @@ public static partial class RefusedFieldFallback
     [GeneratedRegex(@"(?:unsupported|unknown|unrecognized|unexpected)(?: request| keyword| body| json)? (?:parameter|param|argument|field|name|property)|not support(?:ed)? param(?:eter)?s?:?|extra_forbidden|extra (?:inputs|fields) (?:are )?not permitted|additional properties are not allowed|unrecognized key(?:s|\(s\))?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ExplicitFieldRefusalMarkerPattern();
 
-    [GeneratedRegex(@"\bvalue\b[^.!?\r\n]{0,32}\bfor\s+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    [GeneratedRegex(@"\bvalue\b[^\r\n]*\bfor\s+(?:(?:parameter|param|field|argument|property)\s+)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex SuffixValueForPrefixPattern();
 
     [GeneratedRegex(@"\\*""([a-z0-9_\-\.]+)\\*""|(\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
@@ -623,8 +623,7 @@ public static partial class RefusedFieldFallback
         // 3. Suffix named-parameter style: "a" is not supported / property 'a' is unsupported
         foreach (Match m in SuffixNamePattern().Matches(text))
         {
-            var prefixStart = Math.Max(0, m.Index - 48);
-            var prefix = text[prefixStart..m.Index];
+            var prefix = text[..m.Index];
             if (SuffixValueForPrefixPattern().IsMatch(prefix))
                 continue;
             AddToken(m.Groups[1].Value);
