@@ -945,3 +945,7 @@ import Formal
 #print axioms Formal.WorkbenchModules.embedded_view_triple_liveness
 #print axioms Formal.WorkbenchModules.per_app_view_quota_enforced
 #print axioms Formal.WorkbenchModules.global_view_quota_enforced
+#print axioms Formal.Workbench.MaterialCard.read_once
+#print axioms Formal.Workbench.MaterialCard.exact_segment
+#print axioms Formal.Workbench.MaterialCard.no_click
+#print axioms Formal.Workbench.MaterialCard.invalid

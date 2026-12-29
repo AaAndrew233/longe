@@ -21,6 +21,7 @@
 | `GET` | `/health/ready` | Health | `covered` |
 | `GET` | `/health/startup` | Health | `covered` |
 | `GET` | `/` | Static Redirect | `covered` |
+| `GET` | `/api/lifecycle` | Auth & Control | `covered` |
 | `POST` | `/api/session` | Auth & Control | `covered` |
 | `POST` | `/api/shutdown` | Auth & Control | `covered` |
 | `POST` | `/api/ticket` | Auth & Control | `covered` |

@@ -14,6 +14,12 @@
   ],
   "provides": [
     {
+      "interface": "ai.longe.workbench.ask@1",
+      "operations": [
+        { "name": "offer", "effect": "write", "input": ["pointer", "label", "text", "question", "sensitivity", "guide"], "output": ["accepted", "reason"] }
+      ]
+    },
+    {
       "interface": "longe.workbench.models@1",
       "operations": [
         {
