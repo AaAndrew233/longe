@@ -635,6 +635,32 @@ public sealed class RefusedFieldFallbackReplayTests
         }
     }
 
+    [Fact]
+    public async Task SwitchOnly_PreservesSavedEnabledPreferenceWhenModelDefaultsOff()
+    {
+        await using var t = new TestSession();
+        await t.Desk.DisposeAsync();
+        var hub = new ProviderHub(t.App, _ => new FixtureSecret());
+        t.Desk = new AgentDesk(t.App, [new PracticeModel()], directory: hub);
+        var models = new[] { new { id = "ds", reasoningEfforts = new[] { "off", "low", "high" }, defaultReasoningEffort = "off" } };
+        var profile = new { kind = "deepseek", api = Protocols.Messages, models };
+        t.Call("provider", new { action = "save", route = "ds-gw", profile }, true);
+        hub.Remember("ds-gw", "ds", "high");
+        t.Call("provider", new
+        {
+            action = "save", route = "ds-gw",
+            profile = new { profile.kind, profile.api, models, modelCompat = new { ds = new { supportsReasoningEffort = false } } }
+        }, true);
+        hub.Remember("ds-gw/ds");
+        await using (var reloaded = new ProviderHub(t.App, _ => new FixtureSecret()))
+        {
+            Assert.Equal("low", reloaded.Default?.ReasoningEffort);
+            Assert.Equal("low", ((RouteModel)reloaded.Find("ds-gw/ds")!).Effort);
+        }
+        t.Call("provider", new { action = "save", route = "ds-gw", profile }, true);
+        Assert.Equal("high", hub.Default?.ReasoningEffort);
+    }
+
     [Theory]
     [InlineData(Protocols.Messages, "output_config")]
     [InlineData(Protocols.Chat, "reasoning_effort")]

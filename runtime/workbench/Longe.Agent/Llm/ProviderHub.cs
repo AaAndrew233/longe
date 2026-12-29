@@ -178,7 +178,21 @@ internal sealed class ProviderHub : IAsyncDisposable
         Wire.Write(KeysFile,JsonSerializer.SerializeToUtf8Bytes(keys.Order(StringComparer.Ordinal).ToArray(),AgentJsonContext.Strict.StringArray));
     }
 
-    internal ModelSelection? Default { get { lock (gate) return settings.Default; } }
+    internal ModelSelection? Default
+    {
+        get
+        {
+            lock (gate)
+            {
+                var selected=settings.Default;
+                if (selected?.ReasoningEffort is not { } wanted ||
+                    !settings.Profiles.TryGetValue(selected.Provider,out var profile) ||
+                    ModelCatalog.Resolve(profile,selected.Model) is not { } model)
+                    return selected;
+                return selected with { ReasoningEffort=ModelCatalog.EffectiveEffort(profile,model,wanted) };
+            }
+        }
+    }
     internal bool HasProviders { get { lock (gate) return settings.Profiles.Count>0; } }
     // D-43 / R-33. Raised outside gate with the affected route (or null for order) so UsageService drops stale readings.
     internal event Action<string?>? Changed;
@@ -546,10 +560,11 @@ internal sealed class ProviderHub : IAsyncDisposable
     {
         lock (gate)
         {
+            var selected=Default;
             return new ProviderDirectoryView(
                 vaultAvailable,issue,rejected,
-                settings.Default==null ? null : new ProviderDefaultView(settings.Default.Provider,settings.Default.Model,
-                    settings.Default.ReasoningEffort,settings.Default.Id),
+                selected==null ? null : new ProviderDefaultView(selected.Provider,selected.Model,
+                    selected.ReasoningEffort,selected.Id),
                 settings.Groups.Select(DescribeGroup).ToArray(),
                 settings.Profiles.Values.Select(p=>
                 {
@@ -881,7 +896,11 @@ internal sealed class ProviderHub : IAsyncDisposable
     internal void Remember(string id)
     {
         if (id.IndexOf('/')<=0 && !id.StartsWith(ModelGroup.Prefix,StringComparison.Ordinal)) return;
-        Remember(id,Default is { } d && d.Id==id ? d.ReasoningEffort : null);
+        lock (gate)
+        {
+            // Re-selecting the same model without an effort change preserves its stored preference.
+            if (settings.Default?.Id!=id) Remember(id,null);
+        }
     }
 
     internal void Remember(string id,string? effort)
