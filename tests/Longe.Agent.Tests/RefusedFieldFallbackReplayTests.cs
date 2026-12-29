@@ -670,15 +670,23 @@ public sealed class RefusedFieldFallbackReplayTests
         var hub = new ProviderHub(t.App, _ => new FixtureSecret());
         t.Desk = new AgentDesk(t.App, [new PracticeModel()], directory: hub);
         var models = new[] { new { id = "ds", reasoningEfforts = new[] { "off", "low", "high" }, defaultReasoningEffort = "off" } };
-        var profile = new { kind = "deepseek", api = Protocols.Messages, models };
+        var profile = new { kind = "deepseek", api = Protocols.Messages, baseURL = "http://127.0.0.1:32109/v1", models };
         t.Call("provider", new { action = "save", route = "ds-gw", profile }, true);
-        hub.Remember("ds-gw", "ds", "high");
+        void SelectHigh() => t.Call("route", new
+        {
+            session = t.Id, expected = t.Snapshot().GetProperty("seq").GetInt64(),
+            model = "ds-gw/ds", references = Array.Empty<long>(), external = true,
+            reasoningEffort = "high", setReasoningEffort = true
+        }, true);
+        SelectHigh();
         t.Call("provider", new
         {
             action = "save", route = "ds-gw",
-            profile = new { profile.kind, profile.api, models, modelCompat = new { ds = new { supportsReasoningEffort = false } } }
+            profile = new { profile.kind, profile.api, profile.baseURL, models, modelCompat = new { ds = new { supportsReasoningEffort = false } } }
         }, true);
-        hub.Remember("ds-gw/ds");
+        Assert.False(t.Snapshot().GetProperty("authorized").GetBoolean());
+        SelectHigh();
+        Assert.True(t.Snapshot().GetProperty("authorized").GetBoolean());
         await using (var reloaded = new ProviderHub(t.App, _ => new FixtureSecret()))
         {
             Assert.Equal("high", reloaded.Default?.ReasoningEffort);

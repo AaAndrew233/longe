@@ -308,8 +308,15 @@ public sealed partial class AgentDesk
         // D-66: hidden models may be named explicitly; disabled ones only remain on their existing session.
         if (input.Model!=s.Model && providers!=null && model is not LocalAgent && !providers.IsOffered(model)) throw new DeskError("NO_ROUTE");
         if (model.Profile.External!=input.External) throw new DeskError("NO_ROUTE");
+        // Reauthorization resubmits the session's stored effort, which compat may now hide.
+        var restoreEffort=false;
         if (model is RouteModel checkedRoute && input.SetReasoningEffort && input.ReasoningEffort!=null &&
-            !checkedRoute.SupportsEffort(input.ReasoningEffort)) throw new DeskError("UNSUPPORTED");
+            !checkedRoute.SupportsEffort(input.ReasoningEffort))
+        {
+            restoreEffort=input.Model==s.Model && !view.Grant.External && input.ReasoningEffort==s.Effort &&
+                checkedRoute.ConfiguredEffort(input.ReasoningEffort);
+            if (!restoreEffort) throw new DeskError("UNSUPPORTED");
+        }
         if (model is GroupModel && input.ReasoningEffort!=null && !ModelGroup.Efforts.Contains(input.ReasoningEffort))
             throw new DeskError("UNSUPPORTED");
         if (model is not (RouteModel or GroupModel) && input.SetReasoningEffort && input.ReasoningEffort!=null)
@@ -352,7 +359,7 @@ public sealed partial class AgentDesk
         // DSH selectModel: a confirmed provider model becomes the default offered to the next session.
         if (model is RouteModel or GroupModel)
         {
-            if (input.SetReasoningEffort) providers?.Remember(input.Model,input.ReasoningEffort);
+            if (input.SetReasoningEffort) providers?.Remember(input.Model,input.ReasoningEffort,restoreEffort);
             else providers?.Remember(input.Model);
         }
         CancelConsolidation(s.Id);

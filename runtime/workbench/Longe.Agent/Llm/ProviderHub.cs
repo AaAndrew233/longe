@@ -884,12 +884,14 @@ internal sealed class ProviderHub : IAsyncDisposable
         throw new DeskError("BAD_INPUT");
 
     /// <summary>DSH selectModel: a confirmed choice also becomes the default for the next session.</summary>
-    internal void Remember(string? provider,string? model,string? effort)
+    internal void Remember(string? provider,string? model,string? effort,bool restoreEffort=false)
     {
         lock (gate)
         {
             if (provider==null || model==null) { Persist(settings.WithDefault(null)); return; }
-            var descriptor=ModelCatalog.Resolve(Known(provider),model) ?? throw new DeskError("MODEL");
+            var profile=Known(provider);
+            var descriptor=(restoreEffort ? ModelCatalog.ConfiguredCatalog(profile).FirstOrDefault(m=>m.Id==model)
+                : ModelCatalog.Resolve(profile,model)) ?? throw new DeskError("MODEL");
             if (effort!=null && !descriptor.ReasoningEfforts.Contains(effort)) throw new DeskError("UNSUPPORTED");
             var next=new ModelSelection(provider,model,effort);
             if (next!=settings.Default) Persist(settings.WithDefault(next));
@@ -906,7 +908,7 @@ internal sealed class ProviderHub : IAsyncDisposable
         }
     }
 
-    internal void Remember(string id,string? effort)
+    internal void Remember(string id,string? effort,bool restoreEffort=false)
     {
         if (id.StartsWith(ModelGroup.Prefix,StringComparison.Ordinal))
             lock (gate)
@@ -919,7 +921,7 @@ internal sealed class ProviderHub : IAsyncDisposable
             }
         var slash=id.IndexOf('/');
         if (slash<=0) throw new DeskError("MODEL");
-        Remember(id[..slash],id[(slash+1)..],effort);
+        Remember(id[..slash],id[(slash+1)..],effort,restoreEffort);
     }
 
     // Require and request construction run inside the async adapter. Their
@@ -1383,6 +1385,8 @@ internal sealed class RouteModel(ProviderHub hub,ProviderProfile route,ModelDesc
     internal bool Disabled=>hub.IsDisabled(this);
     internal bool Suspended=>hub.IsSuspended(this);
     internal bool Visible=>hub.IsVisible(this);
+    internal bool ConfiguredEffort(string level)=>ModelCatalog.ConfiguredCatalog(route)
+        .Any(m=>m.Id==model.Id && m.ReasoningEfforts.Contains(level));
     internal bool SupportsEffort(string level)=>model.ReasoningEfforts.Contains(level);
     /// <summary>The conversation's level, then the saved default for this model, then the model's own.</summary>
     internal string? Effort=>effort switch
