@@ -46,6 +46,43 @@ public sealed partial class CenterScenarios
         finally { folder.Delete(recursive:true); }
     }
 
+    // A-88, R-41. NativeAOT cannot fall back to the system dotnet or a sibling app.
+    [Fact]
+    public void NativeHostRequiresItsSharedWorkerAndRuntime()
+    {
+        if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux()) return;
+        var folder = Directory.CreateTempSubdirectory("longe-native-worker-");
+        try
+        {
+            var binary = Path.Combine(folder.FullName, "Longe.Host");
+            File.WriteAllBytes(binary, []);
+            Assert.Null(WorkerRuntime.Native(binary));
+            var runtime = folder.CreateSubdirectory("worker");
+            var extension = OperatingSystem.IsMacOS() ? ".dylib" : ".so";
+            string[] components = ["libhostfxr" + extension, "libhostpolicy" + extension, "libcoreclr" + extension,
+                "System.Private.CoreLib.dll", "Longe.BundledWorker", "Longe.BundledWorker.dll",
+                "Longe.BundledWorker.runtimeconfig.json", "Longe.BundledWorker.deps.json"];
+            foreach (var name in components) File.WriteAllBytes(Path.Combine(runtime.FullName, name), []);
+            var launcher = Path.Combine(runtime.FullName, "Longe.BundledWorker");
+            Assert.Equal(launcher, WorkerRuntime.Native(binary)?.Starter);
+            foreach (var name in components)
+            {
+                var path = Path.Combine(runtime.FullName, name);
+                File.Delete(path);
+                Assert.Null(WorkerRuntime.Native(binary));
+                File.CreateSymbolicLink(path, binary);
+                Assert.Null(WorkerRuntime.Native(binary));
+                File.Delete(path);
+                File.WriteAllBytes(path, []);
+            }
+            var elsewhere = Path.Combine(folder.FullName, "other");
+            Directory.Move(runtime.FullName, elsewhere);
+            Directory.CreateSymbolicLink(runtime.FullName, elsewhere);
+            Assert.Null(WorkerRuntime.Native(binary));
+        }
+        finally { folder.Delete(recursive:true); }
+    }
+
     private const string Box = "test.box.notes@1";
     private static readonly TimeSpan Soon = TimeSpan.FromSeconds(30);
     private static readonly WorkerLimits Quick = new(TimeSpan.FromSeconds(20),TimeSpan.FromMinutes(5),TimeSpan.FromSeconds(3));
@@ -319,8 +356,13 @@ public sealed partial class CenterScenarios
         Assert.Equal(("held","exited"),Now(center,box));
         Assert.Equal("PROVIDER_STOPPED",await AskBox(center,user));
         Assert.Equal(3,Starts(box));
-        // Nothing of the refused version stays.
-        Assert.Equal([VerifiedPackage.Hash(shelf.Items[0].Program!)],Directory.GetDirectories(Path.Combine(home,"applications",box,"program"))
+        // R-2. Settle queues removal behind the worker's exit. Observe the actual cleanup,
+        // then require the complete retained set to contain only the original version.
+        var programs = Path.Combine(home,"applications",box,"program");
+        var rejected = VerifiedPackage.Hash(shelf.Items[1].Program!);
+        await Eventually(() => !Directory.Exists(Path.Combine(programs,rejected)) &&
+            !File.Exists(Path.Combine(programs,rejected + ".zip")),"the refused program is gone");
+        Assert.Equal([VerifiedPackage.Hash(shelf.Items[0].Program!)],Directory.GetDirectories(programs)
             .Select(d => Path.GetFileName(d)!).ToArray());
         await Close(host);
     }
