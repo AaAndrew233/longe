@@ -834,8 +834,18 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var job=activeJob!;
         var files=s.DraftFiles;
         // R-25 & R-51: validate attachments and egress binding BEFORE persisting steerAccepted.
-        if (files.Any(f=>f.Image) && !job.Model.Profile.Images) throw new DeskError("NO_IMAGES");
-        foreach (var stamp in files) _=Load(stamp);
+        var profile=job.Model.Profile;
+        if (files.Any(f=>f.Image) && !profile.Images) throw new DeskError("NO_IMAGES");
+        foreach (var stamp in files)
+        {
+            var data=Load(stamp);
+            // D-114. The active route may have a lower limit than the selected group.
+            if (!stamp.Image || profile.MaxImageDimension<=0) continue;
+            var (width,height)=Attachments.Measure(data);
+            if (Math.Max(width,height)>profile.MaxImageDimension)
+                throw new DeskError("IMAGE_DIMENSION_LIMIT",
+                    Attachments.DimensionLimitMessage(stamp.Name,width,height,profile.Label,profile.MaxImageDimension));
+        }
         job.Grant.Check();
         ValidateModel(job.Model,job.Snapshot,job.Grant,job.Write,s.Id,job.Id);
 

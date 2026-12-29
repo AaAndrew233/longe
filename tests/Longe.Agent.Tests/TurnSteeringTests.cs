@@ -635,6 +635,28 @@ public sealed class TurnSteeringTests
             await t2.Wait();
         }
 
+        // D-114. Reject an oversized image before accepting it or ending the active task.
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var limited = new ControlledModel(async (_, _, _, token) =>
+        {
+            started.TrySetResult();
+            await finish.Task.WaitAsync(token);
+            return new Completion("原任务完成", [], new(10, 5));
+        });
+        var (limitedSession, _) = CreateProjectSession(limited);
+        await using (limitedSession)
+        {
+            limitedSession.Send("先看看");
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Attach(limitedSession, "large.png", "image/png", AttachmentTests.Png(2049, 64));
+            Assert.Equal("IMAGE_DIMENSION_LIMIT", Assert.Throws<DeskError>(() => Steer(limitedSession, "补图")).Code);
+            Assert.Empty(limitedSession.Notes("steerAccepted"));
+            Assert.Single(limitedSession.Snapshot().GetProperty("attachments").EnumerateArray());
+            finish.TrySetResult();
+            Assert.Equal("completed", (await limitedSession.Wait()).GetProperty("phase").GetString());
+        }
+
         // Case 3: R-51 external revoke stops task and settles queued steer as steerNotDelivered (REVOKED).
         var streamingRevoke = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var extModel = new ControlledModel(async (_, _, onText, token) =>
