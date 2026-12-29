@@ -64,6 +64,9 @@ public sealed class RefusedFieldFallbackReplayTests
                         Seen.Enqueue((path, raw));
                         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(raw) ? "{}" : raw);
                         var (status, contentType, body) = this.handler(path, doc.RootElement);
+                        // A retry can reach a kept-alive connection before this response is closed, and
+                        // HttpListener then drops it. Give every request its own connection.
+                        resp.KeepAlive = false;
                         resp.StatusCode = status;
                         resp.ContentType = contentType;
                         var bytes = Wire.Utf8.GetBytes(body);
