@@ -54,6 +54,13 @@ class AlmaReviewTests(unittest.TestCase):
             errors, _ = REVIEW_ALMA.check_ledger(temp_root)
             self.assertEqual(errors, [])
 
+            # Include registered ports so only the deliberately damaged fixture fails.
+            manifest = json.loads((ROOT / "tests/alma/baselines.json").read_text(encoding="utf-8"))
+            for entry in manifest["files"]:
+                for target in entry["portedTargets"]:
+                    (temp_root / target).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(ROOT / target, temp_root / target)
+
             # 1) Tampered blob SHA in docs/alma-reference.md must fail
             doc = temp_root / "docs/alma-reference.md"
             original_doc = doc.read_text(encoding="utf-8")

@@ -636,43 +636,6 @@ async function settled(result){
   if(dirty)await flush()
   actions()
 }
-function latestAnnouncedTurn(){
-  if(!state||!session||state.readOnly||state.archived||state.busy||state.orphan||state.pending||pending||sending)return null
-  const last=traceModel.turns.at(-1)
-  if(!last||last.phase!=='completed')return null
-  const check=(state.turnChecks||[]).find(c=>c.task===last.id&&c.announcedNotDone)
-  if(check)return check
-  const ans=events.findLast(e=>e.item.kind==='answer'&&e.item.task===last.id)
-  if(ans?.item.code==='ANNOUNCED_NOT_DONE')return {task:last.id,announcedAction:ans.item.announcedAction||null}
-  return null
-}
-function renderAnnouncedContinue(){
-  const bar=$('announcedContinue')
-  if(!bar)return
-  const hit=latestAnnouncedTurn()
-  const focused=!hit&&document.hasFocus()&&bar.contains(document.activeElement)
-  bar.hidden=!hit
-  if(focused)input.focus({preventScroll:true})
-  if(!hit)return
-  const text=announcedNotDoneText(hit.announcedAction)
-  if($('announcedContinueText').textContent!==text)$('announcedContinueText').textContent=text
-}
-async function continueAnnounced(){
-  // R-2, #277 Tier A. Clicking "继续" submits an ordinary user request; never auto-sends.
-  if(!latestAnnouncedTurn()||sending||presenting||opening||starting||pending||conflict||spacePaused()||aborted||composing)return
-  if(draftFiles().length||(input.value.trim()&&input.value.trim()!=='继续')){
-    alertBox('输入框里已有草稿，请先发送或清空后再点「继续」。')
-    return
-  }
-  if(input.value!=='继续'){
-    input.value='继续'
-    dirty=true
-    edits++
-    resize()
-    actions()
-  }
-  await send()
-}
 // S-97. Only Host-delivered wiring requests reach this handler. Keep previews in
 // this document, outside draft autosave, sessionStorage and the message ledger.
 const materialCards=[]
@@ -769,6 +732,43 @@ async function readyMaterials(){
     }
     throw new Error('PROVIDER_STOPPED')
   }
+}
+function latestAnnouncedTurn(){
+  if(!state||!session||state.readOnly||state.archived||state.busy||state.orphan||state.pending||pending||sending)return null
+  const last=traceModel.turns.at(-1)
+  if(!last||last.phase!=='completed')return null
+  const check=(state.turnChecks||[]).find(c=>c.task===last.id&&c.announcedNotDone)
+  if(check)return check
+  const ans=events.findLast(e=>e.item.kind==='answer'&&e.item.task===last.id)
+  if(ans?.item.code==='ANNOUNCED_NOT_DONE')return {task:last.id,announcedAction:ans.item.announcedAction||null}
+  return null
+}
+function renderAnnouncedContinue(){
+  const bar=$('announcedContinue')
+  if(!bar)return
+  const hit=latestAnnouncedTurn()
+  const focused=!hit&&document.hasFocus()&&bar.contains(document.activeElement)
+  bar.hidden=!hit
+  if(focused)input.focus({preventScroll:true})
+  if(!hit)return
+  const text=announcedNotDoneText(hit.announcedAction)
+  if($('announcedContinueText').textContent!==text)$('announcedContinueText').textContent=text
+}
+async function continueAnnounced(){
+  // R-2, #277 Tier A. Clicking "继续" submits an ordinary user request; never auto-sends.
+  if(!latestAnnouncedTurn()||sending||presenting||opening||starting||pending||conflict||spacePaused()||aborted||composing)return
+  if(draftFiles().length||materialCards.length||(input.value.trim()&&input.value.trim()!=='继续')){
+    alertBox('输入框里已有草稿或材料，请先发送或清空后再点「继续」。')
+    return
+  }
+  if(input.value!=='继续'){
+    input.value='继续'
+    dirty=true
+    edits++
+    resize()
+    actions()
+  }
+  await send()
 }
 async function send(){
   if(sending||presenting||opening||starting||pending||conflict||spacePaused()||!state||state.busy||adding.length||!input.value.trim()&&!draftFiles().length||imageRefused()||oversizeImages().length>0||aborted||composing)return

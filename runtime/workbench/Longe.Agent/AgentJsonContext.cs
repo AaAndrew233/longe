@@ -298,11 +298,13 @@ internal sealed record ProviderModelView(
     string Id, string Model, string Name, string? Description, int ContextWindow, int MaxTokens, int MaxImageDimension,
     string[] Input, string[] ReasoningEfforts, string? DefaultReasoningEffort, bool DefaultEnabled,
     bool Visible, bool Disabled, bool Enabled);
+internal sealed record RefusedFallbackView(string Route, string Model, string ModelName, string WireModel,
+    string[] Fields, JsonObject CompatPatch, bool UsageUnreported, string Notice);
 internal sealed record ProviderItemView(
     string Route, string Label, string? DisplayName, string Kind, string Api, string BaseUrl,
     string? DefaultBaseUrl, bool BaseUrlEditable, int MaxRetries, int? DefaultMaxImageDimension, string? Template, bool Suspended,
     string EgressTrustLevel, bool IsLoopback, bool HasCustomModels, bool HasCatalogDefault, int DisableOverrideCount, int VisibilityOverrideCount,
-    string Key, JsonNode? Profile, ProviderDiscoveryView? Discovery, ProviderModelView[] Models);
+    string Key, JsonNode? Profile, RefusedFallbackView[] RefusedFallbacks, ProviderDiscoveryView? Discovery, ProviderModelView[] Models);
 internal sealed record ProviderTemplateView(
     string Id, string Name, string Api, string BaseUrl, bool NeedsBaseUrl, bool BaseUrlEditable,
     bool RequiresApiKey, string? DocsUrl, string? RegionHint, int? DefaultMaxImageDimension, int Models, bool Added);
