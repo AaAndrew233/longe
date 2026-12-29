@@ -1193,7 +1193,8 @@ internal sealed class ProviderHub : IAsyncDisposable
             request.Content=new ByteArrayContent(payload);
             request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
             using var headerCts=CancellationTokenSource.CreateLinkedTokenSource(token,stop.Token);
-            using var headerTimer=clock.CreateTimer(static s=>((CancellationTokenSource)s!).Cancel(),headerCts,
+            // D-108. Drain queued callbacks before disposing their cancellation source.
+            await using var headerTimer=clock.CreateTimer(static s=>((CancellationTokenSource)s!).Cancel(),headerCts,
                 TimeSpan.FromSeconds(300),Timeout.InfiniteTimeSpan);
             HttpResponseMessage response;
             try
