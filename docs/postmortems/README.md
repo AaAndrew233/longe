@@ -14,9 +14,26 @@
 
 ## 按模块索引
 
+### 拾页笔记
+
+- [354-shiye-mixed-note.md](354-shiye-mixed-note.md) — 两个窗口同时读写时，长笔记混入旧版开头（PR #354）
+
 ### Host / Terminal
 
 - [001-terminal-dispose-lock-deadlock.md](001-terminal-dispose-lock-deadlock.md) — `TerminalHub` 与核心宿主组件在持锁状态下同步进入异步释放并等待 `ContinueWith` 自旋死锁（PR #193）
+- [014-otty-zsh-keymap.md](014-otty-zsh-keymap.md) — 终端验收继承 vi 键位，Esc 后的尺寸查询只输入了 `ze`（S-45）
+
+### Host / Browser
+
+- [034-note-save-pointer.md](034-note-save-pointer.md) — 多页面验收在随记收到首次点击前就开始等待保存回执（A-34 至 A-36）
+
+### Host / Lifecycle
+
+- [291-lifecycle-route.md](291-lifecycle-route.md) — 生命周期查询遗漏路由对拍与所有者鉴权（#280 / PR #291）
+
+### Host / 应用管理
+
+- [359-wiring-late-refresh.md](359-wiring-late-refresh.md) — 旧查询覆盖确认或撤回后的接线列表（PR #359）
 
 ### Host / Storage
 
@@ -31,6 +48,8 @@
 - [003-turn-check-interrupted-exit-zero-and-redraw-error.md](003-turn-check-interrupted-exit-zero-and-redraw-error.md) — 宿主中断后未闭合工具误报「均退出 0」与「只读」，无答复回合重绘核对卡抛 `NotFoundError`（PR #162）
 
 ### Workbench / UI
+
+- [087-interview-first-option.md](087-interview-first-option.md) — 紧凑窗访谈首个选项的反例被操作栏截断（D-87）
 
 - [004-workbench-esc-stop-swallowed-during-submit-settle.md](004-workbench-esc-stop-swallowed-during-submit-settle.md) — 停止按钮已可点但发送收尾标记仍为真时第一次 `Esc` 被吞，需按三次才能停止（PR #201）
 
