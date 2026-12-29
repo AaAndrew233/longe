@@ -587,8 +587,10 @@ test('D-67 / Cindy-style full-screen Settings: search, new preferences, send sho
   await sp.waitFor()
   await shot(page,'settings-general-light')
 
-  // Verify 11 reorganized navigation tabs (including accounts from M15 #346 and web search & fetch from #310) and zero native form controls inside Settings.
-  assert.equal(await sp.locator('.spNavItem[role=tab]').count(),11)
+  // D-67, M15 #331, #310. Check the complete navigation, including the trusted accounts page and web access.
+  assert.deepEqual(await sp.locator('.spNavItem[role=tab]').evaluateAll(items => items.map(item => item.dataset.tab)),[
+    'general','appearance','providers','web','usage','terminal','shortcuts','apps','accounts','help','about'
+  ])
   assert.equal(await sp.locator('#settingsTab-web').isVisible(),true)
   assert.equal(await sp.evaluate(root=>[...root.querySelectorAll('select,input')]
     .filter(e=>e.matches('select')||!['text','password','file'].includes(e.type)).length),0)
