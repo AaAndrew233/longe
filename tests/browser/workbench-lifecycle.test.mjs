@@ -1,6 +1,7 @@
 // D-27 & M2 core lifecycle scenarios (split from workbench.test.mjs for #146).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { press } from './apps-harness.mjs'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
@@ -220,7 +221,7 @@ test('S-1, S-2, S-3, S-6, S-12, S-16, S-17, S-19 / installed app to verified doc
   assert.equal(await owner.isVisible(),true)
   assert.equal(existsSync(target),false)
   await page.keyboard.press('Escape')
-  await button(desk,'审阅文档').click()
+  await press(page,button(desk,'审阅文档'))
   await button(owner,'拒绝修改').click()
   await desk.locator('#phase').filter({hasText:'未采纳'}).waitFor()
   assert.equal(existsSync(target),false)
@@ -231,7 +232,8 @@ test('S-1, S-2, S-3, S-6, S-12, S-16, S-17, S-19 / installed app to verified doc
   await checkGeometry(page,1024,768)
   const second=await propose(page,seed.question)
   await button(owner,'批准写入').click()
-  await button(desk,'打开文档').click()
+  // S-19. The receipt can paint before the pointer returns from the Host approval sheet.
+  await press(page,button(desk,'打开文档'))
   const bytes=readFileSync(target)
   assert.deepEqual(bytes,Buffer.from(second))
   await owner.getByText(hash(bytes),{exact:true}).waitFor()
