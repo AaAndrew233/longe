@@ -4,7 +4,7 @@
   "license": "MIT",
   "licensePath": "LICENSE",
   "licenseBlob": "f5a50156ae763f959f5ade367cc5fc746f9b2631",
-  "longe": "94ad14754856152d9c157e1d4df7765301f7c3bd",
+  "longe": "a123a7d2c09393cac2d3f3a808ce35768940fd60",
   "initialPin": {
     "sha": "e5e84ba580b0196df01ff47992bf2cacbb267dd1",
     "date": "2026-12-25",
@@ -42,7 +42,7 @@
         224,
         235
       ],
-      "status": "已合入 main（PR #250，仅借思路；#235 待复用于 Worker）",
+      "status": "已合入 main（PR #250，仅借思路；#235 已由 PR #268 复用于 Worker）",
       "portedTargets": []
     },
     {
@@ -69,7 +69,7 @@
         224,
         235
       ],
-      "status": "已合入 main（PR #250；Longe 独立编写 18 组原生向量，未逐字移植；#235 待复用）",
+      "status": "已合入 main（PR #250；Longe 独立编写 18 组原生向量，未逐字移植；#235 已由 PR #268 复用）",
       "portedTargets": []
     },
     {
@@ -109,7 +109,7 @@
         226,
         235
       ],
-      "status": "已合入 main（PR #250，仅借思路；#235 待复用于 Worker）",
+      "status": "已合入 main（PR #250，仅借思路；#235 已由 PR #268 复用于 Worker）",
       "portedTargets": []
     },
     {
@@ -164,7 +164,7 @@
         281,
         282
       ],
-      "status": "已合入 main（PR #250，仅借思路；#282 泛化与 #235 待开工）",
+      "status": "已合入 main（PR #250，仅借思路；#235 已由 PR #268 复用，#282 泛化实现中，PR #293）",
       "portedTargets": []
     },
     {
@@ -178,7 +178,7 @@
         227,
         235
       ],
-      "status": "已合入 main（PR #250，仅借思路；#235 待复用于 Worker）",
+      "status": "已合入 main（PR #250，仅借思路；#235 已由 PR #268 复用于 Worker）",
       "portedTargets": []
     },
     {
@@ -205,7 +205,7 @@
         228,
         229
       ],
-      "status": "待开工",
+      "status": "已合入 main（PR #253、PR #269，仅借思路，无移植文件）",
       "portedTargets": []
     },
     {
@@ -219,7 +219,7 @@
         228,
         229
       ],
-      "status": "待开工",
+      "status": "已合入 main（PR #253、PR #269，仅借思路，无移植文件）",
       "portedTargets": []
     },
     {
@@ -232,7 +232,7 @@
       "issues": [
         230
       ],
-      "status": "待开工",
+      "status": "已合入 main（PR #249，仅借思路，无移植文件）",
       "portedTargets": []
     },
     {
@@ -245,7 +245,7 @@
       "issues": [
         231
       ],
-      "status": "待开工",
+      "status": "已合入 main（PR #249，仅借思路，无移植文件）",
       "portedTargets": []
     },
     {
@@ -258,7 +258,7 @@
       "issues": [
         231
       ],
-      "status": "待开工",
+      "status": "已合入 main（PR #249，仅借思路，无移植文件）",
       "portedTargets": []
     },
     {
@@ -271,7 +271,7 @@
       "issues": [
         231
       ],
-      "status": "待开工",
+      "status": "已合入 main（PR #249，仅借思路，无移植文件）",
       "portedTargets": []
     },
     {
@@ -284,7 +284,7 @@
       "issues": [
         231
       ],
-      "status": "待开工",
+      "status": "已合入 main（PR #249，仅借思路，无移植文件）",
       "portedTargets": []
     },
     {
@@ -297,7 +297,7 @@
       "issues": [
         232
       ],
-      "status": "待开工（复看时上游已更新）",
+      "status": "实现中（PR #313；复看时上游已更新）",
       "portedTargets": []
     },
     {
@@ -310,7 +310,7 @@
       "issues": [
         233
       ],
-      "status": "待开工",
+      "status": "实现中（PR #313）",
       "portedTargets": []
     },
     {
@@ -323,7 +323,7 @@
       "issues": [
         234
       ],
-      "status": "待开工",
+      "status": "实现中（PR #314）",
       "portedTargets": []
     },
     {
@@ -345,12 +345,12 @@
       "blob": "8f643563dec68da2ea1731fad28fe511e3c62632",
       "initialPinBlob": "8f643563dec68da2ea1731fad28fe511e3c62632",
       "license": "MIT",
-      "borrowing": "移植代码或正则",
+      "borrowing": "只借思路",
       "issues": [
         237,
         243
       ],
-      "status": "待开工（落地移植词表/规则时须署名）",
+      "status": "已合入 main（PR #252、PR #260，仅借思路；正则未见逐字移植，筛查函数名与 terminate/warn 分级沿用上游叫法）",
       "portedTargets": []
     },
     {
@@ -359,11 +359,11 @@
       "blob": "87b4d6b1048239449c56cc58885fb7c6d1fb9e9a",
       "initialPinBlob": "696a9c0f13362a1a24570e8fd1b4577b752b218b",
       "license": "MIT",
-      "borrowing": "移植代码或正则",
+      "borrowing": "只借思路",
       "issues": [
         237
       ],
-      "status": "待开工（复看时上游已更新，落地移植须署名）",
+      "status": "已合入 main（PR #252，仅借思路；正则未见逐字移植，筛查函数名与 terminate/warn 分级沿用上游叫法）",
       "portedTargets": []
     },
     {
@@ -376,7 +376,7 @@
       "issues": [
         239
       ],
-      "status": "待开工",
+      "status": "第一阶段已合入 main（PR #258，仅借思路，无移植文件）",
       "portedTargets": []
     },
     {
@@ -390,7 +390,7 @@
         242,
         243
       ],
-      "status": "待开工",
+      "status": "已合入 main（PR #256、PR #260，仅借思路，无移植文件）",
       "portedTargets": []
     },
     {
@@ -455,7 +455,7 @@
       "issues": [
         273
       ],
-      "status": "待开工",
+      "status": "实现中（PR #295）",
       "portedTargets": []
     },
     {
@@ -468,7 +468,7 @@
       "issues": [
         273
       ],
-      "status": "待开工",
+      "status": "实现中（PR #295）",
       "portedTargets": []
     },
     {
@@ -481,7 +481,7 @@
       "issues": [
         273
       ],
-      "status": "待开工",
+      "status": "实现中（PR #295）",
       "portedTargets": []
     },
     {
@@ -507,7 +507,7 @@
       "issues": [
         273
       ],
-      "status": "待开工",
+      "status": "实现中（PR #295）",
       "portedTargets": []
     },
     {
@@ -520,7 +520,7 @@
       "issues": [
         273
       ],
-      "status": "待开工",
+      "status": "实现中（PR #295）",
       "portedTargets": []
     },
     {
@@ -533,7 +533,7 @@
       "issues": [
         273
       ],
-      "status": "待开工",
+      "status": "实现中（PR #295）",
       "portedTargets": []
     },
     {
@@ -546,7 +546,7 @@
       "issues": [
         274
       ],
-      "status": "待开工",
+      "status": "实现中（PR #295）",
       "portedTargets": []
     },
     {
@@ -559,7 +559,7 @@
       "issues": [
         274
       ],
-      "status": "待开工",
+      "status": "实现中（PR #295）",
       "portedTargets": []
     },
     {
@@ -572,7 +572,7 @@
       "issues": [
         274
       ],
-      "status": "待开工",
+      "status": "实现中（PR #295）",
       "portedTargets": []
     },
     {
@@ -585,7 +585,7 @@
       "issues": [
         275
       ],
-      "status": "待开工（落地移植词表/正则时须署名）",
+      "status": "实现中（PR #295；落地移植词表/正则时须署名）",
       "portedTargets": []
     },
     {
@@ -598,7 +598,7 @@
       "issues": [
         275
       ],
-      "status": "待开工（落地移植测试向量时须署名）",
+      "status": "实现中（PR #295；落地移植测试向量时须署名）",
       "portedTargets": []
     },
     {
@@ -624,7 +624,7 @@
       "issues": [
         276
       ],
-      "status": "待开工（落地移植正则时须署名）",
+      "status": "实现中（PR #294；落地移植正则时须署名）",
       "portedTargets": []
     },
     {
@@ -637,7 +637,7 @@
       "issues": [
         276
       ],
-      "status": "待开工（落地移植测试向量时须署名）",
+      "status": "实现中（PR #294；落地移植测试向量时须署名）",
       "portedTargets": []
     },
     {
@@ -650,7 +650,7 @@
       "issues": [
         276
       ],
-      "status": "待开工（落地移植正则时须署名）",
+      "status": "实现中（PR #294；落地移植正则时须署名）",
       "portedTargets": []
     },
     {
@@ -663,7 +663,7 @@
       "issues": [
         276
       ],
-      "status": "待开工（复看时上游已更新，落地移植须署名）",
+      "status": "实现中（PR #294；复看时上游已更新，落地移植须署名）",
       "portedTargets": []
     },
     {
@@ -676,7 +676,7 @@
       "issues": [
         277
       ],
-      "status": "待开工（落地移植正则时须署名）",
+      "status": "实现中（PR #294；落地移植正则时须署名）",
       "portedTargets": []
     },
     {
@@ -689,7 +689,7 @@
       "issues": [
         277
       ],
-      "status": "待开工（复看时上游已更新）",
+      "status": "实现中（PR #294；复看时上游已更新）",
       "portedTargets": []
     },
     {
@@ -702,7 +702,7 @@
       "issues": [
         278
       ],
-      "status": "待开工",
+      "status": "实现中（PR #296）",
       "portedTargets": []
     },
     {
@@ -715,7 +715,7 @@
       "issues": [
         278
       ],
-      "status": "待开工",
+      "status": "实现中（PR #296）",
       "portedTargets": []
     },
     {
@@ -728,7 +728,7 @@
       "issues": [
         278
       ],
-      "status": "待开工（钉版后上游新增）",
+      "status": "实现中（PR #296；钉版后上游新增）",
       "portedTargets": []
     },
     {
@@ -741,7 +741,7 @@
       "issues": [
         279
       ],
-      "status": "进行中（本批次落地）",
+      "status": "已随 PR #292 落地",
       "portedTargets": []
     },
     {
@@ -767,7 +767,7 @@
       "issues": [
         280
       ],
-      "status": "待开工",
+      "status": "实现中（PR #291）",
       "portedTargets": []
     },
     {
@@ -780,7 +780,7 @@
       "issues": [
         280
       ],
-      "status": "待开工",
+      "status": "实现中（PR #291）",
       "portedTargets": []
     },
     {
@@ -794,7 +794,7 @@
         281,
         282
       ],
-      "status": "待开工（钉版后上游新增，落地移植正则须署名）",
+      "status": "实现中（PR #293；钉版后上游新增，落地移植正则须署名）",
       "portedTargets": []
     },
     {
@@ -807,7 +807,7 @@
       "issues": [
         282
       ],
-      "status": "待开工（钉版后上游新增，落地移植向量须署名）",
+      "status": "实现中（PR #293；钉版后上游新增，落地移植向量须署名）",
       "portedTargets": []
     },
     {
@@ -835,7 +835,7 @@
         281,
         282
       ],
-      "status": "进行中（钉版后上游新增，本批次参考）",
+      "status": "已随 PR #292 落地（钉版后上游新增，复看样例）",
       "portedTargets": []
     }
   ]

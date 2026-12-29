@@ -230,7 +230,7 @@ def check_ledger(
                     continue
                 header = "\n".join(target_file.read_text(encoding="utf-8", errors="replace").splitlines()[:40])
                 expected_url = f"https://github.com/yetone/alma/blob/{entry['sha']}/{path_str}"
-                if expected_url not in header and path_str not in header:
+                if expected_url not in header:
                     errors.append(f"移植目标文件 {target_rel} 头部缺少上游永久链接（{expected_url}）")
                 if "MIT" not in header:
                     errors.append(f"移植目标文件 {target_rel} 头部缺少 MIT 许可声明")
@@ -283,6 +283,8 @@ def check_ledger(
             errors.append(f"借法不一致（{path_str}）：json={m_row['borrowing']} doc={d_row['borrowing']}")
         if sorted(m_row["issues"]) != sorted(d_row["issues"]):
             errors.append(f"票号不一致（{path_str}）：json={m_row['issues']} doc={d_row['issues']}")
+        if m_row.get("status") != d_row["status"]:
+            errors.append(f"状态不一致（{path_str}）：json={m_row.get('status')} doc={d_row['status']}")
 
     notices_text = notices_path.read_text(encoding="utf-8")
     if not notices_text.startswith("# ") or notices_text.count("```") % 2 != 0:

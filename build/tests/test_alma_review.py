@@ -60,6 +60,12 @@ class AlmaReviewTests(unittest.TestCase):
             self.assertTrue(any("blob 摘要不一致" in e for e in errors), errors)
             doc.write_text(original_doc, encoding="utf-8")
 
+            # A status that differs between the page and the manifest must fail
+            doc.write_text(original_doc.replace("实现中（PR #293", "待开工（PR #293", 1), encoding="utf-8")
+            errors, _ = REVIEW_ALMA.check_ledger(temp_root)
+            self.assertTrue(any("状态不一致" in e for e in errors), errors)
+            doc.write_text(original_doc, encoding="utf-8")
+
             # 2) Missing THIRD-PARTY-NOTICES.md must fail
             (temp_root / "THIRD-PARTY-NOTICES.md").unlink()
             errors, _ = REVIEW_ALMA.check_ledger(temp_root)
@@ -79,6 +85,11 @@ class AlmaReviewTests(unittest.TestCase):
             errors, _ = REVIEW_ALMA.check_ledger(temp_root)
             self.assertTrue(any("缺少上游永久链接" in e for e in errors), errors)
             self.assertTrue(any("缺少 MIT 许可声明" in e for e in errors), errors)
+
+            # A bare upstream path without the pinned permalink is not attribution
+            ported_file.write_text("// electron/refusedParamsFallback.ts (MIT)\n", encoding="utf-8")
+            errors, _ = REVIEW_ALMA.check_ledger(temp_root)
+            self.assertTrue(any("缺少上游永久链接" in e for e in errors), errors)
 
             # Adding proper permalink + MIT header makes it pass
             ported_file.write_text(
