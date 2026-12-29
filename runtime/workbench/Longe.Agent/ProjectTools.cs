@@ -51,7 +51,7 @@ internal sealed record ProjectAction(string Tool,string Subject,string? Path=nul
 // shown (without line-number prefixes), the digest of each whole file at read time, how many hits and
 // whether the read or search covered everything it was asked to. Never persisted.
 internal sealed record ToolOutcome(string Text,string Brief,string? Detail=null,bool Failed=false,ProbeReceipt? Receipt=null,
-    string? FullCapture=null,bool Truncated=false,long DroppedBeyondCapBytes=0,long InlineOmittedBytes=0);
+    string? FullCapture=null,bool Truncated=false,long DroppedBeyondCapBytes=0,long InlineOmittedBytes=0,int? ExitCode=null);
 internal sealed record ProbeReceipt(LiupeiProbeLine[] Lines,IReadOnlyDictionary<string,string> Digests,int Count,bool Complete);
 internal sealed class ToolRefusal(string text) : Exception(text);
 

@@ -471,13 +471,16 @@ function renderConnection() {
 // MessageChannel. Never put titles, folder names or model settings into browser storage.
 let preferences={revision:-1,showTutorial:false,themeMode:null,showLandscape:true,showSolarTermName:true,chatWidth:'standard',sendShortcut:'enter',terminalFontSize:13,userInstructionsDir:null,
   layoutNav:'left',layoutSide:'right',layoutNavWidth:null,layoutSideWidth:360,layoutSideHeight:330,layoutRail:true,layoutTabs:true,rightPanelWidth:0,
-  deskStyle:'lacquer',deskOpen:true,deskHints:true,deskPassed:[],steward:'longe'}
+  deskStyle:'lacquer',deskOpen:true,deskHints:true,deskPassed:[],steward:'longe',
+  repeatedCallThreshold:20,reasoningLoopMinSpan:4000,runawayArgsWindow:16384,streamIdleTimeoutSeconds:60,streamAbsoluteTimeoutMinutes:60}
 // R-63. Paint immediately, but only a Host acknowledgement can replace this fallback.
 let confirmedPreferences = preferences
 // The host path of the user instructions folder stays in the trusted shell; sandboxed pages never get it (D-83).
-// Neither do the marks of reminders the owner turned down (R-50) or host window geometry (R-63).
+// Neither do the marks of reminders the owner turned down (R-50), host window geometry (R-63),
+// nor host runtime guard thresholds (D-108).
 const sandboxPreferences=()=>{const {userInstructionsDir:_hostOnly,deskPassed:_marks,
   layoutNav:_ln,layoutSide:_ls,layoutNavWidth:_lnw,layoutSideWidth:_lsw,layoutSideHeight:_lsh,layoutRail:_lr,layoutTabs:_lt,rightPanelWidth:_rpw,
+  repeatedCallThreshold:_g1,reasoningLoopMinSpan:_g2,runawayArgsWindow:_g3,streamIdleTimeoutSeconds:_g4,streamAbsoluteTimeoutMinutes:_g5,
   ...rest}=preferences;return rest}
 const homePage=()=>[...pages].find(p=>p.key===snapshot?.home?.key && !p.expired)
 const homeApp=()=>snapshot?.applications.find(a=>a.key===snapshot.home?.key && activeEntry(a))
@@ -887,7 +890,12 @@ function applyPreferences(value) {
     layoutSideHeight:Number.isInteger(value.layoutSideHeight)?value.layoutSideHeight:330,
     layoutRail:value.layoutRail!==false,
     layoutTabs:value.layoutTabs!==false,
-    rightPanelWidth:Number.isInteger(value.rightPanelWidth)?value.rightPanelWidth:0
+    rightPanelWidth:Number.isInteger(value.rightPanelWidth)?value.rightPanelWidth:0,
+    repeatedCallThreshold:Number.isInteger(value.repeatedCallThreshold)?Math.max(20,value.repeatedCallThreshold):20,
+    reasoningLoopMinSpan:Number.isInteger(value.reasoningLoopMinSpan)?Math.max(4000,value.reasoningLoopMinSpan):4000,
+    runawayArgsWindow:Number.isInteger(value.runawayArgsWindow)?Math.max(16384,value.runawayArgsWindow):16384,
+    streamIdleTimeoutSeconds:Number.isInteger(value.streamIdleTimeoutSeconds)?value.streamIdleTimeoutSeconds:60,
+    streamAbsoluteTimeoutMinutes:Number.isInteger(value.streamAbsoluteTimeoutMinutes)?value.streamAbsoluteTimeoutMinutes:60
   }
   workspace.applyPreferences(preferences)
   rightPanel.setWidth(preferences.rightPanelWidth)
@@ -1262,7 +1270,7 @@ const wirings = createWirings({ api, node, button, icon, rows, modal, close, not
   isBusy, isPaused: () => storage.paused, isUnavailable: () => connection.unavailable,
   isEnded: () => connection.ended,
   isFree: () => !connection.ended && !el('modal').open && !isBusy(),
-  announce: () => changes.postMessage('changed'),
+  announce: () => { changes.postMessage('changed'); notifyWiringChanged() },
   onChange() {
     if (current === 'library' && !connection.ended && snapshot) renderWirings()
     settingsPage?.sync({reason:'state'})
@@ -1292,7 +1300,7 @@ function renderWirings() {
 }
 // R-38 to R-43. An application's background program: how it stands, one more try, and its files.
 const appWorkers = createAppWorkers({ api, node, button, icon, notice, report, message, save, refresh,
-  announce: () => changes.postMessage('changed'), isEnded: () => connection.ended, isUnavailable: () => connection.unavailable,
+  announce: () => { changes.postMessage('changed'); notifyWiringChanged() }, isEnded: () => connection.ended, isUnavailable: () => connection.unavailable,
   opened: key => detailView?.key === key && el('modal').open, redraw: () => refreshDetail() })
 // S-26, S-27. Settings, the library and the workbench all show this one snapshot.
 const storage = createStorage({
@@ -2300,12 +2308,17 @@ async function scoped(target,payload,data) {
   }
   const valid=typeof session==='string' && /^[a-f0-9]{32}$/.test(session)
   if (data.operation==='authority') {
-    if (!valid || target.pane.hidden || document.querySelector('dialog[open]') ||
-        !['agent','materials','model','models','editor','review','publication','project','access','worktree','material','file','export','coldReview','hostVerify','background','normsCheckup','resourceGrant','resourceRevoke','resourceWriteGrant','resourceWriteRevoke','resourceWriteReview'].includes(op)) throw failure('DENIED')
+    if (op==='usage') {
+      if (!valid || target!==homePage() || target.pane.hidden || document.querySelector('dialog[open]')) throw failure('DENIED')
+      settingsPage.open('usage', { trigger: el('openUsage') })
+      return true
+    }
+    if ((!valid && op!=='taskBoardAuth') || target.pane.hidden || document.querySelector('dialog[open]') ||
+        !['agent','materials','model','models','editor','review','publication','project','access','worktree','material','file','export','coldReview','hostVerify','background','normsCheckup','resourceGrant','resourceRevoke','resourceWriteGrant','resourceWriteRevoke','resourceWriteReview','taskBoardAuth'].includes(op)) throw failure('DENIED')
     const workspaceId = target.sessions?.find(r => r.session === session)?.workspace || ''
     const result=await present({view:op,session,task:input.task,material:input.material,anchor:placed(target,input.anchor),owner:target,pageName:target.name,
       openModelsCentre:({focus,register})=>settingsPage.openModelsAuthority({focus,register}),
-      snapshot:(after=0)=>request('service','snapshot',{session,after}),
+      snapshot:op==='taskBoardAuth' ? ()=>request('service','taskBoard',{action:'snapshot'}) : (after=0)=>request('service','snapshot',{session,after}),
       call:(method,args={})=>request(method==='picker'?'picker':'authority',method,args),
       onDetach:op==='review' ? () => detachView({ appKey:target.key, objectKind:'review', objectId:session, workspace:workspaceId, silent:true }) : undefined})
     if (live() && !['export','material','file'].includes(op)) changes.postMessage('sessions')
@@ -2315,10 +2328,10 @@ async function scoped(target,payload,data) {
     }
     return result
   }
-  if (data.operation!=='service' || (!valid && !['list','search','skills','organization','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))) throw failure('DENIED')
+  if (data.operation!=='service' || (!valid && !['list','search','skills','organization','memoryList','memorySave','memoryDelete','memoryMaintain','taskBoard'].includes(op))) throw failure('DENIED')
   const key='longe:request:'+target.key+':'+session
   if (op==='pending') return JSON.parse(sessionStorage.getItem(key)||'null')
-  if (!['list','search','organize','organization','fork','reference','create','snapshot','draft','attach','detach','attachment','erase','lookup','submit','void','stop','answer','output','compress','reconcile','reattach','materialCard','resourceState','resourceWriteState','noteReferences','skills','files','find','coldReviewStop','attributeDeviation','triageColdReview','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))
+  if (!['list','search','organize','organization','fork','reference','create','snapshot','draft','attach','detach','attachment','erase','lookup','submit','steer','void','stop','answer','output','compress','reconcile','reattach','materialCard','resourceState','resourceWriteState','noteReferences','skills','files','find','coldReviewStop','attributeDeviation','triageColdReview','memoryList','memorySave','memoryDelete','memoryMaintain','taskBoard'].includes(op))
     throw failure('DENIED')
   if (op==='submit' && typeof input.request==='string') {
     const pending=JSON.parse(sessionStorage.getItem(key)||'null')
@@ -2351,7 +2364,8 @@ async function scoped(target,payload,data) {
       } else if (op==='search' && result.tag===target.searchTag) {
         target.matches=result.matches
         renderNavigation()
-      } else if (['create','draft','attach','detach','erase','submit','fork','organize','organization','answer'].includes(op)) {
+      } else if (['create','draft','attach','detach','erase','submit','steer','fork','organize','organization','answer','taskBoard'].includes(op)) {
+        if (op==='taskBoard' && input?.action==='snapshot') return result
         changes.postMessage('sessions')
       } else if (op==='snapshot') {
         target.tutorial=!!result.tutorial
@@ -2380,7 +2394,7 @@ async function scoped(target,payload,data) {
   }
 }
 
-function applicationDocument(html,nonce,checking,startNew=false,workbench=false) {
+function applicationDocument(html,nonce,checking,startNew=false,workbench=false,identity='') {
   const bridge = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
     <script>(() => {
       document.documentElement.dataset.theme = '${dark ? 'dark' : 'light'}'
@@ -2411,6 +2425,7 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
           port.onmessage = ({data}) => {
             if (data.stopped === true) return stop()
             if (data.accountChanged === true) { window.dispatchEvent(new CustomEvent('longe:account',{detail:{changed:true}})); return }
+            if (data.wiringChanged === true) { window.dispatchEvent(new CustomEvent('longe:wiring',{detail:{changed:true}})); return }
             if (data.preferences?.theme) document.documentElement.dataset.theme = data.preferences.theme
             if (data.selection || data.preferences || data.storage || data.legacyMigration || data.noteCaptured || data.reference) return deliver(data)
             if (data.request) return answer(port,data.request)
@@ -2480,6 +2495,7 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
       document.addEventListener('pointerleave',()=>{ lastPointer = 0 },true)
       Object.defineProperty(window,'Longe',{value:Object.freeze({
         signal:lifetime.signal, checking, theme:'${dark?'dark':'light'}', startNew:${startNew}, showTutorial:${!checking && preferences.showTutorial},
+        identity:${JSON.stringify(checking ? '' : (identity || ''))},
         sendShortcut:'${preferences.sendShortcut==='mod-enter'?'mod-enter':'enter'}',
         chatWidth:'${preferences.chatWidth==='wide'?'wide':'standard'}',
         service:(operation,input={})=>call('service',operation,input),
@@ -3153,8 +3169,11 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
       // would land in the conversation. Enter there sends the draft.
       if (data?.focus === true) {
         if (target === homePage() && target === active && !target.expired && !settingsPage?.openState && !document.querySelector('dialog[open],:popover-open') &&
-            !document.activeElement?.closest('input,textarea,[contenteditable],#projectPanel') && !railKeys.held)
+            !document.activeElement?.closest('input,textarea,[contenteditable],#projectPanel') && !railKeys.held) {
+          // Move focus to the frame synchronously so a late focus message cannot steal focus back from the rail (#147).
+          target.pane.querySelector('iframe')?.focus({preventScroll:true})
           target.port.postMessage({selection:{action:'focus'}})
+        }
         return
       }
       if (data?.panelSummary && typeof data.panelSummary === 'object' && target === homePage() && !target.expired) {
@@ -3165,7 +3184,15 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
         return
       }
       if (target.expired) return
-      const reply = result => { if (pages.has(target) && !target.expired) target.port.postMessage({ id:data.id,...result }) }
+      const reply = result => {
+        if (pages.has(target) && !target.expired) target.port.postMessage({ id:data.id,...result })
+        if (data?.operation === 'wiring' && data?.text?.interface === 'longe.note.capture@1' &&
+            result?.value && (result.value.status === 'created' || result.value.status === 'updated')) {
+          const shiyeApp = snapshot?.applications?.find(a => a.id === 'ai.longe.shiye' && snapshot?.bundled?.some(b => b.key === a.key))
+          const shiyePage = shiyeApp ? [...pages].find(p => p.key === shiyeApp.key && !p.expired) : null
+          shiyePage?.port?.postMessage({ noteCaptured: { pointer: result.value.pointer, passive: true } })
+        }
+      }
       if (data?.operation==='wiring' && data.text?.interface==='ai.longe.workbench.ask@1' &&
           data.text.operation==='offer' && !data.revision && app.id==='ai.dengxia.reader' &&
           (target===active || target===companion) && userActed()) {
@@ -3299,7 +3326,8 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
     target.port?.close()
     target.port = null
   })
-  frame.srcdoc = applicationDocument(payload.html,nonce,false,startNew,app.key===snapshot.home?.key)
+  const selfIdentity = app.id && app.installation?.fingerprint ? app.id + '@' + app.installation.fingerprint : ''
+  frame.srcdoc = applicationDocument(payload.html,nonce,false,startNew,app.key===snapshot.home?.key,selfIdentity)
   pane.append(banner,frame)
   el('surface').append(pane)
   activate(target,side,keepRailFocus && railKeys.held)
@@ -3401,6 +3429,11 @@ el('pagesMenu').addEventListener('toggle',() => {
 })
 // State changes require a fresh read, even if an earlier probe is in flight.
 function refresh() { return connection.refresh(true) }
+function notifyWiringChanged() {
+  for (const page of pages) {
+    if (!page.expired && page.port && page.wiring) page.port.postMessage({ wiringChanged: true })
+  }
+}
 function acceptState(data) {
   snapshot = data
   const live = outstanding()
@@ -3409,6 +3442,7 @@ function acceptState(data) {
   }
   expirePages()
   wirings.outdated()
+  notifyWiringChanged()
   // S-6, R-6. Only the visible accounts tab needs a new projection on each state refresh.
   if (settingsPage?.openState && settingsPage.activeTab === 'accounts') readAccounts().catch(() => {})
   draw()

@@ -503,14 +503,16 @@ public sealed partial class AgentDesk
     // Tier 3: failed tool outputs and non-zero / timed-out run_command errors;
     // D-84: omitted command outputs keep their ArtifactId.
     // Tier 4 (protected): last 4 tool messages (SkipLast(4)) and pinned dual-chain instructions in system prompt.
-    private static Turn Shorten(Job job,Turn turn)
+    private static Turn Shorten(Job job,Turn turn,List<Line>? steerCandidate=null)
     {
+        // D-109. Keep R-25 image omissions when replacing earlier tool results.
+        Turn Rebuild()=>job.NextTurn(steerCandidate?.ToArray());
         var allTools=job.Messages.Select((m,i)=>(Message:m,Index:i))
             .Where(x=>x.Message.Role=="tool")
             .ToList();
         if (allTools.Count<=1) return turn;
 
-        static void ReplaceToolMessage(Job job,int index)
+        void ReplaceToolMessage(int index)
         {
             var msg=job.Messages[index];
             // D-84: an omitted command output keeps its ArtifactId so the model can still read it back.
@@ -521,6 +523,7 @@ public sealed partial class AgentDesk
             if (job.ToolMeta.Remove(msg,out var meta)) job.ToolMeta[updated]=meta;
             if (job.ToolArtifacts.Remove(msg,out var keptArt)) job.ToolArtifacts[updated]=keptArt;
             job.Messages[index]=updated;
+            if (steerCandidate!=null) steerCandidate[index]=updated;
         }
 
         // Track the latest message index per read_file target path to identify superseded reads.
@@ -563,8 +566,8 @@ public sealed partial class AgentDesk
             foreach (var index in bucket)
             {
                 if (Fits(job,turn)) return turn;
-                ReplaceToolMessage(job,index);
-                turn=job.NextTurn();
+                ReplaceToolMessage(index);
+                turn=Rebuild();
             }
         }
 
@@ -576,8 +579,8 @@ public sealed partial class AgentDesk
                 if (Fits(job,turn)) return turn;
                 if (item.Message.Content.Length<=Omitted.Length*4 ||
                     item.Message.Content.StartsWith("（较早的",StringComparison.Ordinal)) continue;
-                ReplaceToolMessage(job,item.Index);
-                turn=job.NextTurn();
+                ReplaceToolMessage(item.Index);
+                turn=Rebuild();
             }
         }
         return turn;
@@ -652,7 +655,14 @@ public sealed partial class AgentDesk
                 lock (sync)
                 {
                     Check(job);
-                    for (int i=0;i<batch.Length;i++) Finish(job,batch[i].Call,batch[i].Key,done[i],done[i].Text);
+                    Longe.Agent.Core.RepeatedCallHit? batchHit=null;
+                    for (int i=0;i<batch.Length;i++)
+                    {
+                        // D-108. Close every completed read before reporting the first hit.
+                        var hit=Finish(job,batch[i].Call,batch[i].Key,done[i],done[i].Text);
+                        batchHit??=hit;
+                    }
+                    if (batchHit!=null) throw RepeatedCallError(batchHit);
                 }
             }
             else
@@ -665,14 +675,15 @@ public sealed partial class AgentDesk
                 lock (sync)
                 {
                     Check(job,false);
-                    Finish(job,call,key,outcome,outcome.Detail);
+                    var hit=Finish(job,call,key,outcome,outcome.Detail);
+                    if (hit!=null) throw RepeatedCallError(hit);
                 }
             }
         }
         return decided;
     }
 
-    private void Finish(Job job,ToolCall call,string key,ToolOutcome outcome,string? detail)
+    private Longe.Agent.Core.RepeatedCallHit? Finish(Job job,ToolCall call,string key,ToolOutcome outcome,string? detail)
     {
         if (!job.PendingTools.Contains(key)) throw new DeskError("CALL_MISMATCH");
         var modelText=outcome.Text;
@@ -736,6 +747,11 @@ public sealed partial class AgentDesk
         job.ToolMeta[line]=new ToolMessageMeta(call.Name,targetPath,outcome.Failed,++job.ToolSeq);
         if (storedArtifact!=null) job.ToolArtifacts[line]=storedArtifact;
         job.Messages.Add(line);
+        // R-9, D-108 (#273): hash output without volatile elapsed-seconds prefix from brief.
+        var outputForHash=call.Name==ProjectTools.Run
+            ? (outcome.Brief.StartsWith("超过 ",StringComparison.Ordinal) ? "timeout\0" : "")+(outcome.FullCapture ?? outcome.Detail ?? "")
+            : outcome.Text;
+        return job.RepeatedCalls.Observe(key,call.Name,call.Arguments,!outcome.Failed,outcome.ExitCode,outputForHash);
     }
 
     private enum BoundaryOutcomeKind { Pending, Applied, Refused, RetryForApproval }

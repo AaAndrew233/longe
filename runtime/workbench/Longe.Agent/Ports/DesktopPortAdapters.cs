@@ -271,7 +271,7 @@ internal static class DesktopOperationPolicy
             (false, "attachment") => AgentOperationKind.AttachmentRead,
             (false, "erase") => AgentOperationKind.AttachmentErase,
             (false, "lookup") => AgentOperationKind.SessionRead,
-            (false, "submit" or "void") => AgentOperationKind.SessionSubmitTurn,
+            (false, "submit" or "void" or "steer") => AgentOperationKind.SessionSubmitTurn,
             (false, "stop") => AgentOperationKind.SessionStop,
             (false, "answer") => AgentOperationKind.InterviewAnswer,
             (false, "output") => AgentOperationKind.SessionRead,
@@ -289,6 +289,7 @@ internal static class DesktopOperationPolicy
             (false, "memorySave") => AgentOperationKind.MemoryWrite,
             (false, "memoryDelete") => AgentOperationKind.MemoryDelete,
             (false, "memoryMaintain") => AgentOperationKind.MemoryWrite,
+            (false, "taskBoard") => AgentOperationKind.SessionSubmitTurn,
 
             // Trusted desktop Host shell operations -> DesktopHostOnly whitelist (host controls + owner approvals).
             (true, "resolveReference") => AgentOperationKind.SessionRead,
@@ -307,6 +308,7 @@ internal static class DesktopOperationPolicy
             (true, "resourceGrant") => AgentOperationKind.DecisionApproveOrReject,
             (true, "resourceRevoke") => AgentOperationKind.DecisionApproveOrReject,
             (true, "resourceStatus") => AgentOperationKind.SessionRead,
+            (true, "taskBoardAuth") => AgentOperationKind.DecisionApproveOrReject,
             (true, "resourceWriteProviders") => AgentOperationKind.SessionRead,
             (true, "resourceWriteContainers") => AgentOperationKind.DesktopProjectDirectoryGrant,
             (true, "resourceWriteGrant") => AgentOperationKind.DecisionApproveOrReject,

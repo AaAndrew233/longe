@@ -237,6 +237,6 @@ internal sealed class CommandRun
         return new(brief + notice + "\n" + (text.Length == 0 ? "（没有输出）" : text), brief, text,
             Unknown || Stopped || exit != 0, FullCapture:output.InlineTruncated ? output.FullText() : null,
             Truncated:output.InlineTruncated, DroppedBeyondCapBytes:output.DroppedBeyondCapBytes,
-            InlineOmittedBytes:output.InlineOmittedBytes);
+            InlineOmittedBytes:output.InlineOmittedBytes, ExitCode:Unknown || Stopped ? null : exit);
     }
 }

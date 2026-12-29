@@ -32,6 +32,7 @@ function stepKey(e){return e.task+'|'+e.step}
 function buildTrace(events,s){
   const rows=[],turns=[],requests=[],tools=[],bySeq=new Map(),ratings=new Map()
   const turnOf=new Map(),byStep=new Map(),toolsByStep=new Map(),byOperation=new Map()
+  const steersBySeq=new Map(),steersByReq=new Map()
   const totals=emptyTotals(),steps=new Set(),published=new Set()
   let approvals=0,summaries=0
   let instruction,previous,latest,contextRequest
@@ -70,6 +71,28 @@ function buildTrace(events,s){
       continue
     }
     const turn=turnOf.get(e.task)
+    if(k==='steerAccepted'){
+      const row=add(entry,'user',e.text||'（仅附件）',turn,{files:e.attachments,phase:'已排队，下一步生效',
+        phaseCode:'STEER_QUEUED',request:e.request})
+      steersBySeq.set(entry.seq,row)
+      if(e.request)steersByReq.set(e.request,row)
+      continue
+    }
+    if(k==='steerDelivered'||k==='steerNotDelivered'){
+      const row=(e.references?.[0]&&steersBySeq.get(e.references[0]))||(e.request&&steersByReq.get(e.request))
+      const round=e.step?e.step.split('/')[0]:''
+      const phase=k==='steerDelivered'?(round?'已送达 · 第 '+round+' 步':'已送达'):'未送达，已退回草稿'
+      const phaseCode=k==='steerDelivered'?'STEER_DELIVERED':'STEER_NOT_DELIVERED'
+      if(row){
+        attach(row,entry)
+        row.phase=phase;row.phaseCode=phaseCode;row.end=entry.time
+        if(e.step)row.deliveredStep=e.step
+        if(e.code)row.code=e.code
+      }else{
+        add(entry,'user',e.text||phase,turn,{files:e.attachments,phase,phaseCode,code:e.code})
+      }
+      continue
+    }
     if(k==='runtimeContext'){clock(entry,turn);continue}
     if(k==='modelIntent'){
       if(e.options?.instruction && e.options.instruction!==instruction){
@@ -105,8 +128,10 @@ function buildTrace(events,s){
         request.phase=k==='settled'?'收到回复':e.code==='MODEL_NOT_STARTED'?'尚未发送':
           e.code==='MODEL_OUTCOME_UNKNOWN'?'结果未知':e.code==='CANCELLED'?'已停止':'中断'
         request.code=e.code
+        request.detail=e.detail||null
+        request.resetAt=e.resetAt||null
         request.local=e.code==='LOCAL_BYTES'||request.local
-        request.text=e.text||request.phase
+        request.text=e.text||e.detail||request.phase
         if(request.usage)latest=request
       }
       continue
@@ -193,7 +218,7 @@ function buildTrace(events,s){
     }else if(['approvedPlan','revisePlan','projectPlanReview','projectPlanAccepted','reviseProjectPlan','projectPlanAmendReview','projectPlanAmended','reviseProjectPlanAmend','actionReview','actionApproved','actionDenied','question','answered','declined','published','confirmed','stopping','stopped','failed','interrupt','attemptFailed','answer','plan'].includes(k)){
       const issue=['failed','interrupt','attemptFailed'].includes(k)
       add(entry,issue?'error':k==='answer'||k==='plan'?'assistant':'decision',
-        e.text||noteLabels[k]||stepLabels[k]||e.code,turn,{code:e.code,
+        e.text||e.detail||noteLabels[k]||stepLabels[k]||e.code,turn,{code:e.code,detail:e.detail||null,resetAt:e.resetAt||null,
           providerRequestId:e.providerRequestId,providerTraceId:e.providerTraceId})
     }
     if(turn && endedPhases.has(e.phase)){
