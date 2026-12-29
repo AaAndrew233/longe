@@ -75,6 +75,35 @@ public sealed class LegionSquadTests : IDisposable
     }
 
     [Fact]
+    public void CA36_ProjectSquadSurvivesNewSessionWithoutCrossingProjectOrIncognitoBoundaries()
+    {
+        var clock = new ManualClock(DateTimeOffset.UtcNow);
+        using var journal = new Journal(root, "signed@legion", clock);
+        var first = journal.Create(Wire.Id());
+        journal.Append(first, new Note("project", Workspace: Wire.Id(), Project: "project"));
+        var next = journal.Create(Wire.Id(), project: first);
+        var other = journal.Create(Wire.Id());
+        journal.Append(other, new Note("project", Workspace: Wire.Id(), Project: "other"));
+        var hidden = journal.Create(Wire.Id(), project: first, incognito: true);
+        void Confirm(Conversation session, string name)
+        {
+            clock.Now = clock.Now.AddSeconds(1);
+            journal.Append(session, new Note("legionConfig", LegionEvent: new LegionJournalEvent(
+                "confirm", SquadId: name, ConfirmedByOwner: true, Workspace: session.Workspace)));
+        }
+        Confirm(first, "default");
+        Assert.Equal("default", AgentDesk.ProjectSquad(journal, next)?.SquadId);
+        Assert.Null(AgentDesk.ProjectSquad(journal, other));
+        Assert.Null(AgentDesk.ProjectSquad(journal, hidden));
+        Confirm(next, "new");
+        Confirm(other, "foreign");
+        Confirm(hidden, "private");
+        Assert.Equal("new", AgentDesk.ProjectSquad(journal, first)?.SquadId);
+        Assert.Equal("default", AgentDesk.ProjectSquad(journal, next, "default")?.SquadId);
+        Assert.Null(AgentDesk.ProjectSquad(journal, next, "private"));
+    }
+
+    [Fact]
     public void CA38_VerificationTargetsRequireLiveProjectWorktree()
     {
         var (repo, _, path, _) = CreateGitRepoWithWorktree();

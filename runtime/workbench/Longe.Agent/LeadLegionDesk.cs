@@ -193,11 +193,39 @@ public sealed partial class AgentDesk
         return new LeadStopReply(receipt, svc.BuildGroupedSummary());
     }
 
+    // CR-29. Share only confirmed project configuration, never another session's run receipts.
+    internal static LegionJournalEvent? ProjectSquad(Journal journal, Conversation session, string? squadId = null)
+    {
+        if (session.Workspace.Length == 0) return null;
+        Entry? latest = null;
+        foreach (var id in journal.List())
+        {
+            if (journal.IsDeletionReserved(id)) continue;
+            Conversation source;
+            if (id == session.Id) source = session;
+            else
+            {
+                if (session.Incognito || session.Tutorial) continue;
+                try { source = journal.Read(id); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DeskError or System.Text.Json.JsonException)
+                {
+                    continue;
+                }
+                if (source.Incognito || source.Tutorial || source.Workspace != session.Workspace) continue;
+            }
+            var confirmed = source.OwnEvents.LastOrDefault(e =>
+                e.Item.LegionEvent is { Action: "confirm", ConfirmedByOwner: true } config &&
+                config.Workspace == session.Workspace && (squadId == null || config.SquadId == squadId));
+            if (confirmed != null && (latest == null || confirmed.Time >= latest.Time)) latest = confirmed;
+        }
+        return latest?.Item.LegionEvent;
+    }
+
     private object LegionState(SessionInput input)
     {
         var s = log.Read(Wire.RequireId(input.Session));
         var events = s.OwnEvents.Where(e => e.Item.LegionEvent != null).Select(e => e.Item.LegionEvent!).ToArray();
-        var latestConfig = events.LastOrDefault(e => e.Action == "confirm" && e.Workspace == s.Workspace);
+        var latestConfig = ProjectSquad(log, s);
         var runs = events.Where(e => !string.IsNullOrEmpty(e.RunId) && !string.IsNullOrEmpty(e.SquadId))
             .DistinctBy(e => (e.SquadId, e.RunId));
         var reports = runs.Select(first =>
@@ -265,9 +293,7 @@ public sealed partial class AgentDesk
         var s = log.Read(Wire.RequireId(input.Session));
         if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
         // CR-29/31: squad names (especially "default") are reused across projects.
-        var saved = s.OwnEvents.Select(e => e.Item.LegionEvent)
-            .LastOrDefault(e => e is { Action: "confirm", ConfirmedByOwner: true } &&
-                e.SquadId == input.SquadId && e.Workspace == s.Workspace);
+        var saved = ProjectSquad(log, s, input.SquadId ?? throw new DeskError("BAD_INPUT"));
         if (saved?.Orders == null) throw new DeskError("NOT_FOUND");
         if (string.IsNullOrWhiteSpace(input.RunId)) throw new DeskError("BAD_INPUT");
         if (s.Workspace.Length == 0 || !TryGetPresentWorkspace(s.Workspace, false, out var root))

@@ -26,3 +26,9 @@
 
 - `tests/Longe.Agent.Tests/LegionSquadTests.cs` 的 CA38 覆盖父项目、工作树自身、跨项目、已清理和断链。
 - `tests/browser/lead-legion.test.mjs` 覆盖无目标时没有执行入口。
+
+## 复核补充：新会话遗失常备编制
+
+状态与复验原本只读取当前会话。两处现在共用项目范围的确认记录查询，行动回执仍由各自会话读取。
+
+- `tests/Longe.Agent.Tests/LegionSquadTests.cs` 的 CA36 覆盖同项目新会话、按小队标识查找、跨项目和隐身隔离。
