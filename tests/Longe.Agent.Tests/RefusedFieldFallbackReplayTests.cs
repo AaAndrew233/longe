@@ -247,7 +247,7 @@ public sealed class RefusedFieldFallbackReplayTests
         t.Call("provider", new { action = "applyCompat", route = "gw", model = "r1" }, true);
         var edited = t.Call("provider", new { action = "models", route = "gw", models = new[] { "r1", "extra" } }, true);
         var saved = edited.GetProperty("providers").EnumerateArray().Single().GetProperty("profile").GetProperty("models")[0];
-        Assert.Equal(["low", "high"], saved.GetProperty("reasoningEfforts").EnumerateArray().Select(x => x.GetString()).ToArray());
+        Assert.Equal(["low", "high"], saved.GetProperty("reasoningEfforts").EnumerateArray().Select(x => x.GetString()!).ToArray());
         Assert.Equal("high", saved.GetProperty("defaultReasoningEffort").GetString());
     }
 
