@@ -398,6 +398,8 @@ summary{cursor:pointer;overflow-wrap:anywhere}
 /* D-101. The desk takes one row of a low window. Questions get that height back, and the image preview leaves room for the top right buttons. */
 @media(max-height:530px){
   #todos[hidden]~#ask,#todos[hidden]~#ask.compareAsk{max-height:calc(54vh + 18px)}
+  /* D-87: allow the action buttons to wrap without clipping the first choice. */
+  #todos[hidden]~#ask:not(.compareAsk){max-height:calc(54vh + 36px)}
 }
 /* D-87. Compact hairline-ruled receipt in #record after an interview is answered. */
 #record .interviewReceipt{margin:10px 0 6px;padding:9px 14px;border:0;border-top:1px solid var(--hair);border-bottom:1px solid var(--hair);border-radius:0;background:transparent}
