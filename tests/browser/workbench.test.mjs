@@ -4349,7 +4349,8 @@ function shellHome(t){
   assert.ok(zsh,'zsh is required for the terminal checks')
   const folder=mkdtempSync(join(tmpdir(),'longe-shell-'))
   t.after(()=>rmSync(folder,{recursive:true,force:true}))
-  writeFileSync(join(folder,'.zshrc'),"HISTFILE=$ZDOTDIR/history\nHISTSIZE=100\nSAVEHIST=100\nPROMPT='> '\n")
+  // S-45. Inherited VISUAL/EDITOR can select vi mode, where Escape turns subsequent typing into commands.
+  writeFileSync(join(folder,'.zshrc'),"bindkey -e\nHISTFILE=$ZDOTDIR/history\nHISTSIZE=100\nSAVEHIST=100\nPROMPT='> '\n")
   writeFileSync(join(folder,'history'),'echo status-done\necho one two three\n')
   return {SHELL:zsh,ZDOTDIR:folder}
 }
