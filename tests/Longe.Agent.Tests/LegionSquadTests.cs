@@ -307,6 +307,20 @@ public sealed class LegionSquadTests : IDisposable
     }
 
     [Fact]
+    public void CA41_RunTargetCannotChangeAfterVerification()
+    {
+        Entry Receipt(string? workspace) => new(1, DateTimeOffset.UtcNow,
+            new Note("legionVerify", LegionEvent: new LegionJournalEvent(
+                "verify", SquadId: "sq", RunId: "run", Workspace: workspace)));
+        var verified = Receipt("tree-a");
+        AgentDesk.RequireLegionRunTarget([verified], "sq", "run", "tree-a");
+        AgentDesk.RequireLegionRunTarget([verified], "sq", "other", "tree-b");
+        AgentDesk.RequireLegionRunTarget([verified], "other", "run", "tree-b");
+        Assert.Throws<DeskError>(() => AgentDesk.RequireLegionRunTarget([verified], "sq", "run", "tree-b"));
+        Assert.Throws<DeskError>(() => AgentDesk.RequireLegionRunTarget([Receipt(null)], "sq", "run", "tree-b"));
+    }
+
+    [Fact]
     public void CA41_SettlementReport_FromSingleJournal_NoGamifiedRanksOrSelfScores()
     {
         var now = new DateTimeOffset(2026, 12, 26, 16, 0, 0, TimeSpan.Zero);

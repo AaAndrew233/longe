@@ -54,6 +54,7 @@ const errors={
   NO_CHANGE:'改后标题与正文与原文完全一致，无需写入。',
   RECEIPT_SPENT:'本次写入回执已使用，不能重复落盘。',
   NOT_FOUND:'未找到对应的条目或差异卡。',
+  LEGION_RUN_TARGET_CONFLICT:'此行动已有其他工作树或目标不明的验收回执。请换一个行动标识。',
   CONFLICT:'目标状态冲突，请刷新后重试。'
 }
 export const explain=e=>errors[e?.code||e]||'这次操作未能确认。请关闭后检查会话记录。'

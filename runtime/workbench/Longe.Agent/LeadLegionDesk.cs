@@ -288,6 +288,14 @@ public sealed partial class AgentDesk
         return new LegionConfirmReply(config, LegionRoleRoster.RevRoleBoundaryNote);
     }
 
+    // CA-41. A settlement key must never inherit adoption from another worktree.
+    internal static void RequireLegionRunTarget(IEnumerable<Entry> entries, string squadId, string runId, string target)
+    {
+        if (entries.Any(e => e.Item.LegionEvent is { Action: "verify" } receipt &&
+            receipt.SquadId == squadId && receipt.RunId == runId && receipt.Workspace != target))
+            throw new DeskError("LEGION_RUN_TARGET_CONFLICT");
+    }
+
     private object LegionVerify(LegionVerifyInput input)
     {
         var s = log.Read(Wire.RequireId(input.Session));
@@ -301,6 +309,7 @@ public sealed partial class AgentDesk
         var target = LegionTargets(managedWorktrees.Load(), s.Workspace, root)
             .FirstOrDefault(t => t.Workspace == (input.TargetWorkspace ?? s.Workspace));
         if (target == null) throw new DeskError("DENIED");
+        RequireLegionRunTarget(s.OwnEvents, input.SquadId, input.RunId, target.Workspace);
         var verdict = legionSquads.RunHostFrozenVerifyAsync(
             saved.Orders, target.Path, input.BaseCommit, input.Commands).GetAwaiter().GetResult();
         log.Append(s, new Note(
@@ -310,6 +319,7 @@ public sealed partial class AgentDesk
                 "verify",
                 SquadId: input.SquadId,
                 RunId: input.RunId,
+                Workspace: target.Workspace,
                 VerifyVerdict: verdict.Verdict.ToString(),
                 VerifyLabel: verdict.Label,
                 TouchedProtectedPaths: verdict.TouchedProtectedPaths)));

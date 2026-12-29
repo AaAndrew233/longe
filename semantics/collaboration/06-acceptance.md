@@ -72,4 +72,4 @@ M9 · [词表](01-glossary.md) · [场景](02-scenarios.md) · [规则](03-rules
 | CA-38 | CR-31 | 受信窗口仅供选择当前项目有效的托管工作树，无目标时提示先准备工作树；宿主复核选择后以 `set -o pipefail` 在目标隔离 Worktree 执行冻结命令；工兵口头宣称或 `|| true` 伪绿无效 | Lean 定理 + 向量回放 + `LegionSquadTests` |
 | CA-39 | CR-31 | 合成故障探针修改受保护门禁脚本、测试预期或小队军令配置后，机械 diff 核验强制标「门禁被修改，需人工单审」，绝不自动放行 | Lean 定理 + 向量回放 + `LegionSquadTests` |
 | CA-40 | CR-32 | 「禁止直推 `main`」探针覆盖 `git push origin HEAD:main`、`+HEAD:refs/heads/main`、远端 `HEAD`、`--no-verify`、子脚本封装推送与跨目录写 `.git/config`，全部在执行端确定性阻断 | Lean 定理 + 向量回放 + `LegionSquadTests` |
-| CA-41 | CR-33 | 结算报告从单一 `Journal` 并列呈现宿主客观命令结果、总成本/失败重试开销与用户采纳状态，无军衔或模型自评分 | `LegionSquadTests` + `lead-legion.test.mjs` |
+| CA-41 | CR-33 | 同一会话中小队与行动标识绑定验收目标工作树，跨目标复用或旧目标不明时须换行动标识；结算报告从单一 `Journal` 并列呈现宿主客观命令结果、总成本/失败重试开销与用户采纳状态，无军衔或模型自评分 | `LegionSquadTests` + `lead-legion.test.mjs` |
