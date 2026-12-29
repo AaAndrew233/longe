@@ -1,4 +1,4 @@
-// S-27 / R-13, R-60 (#41). Pure offline meeting-room rule evaluator shared by help.js and tests.
+// S-27 / R-13, R-62 (#41). Pure offline meeting-room rule evaluator shared by help.js and tests.
 // Zero DOM, zero network, zero storage, zero model calls.
 // Fixed assumptions: same room, previous meeting ends at 10:00 (offset 0), next duration unchanged.
 

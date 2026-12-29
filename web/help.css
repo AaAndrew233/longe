@@ -126,12 +126,6 @@ html:has(#helpReader[open]:not(.embeddedHelp)) { overflow:hidden }
 #helpTimes span { font-size:var(--text-sm);color:var(--muted) }
 #helpTimes [aria-pressed=true] { border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink);background:var(--soft) }
 #helpReading #helpReason { border-left:3px solid var(--line);padding-left:13px;margin-top:18px;font-variant-numeric:tabular-nums }
-#helpReader.embeddedHelp #helpUpdates { width:auto;padding:0 12px;gap:6px;font-size:var(--text-sm) }
-#helpReader.embeddedHelp #helpUpdates span { display:inline }
-#helpReader.embeddedHelp #helpUpdates svg { width:16px;height:16px }
-#helpUpdates { color:var(--muted) }
-#helpReader:not(.detachedHelp):not(.embeddedHelp) #helpUpdates { width:44px;padding:0;justify-content:center }
-#helpReader:not(.detachedHelp):not(.embeddedHelp) #helpUpdates span { display:none }
 .helpOfflineBadge {
   display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:var(--radius);
   border:1px solid var(--line);background:var(--soft);color:var(--ink);

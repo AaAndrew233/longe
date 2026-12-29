@@ -1,4 +1,4 @@
-// S-27 / R-60 (#41). Pure unit checks for the exact 8-cell table, two flips, and strict-greater mutant.
+// S-27 / R-62 (#41). Pure unit checks for the exact 8-cell table, two flips, and strict-greater mutant.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
@@ -13,7 +13,7 @@ import {
   verifyEightCellGrid
 } from '../../web/lesson-core.js'
 
-test('S-27 / R-60 eight-cell matrix matches the exact specification and flips only 10:00 and 10:09', () => {
+test('S-27 / R-62 eight-cell matrix matches the exact specification and flips only 10:00 and 10:09', () => {
   const grid = evaluateGrid()
   assert.deepEqual(grid[0], ['拒绝', '允许', '允许', '允许'])
   assert.deepEqual(grid[10], ['拒绝', '拒绝', '拒绝', '允许'])
@@ -32,7 +32,7 @@ test('S-27 / R-60 eight-cell matrix matches the exact specification and flips on
   assert.equal(TRANSFER_EXAMPLE.projectQuestion, '主动卸载后能否自动装回')
 })
 
-test('S-27 / R-60 strict greater-than mutant MUST fail at (0, 10:00) and (10, 10:10)', () => {
+test('S-27 / R-62 strict greater-than mutant MUST fail at (0, 10:00) and (10, 10:10)', () => {
   const mutant = evaluateGrid({ strict: true })
   const check = verifyEightCellGrid(mutant)
   assert.equal(check.ok, false)

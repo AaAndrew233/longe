@@ -14,16 +14,30 @@ using Xunit;
 
 namespace Longe.Host.Tests;
 
-// S-22 (#47) and S-28 (#46). Real LocalServer + M3Routes end-to-end checks enforcing UI client header
+// S-28 (#46). Real LocalServer + M3Routes end-to-end checks enforcing UI client header
 // and loopback auth.
+//
+// route: POST /api/m3/transfer/preview
+// route: GET /api/m3/transfer/{transferId}
+// route: POST /api/m3/transfer/meaning
+// route: POST /api/m3/transfer/plan
+// route: POST /api/m3/transfer/approve
+// route: POST /api/m3/transfer/reject
+// route: POST /api/m3/transfer/recompute
+// route: POST /api/m3/transfer/verify
+// route: POST /api/m3/transfer/revoke
+// route: POST /api/m3/transfer/cancel
+// route: GET /lesson-core.js
+// route: GET /m3-panels.js
+// route: GET /m3-panels.css
 public sealed partial class CenterScenarios
 {
     [Fact]
-    public async Task M3Routes_RequireUiSessionAndRunPackageAndTransferRoundtrips()
+    public async Task M3Routes_RequireUiSessionAndRunTransferRoundtrip()
     {
         var access = new LocalAccess(home, TimeProvider.System);
         await using var app = LocalServer.Create(access, 0);
-        M3Routes.Map(app, home);
+        M3Routes.Map(app);
         await app.StartAsync();
         var url = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
         using var client = new HttpClient { BaseAddress = new Uri(url) };
@@ -35,7 +49,7 @@ public sealed partial class CenterScenarios
             File.WriteAllText(Path.Combine(ws, "semantics", "rules.md"), "# 规则 P\n\n主动卸载后不自动装回。\n", new UTF8Encoding(false));
 
             // Unauthenticated request rejected.
-            Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/m3/packages")).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/m3/transfer/none")).StatusCode);
 
             using var sessionReq = new HttpRequestMessage(HttpMethod.Post, "/api/session")
             {
@@ -49,23 +63,6 @@ public sealed partial class CenterScenarios
             client.DefaultRequestHeaders.Authorization = new("Bearer", token);
             client.DefaultRequestHeaders.Add("X-Longe-Client", "ui");
             client.DefaultRequestHeaders.Add("Origin", url);
-            var pkg = await client.GetFromJsonAsync<JsonElement>("/api/m3/packages");
-            Assert.Equal("0.2.0", pkg.GetProperty("activeSkill").GetProperty("version").GetString());
-            Assert.Equal("1.0.0", pkg.GetProperty("activeTutorial").GetProperty("version").GetString());
-
-            // Fetch valid sample tutorial and apply without restart.
-            var tutResp = await client.PostAsJsonAsync("/api/m3/packages/sample", new { kind = "tutorial", scenario = "valid" });
-            Assert.Equal(HttpStatusCode.OK, tutResp.StatusCode);
-            var tutCand = await tutResp.Content.ReadFromJsonAsync<JsonElement>();
-            var applyResp = await client.PostAsJsonAsync("/api/m3/packages/tutorial/apply", new
-            {
-                candidate = tutCand,
-                userAccepted = true
-            });
-            Assert.Equal(HttpStatusCode.OK, applyResp.StatusCode);
-            var applyBody = await applyResp.Content.ReadFromJsonAsync<JsonElement>();
-            Assert.Equal("1.1.0", applyBody.GetProperty("activeVersion").GetString());
-
             // Run transfer preview -> approve single document.
             var previewResp = await client.PostAsJsonAsync("/api/m3/transfer/preview", new
             {

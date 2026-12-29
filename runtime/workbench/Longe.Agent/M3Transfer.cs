@@ -3,13 +3,21 @@ using Longe.LocalStorage;
 
 namespace Longe.Agent;
 
-// Workbench R-5, R-6, R-61, S-28 (#46). Matches Formal/M3Update.lean transfer progress rules.
+// Workbench R-5, R-6, R-63, S-28 (#46).
+[System.Text.Json.Serialization.JsonConverter(typeof(TransferProgressStateJson))]
 public enum TransferProgressState
 {
     NotStarted,
     Partial,
     Complete
 }
+
+internal sealed class TransferProgressStateJson() :
+    System.Text.Json.Serialization.JsonStringEnumConverter<TransferProgressState>(System.Text.Json.JsonNamingPolicy.CamelCase, false);
+
+internal sealed record TransferScopePayload(string Root, string Identity);
+internal sealed record TransferBindingPayload(string Actor, string WorkspaceScope, string TaskId, string Operation,
+    string Target, string RootIdentity, string Parent, string BaseVersion, string BeforeDigest, string AfterDigest);
 
 public static class M3TransferRules
 {
@@ -29,7 +37,6 @@ public static class M3TransferRules
 public sealed record TransferPermissions(
     bool ReadLocal,
     bool SendToModel,
-    string? ModelDestination = null,
     bool WriteFiles = false,
     bool RunVerification = false);
 
@@ -112,14 +119,13 @@ public sealed record TransferSessionView(
     int TotalCount,
     int ReadCount,
     int WriteCount,
-    int ExternalSendCount,
     int VerifyCount,
     TransferCandidateView[] Candidates,
     TransferReceipt[] Receipts);
 
 /// <summary>
-/// S-28 / R-5 / R-6 / R-61 (#46). Bridges the offline meeting-room exercise to a real project
-/// workspace with strict D-24 link rules, 4-axis permission gates, practice-answer
+/// S-28 / R-5 / R-6 / R-63 (#46). Bridges the offline meeting-room exercise to a real project
+/// workspace with D-24 link rules, separate permissions, practice-answer
 /// anti-contamination, D-22 single UTF-8 document preservation, external drift protection
 /// (v7 -> v8), partial completion reporting, revocation, and full P/Q workspace isolation.
 /// </summary>
@@ -177,7 +183,6 @@ public sealed partial class M3TransferService
         public bool Cancelled { get; set; }
         public int ReadCount { get; set; }
         public int WriteCount { get; set; }
-        public int ExternalSendCount { get; set; }
         public int VerifyCount { get; set; }
         public List<CandidateSlot> Candidates { get; } = [];
         public List<TransferReceipt> Receipts { get; } = [];
@@ -185,6 +190,8 @@ public sealed partial class M3TransferService
 
     private readonly object sync = new();
     private readonly Dictionary<string, TransferSession> sessions = new(StringComparer.Ordinal);
+    private readonly Queue<string> order = new();
+    internal const int MaxSessions = 32;
     private readonly TimeProvider time;
 
     public M3TransferService(TimeProvider? clock = null)
@@ -194,19 +201,8 @@ public sealed partial class M3TransferService
 
     private static string ComputeBinding(
         string workspaceScope, string taskId, string candidateId, ProjectFile file, string afterDigest) =>
-        Wire.Digest(new
-        {
-            actor = "local-owner",
-            workspaceScope,
-            taskId,
-            operation = candidateId,
-            target = file.Name,
-            file.RootIdentity,
-            file.Parent,
-            baseVersion = file.Version,
-            beforeDigest = file.Digest,
-            afterDigest
-        });
+        Wire.Digest(new TransferBindingPayload("local-owner", workspaceScope, taskId, candidateId, file.Name,
+            file.RootIdentity, file.Parent, file.Version, file.Digest, afterDigest));
 
     private static (string? Code, string? Message) CheckContamination(
         string originalText, string candidateText, string[] foreignMarkers)
@@ -247,21 +243,33 @@ public sealed partial class M3TransferService
         var a = before.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         var b = after.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         var rows = new List<TransferDiffRow>();
-        var max = Math.Max(a.Length, b.Length);
-        for (var i = 0; i < max; i++)
+        int head = 0, tailA = a.Length, tailB = b.Length;
+        while (head < tailA && head < tailB && a[head] == b[head]) rows.Add(new("", a[head++]));
+        while (tailA > head && tailB > head && a[tailA - 1] == b[tailB - 1]) { tailA--; tailB--; }
+        int n = tailA - head, m = tailB - head;
+        // Longest common subsequence over the changed middle. A very large middle is shown as one replacement.
+        if ((long)n * m <= 4_000_000)
         {
-            var left = i < a.Length ? a[i] : null;
-            var right = i < b.Length ? b[i] : null;
-            if (left == right)
+            var length = new int[n + 1, m + 1];
+            for (var i = n - 1; i >= 0; i--)
+                for (var j = m - 1; j >= 0; j--)
+                    length[i, j] = a[head + i] == b[head + j]
+                        ? length[i + 1, j + 1] + 1
+                        : Math.Max(length[i + 1, j], length[i, j + 1]);
+            int x = 0, y = 0;
+            while (x < n || y < m)
             {
-                if (left != null) rows.Add(new("", left));
-            }
-            else
-            {
-                if (left != null) rows.Add(new("-", left));
-                if (right != null) rows.Add(new("+", right));
+                if (x < n && y < m && a[head + x] == b[head + y]) { rows.Add(new("", a[head + x])); x++; y++; }
+                else if (y == m || x < n && length[x + 1, y] >= length[x, y + 1]) rows.Add(new("-", a[head + x++]));
+                else rows.Add(new("+", b[head + y++]));
             }
         }
+        else
+        {
+            for (var i = head; i < tailA; i++) rows.Add(new("-", a[i]));
+            for (var i = head; i < tailB; i++) rows.Add(new("+", b[i]));
+        }
+        for (var i = tailA; i < a.Length; i++) rows.Add(new("", a[i]));
         return [.. rows];
     }
 
@@ -291,7 +299,6 @@ public sealed partial class M3TransferService
             total,
             s.ReadCount,
             s.WriteCount,
-            s.ExternalSendCount,
             s.VerifyCount,
             s.Candidates.Select(c => new TransferCandidateView(
                 c.CandidateId,
@@ -319,16 +326,17 @@ public sealed partial class M3TransferService
 
     public TransferSessionView Preview(TransferPreviewRequest req)
     {
-        // R-61. Never touch the filesystem without explicit local-read permission.
+        // R-63. Never touch the filesystem without explicit local-read permission.
         if (!req.Permissions.ReadLocal) throw new DeskError("DENIED");
-        if (req.Permissions.SendToModel && string.IsNullOrWhiteSpace(req.Permissions.ModelDestination))
+        // No model is wired into this flow. Refuse instead of recording a send that never happens.
+        if (req.Permissions.SendToModel)
             throw new DeskError("NO_ROUTE");
         if (string.IsNullOrWhiteSpace(req.SemanticPackage)) throw new DeskError("BAD_INPUT");
         var semPkg = ProjectFile.Relative(req.SemanticPackage);
         if (req.Candidates.Length is < 1 or > 8) throw new DeskError("BAD_INPUT");
 
         var root = ProjectFile.RootPath(req.WorkspaceRoot);
-        var scope = Wire.Digest(new { root, LocalPathProbe.Inspect(root).Identity });
+        var scope = Wire.Digest(new TransferScopePayload(root, LocalPathProbe.Inspect(root).Identity));
 
         // Reuse ProjectSelection.Prepare for strict D-24 rules:
         // - auto-discovered links are skipped and listed in Skipped
@@ -342,7 +350,7 @@ public sealed partial class M3TransferService
                 Current: req.CurrentDir ?? semPkg,
                 UserInstructions: null,
                 Discover: req.DiscoverInstructions),
-            model: req.Permissions.SendToModel ? req.Permissions.ModelDestination! : "offline",
+            model: "offline",
             workspace: scope,
             now: time.GetUtcNow());
 
@@ -377,7 +385,6 @@ public sealed partial class M3TransferService
             ForeignWorkspaceMarkers = foreign,
             Permissions = req.Permissions,
             ReadCount = readCount,
-            ExternalSendCount = req.Permissions.SendToModel ? 1 : 0,
         };
 
         var seenTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -409,6 +416,9 @@ public sealed partial class M3TransferService
 
         lock (sync)
         {
+            // In-memory previews only. Drop the oldest so an open window cannot grow this without bound.
+            while (order.Count >= MaxSessions) sessions.Remove(order.Dequeue());
+            order.Enqueue(transferId);
             sessions[transferId] = session;
             return ToView(session);
         }
@@ -419,7 +429,7 @@ public sealed partial class M3TransferService
         lock (sync) return ToView(GetLocked(transferId));
     }
 
-    // R-61: Defining meaning and accepting plan NEVER write files.
+    // R-63: Defining meaning and accepting plan NEVER write files.
     public TransferSessionView DefineMeaning(string transferId)
     {
         lock (sync)
@@ -471,7 +481,7 @@ public sealed partial class M3TransferService
             if (slot.State == "published") throw new DeskError("STALE");
             slot.State = "rejected";
             slot.ErrorCode = "USER_REJECTED";
-            slot.ErrorMessage = string.IsNullOrWhiteSpace(reason) ? "用户已拒绝修改，文件逐字节不变。" : reason;
+            slot.ErrorMessage = string.IsNullOrWhiteSpace(reason) ? "已拒绝，文件没有改动。" : reason;
             return ToView(s);
         }
     }
@@ -505,7 +515,7 @@ public sealed partial class M3TransferService
 
     public TransferSessionView ApproveCandidate(TransferApproveRequest req)
     {
-        // D-22 / R-61: Strict single-document approval. Batch requests are always rejected.
+        // D-22 / R-63: Strict single-document approval. Batch requests are always rejected.
         if (req.CandidateIds == null || req.CandidateIds.Length != 1)
             throw new DeskError("BATCH_REJECTED");
         var candidateId = req.CandidateIds[0];
@@ -539,7 +549,7 @@ public sealed partial class M3TransferService
                 slot.State = "stale";
                 slot.NeedsRecompute = true;
                 slot.ErrorCode = "CHANGED";
-                slot.ErrorMessage = "原件在预览后已变化（v7 → v8），旧批准零写入；请按最新版本重算差异后再确认。";
+                slot.ErrorMessage = "预览之后文件已被改动，这次批准没有写入。请按当前版本重算差异后再确认。";
                 return ToView(s);
             }
 
@@ -565,7 +575,7 @@ public sealed partial class M3TransferService
                 slot.State = "stale";
                 slot.NeedsRecompute = true;
                 slot.ErrorCode = "CHANGED";
-                slot.ErrorMessage = "发布点复核发现原件已改变，本次零写入；请重算差异后再确认。";
+                slot.ErrorMessage = "写入前复核发现文件已被改动，没有写入。请按当前版本重算差异后再确认。";
                 return ToView(s);
             }
 

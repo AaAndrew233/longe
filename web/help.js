@@ -1,4 +1,4 @@
-// S-6 / R-6 / A-32, A-34, S-27 / R-60 (#41). All content ships with the shell. No Host calls, storage or URL changes.
+// S-6 / R-6 / A-32, A-34, S-27 / R-62 (#41). All content ships with the shell. No Host calls, storage or URL changes.
 import { mountHelpDetail } from './help-detail/index.js'
 import { mountHelpCover } from './help-cover.js'
 import {
@@ -397,7 +397,7 @@ reader.onclose = () => {
   target?.focus({preventScroll:true})
 }
 
-// Offline exercise from S-27 / R-60 (#41). Uses lesson-core.js pure evaluator; zero storage/network.
+// Offline exercise from S-27 / R-62 (#41). Uses lesson-core.js pure evaluator; zero storage/network.
 const gaps = [...reader.querySelectorAll('[data-gap]')]
 const predictButtons = [...reader.querySelectorAll('[data-predict]')]
 const revealBtn = byId('helpReveal')
@@ -407,7 +407,6 @@ const revealPanel = byId('helpRevealPanel')
 const matrixBody = byId('helpMatrix')?.querySelector('tbody')
 const flipSummary = byId('helpFlipSummary')
 const bringBtn = byId('helpBringToProject')
-const updatesBtn = byId('helpUpdates')
 let gap = 0, selected = 0, prediction = null, revealed = false
 
 function renderMatrix() {
@@ -491,19 +490,6 @@ if (bringBtn) bringBtn.onclick = event => {
     detail: { returnFocus: event.currentTarget, gap, prediction }
   }))
 }
-if (updatesBtn) updatesBtn.onclick = event => {
-  window.dispatchEvent(new CustomEvent('longe:open-m3-updates', {
-    detail: { returnFocus: event.currentTarget }
-  }))
-}
-reading.addEventListener('click', event => {
-  const trigger = event.target.closest('[data-m3-updates]')
-  if (trigger) {
-    window.dispatchEvent(new CustomEvent('longe:open-m3-updates', {
-      detail: { returnFocus: trigger }
-    }))
-  }
-})
 for (const slot of MEETING_TIMES) {
   const choice = button('', () => { selected = slot.minutes; explain() })
   choice.append(element('strong', slot.label), element('span'))

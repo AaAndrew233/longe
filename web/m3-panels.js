@@ -1,29 +1,21 @@
-// S-28 / R-61 (#46) & S-22 / R-14 / R-62 (#47). Trusted Host dialogs launched from the built-in
+// S-28 / R-63 (#46). Trusted Host dialog launched from the built-in
 // Help & Tutorial reader. Zero model calls until explicitly routed; zero file reads before workspace selection.
 import { backdropClose, icon, node, toggle } from './controls.js'
 import { TRANSFER_EXAMPLE } from './lesson-core.js'
 
 const errorMessages = {
   DENIED: '当前缺少这项权限或授权已撤回，操作已拒绝且未修改任何文件。',
-  NO_ROUTE: '请先填写明确的外发模型目的地，未填写前不会发送。',
-  BAD_PATH: '请选择本人拥有的普通目录与文件，不能包含链接或上级路径（D-24）。',
+  NO_ROUTE: '这里还不能把材料发给模型，没有发送。',
+  BAD_PATH: '请选择本人拥有的普通目录与文件，不能包含链接或上级路径。',
   BAD_INPUT: '请核对输入的工作区、语义包、文件路径与候选文档。',
   NOT_TEXT: '只支持有效的 UTF-8 文本文件。',
-  MIXED_LINES: '候选文档包含混合换行（LF 与 CRLF），已按 D-22 拒绝。',
+  MIXED_LINES: '候选文档包含混合换行（LF 与 CRLF），没有写入。',
   UNCHANGED: '候选内容与原件完全相同，没有需要写入的改动。',
-  BATCH_REJECTED: '按 D-22 每次只能批准一份文档，已拒绝批量批准请求。',
+  BATCH_REJECTED: '每次只能批准一份文档。',
   PRACTICE_CONTAMINATION: '候选内容混入了练习字面量或合成编号，已拒绝写入项目。',
   CROSS_WORKSPACE: '候选内容包含其他工作区的专有文本，已拒绝跨工作区写入。',
-  CHANGED: '原件在预览后已被外部修改（如 v7 → v8），旧批准零写入，请按最新版本重算差异。',
-  STALE: '预览绑定已过期或状态已变化，请重新核对后再决定。',
-  BAD_SIGNATURE: '技能包签名校验失败，已拒绝切换并保留原版。',
-  BAD_SOURCE: '教程来源不在允许范围内，已拒绝切换并保留原版。',
-  DIGEST_MISMATCH: '包内文件摘要不符，已拒绝切换并保留原版。',
-  FORMAT_INCOMPATIBLE: '包格式或所需工具不兼容，已拒绝切换并保留原版。',
-  ASSET_BROKEN: '教程存在缺章、缺图或坏链，已拒绝切换并保留上一可用版本。',
-  GRID_MISMATCH: '教程内置会议室八格判定结果被改变，已拒绝切换并保留原版。',
-  SWITCH_INTERRUPTED: '切换过程发生中断，已安全回退至上一可用版本。',
-  PERMISSION_CONFIRM_REQUIRED: '候选包新增了权限或外发行为，需单独勾选确认后再切换。'
+  CHANGED: '预览之后文件已被改动，没有写入。请按当前版本重算差异。',
+  STALE: '预览绑定已过期或状态已变化，请重新核对后再决定。'
 }
 
 const msgFor = err => errorMessages[err?.code || err] || err?.message || '操作未能完成，请重试。'
@@ -106,8 +98,6 @@ export function mountM3Panels({ api }) {
       files: 'semantics/rules.md\nsemantics/decisions.md',
       discover: true,
       readLocal: true,
-      sendToModel: false,
-      modelDestination: '',
       writeFiles: true,
       runVerification: true,
       foreignMarkers: '',
@@ -142,25 +132,23 @@ export function mountM3Panels({ api }) {
       const pkg = field('语义包目录（相对路径）', 'semantics', 'text', draftConfig.semanticPackage)
       const files = field('要读取的具体文件（每行一个相对路径）', 'semantics/rules.md', 'textarea', draftConfig.files)
       const foreign = field('隔离检查：禁入的其他工作区专有文本（可选，每行一条）', '例如另一项目的专有规则句子', 'textarea', draftConfig.foreignMarkers)
-      const discover = toggle('自动发现 AGENTS.md 等说明文件（按 D-24 跳过链接并标明）', draftConfig.discover)
+      const discover = toggle('自动发现 AGENTS.md 等说明文件（遇到链接会跳过并列出）', draftConfig.discover)
       const pRead = toggle('权限：读本机材料', draftConfig.readLocal)
-      const pSend = toggle('权限：发给指定模型', draftConfig.sendToModel)
-      const dest = field('指定模型目的地（开启外发时必填）', '例如 local-loopback', 'text', draftConfig.modelDestination)
       const pWrite = toggle('权限：写文件（仍需逐份批准）', draftConfig.writeFiles)
-      const pVerify = toggle('权限：运行验证', draftConfig.runVerification)
+      const pVerify = toggle('权限：核对写入结果', draftConfig.runVerification)
       const t1 = field('候选文档 1 目标（相对路径）', 'semantics/rules.md', 'text', draftConfig.target1)
       const c1 = field('候选文档 1 内容（UTF-8）', '', 'textarea', draftConfig.content1)
-      const t2 = field('候选文档 2 目标（可选，用于验证部分完成）', 'semantics/notes.md', 'text', draftConfig.target2)
+      const t2 = field('候选文档 2 目标（可选）', 'semantics/notes.md', 'text', draftConfig.target2)
       const c2 = field('候选文档 2 内容（可选）', '', 'textarea', draftConfig.content2)
 
       const permBox = node('div', null, 'm3Grid')
-      permBox.append(pRead.box, pWrite.box, pVerify.box, pSend.box)
+      permBox.append(pRead.box, pWrite.box, pVerify.box)
       const details = node('details', null, 'm3Details')
       details.append(node('summary', '第二份候选与跨工作区隔离标记（可选）'), t2.wrap, c2.wrap, foreign.wrap)
       ui.body.replaceChildren(
         ws.wrap, pkg.wrap, files.wrap, discover.box,
-        node('h3', '分项权限（分别核对，互不替代）'), permBox, dest.wrap,
-        node('h3', '候选文档（按 D-22 每次只批准一份）'), t1.wrap, c1.wrap, details
+        node('h3', '分项权限（分别核对，互不替代）'), permBox,
+        node('h3', '候选文档（每次只批准一份）'), t1.wrap, c1.wrap, details
       )
 
       const saveDraft = () => {
@@ -170,8 +158,6 @@ export function mountM3Panels({ api }) {
           files: files.el.value,
           discover: discover.item.checked,
           readLocal: pRead.item.checked,
-          sendToModel: pSend.item.checked,
-          modelDestination: dest.el.value.trim(),
           writeFiles: pWrite.item.checked,
           runVerification: pVerify.item.checked,
           foreignMarkers: foreign.el.value,
@@ -200,8 +186,7 @@ export function mountM3Panels({ api }) {
               candidates,
               permissions: {
                 readLocal: draftConfig.readLocal,
-                sendToModel: draftConfig.sendToModel,
-                modelDestination: draftConfig.modelDestination || null,
+                sendToModel: false,
                 writeFiles: draftConfig.writeFiles,
                 runVerification: draftConfig.runVerification
               },
@@ -222,7 +207,7 @@ export function mountM3Panels({ api }) {
       const summary = node('div', null, 'm3SummaryRow')
       summary.append(
         chip(session.progressLabel, session.progress === 'partial' ? 'warn' : session.progress === 'complete' ? 'ok' : ''),
-        chip(`读 ${session.readCount} / 写 ${session.writeCount} / 外发 ${session.externalSendCount} / 验证 ${session.verifyCount}`),
+        chip(`读 ${session.readCount} / 写 ${session.writeCount} / 核对 ${session.verifyCount}`),
         session.meaningDefined ? chip('已定含义（未写）') : null,
         session.planAccepted ? chip('已接受计划（未写）') : null,
         session.revoked ? chip('已撤权', 'bad') : null
@@ -232,7 +217,7 @@ export function mountM3Panels({ api }) {
         node('p', `工作区：${session.workspaceRoot} · 语义包：${session.semanticPackage}`),
         node('p', `已读材料：${session.selectedFiles.join('、') || '无'}`),
         session.skippedLinks.length
-          ? node('p', `未读取（D-24 跳过链接）：${session.skippedLinks.join('、')}`, 'm3Warn')
+          ? node('p', `未读取（是链接，已跳过）：${session.skippedLinks.join('、')}`, 'm3Warn')
           : node('p', '未发现需跳过的说明链接。', 'm3Hint'),
         node('p', `复用项目既有裁定：${session.reusedDecisionIds.join('、') || '未检测到'}`),
         session.existingEquivalentRules.length
@@ -250,7 +235,7 @@ export function mountM3Panels({ api }) {
           try { session = await api('m3/transfer/plan', { transferId: session.transferId }); renderReview() }
           catch (err) { ui.showError(err) }
         }),
-        btn('运行验证', 'secondary', async () => {
+        btn('核对文件与预期是否一致', 'secondary', async () => {
           try { session = await api('m3/transfer/verify', { transferId: session.transferId }); renderReview() }
           catch (err) { ui.showError(err) }
         }),
@@ -348,188 +333,6 @@ export function mountM3Panels({ api }) {
     renderHandoff()
   }
 
-  // --- #47 (S-22): 技能与教程分别更新与依据核对 ---
-  async function openUpdates(returnFocus) {
-    const ui = makeDialog('m3UpdatesDialog', '技能与教程更新', returnFocus)
-    let state = null
-    let pendingCandidate = null // { kind, scenario, candidate, diff }
-    let confirmPerm = false
-    let interruptSwitch = false
-
-    async function load() {
-      state = await api('m3/packages')
-      render()
-    }
-
-    function render() {
-      ui.showError('')
-      if (!state) { ui.body.replaceChildren(node('p', '正在读取…')); return }
-      const notice = node('p', state.xpRedistributionBlocked, 'm3Notice')
-      const cards = node('div', null, 'm3TwoCol')
-
-      const skillCard = node('section', null, 'm3Card')
-      skillCard.append(
-        node('h3', '技能包'),
-        node('p', `当前版本：${state.activeSkill.version} · 来源：${state.activeSkill.source}`),
-        node('p', `格式：${state.activeSkill.semanticFormat} · 摘要：${state.activeSkill.manifestDigest.slice(0, 12)}`, 'm3Hint'),
-        node('p', `工具权限 read_file：${state.effectiveToolPermissions.read_file ? '可用' : '已撤回（回退也不恢复）'}`,
-          state.effectiveToolPermissions.read_file ? 'm3Hint' : 'm3Warn')
-      )
-      const skillBtns = node('div', null, 'm3ActionRow')
-      skillBtns.append(
-        btn(state.toolAuthorizations.read_file ? '撤回 read_file 授权' : '恢复 read_file 授权', 'secondary', async () => {
-          try {
-            state = await api('m3/packages/tool', { toolName: 'read_file', granted: !state.toolAuthorizations.read_file })
-            render()
-          } catch (err) { ui.showError(err) }
-        })
-      )
-      if (state.archivedSkillVersions.length) {
-        for (const v of state.archivedSkillVersions) {
-          skillBtns.append(btn(`回退技能至 ${v}`, 'secondary', async () => {
-            try { state = await api('m3/packages/skill/rollback', { version: v }); render() }
-            catch (err) { ui.showError(err) }
-          }))
-        }
-      }
-      skillCard.append(skillBtns)
-
-      const tutCard = node('section', null, 'm3Card')
-      tutCard.append(
-        node('h3', '内置教程包（无需重发桌面版）'),
-        node('p', `当前版本：${state.activeTutorial.version} · 来源：${state.activeTutorial.source}`),
-        node('p', `兼容格式：${state.activeTutorial.compatibleSkillFormat} · 摘要：${state.activeTutorial.manifestDigest.slice(0, 12)}`, 'm3Hint'),
-        node('p', `章节进度：terms=${Math.round((state.readingProgress.terms || 0) * 100)}%、lesson=${Math.round((state.readingProgress.lesson || 0) * 100)}%`)
-      )
-      const tutBtns = node('div', null, 'm3ActionRow')
-      tutBtns.append(
-        btn('记录 terms 进度 60%', 'secondary', async () => {
-          try { state = await api('m3/packages/progress', { chapterId: 'terms', progress: 0.6 }); render() }
-          catch (err) { ui.showError(err) }
-        }),
-        btn('记录 lesson 进度 100%', 'secondary', async () => {
-          try { state = await api('m3/packages/progress', { chapterId: 'lesson', progress: 1.0 }); render() }
-          catch (err) { ui.showError(err) }
-        })
-      )
-      tutCard.append(tutBtns)
-      cards.append(skillCard, tutCard)
-
-      // Independent candidate preview & fault injection controls.
-      const updCard = node('section', null, 'm3Card')
-      updCard.append(node('h3', '预览候选更新或故障演练'))
-      const row = node('div', null, 'm3ActionRow')
-      const previewSample = async (kind, scenario, label) => {
-        try {
-          const candidate = await api('m3/packages/sample', { kind, scenario })
-          const diff = await api(`m3/packages/${kind}/preview`, candidate)
-          pendingCandidate = { kind, scenario, label, candidate, diff }
-          confirmPerm = false
-          interruptSwitch = false
-          render()
-        } catch (err) { ui.showError(err) }
-      }
-      row.append(
-        btn('技能 0.2.1（合法）', 'secondary', () => previewSample('skill', 'valid', '技能 0.2.1')),
-        btn('技能 0.3.0（新增权限/外发）', 'secondary', () => previewSample('skill', 'new_perm', '技能 0.3.0')),
-        btn('技能（签名错误）', 'secondary', () => previewSample('skill', 'bad_signature', '签名错误')),
-        btn('技能（摘要不符）', 'secondary', () => previewSample('skill', 'bad_digest', '摘要不符')),
-        btn('技能（格式不兼容）', 'secondary', () => previewSample('skill', 'bad_format', '格式不兼容')),
-        btn('教程 1.1.0（热更）', 'secondary', () => previewSample('tutorial', 'valid', '教程 1.1.0')),
-        btn('教程（缺图坏链）', 'secondary', () => previewSample('tutorial', 'bad_asset', '缺图坏链')),
-        btn('教程（八格被改）', 'secondary', () => previewSample('tutorial', 'bad_grid', '八格被改')),
-        btn('教程（非法来源）', 'secondary', () => previewSample('tutorial', 'bad_source', '非法来源'))
-      )
-      updCard.append(row)
-
-      if (pendingCandidate) {
-        const { kind, label, candidate, diff } = pendingCandidate
-        const box = node('div', null, 'm3DiffPreview')
-        box.append(
-          node('strong', `差异预览：${label}（${diff.fromVersion} → ${diff.toVersion}）`),
-          node('p', `新增：${diff.addedItems.join('、') || '无'} · 修改：${diff.changedItems.join('、') || '无'} · 移除：${diff.removedItems.join('、') || '无'}`),
-          diff.errorMessage ? node('p', `预检拒绝（${diff.errorCode}）：${diff.errorMessage}`, 'm3Warn') : null,
-          diff.requiresPermissionConfirm
-            ? node('p', `新增权限：${diff.addedPermissions.join('、') || '无'} · 新增外发：${diff.addedEgress.join('、') || '无'}`, 'm3Warn')
-            : null
-        )
-        const permToggle = toggle('单独确认新增权限与外发行为', confirmPerm)
-        permToggle.item.onchange = () => { confirmPerm = permToggle.item.checked }
-        const faultToggle = toggle('注入切换中断故障（应回退上一可用版）', interruptSwitch)
-        faultToggle.item.onchange = () => { interruptSwitch = faultToggle.item.checked }
-        const acts = node('div', null, 'm3ActionRow')
-        acts.append(
-          btn('拒绝更新（保留原版）', 'secondary', async () => {
-            try {
-              const res = await api(`m3/packages/${kind}/apply`, {
-                candidate, userAccepted: false, confirmPermissionEscalation: false, interruptSwitch: false
-              })
-              pendingCandidate = null
-              state = await api('m3/packages')
-              render()
-              ui.showError(res.message)
-            } catch (err) { ui.showError(err) }
-          }),
-          btn('确认切换', 'primary', async () => {
-            try {
-              const res = await api(`m3/packages/${kind}/apply`, {
-                candidate, userAccepted: true, confirmPermissionEscalation: confirmPerm, interruptSwitch
-              })
-              pendingCandidate = null
-              state = await api('m3/packages')
-              render()
-              if (res.errorCode) ui.showError(`${res.errorCode}：${res.message}`)
-            } catch (err) { ui.showError(err) }
-          })
-        )
-        if (diff.requiresPermissionConfirm) box.append(permToggle.box)
-        box.append(faultToggle.box, acts)
-        updCard.append(box)
-      }
-
-      // Tasks basis verification section.
-      const taskCard = node('section', null, 'm3Card')
-      taskCard.append(node('h3', '旧任务与新任务依据核对'))
-      const tActs = node('div', null, 'm3ActionRow')
-      tActs.append(
-        btn('记录任务甲（当前版本）', 'secondary', async () => {
-          try {
-            await api('m3/packages/task', { taskId: 'task-a', label: '任务甲', semanticBaseline: 'semantics/v1', chapters: ['terms', 'lesson'] })
-            state = await api('m3/packages'); render()
-          } catch (err) { ui.showError(err) }
-        }),
-        btn('记录任务乙（当前版本）', 'secondary', async () => {
-          try {
-            await api('m3/packages/task', { taskId: 'task-b', label: '任务乙', semanticBaseline: 'semantics/v1', chapters: ['terms', 'lesson'] })
-            state = await api('m3/packages'); render()
-          } catch (err) { ui.showError(err) }
-        })
-      )
-      taskCard.append(tActs)
-      for (const task of state.tasks) {
-        const line = node('div', null, 'm3TaskRow')
-        line.append(
-          node('strong', `${task.label} · 技能 ${task.skillVersion} (${task.skillDigest.slice(0, 8)}) · 教程 ${task.tutorialVersion}`),
-          node('p', task.message, task.skillStatus === 'missingGap' || task.tutorialStatus === 'missingGap' ? 'm3Warn' : 'm3Hint')
-        )
-        taskCard.append(line)
-      }
-
-      const histCard = node('details', null, 'm3Details')
-      histCard.append(node('summary', `更新与故障回退记录（${state.history.length}）`))
-      for (const h of [...state.history].reverse().slice(0, 12)) {
-        histCard.append(node('p', `${h.kind} ${h.previousVersion} → ${h.candidateVersion}（结果：${h.outcome}，实效：${h.activeAfterVersion}，原因：${h.reasonCode}，写入 ${h.sideEffectWrites}）`, 'm3Hint'))
-      }
-
-      ui.body.replaceChildren(notice, cards, updCard, taskCard, histCard)
-      ui.footer.replaceChildren(btn('关闭', 'secondary', () => ui.close()))
-    }
-
-    render()
-    load().catch(err => ui.showError(err))
-  }
-
   window.addEventListener('longe:open-m3-transfer', e => openTransfer(e.detail?.returnFocus || null))
-  window.addEventListener('longe:open-m3-updates', e => openUpdates(e.detail?.returnFocus || null))
-  return { openTransfer, openUpdates }
+  return { openTransfer }
 }

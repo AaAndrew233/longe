@@ -4,7 +4,7 @@ using Longe.Agent;
 
 namespace Longe.Agent.Tests;
 
-// S-28 / R-5 / R-6 / R-61 (#46). Full lifecycle tests on two isolated workspaces P and Q
+// S-28 / R-5 / R-6 / R-63 (#46). Full lifecycle tests on two isolated workspaces P and Q
 // sharing identical relative document names.
 public sealed class M3TransferTests
 {
@@ -23,7 +23,7 @@ public sealed class M3TransferTests
         Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
 
     private static TransferPermissions AllReadWriteVerify =>
-        new(ReadLocal: true, SendToModel: false, ModelDestination: null, WriteFiles: true, RunVerification: true);
+        new(ReadLocal: true, SendToModel: false, WriteFiles: true, RunVerification: true);
 
     private static void SafeDelete(string dir)
     {
@@ -31,7 +31,7 @@ public sealed class M3TransferTests
     }
 
     [Fact]
-    public void S28_FourAxisPermissionsEnforcedAndNoReadOrWriteWithoutGrant()
+    public void S28_PermissionsEnforcedAndNoReadOrWriteWithoutGrant()
     {
         var p = MakeTempWorkspace("perm", "# 规则 P\n\n主动卸载后不自动装回。\n");
         try
@@ -44,19 +44,19 @@ public sealed class M3TransferTests
             Assert.Equal("DENIED", Assert.Throws<DeskError>(() => svc.Preview(new(
                 p, "semantics", ["semantics/rules.md"],
                 [new("semantics/rules.md", "# 规则 P\n\n首次未装可安装；主动卸载后不自动装回。\n")],
-                new(ReadLocal: false, SendToModel: false, ModelDestination: null, WriteFiles: false, RunVerification: false)))).Code);
+                new(ReadLocal: false, SendToModel: false, WriteFiles: false, RunVerification: false)))).Code);
 
-            // SendToModel without explicit destination -> NO_ROUTE.
+            // This flow has no model route: any send request is refused.
             Assert.Equal("NO_ROUTE", Assert.Throws<DeskError>(() => svc.Preview(new(
                 p, "semantics", ["semantics/rules.md"],
                 [new("semantics/rules.md", "# 规则 P\n\n首次未装可安装；主动卸载后不自动装回。\n")],
-                new(ReadLocal: true, SendToModel: true, ModelDestination: null, WriteFiles: false, RunVerification: false)))).Code);
+                new(ReadLocal: true, SendToModel: true, WriteFiles: false, RunVerification: false)))).Code);
 
             // Read-only preview works, write & verify remain denied.
             var view = svc.Preview(new(
                 p, "semantics", ["semantics/rules.md"],
                 [new("semantics/rules.md", "# 规则 P\n\n首次未装可安装；主动卸载后不自动装回。\n")],
-                new(ReadLocal: true, SendToModel: false, ModelDestination: null, WriteFiles: false, RunVerification: false)));
+                new(ReadLocal: true, SendToModel: false, WriteFiles: false, RunVerification: false)));
             var c = Assert.Single(view.Candidates);
             Assert.Equal("DENIED", Assert.Throws<DeskError>(() => svc.ApproveCandidate(new(
                 view.TransferId, [c.CandidateId], c.Binding, view.WorkspaceScope,
@@ -64,7 +64,6 @@ public sealed class M3TransferTests
             Assert.Equal("DENIED", Assert.Throws<DeskError>(() => svc.RunVerification(view.TransferId)).Code);
             Assert.Equal(before, HashFile(rulesPath));
             Assert.Equal(0, view.WriteCount);
-            Assert.Equal(0, view.ExternalSendCount);
             Assert.Equal(0, view.VerifyCount);
         }
         finally { SafeDelete(p); }
@@ -281,5 +280,25 @@ public sealed class M3TransferTests
             Assert.Equal(qHashInitial, HashFile(qRules));
         }
         finally { SafeDelete(p); SafeDelete(q); }
+    }
+
+    [Fact]
+    public void S28_DiffAlignsInsertedLinesAndOldPreviewsAreDropped()
+    {
+        var p = MakeTempWorkspace("diff", "一\n二\n三\n");
+        try
+        {
+            var svc = new M3TransferService();
+            TransferSessionView Preview() => svc.Preview(new(
+                p, "semantics", ["semantics/rules.md"],
+                [new("semantics/rules.md", "一\n新\n二\n三\n")], AllReadWriteVerify));
+            var first = Preview();
+            var changed = first.Candidates[0].DiffRows.Where(r => r.Mark != "").ToArray();
+            Assert.Equal(new TransferDiffRow("+", "新"), Assert.Single(changed));
+
+            for (var i = 0; i < M3TransferService.MaxSessions; i++) Preview();
+            Assert.Equal("NOT_FOUND", Assert.Throws<DeskError>(() => svc.Get(first.TransferId)).Code);
+        }
+        finally { SafeDelete(p); }
     }
 }
