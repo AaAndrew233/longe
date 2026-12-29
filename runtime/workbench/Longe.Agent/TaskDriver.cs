@@ -1458,7 +1458,6 @@ public sealed partial class AgentDesk
                 job.Messages.Add(new("tool",text,Correlation:note.Call.Id));
                 repeatedHit??=job.RepeatedCalls.Observe(note.Key,note.Call.Name,note.Call.Arguments,true,null,text);
             }
-            if (repeatedHit!=null && memCalls.Length==0 && calls.Length==0) throw RepeatedCallError(repeatedHit);
             foreach (var mc in memCalls)
             {
                 log.Append(job.Session,new Note("tool",mc.Call.Name,job.Id,Step:mc.Key,Code:mc.Call.Name,Generation:binding.Generation));
@@ -1494,6 +1493,7 @@ public sealed partial class AgentDesk
                         Watermark:raised,ReferenceWatermark:raisedRef));
                     job.PendingTools.Remove(ext.Key);
                     job.Messages.Add(new("tool",output,Correlation:ext.Call.Id));
+                    repeatedHit??=job.RepeatedCalls.Observe(ext.Key,ext.Call.Name,ext.Call.Arguments,!failed,null,output);
                     if (!failed) job.ReceivedEvidence=true;
                 }
             }
@@ -1515,6 +1515,7 @@ public sealed partial class AgentDesk
                         Code:failed ? "TOOL_FAILED" : null,Generation:binding.Generation));
                     job.PendingTools.Remove(extW.Key);
                     job.Messages.Add(new("tool",output,Correlation:extW.Call.Id));
+                    repeatedHit??=job.RepeatedCalls.Observe(extW.Key,extW.Call.Name,extW.Call.Arguments,!failed,null,output);
                 }
             }
         }
