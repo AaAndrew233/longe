@@ -17,9 +17,16 @@ const tabManuscripts = el('tabManuscripts')
 const booksTabCount = el('booksTabCount')
 const manuscriptsTabCount = el('manuscriptsTabCount')
 const middlePaneTitle = el('middlePaneTitle')
+const middlePaneSpacer = el('middlePaneSpacer')
+const bookSubTabs = el('bookSubTabs')
+const subTabNotes = el('subTabNotes')
+const subTabHighlights = el('subTabHighlights')
+const notesTabCount = el('notesTabCount')
+const highlightsTabCount = el('highlightsTabCount')
 const bookListEl = el('bookList')
 const manuscriptListEl = el('manuscriptList')
 const noteListEl = el('noteList')
+const highlightListEl = el('highlightList')
 const volumeListEl = el('volumeList')
 const newBookBtn = el('newBookBtn')
 const newBookForm = el('newBookForm')
@@ -52,6 +59,18 @@ const noteChars = el('noteChars')
 const noteUpdated = el('noteUpdated')
 const noteTitle = el('noteTitle')
 const noteBody = el('noteBody')
+const highlightEditor = el('highlightEditor')
+const hlIdTag = el('hlIdTag')
+const hlColorTag = el('hlColorTag')
+const hlLocationTag = el('hlLocationTag')
+const hlVersionTag = el('hlVersionTag')
+const hlUpdated = el('hlUpdated')
+const hlDeletedBanner = el('hlDeletedBanner')
+const hlPointerTag = el('hlPointerTag')
+const hlQuote = el('hlQuote')
+const hlThought = el('hlThought')
+const highlightUserNote = el('highlightUserNote')
+const saveHighlightNoteBtn = el('saveHighlightNoteBtn')
 
 const manuscriptBar = el('manuscriptBar')
 const manuscriptMetaRow = el('manuscriptMetaRow')
@@ -75,14 +94,17 @@ const paragraphListEl = el('paragraphList')
 const addParagraphBtn = el('addParagraphBtn')
 
 let viewMode = 'books' // 'books' | 'manuscripts'
+let bookSubTab = 'notes' // 'notes' | 'highlights'
 let revision = 0
 let books = []
 let notes = []
+let highlights = []
 let selectedBookId = null
 let selectedNoteId = null
-let activeNote = null // { id, title, body, updatedAt, digest, isNew }
+let activeNote = null // { id, kind, title, body, updatedAt, digest, isNew, ... }
 let bookNameDirty = false
 let noteDirty = false
+let highlightNoteDirty = false
 
 let manuscripts = []
 let volumes = []
@@ -109,6 +131,8 @@ const refusals = {
   bad_index: '分卷排序位置无效。',
   bad_source_key: '来源书目键格式应为 <提供方应用身份>/<容器编号>。',
   duplicate_source_key: '另一本笔记本已关联该来源书目键，请先解除原关联。',
+  not_highlight: '该条目不是划线记录。',
+  too_large: '单条内容超出上限，请精简后再保存。',
   paragraph_too_large: '单段文字超过 44 KiB，请拆段后再保存。',
   bad_chunk: '分段保存校验失败，请重试。',
   incomplete: '正文未传完整，已取消保存。',
@@ -168,9 +192,11 @@ function shortId(id) {
   return id && id.length > 8 ? id.slice(-6) : (id || '')
 }
 
+const HL_COLOR_LABELS = { amber: '琥珀', jade: '竹青', crimson: '朱砂', slate: '黛青' }
+
 const currentBook = () => books.find(b => b.id === selectedBookId) || null
 const currentManuscript = () => manuscripts.find(m => m.id === selectedManuscriptId) || null
-const hasDirty = () => bookNameDirty || noteDirty || manuscriptDirty || volumeDirty
+const hasDirty = () => bookNameDirty || noteDirty || highlightNoteDirty || manuscriptDirty || volumeDirty
 
 function updateMigrationChrome() {
   openMigrateBtn.hidden = !legacyAvailable
@@ -193,10 +219,21 @@ function renderModeChrome() {
   bookListEl.hidden = !isBooks
   manuscriptListEl.hidden = isBooks
 
-  middlePaneTitle.textContent = isBooks ? '笔记' : '分卷'
+  bookSubTabs.hidden = !isBooks
+  middlePaneTitle.hidden = isBooks
+  middlePaneSpacer.hidden = isBooks
+  middlePaneTitle.textContent = '分卷'
+  subTabNotes.classList.toggle('active', bookSubTab === 'notes')
+  subTabNotes.setAttribute('aria-selected', bookSubTab === 'notes' ? 'true' : 'false')
+  subTabHighlights.classList.toggle('active', bookSubTab === 'highlights')
+  subTabHighlights.setAttribute('aria-selected', bookSubTab === 'highlights' ? 'true' : 'false')
+  notesTabCount.textContent = String(notes.length + (activeNote?.isNew ? 1 : 0))
+  highlightsTabCount.textContent = String(highlights.length)
+
   newNoteBtn.hidden = !isBooks
   newVolumeBtn.hidden = isBooks
-  noteListEl.hidden = !isBooks
+  noteListEl.hidden = !(isBooks && bookSubTab === 'notes')
+  highlightListEl.hidden = !(isBooks && bookSubTab === 'highlights')
   volumeListEl.hidden = isBooks
 
   bookEditorPane.hidden = !isBooks
@@ -234,7 +271,8 @@ function renderBooks() {
     const sub = document.createElement('span')
     sub.className = 'rowSub'
     const sourceBadge = b.sourceKey ? ' · 已关联来源' : (b.isUncategorized ? ' · 未归类' : '')
-    sub.textContent = (nameCounts.get(b.name) > 1 ? '同名 #' : '#') + shortId(b.id) + sourceBadge
+    const hlBadge = (b.highlightCount || 0) > 0 ? ` · ${b.highlightCount} 条划线` : ''
+    sub.textContent = (nameCounts.get(b.name) > 1 ? '同名 #' : '#') + shortId(b.id) + hlBadge + sourceBadge
     btn.append(sub)
     btn.onclick = () => goToBook(b.id)
     bookListEl.append(btn)
@@ -285,6 +323,85 @@ function renderNotes() {
   }
 }
 
+function formatHighlightLoc(h) {
+  const parts = []
+  if (h.volumeId) parts.push(h.volumeId)
+  if (typeof h.spanStart === 'number' && typeof h.spanEnd === 'number') parts.push(`${h.spanStart}–${h.spanEnd}`)
+  return parts.join(' · ')
+}
+
+function renderHighlights() {
+  const book = currentBook()
+  highlightListEl.textContent = ''
+  if (!book) {
+    const empty = document.createElement('div')
+    empty.className = 'emptyPane'
+    empty.textContent = '先选一本笔记本。'
+    highlightListEl.append(empty)
+    return
+  }
+  if (!highlights.length) {
+    const empty = document.createElement('div')
+    empty.className = 'emptyPane'
+    empty.textContent = '这本下还没有自动收来的划线。在应用管理接通灯下与拾页后，划线会自动出现在这里。'
+    highlightListEl.append(empty)
+    return
+  }
+  for (const h of highlights) {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.role = 'option'
+    btn.className = 'rowItem hlRow' + (h.id === selectedNoteId ? ' selected' : '')
+    btn.setAttribute('aria-selected', h.id === selectedNoteId ? 'true' : 'false')
+    btn.dataset.noteId = h.id
+    btn.dataset.highlightId = h.id
+    if (h.color) btn.dataset.color = h.color
+
+    const top = document.createElement('div')
+    top.className = 'rowTop'
+    const title = document.createElement('span')
+    title.className = 'rowTitle'
+    title.textContent = h.quotePreview || h.title || '划线摘录'
+    top.append(title)
+    btn.append(top)
+
+    const loc = formatHighlightLoc(h)
+    const sub = document.createElement('span')
+    sub.className = 'rowSub'
+    const colorText = h.color ? (HL_COLOR_LABELS[h.color] || h.color) : ''
+    sub.textContent = [loc || '#' + shortId(h.id), colorText].filter(Boolean).join(' · ')
+    btn.append(sub)
+
+    if (h.thoughtPreview) {
+      const th = document.createElement('span')
+      th.className = 'hlPreviewThought'
+      th.textContent = '想法：' + h.thoughtPreview
+      btn.append(th)
+    }
+
+    if (h.sourceDeleted || h.hasUserNote) {
+      const tags = document.createElement('div')
+      tags.className = 'hlRowTags'
+      if (h.sourceDeleted) {
+        const delBadge = document.createElement('span')
+        delBadge.className = 'hlBadge deleted'
+        delBadge.textContent = '原划线已删'
+        tags.append(delBadge)
+      }
+      if (h.hasUserNote) {
+        const noteBadge = document.createElement('span')
+        noteBadge.className = 'hlBadge userNote'
+        noteBadge.textContent = '有我的话'
+        tags.append(noteBadge)
+      }
+      btn.append(tags)
+    }
+
+    btn.onclick = () => goToNote(h.id)
+    highlightListEl.append(btn)
+  }
+}
+
 function renderEditor() {
   const book = currentBook()
   bookBar.hidden = !book
@@ -307,11 +424,72 @@ function renderEditor() {
   }
   if (!book || !activeNote) {
     editorBody.hidden = true
+    highlightEditor.hidden = true
     emptyEditor.hidden = false
-    emptyMessage.textContent = book ? '点击「新建」在这本笔记本中写入笔记。' : '新建或选择一本笔记本开始写作。'
+    emptyMessage.textContent = !book
+      ? '新建或选择一本笔记本开始写作。'
+      : bookSubTab === 'highlights'
+        ? (highlights.length ? '在左侧划线栏选择一条划线查看详情并写下自己的话。' : '这本笔记本还没有划线记录。')
+        : '点击「新建」在这本笔记本中写入笔记。'
     return
   }
   emptyEditor.hidden = true
+  if (activeNote.kind === 'highlight') {
+    editorBody.hidden = true
+    highlightEditor.hidden = false
+    hlIdTag.textContent = activeNote.id
+    if (activeNote.color) {
+      hlColorTag.hidden = false
+      hlColorTag.dataset.color = activeNote.color
+      hlColorTag.textContent = HL_COLOR_LABELS[activeNote.color] || activeNote.color
+      hlQuote.dataset.color = activeNote.color
+    } else {
+      hlColorTag.hidden = true
+      hlColorTag.textContent = ''
+      hlQuote.removeAttribute('data-color')
+    }
+    const loc = formatHighlightLoc(activeNote)
+    if (loc) {
+      hlLocationTag.hidden = false
+      hlLocationTag.textContent = loc
+    } else {
+      hlLocationTag.hidden = true
+      hlLocationTag.textContent = ''
+    }
+    if (activeNote.contentVersion) {
+      hlVersionTag.hidden = false
+      hlVersionTag.textContent = '版本 ' + activeNote.contentVersion
+    } else {
+      hlVersionTag.hidden = true
+      hlVersionTag.textContent = ''
+    }
+    hlUpdated.textContent = activeNote.updatedAt
+      ? new Date(activeNote.updatedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+      : ''
+    hlDeletedBanner.hidden = !activeNote.sourceDeleted
+    const primaryPtr = activeNote.sourcePointers?.[0] || ''
+    if (primaryPtr) {
+      hlPointerTag.hidden = false
+      hlPointerTag.textContent = primaryPtr
+    } else {
+      hlPointerTag.hidden = true
+      hlPointerTag.textContent = ''
+    }
+    hlQuote.textContent = activeNote.quote || '（无原文摘录）'
+    if (activeNote.thought) {
+      hlThought.textContent = activeNote.thought
+      hlThought.classList.remove('empty')
+    } else {
+      hlThought.textContent = '（未附灯下想法）'
+      hlThought.classList.add('empty')
+    }
+    if (document.activeElement !== highlightUserNote && !highlightNoteDirty) {
+      highlightUserNote.value = activeNote.userNote || ''
+    }
+    saveHighlightNoteBtn.disabled = busy || !highlightNoteDirty
+    return
+  }
+  highlightEditor.hidden = true
   editorBody.hidden = false
   noteIdTag.textContent = activeNote.isNew ? '保存后分配编号' : activeNote.id
   noteChars.textContent = `${activeNote.body.length.toLocaleString('zh-CN')} 字`
@@ -762,6 +940,7 @@ function render() {
   renderModeChrome()
   renderBooks()
   renderNotes()
+  renderHighlights()
   renderEditor()
   renderManuscripts()
   renderVolumes()
@@ -820,7 +999,8 @@ async function fetchBookNotes(bookId) {
     }
     if (part.revision === rev || round === 4) {
       revision = part.revision
-      notes = list
+      notes = list.filter(n => n.kind !== 'highlight')
+      highlights = list.filter(n => n.kind === 'highlight')
       return
     }
   }
@@ -830,14 +1010,37 @@ async function fetchNoteBody(bookId, noteId) {
   let body = ''
   let from = 0
   let meta = null
+  let firstMeta = null
   while (from != null) {
     const part = await ask('note', { bookId, noteId, from })
     revision = part.revision
     meta = part.note
+    if (!firstMeta) firstMeta = meta
     body += part.text || ''
     from = part.next
   }
-  return { id: meta.id, title: meta.title || '', body, updatedAt: meta.updatedAt || '', digest: meta.digest, isNew: false }
+  const m = firstMeta || meta
+  return {
+    id: m.id,
+    kind: m.kind || 'note',
+    title: m.title || '',
+    body,
+    updatedAt: m.updatedAt || '',
+    digest: m.digest,
+    sourcePointers: m.sourcePointers || [],
+    sessionPointer: m.sessionPointer || null,
+    sourceDeleted: !!m.sourceDeleted,
+    color: m.color || null,
+    contentVersion: m.contentVersion || null,
+    volumeId: m.volumeId || null,
+    spanStart: typeof m.spanStart === 'number' ? m.spanStart : null,
+    spanEnd: typeof m.spanEnd === 'number' ? m.spanEnd : null,
+    quote: typeof m.quote === 'string' ? m.quote : '',
+    thought: typeof m.thought === 'string' ? m.thought : '',
+    userNote: typeof m.userNote === 'string' ? m.userNote : '',
+    userNoteUpdatedAt: m.userNoteUpdatedAt || null,
+    isNew: false
+  }
 }
 
 async function fetchManuscriptDetail(manuscriptId) {
@@ -949,13 +1152,43 @@ async function goToVolume(volumeId) {
   if (volumeId !== selectedVolumeId && await settled()) await selectVolume(volumeId)
 }
 
-async function refreshOutside(bookId = selectedBookId, noteId = selectedNoteId) {
-  if (!busy && !hasDirty()) return reloadAll(bookId, noteId)
+async function switchBookSubTab(nextTab) {
+  if (nextTab === bookSubTab) return
+  if (!await settled()) return
+  bookSubTab = nextTab
+  const list = bookSubTab === 'highlights' ? highlights : notes
+  if (!list.some(item => item.id === selectedNoteId)) {
+    selectedNoteId = null
+    activeNote = null
+    if (list.length) {
+      await selectNote(list[0].id)
+      return
+    }
+  }
+  render()
+}
+
+async function refreshOutside(bookId = selectedBookId, noteId = selectedNoteId, passive = false) {
+  if (!busy && !hasDirty()) {
+    if (passive && selectedBookId && books.some(b => b.id === selectedBookId)) {
+      return reloadAll(selectedBookId, selectedNoteId)
+    }
+    return reloadAll(bookId, noteId)
+  }
   const open = selectedBookId
   try {
     await fetchBooks()
     await fetchManuscripts()
-    if (open && open === selectedBookId && books.some(b => b.id === open)) await fetchBookNotes(open)
+    if (open && open === selectedBookId && books.some(b => b.id === open)) {
+      await fetchBookNotes(open)
+      if (highlightNoteDirty && activeNote?.kind === 'highlight') {
+        const refreshed = await fetchNoteBody(open, activeNote.id).catch(() => null)
+        if (refreshed && activeNote?.id === refreshed.id) {
+          // Refresh captured side while keeping the unsaved userNote input untouched.
+          activeNote = { ...refreshed, userNote: activeNote.userNote }
+        }
+      }
+    }
     render()
   } catch { /* Keep current view; saving explains itself. */ }
 }
@@ -988,9 +1221,9 @@ async function openPointer(reference) {
   }
   viewMode = 'books'
   await reloadAll(reference.id, reference.itemId)
-  const known = selectedBookId === reference.id && (!reference.itemId || notes.some(n => n.id === reference.itemId))
+  const known = selectedBookId === reference.id && (!reference.itemId || notes.some(n => n.id === reference.itemId) || highlights.some(h => h.id === reference.itemId))
   if (!known) return setStatus('找不到这条笔记，它可能已被删除', 'error')
-  if (!reference.span || activeNote?.id !== reference.itemId) return
+  if (!reference.span || activeNote?.id !== reference.itemId || activeNote?.kind === 'highlight') return
   const text = noteBody.value
   noteBody.focus()
   noteBody.setSelectionRange(units(text, reference.span.start), units(text, reference.span.end))
@@ -1003,14 +1236,29 @@ async function selectBook(bookId, preferNoteId = null) {
   activeNote = null
   bookNameDirty = false
   noteDirty = false
+  highlightNoteDirty = false
   rebindSourceForm.hidden = true
   notes = []
+  highlights = []
   render()
   if (!bookId) return
   try {
     await fetchBookNotes(bookId)
     if (seq !== loadSeq || window.Longe.signal.aborted) return
-    const targetNote = (preferNoteId && notes.some(n => n.id === preferNoteId)) ? preferNoteId : (notes[0]?.id || null)
+    let targetNote = null
+    if (preferNoteId && highlights.some(h => h.id === preferNoteId)) {
+      bookSubTab = 'highlights'
+      targetNote = preferNoteId
+    } else if (preferNoteId && notes.some(n => n.id === preferNoteId)) {
+      bookSubTab = 'notes'
+      targetNote = preferNoteId
+    } else if (bookSubTab === 'highlights') {
+      if (highlights.length) targetNote = highlights[0].id
+      else if (notes.length) { bookSubTab = 'notes'; targetNote = notes[0].id }
+    } else {
+      if (notes.length) targetNote = notes[0].id
+      else if (highlights.length) { bookSubTab = 'highlights'; targetNote = highlights[0].id }
+    }
     if (targetNote) await selectNote(targetNote, seq)
     else render()
   } catch (err) {
@@ -1028,6 +1276,7 @@ async function selectNote(noteId, parentSeq = null) {
   const seq = parentSeq ?? ++loadSeq
   selectedNoteId = noteId
   noteDirty = false
+  highlightNoteDirty = false
   setStatus('正在读取笔记…')
   render()
   try {
@@ -1035,6 +1284,8 @@ async function selectNote(noteId, parentSeq = null) {
     if (seq !== loadSeq || window.Longe.signal.aborted) return
     if (hasDirty() && activeNote) { selectedNoteId = activeNote.id; render(); return }
     activeNote = loaded
+    if (loaded.kind === 'highlight') bookSubTab = 'highlights'
+    else bookSubTab = 'notes'
     setStatus('已保存', 'ok')
     render()
   } catch (err) {
@@ -1116,8 +1367,10 @@ async function reloadAll(keepBookId = null, keepNoteId = null, keepMsId = null, 
     selectedBookId = nextBook
     bookNameDirty = false
     noteDirty = false
+    highlightNoteDirty = false
     activeNote = null
     notes = []
+    highlights = []
     if (nextBook) {
       await selectBook(nextBook, keepNoteId || selectedNoteId)
     } else {
@@ -1260,14 +1513,33 @@ async function saveAll() {
       if (bk) bk.name = renamed.book.name
       bookNameDirty = bookNameInput.value !== typed
     }
-    if (noteDirty && activeNote && selectedBookId) {
+    if (noteDirty && activeNote && activeNote.kind !== 'highlight' && selectedBookId) {
       const { title: typedTitle, body } = activeNote
       const saved = await sendNote(activeNote, typedTitle.slice(0, 120) || '无标题', body)
       const typedOn = activeNote.title !== typedTitle || activeNote.body !== body
-      activeNote = { id: saved.id, title: typedOn ? activeNote.title : saved.title, body: activeNote.body,
+      activeNote = { id: saved.id, kind: 'note', title: typedOn ? activeNote.title : saved.title, body: activeNote.body,
         updatedAt: saved.updatedAt, digest: saved.digest, isNew: false }
       selectedNoteId = saved.id
       noteDirty = typedOn
+      await fetchBooks()
+      await fetchBookNotes(selectedBookId)
+    }
+    if (highlightNoteDirty && activeNote && activeNote.kind === 'highlight' && selectedBookId) {
+      const typedUserNote = activeNote.userNote ?? ''
+      const res = await change('saveHighlightNote', {
+        bookId: selectedBookId,
+        noteId: activeNote.id,
+        userNote: typedUserNote
+      })
+      revision = res.revision
+      const typedOn = activeNote.userNote !== typedUserNote
+      if (!typedOn) {
+        activeNote.userNote = res.note.userNote ?? ''
+        activeNote.userNoteUpdatedAt = res.note.userNoteUpdatedAt || null
+        activeNote.updatedAt = res.note.updatedAt || activeNote.updatedAt
+        activeNote.digest = res.note.digest || activeNote.digest
+      }
+      highlightNoteDirty = typedOn
       await fetchBooks()
       await fetchBookNotes(selectedBookId)
     }
@@ -1331,6 +1603,8 @@ async function saveAll() {
 
 tabBooks.onclick = () => switchMode('books')
 tabManuscripts.onclick = () => switchMode('manuscripts')
+subTabNotes.onclick = () => switchBookSubTab('notes')
+subTabHighlights.onclick = () => switchBookSubTab('highlights')
 
 newBookBtn.onclick = () => {
   newBookForm.hidden = !newBookForm.hidden
@@ -1564,8 +1838,9 @@ volumeTitleInput.oninput = () => {
 
 newNoteBtn.onclick = async () => {
   if (!currentBook() || !await settled()) return
+  bookSubTab = 'notes'
   const draftId = 'draft_' + Date.now()
-  activeNote = { id: draftId, title: '新笔记', body: '', updatedAt: '', isNew: true }
+  activeNote = { id: draftId, kind: 'note', title: '新笔记', body: '', updatedAt: '', isNew: true }
   selectedNoteId = draftId
   noteDirty = true
   setStatus('有修改未保存', 'dirty')
@@ -1630,6 +1905,17 @@ noteBody.oninput = () => {
   setStatus('有修改未保存', 'dirty')
   saveBtn.disabled = busy
 }
+
+highlightUserNote.oninput = () => {
+  if (!activeNote || activeNote.kind !== 'highlight') return
+  activeNote.userNote = highlightUserNote.value
+  highlightNoteDirty = true
+  setStatus('个人补充有修改未保存', 'dirty')
+  saveBtn.disabled = busy
+  saveHighlightNoteBtn.disabled = busy
+}
+
+saveHighlightNoteBtn.onclick = saveAll
 
 rebindSourceBtn.onclick = () => {
   const book = currentBook()
@@ -1712,7 +1998,7 @@ window.addEventListener('longe:workspace', ({ detail }) => {
   if (detail?.noteCaptured) {
     const ptr = typeof detail.noteCaptured.pointer === 'string' ? detail.noteCaptured.pointer : ''
     const match = ptr.match(/^longe:\/\/note\/([^/]+)\/([^/]+)$/)
-    refreshOutside(match ? match[1] : selectedBookId, match ? match[2] : selectedNoteId)
+    refreshOutside(match ? match[1] : selectedBookId, match ? match[2] : selectedNoteId, !!detail.noteCaptured.passive)
   }
   if (detail?.reference?.kind === 'note') openPointer(detail.reference)
 })
