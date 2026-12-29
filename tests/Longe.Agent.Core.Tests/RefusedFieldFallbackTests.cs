@@ -18,6 +18,8 @@ public sealed class RefusedFieldFallbackTests
     {
         { "Unknown parameter: 'cacheControl'", [RefusedFieldKind.CacheControl] },
         { "Unsupported field 'messages[0].cacheControl'", [RefusedFieldKind.CacheControl] },
+        { """{"error":{"code":"unsupported_parameter","param":"stream_options"}}""", [RefusedFieldKind.StreamOptions] },
+        { """{"error":{"message":"Unknown field","field":"tool_choice"}}""", [RefusedFieldKind.ToolChoice] },
         // LiteLLM list and dict phrasings
         {
             """{"error":{"message":"litellm.UnsupportedParamsError: anthropic does not support parameters: ['stream_options'], for model=claude-sonnet-5-6. To drop these, set `litellm.drop_params=True`","code":"400"}}""",
@@ -130,6 +132,8 @@ public sealed class RefusedFieldFallbackTests
 
     public static TheoryData<string> NegativeGatewayVectors => new()
     {
+        """{"error":{"code":"invalid_value","param":"reasoning_effort"}}""",
+        """{"error":{"field":"stream_options","message":"bad request"}}""",
         // Refused values must remain user-visible errors
         "Value 'xhigh' for parameter 'reasoning_effort' is not supported",
         "Value 'a long custom value exceeding the previous prefix window' for field 'tool_choice' is unsupported",

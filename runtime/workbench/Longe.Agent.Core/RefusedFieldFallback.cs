@@ -542,6 +542,7 @@ public static partial class RefusedFieldFallback
             // Structured Pydantic validation item: check loc ONLY when type/msg signals extra_forbidden / extra inputs,
             // and NEVER inspect echoed "input" values.
             var textFields = new StringBuilder();
+            string? namedField = null;
             string? itemType = null;
             string? itemMsg = null;
             List<string>? locSegments = null;
@@ -556,6 +557,8 @@ public static partial class RefusedFieldFallback
                     if (textFields.Length > 0) textFields.Append(' ');
                     textFields.Append(s);
                 }
+                else if (prop.Name is "param" or "field" && prop.Value.ValueKind == JsonValueKind.String)
+                    namedField = prop.Value.GetString();
                 else if (prop.Name == "loc" && prop.Value.ValueKind == JsonValueKind.Array)
                 {
                     locSegments = [];
@@ -584,7 +587,14 @@ public static partial class RefusedFieldFallback
 
             if (textFields.Length > 0)
             {
-                foreach (var f in DetectFromDiagnosticText(textFields.ToString())) Collect(f);
+                var diagnostic = textFields.ToString();
+                foreach (var f in DetectFromDiagnosticText(diagnostic)) Collect(f);
+                // Only an explicit refusal on this same item can qualify its structured field name.
+                var normalized = diagnostic.Replace('_', ' ');
+                if (TryMapToken(namedField, out var named) &&
+                    ExplicitFieldRefusalMarkerPattern().IsMatch(normalized) &&
+                    !ValueErrorMarkerPattern().IsMatch(diagnostic) && !ValueErrorMarkerPattern().IsMatch(normalized))
+                    Collect(named);
             }
         }
 
