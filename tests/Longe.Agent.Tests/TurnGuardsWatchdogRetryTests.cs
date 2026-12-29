@@ -836,6 +836,29 @@ public sealed class TurnGuardsWatchdogRetryTests
     }
 
     [Fact]
+    public async Task Issue275_LateSuccessCannotClearConcurrentQuota()
+    {
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new ScriptedHttpHandler((_, n, _) => n == 1 ? pending.Task :
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent("{\"error\":{\"code\":\"insufficient_quota\"}}")
+            }));
+        var (t, hub, _) = await CreateProviderSessionAsync(handler, new ManualClock());
+        await using var session = t;
+        hub.Update(J(new { action = "save", route = "q1", profile = new { kind = "openai-compatible", api = Protocols.Chat,
+            baseURL = "http://127.0.0.1:9201/v1", models = new object[] { new { id = "m" } } } }));
+        var model = Assert.IsType<RouteModel>(hub.Find("q1/m"));
+        var turn = new Turn("s","j","1/1/x",Stage.Answer,"q",[new("user","q")],[],null,[]);
+        var first = model.BeginAsync(turn, _ => {}, default);
+        var quota = await Assert.ThrowsAsync<ModelError>(() => model.BeginAsync(turn, _ => {}, default));
+        Assert.Equal("QUOTA", quota.Code);
+        pending.SetResult(SseTextResponse(ChatChunk(new { choices = new[] { new { index = 0, delta = new { content = "ok" }, finish_reason = "stop" } } }) + "data: [DONE]\n\n"));
+        await first;
+        Assert.Equal("quota", hub.BlockOf(model));
+    }
+
+    [Fact]
     public async Task Issue275_Ordinary429StaysRateLimit_AndMidConnectionResetStaysTransport()
     {
         var clock = new ManualClock();

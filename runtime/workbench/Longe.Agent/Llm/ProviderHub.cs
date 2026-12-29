@@ -477,10 +477,13 @@ internal sealed class ProviderHub : IAsyncDisposable
             }
             h.Running=Math.Max(0,h.Running-1);
             if (!liveMatches) return;
+            var now=clock.GetUtcNow();
+            // D-108. A concurrent completion cannot lift an active quota cooldown.
+            var quotaActive=h.Code=="QUOTA" && h.Until>now;
+            if (quotaActive && error?.Code!="QUOTA") return;
             if (error==null) { h.Failures=0; h.Code=null; h.Until=null; return; }
             // D-108 (#274): Local threadpool/event-loop stall never increments provider Health.Failures or cools down healthy sources.
             if (error.LocalStall) return;
-            var now=clock.GetUtcNow();
             TimeSpan? rest=error.Code switch
             {
                 "QUOTA"=>error.ResetAt is { } resetAt && resetAt>now && resetAt-now<=TimeSpan.FromDays(31)
@@ -494,7 +497,7 @@ internal sealed class ProviderHub : IAsyncDisposable
             if (rest==null) return;
             h.Failures++;
             h.Code=error.Code;
-            h.Until=now+rest;
+            if (!quotaActive || now+rest>h.Until) h.Until=now+rest;
         }
     }
 
