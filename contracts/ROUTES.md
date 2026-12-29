@@ -6,8 +6,8 @@
 
 | 指标 | 数量 |
 | --- | ---: |
-| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 183 |
-| 已配 `// route:` 契约注解 | 183 |
+| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 184 |
+| 已配 `// route:` 契约注解 | 184 |
 | 未覆盖实时路由 | 0 |
 | 过期注解（代码已移除） | 0 |
 | `/api/wiring/follow` WebSocket 帧协议条目 | 12 |
