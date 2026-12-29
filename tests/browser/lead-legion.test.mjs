@@ -21,7 +21,15 @@ const chrome = [process.env.CHROME_BIN, process.env.CHROME_PATH, process.env.PLA
 const app = page => page.frameLocator('#surface .appPane[data-slot="main"]:not([hidden]) iframe')
 const ownerDialog = page => page.locator('dialog.ownerSheet[open]')
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
-const shot = (page, name) => page.screenshot({ animations: 'disabled', path: join(report, 'lead-legion-' + name + '.png') })
+async function shot(page, name) {
+  const dialog = app(page).locator('#collabDialog[open]')
+  await dialog.evaluate(async element => {
+    const animations = element.getAnimations().filter(animation => animation.effect.getComputedTiming().endTime < Infinity)
+    await Promise.all(animations.map(animation => animation.finished))
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  await page.screenshot({ animations: 'disabled', path: join(report, 'lead-legion-' + name + '.png') })
+}
 
 async function startHost(t, size = { width: 1024, height: 768 }) {
   assert.ok(chrome, 'A local Chrome installation is required')
@@ -111,6 +119,7 @@ test('M9 #232/#233: Lead stripped catalog, pre-grant, cascade stop, Legion scan/
   await dlg.waitFor()
 
   // Verify Lead stripped physical tool catalog (5 allowed, 4 stripped).
+  await dlg.getByText('decompose', { exact: true }).waitFor()
   const leadText = await dlg.innerText()
   for (const okTool of ['decompose', 'dispatch', 'read_child_status', 'follow_up', 'summarize']) {
     assert.ok(leadText.includes(okTool), `Missing Lead tool: ${okTool}`)
@@ -137,6 +146,7 @@ test('M9 #232/#233: Lead stripped catalog, pre-grant, cascade stop, Legion scan/
   await setTheme(page, true)
   await desk.locator('#openCollab:visible').click()
   await dlg.waitFor()
+  await dlg.getByText('宿主预授上限：允许编辑').waitFor()
   await shot(page, 'lead-dark-1024')
   await desk.locator('#collabLeadStopBtn').click()
   await owner.waitFor()
