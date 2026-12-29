@@ -397,7 +397,7 @@ public sealed class RefusedFieldFallbackReplayTests
         {
             var stream =
                 SseData(new { choices = new[] { new { index = 0, delta = new { content = "已输出分片" } } } }) +
-                SseData(new { error = new { message = "Unsupported parameter: 'stream_options'" } });
+                "event: error\n" + SseData(new { message = "Unsupported parameter: 'stream_options'" });
             return (200, "text/event-stream", stream);
         });
 
@@ -422,6 +422,7 @@ public sealed class RefusedFieldFallbackReplayTests
         var err = await Assert.ThrowsAsync<ModelError>(() =>
             ((RouteModel)hub1.Find("mid/m1")!).BeginAsync(SampleTurn(), shown.Add, default));
         Assert.Equal("SERVER", err.Code);
+        Assert.False(err.Settled);
         Assert.Equal(["已输出分片"], shown);
         Assert.Single(gwMidError.Seen); // strictly zero retry after emitted
 

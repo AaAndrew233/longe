@@ -1283,6 +1283,12 @@ internal sealed class ProviderHub : IAsyncDisposable
                     turn.OnResponseIds?.Invoke(null,null);
                     continue;
                 }
+                catch (ModelError err) when (emitted && err.Settled)
+                {
+                    // R-9 applies to the outer task retry and route failover as well.
+                    throw new ModelError(err.Code,false,err.RetryAfter,err.Usage,err.Refused,
+                        err.ProviderRequestId ?? ids.RequestId,err.ProviderTraceId ?? ids.TraceId);
+                }
                 catch (ModelError err) when (ids.Any && (err.ProviderRequestId==null || err.ProviderTraceId==null))
                 {
                     throw err.WithProviderIds(ids.RequestId,ids.TraceId);
