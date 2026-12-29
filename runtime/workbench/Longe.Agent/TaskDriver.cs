@@ -362,7 +362,9 @@ public sealed partial class AgentDesk
             Generation:binding.Generation,Provenance:provenance,Liupei:liupei,
             ProjectPlanDraft:projectPlanDraft,ProjectPlan:projectPlan));
         // CR-26 (#234). Drive TaskBoard single-writer transitions strictly from authoritative journal phases.
-        NotifyTaskBoardPhase(s.Id,next,code,s.Seq);
+        // A completed job may still append workspaceDiff before releasing its slot.
+        if (next != JobState.Completed)
+            NotifyTaskBoardPhase(s.Id,next,code,s.Seq);
     }
 
     private async Task DriveAsync(Job job)
@@ -712,7 +714,16 @@ public sealed partial class AgentDesk
                 {
                     binding.Trace.Finish(job.RearviewId);
                     job.RearviewId=null;
-                    if (active.TryGetValue(s.Id,out var current) && ReferenceEquals(current,job)) active.Remove(s.Id);
+                    if (active.TryGetValue(s.Id,out var current) && ReferenceEquals(current,job))
+                    {
+                        active.Remove(s.Id);
+                        if (s.Task == job.Id && s.Phase == JobState.Completed && !s.ReadOnly)
+                        {
+                            var terminal = s.Events.LastOrDefault(e => e.Item.Task == job.Id && e.Item.Phase == JobState.Completed);
+                            if (terminal != null)
+                                NotifyTaskBoardPhase(s.Id, JobState.Completed, terminal.Item.Code, s.Seq);
+                        }
+                    }
                 }
             }
             job.Cancel.Dispose();
