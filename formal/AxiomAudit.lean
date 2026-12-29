@@ -161,6 +161,7 @@ import Formal
 #print axioms Formal.Storage.cleanup_probe_still_paused
 #print axioms Formal.Storage.severe_stops_only_automatic
 #print axioms Formal.Storage.overtaken_recheck_keeps_latch
+#print axioms Formal.Storage.exhausted_then_room_keeps_pause
 #print axioms Formal.Storage.recheck_needs_space_and_write
 #print axioms Formal.Storage.failed_check_is_never_normal
 #print axioms Formal.Storage.newer_is_irreflexive

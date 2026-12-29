@@ -24,6 +24,8 @@
 
 ### Host / Storage
 
+- [128-storage-recheck.md](128-storage-recheck.md) — 旧写满重复暂停，检查途中耗尽后回升又误解除暂停（#128）
+
 - [002-storage-cleanup-corrupt-session-and-settings-conflict.md](002-storage-cleanup-corrupt-session-and-settings-conflict.md) — 会话日志受损时清理误删附件与在用练习副本，且后台回收推进偏好修订号打断设置保存（#160 / PR #170）
 
 ### Workbench / Agent
