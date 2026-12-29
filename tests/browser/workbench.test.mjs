@@ -5421,7 +5421,7 @@ test('D-67 / Cindy-style full-screen Settings: search, new preferences, send sho
   await sp.waitFor()
   await shot(page,'settings-general-light')
 
-  // D-67, M15 #331. Check the complete navigation, including the trusted accounts page.
+  // D-67, M15 #331, #310. Check the complete navigation, including the trusted accounts page and web access.
   assert.deepEqual(await sp.locator('.spNavItem[role=tab]').evaluateAll(items => items.map(item => item.dataset.tab)),[
     'general','appearance','providers','web','usage','terminal','shortcuts','apps','accounts','help','about'
   ])
