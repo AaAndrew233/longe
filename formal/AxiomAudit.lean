@@ -11,6 +11,13 @@ import Formal
 #print axioms Formal.exhaustiveCard_prod
 #print axioms Formal.exhaustiveCard_bool
 #print axioms Formal.exhaustiveCard_option
+#print axioms Formal.ContextMeter.changed_discards_report
+#print axioms Formal.ContextMeter.missing_uses_whole
+#print axioms Formal.ContextMeter.anchored_counts_delta
+#print axioms Formal.ContextMeter.fits_preserves_reply
+#print axioms Formal.ContextMeter.anchored_budget
+#print axioms Formal.ContextMeter.compact_drops_old_clock
+#print axioms Formal.ContextMeter.no_command_no_platform
 #print axioms Formal.MemorySelection.no_cross_category_dedup
 #print axioms Formal.MemorySelection.replayed_recall_not_repeated
 #print axioms Formal.MemorySelection.automatic_summary_drops_prior
