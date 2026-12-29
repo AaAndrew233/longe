@@ -46,15 +46,21 @@ public interface IApplicationServices
 public interface IScopedServices : IAsyncDisposable
 {
     object Invoke(string operation, JsonElement input, bool trusted);
+    // Memory R-7 (#284). An explicit consolidation may need several model calls.
+    Task<object> ConsolidateMemoryAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
     // D-78. Only the signed workbench prepares library reads. I/O completes outside the application gate.
     Task<Func<object>> PrepareLibraryAsync(string operation, JsonElement input) =>
         Task.FromResult<Func<object>>(() => Invoke(operation,input,false));
-    // R-23. The one call that outlives the gate: it starts an external request and returns text.
+    // R-23. This call outlives the gate: it starts an external request and returns text.
     Task<string?> SuggestAsync(string grant, string line, CancellationToken token) => Task.FromResult<string?>(null);
     // D-43 / R-33. Read-only provider usage queries run outside the slot gate after generation and capability checks.
     Task<object> UsageAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
     // M6 #136. Trusted owner-only container listing runs outside the slot gate so waiting on a provider page never deadlocks.
     Task<object> ResourceContainersAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
+    // M15 #338. Trusted owner-only write-grant container listing, diff-card accept/reject & unknown-outcome reconcile run outside slot.Gate.
+    Task<object> ResourceWriteContainersAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
+    Task<object> ResourceWriteDecideAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
+    Task<object> ResourceWriteReconcileAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
     // M6 #229. Live pointer references run outside slot.Gate so waiting on a pure-page provider never deadlocks.
     Task<object> NoteReferencesAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
     Task<object> ResolveReferenceAsync(JsonElement input, CancellationToken token) => throw new HostError("DENIED", 403);
@@ -99,6 +105,7 @@ internal static class ServiceProtocol
             [(false, "skills")] = "agent@1",
             [(false, "reattach")] = "agent@1",
             [(false, "resourceState")] = "agent@1",
+            [(false, "resourceWriteState")] = "agent@1",
             [(false, "noteReferences")] = "agent@1",
             [(false, "coldReviewStop")] = "agent@1",
             [(false, "attributeDeviation")] = "agent@1",
@@ -123,6 +130,14 @@ internal static class ServiceProtocol
             [(true, "resourceGrant")] = "agent@1",
             [(true, "resourceRevoke")] = "agent@1",
             [(true, "resourceStatus")] = "agent@1",
+            [(true, "resourceWriteProviders")] = "agent@1",
+            [(true, "resourceWriteContainers")] = "agent@1",
+            [(true, "resourceWriteGrant")] = "agent@1",
+            [(true, "resourceWriteRevoke")] = "agent@1",
+            [(true, "resourceWriteStatus")] = "agent@1",
+            [(true, "resourceWriteCard")] = "agent@1",
+            [(true, "resourceWriteDecide")] = "agent@1",
+            [(true, "resourceWriteReconcile")] = "agent@1",
             [(true, "project")] = "materials@1",
             [(true, "folder")] = "materials@1",
             [(true, "worktreePreview")] = "materials@1",
@@ -148,6 +163,8 @@ internal static class ServiceProtocol
 
     internal static string? Required(string method, bool owner) => Operations.GetValueOrDefault((owner, method));
 }
+
+public sealed record CatalogueEntry(string Key, string Name, string Version, string KeyFingerprint, string Publisher, SignedBundle Bundle);
 
 public sealed partial class ApplicationCenter
 {
@@ -182,9 +199,9 @@ public sealed partial class ApplicationCenter
         });
     }
 
-    public object[] Catalogue() => extensions?.Included.Select(p => Admitted(p) is { } package ?
-        (object)new { key=Key(package.Owner), name=package.Application!.Name, package.Version,
-            package.KeyFingerprint, p.Publisher, p.Bundle } : null).OfType<object>().ToArray() ?? [];
+    public CatalogueEntry[] Catalogue() => extensions?.Included.Select(p => Admitted(p) is { } package ?
+        new CatalogueEntry(Key(package.Owner), package.Application!.Name, package.Version,
+            package.KeyFingerprint, p.Publisher, p.Bundle) : null).OfType<CatalogueEntry>().ToArray() ?? [];
 
     // D-27, R-44. What came with this Longe. Only the Host composition root can designate Home, and only that one
     // may be opened. The others wait until it is open.
@@ -298,7 +315,22 @@ public sealed partial class ApplicationCenter
         finally { slot.Gate.Release(); }
     }
 
-    public Task<object> InvokeAsync(ServiceRequest call) => InvokeServiceAsync(call,false);
+    public Task<object> InvokeAsync(ServiceRequest call) => InvokeAsync(call, CancellationToken.None);
+
+    public async Task<object> InvokeAsync(ServiceRequest call, CancellationToken token)
+    {
+        if (call.Operation=="memoryMaintain" && call.Input.ValueKind==JsonValueKind.Object &&
+            call.Input.TryGetProperty("action", out var action) && action.ValueKind==JsonValueKind.String &&
+            action.GetString()=="consolidate")
+        {
+            // Start under the current lease, then release slot.Gate before the
+            // model wait. Each dispatch and commit must re-enter BoundaryAsync.
+            var pending = await EnterAsync(call,false,scope => scope.ConsolidateMemoryAsync(call.Input,token));
+            return await pending.ConfigureAwait(false);
+        }
+        return await InvokeServiceAsync(call,false).ConfigureAwait(false);
+    }
+
     public Task<object> DecideAsync(ServiceRequest call) => InvokeServiceAsync(call,true);
 
     private async Task<object> InvokeServiceAsync(ServiceRequest call, bool trusted)
@@ -335,6 +367,25 @@ public sealed partial class ApplicationCenter
     {
         if (call.Operation != "resourceContainers") throw new HostError("DENIED",403);
         return await await EnterAsync(call,true,scope => scope.ResourceContainersAsync(call.Input,token));
+    }
+
+    // M15 #338. Trusted write-side resource operations that contact the provider run outside slot.Gate.
+    public async Task<object> ResourceWriteContainersAsync(ServiceRequest call, CancellationToken token)
+    {
+        if (call.Operation != "resourceWriteContainers") throw new HostError("DENIED",403);
+        return await await EnterAsync(call,true,scope => scope.ResourceWriteContainersAsync(call.Input,token));
+    }
+
+    public async Task<object> ResourceWriteDecideAsync(ServiceRequest call, CancellationToken token)
+    {
+        if (call.Operation != "resourceWriteDecide") throw new HostError("DENIED",403);
+        return await await EnterAsync(call,true,scope => scope.ResourceWriteDecideAsync(call.Input,token));
+    }
+
+    public async Task<object> ResourceWriteReconcileAsync(ServiceRequest call, CancellationToken token)
+    {
+        if (call.Operation != "resourceWriteReconcile") throw new HostError("DENIED",403);
+        return await await EnterAsync(call,true,scope => scope.ResourceWriteReconcileAsync(call.Input,token));
     }
 
     // M6 #229. Live note reference operations run outside slot.Gate after identity/generation/capability checks.
