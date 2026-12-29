@@ -861,6 +861,7 @@ internal sealed class TaskBoardEngine : IDisposable
             var card = board.Cards[idx];
             if (card.Revision != expectedCardRevision) throw new DeskError("STALE");
             if (card.Dispatching) throw new DeskError("BUSY");
+            EnsureSessionIdleLocked(card);
             CancelTimerLocked(cardId);
             board.Cards.RemoveAt(idx);
             board = SaveLocked(board);
@@ -930,6 +931,8 @@ internal sealed class TaskBoardEngine : IDisposable
                 case TaskBoardStepOutcome.RejectedQuota: throw new DeskError("QUOTA_FULL");
                 case TaskBoardStepOutcome.RejectedInvalidTransition: throw new DeskError("BAD_INPUT");
             }
+            if (target is TaskBoardColumn.Todo or TaskBoardColumn.Done)
+                EnsureSessionIdleLocked(card);
             CancelTimerLocked(cardId);
             var updated = ApplyModel(card, result.Card, clock.GetUtcNow());
             if (target == TaskBoardColumn.Todo)
@@ -1325,6 +1328,12 @@ internal sealed class TaskBoardEngine : IDisposable
         if (board.BoardRevision != expectedBoardRevision)
             throw new DeskError("STALE");
         return board;
+    }
+
+    private void EnsureSessionIdleLocked(TaskBoardCardRecord card)
+    {
+        if (card.SessionId is { } id && adapter.ReadSession(id).TurnRunning)
+            throw new DeskError("BUSY");
     }
 
     private void EnsureWritableLocked(PersistedBoard board)

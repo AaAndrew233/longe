@@ -157,6 +157,12 @@ public sealed class TaskBoardTests : IDisposable
         Assert.Equal(TaskBoardColumn.Doing, Assert.Single(win1.Cards).Column);
         Assert.Equal(1, adapter.StartedCount);
 
+        var running = win1.Cards[0];
+        var busy = Assert.Throws<DeskError>(() =>
+            board.MoveCard(win1.BoardRevision, running.Id, running.Revision, TaskBoardColumn.Todo));
+        Assert.Equal("BUSY", busy.Code);
+        Assert.Equal(running, Assert.Single(board.Snapshot().Cards));
+
         // Even with fresh boardRevision, stale card revision or duplicate start is blocked.
         var dup = Assert.Throws<DeskError>(() => board.StartCard(win1.BoardRevision, card.Id, win1.Cards[0].Revision));
         Assert.Equal("ALREADY_DISPATCHED", dup.Code);
