@@ -636,6 +636,33 @@ public sealed class RefusedFieldFallbackReplayTests
     }
 
     [Fact]
+    public async Task SwitchOnly_OffOnlySourceAlwaysSendsDisabled()
+    {
+        await using var gw = new StrictGateway((path, root) => (200, "text/event-stream", AnthropicOkStream()));
+        await using var t = new TestSession();
+        await t.Desk.DisposeAsync();
+        var hub = new ProviderHub(t.App, _ => new FixtureSecret());
+        t.Desk = new AgentDesk(t.App, [new PracticeModel()], directory: hub);
+        t.Call("provider", new
+        {
+            action = "save", route = "ds-gw",
+            profile = new
+            {
+                kind = "deepseek", api = Protocols.Messages, baseURL = gw.Base + "v1",
+                models = new[] { new { id = "ds", reasoningEfforts = new[] { "off" } } },
+                modelCompat = new { ds = new { supportsReasoningEffort = false } }
+            }
+        }, true);
+        foreach (var wanted in new string?[] { "high", null, "" })
+        {
+            var model = (RouteModel)hub.Find("ds-gw/ds", wanted)!;
+            await model.BeginAsync(SampleTurn(), _ => { }, default);
+            using var body = JsonDocument.Parse(gw.Seen.Last().Body);
+            Assert.Equal("disabled", body.RootElement.GetProperty("thinking").GetProperty("type").GetString());
+        }
+    }
+
+    [Fact]
     public async Task SwitchOnly_PreservesSavedEnabledPreferenceWhenModelDefaultsOff()
     {
         await using var t = new TestSession();
@@ -655,7 +682,7 @@ public sealed class RefusedFieldFallbackReplayTests
         await using (var reloaded = new ProviderHub(t.App, _ => new FixtureSecret()))
         {
             Assert.Equal("high", reloaded.Default?.ReasoningEffort);
-            Assert.Equal("low", ((RouteModel)reloaded.Find("ds-gw/ds", reloaded.Default.ReasoningEffort)!).Effort);
+            Assert.Equal("low", ((RouteModel)reloaded.Find("ds-gw/ds", reloaded.Default?.ReasoningEffort)!).Effort);
             Assert.Equal("low", ((RouteModel)reloaded.Find("ds-gw/ds")!).Effort);
         }
         t.Call("provider", new { action = "save", route = "ds-gw", profile }, true);
