@@ -311,6 +311,55 @@ public sealed class TurnSteeringTests
         Assert.Contains("正在流式输出前半段", step2.Messages[^2].Content);
         Assert.Equal("user", step2.Messages[^1].Role);
         Assert.Contains("请补充边界条件", step2.Messages[^1].Content);
+        // The finished first answer stays in the record, before the second one.
+        Assert.Equal(["正在流式输出前半段…后半段结束。", "已补充边界条件。"],
+            t.Notes("answer").Select(n => n.GetProperty("text").GetString()));
+    }
+
+    [Theory]
+    [InlineData("fail", "failed")]
+    [InlineData("stop", "stopped")]
+    [InlineData("lostFile", "completed")]
+    public async Task D109_CompletedAnswerSurvivesWhateverHappensToItsContinuation(string next, string phase)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var model = new ControlledModel(async (_, step, _, token) =>
+        {
+            if (step == 1)
+            {
+                started.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return new Completion("第一段完整答复", [], new(10, 5));
+            }
+            second.TrySetResult();
+            if (next == "fail") throw new ModelError("SERVER");
+            await Task.Delay(Timeout.Infinite, token);
+            return new Completion("unreachable", [], new(1, 1));
+        });
+        var (t, _) = CreateProjectSession(model);
+        await using var _ = t;
+        t.Send("原问题");
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (next == "lostFile") Attach(t, "名单.txt", "text/plain", "甲乙丙"u8.ToArray());
+        Steer(t, "再补一句");
+        if (next == "lostFile")
+        {
+            var id = t.Notes("steerAccepted").Single().GetProperty("attachments")[0].GetProperty("id").GetString()!;
+            foreach (var path in Directory.GetFiles(t.Root, "*" + id + "*", SearchOption.AllDirectories)) File.Delete(path);
+        }
+        release.TrySetResult();
+        if (next == "stop")
+        {
+            await second.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            t.Call("stop", new { session = t.Id, task = t.Current });
+        }
+        var done = await t.Wait();
+        Assert.Equal(phase, done.GetProperty("phase").GetString());
+        Assert.Equal("第一段完整答复", Assert.Single(t.Notes("answer")).GetProperty("text").GetString());
+        if (next == "lostFile") Assert.Equal("再补一句", done.GetProperty("draft").GetString());
+        else Assert.Single(t.Notes("steerDelivered"));
     }
 
     [Fact]

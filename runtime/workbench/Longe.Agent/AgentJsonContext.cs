@@ -102,7 +102,8 @@ internal sealed record ExportEvent(
     long? Generation, CapabilityStamp? Capability, AuthorizationProvenance? Provenance,
     ArtifactRef[]? Artifacts, TurnCheckpointRecord? Checkpoint, string? Executor,
     LiupeiOptions? MethodOptions, LiupeiCaseRecord? Liupei,
-    string[]? ReferencedUris, Longe.Agent.Core.Ports.SensitivityLevel? ReferenceWatermark);
+    string[]? ReferencedUris, Longe.Agent.Core.Ports.SensitivityLevel? ReferenceWatermark,
+    string? AnnouncedAction=null);
 internal sealed record ExportProjection(
     int Version, string Owner, string Session, long Sequence, string Digest, string Status,
     string Title, string Draft, AttachmentStamp[]? DraftAttachments, string Model, string Workspace,
@@ -289,7 +290,7 @@ internal sealed record BrowserFindResultsView(
     string Workspace, BrowserEntryView[] Matches, bool Partial, int Tag);
 internal sealed record ProviderGroupSourceView(
     string Id, string Provider, string Model, bool Off, int Weight, string Tier, string? Effort,
-    string Name, string ProviderLabel, string[] Efforts, string? Block);
+    string Name, string ProviderLabel, string[] Efforts, string? Block, DateTimeOffset? Until=null);
 internal sealed record ProviderGroupHoursView(int From, int To, int[] Days, string Group, string? Name);
 internal sealed record ProviderGroupTraceView(
     string Id, string Name, string ProviderLabel, string State, string Why, DateTimeOffset? Until);
@@ -304,11 +305,13 @@ internal sealed record ProviderModelView(
     string Id, string Model, string Name, string? Description, int ContextWindow, int MaxTokens, int MaxImageDimension,
     string[] Input, string[] ReasoningEfforts, string? DefaultReasoningEffort, bool DefaultEnabled,
     bool Visible, bool Disabled, bool Enabled);
+internal sealed record RefusedFallbackView(string Route, string Model, string ModelName, string WireModel,
+    string[] Fields, JsonObject CompatPatch, bool UsageUnreported, string Notice);
 internal sealed record ProviderItemView(
     string Route, string Label, string? DisplayName, string Kind, string Api, string BaseUrl,
     string? DefaultBaseUrl, bool BaseUrlEditable, int MaxRetries, int? DefaultMaxImageDimension, string? Template, bool Suspended,
     string EgressTrustLevel, bool IsLoopback, bool HasCustomModels, bool HasCatalogDefault, int DisableOverrideCount, int VisibilityOverrideCount,
-    string Key, JsonNode? Profile, ProviderDiscoveryView? Discovery, ProviderModelView[] Models);
+    string Key, JsonNode? Profile, RefusedFallbackView[] RefusedFallbacks, ProviderDiscoveryView? Discovery, ProviderModelView[] Models);
 internal sealed record ProviderTemplateView(
     string Id, string Name, string Api, string BaseUrl, bool NeedsBaseUrl, bool BaseUrlEditable,
     bool RequiresApiKey, string? DocsUrl, string? RegionHint, int? DefaultMaxImageDimension, int Models, bool Added);

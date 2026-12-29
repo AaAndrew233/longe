@@ -34,6 +34,8 @@ public sealed record DeskBinding(string Identity, string Store, long Generation,
     public Func<ReferenceRegistry>? ReferenceRegistryProvider { get; init; }
     public Func<ParsedReference, (ReferenceAccessContext Context, ReferenceTargetObject Target)?>? ReferenceResolver { get; init; }
     public Func<string, bool, SensitivityLevel>? ModelMaxSensitivity { get; init; }
+    // D-108 (#273, #274). Live runtime guard & stream watchdog thresholds from Host trusted settings.
+    public Func<Longe.Agent.Core.AgentGuardSettings>? GuardSettings { get; init; }
 }
 // R-8, D-41, D-59. Only the Host names this place, and only for the workbench bundled with it. Earlier lists
 // the partitions the same bundled workbench used under older development signatures.
@@ -123,7 +125,7 @@ internal sealed record RequestInfo(Stage Stage, string Label, string Destination
     int EstimatedInput, int MessageCount, string? TargetId=null, string[]? Instructions=null,
     int? EffectiveMaxTokens=null, bool? MaxTokensClamped=null, int? EffectiveMaxInput=null,
     Core.ContextReading? Context=null);
-internal sealed record RequestTime(long ElapsedMs, long? FirstTextMs=null, int? InputOverrun=null);
+internal sealed record RequestTime(long ElapsedMs, long? FirstTextMs=null, int? InputOverrun=null, long? LocalStallMs=null);
 internal sealed record Branch(string Parent,long Through,long RedactedThrough,string Title);
 internal sealed record ProjectRelation(string Parent,string Child,int Distance);
 internal sealed record Note(string Kind, string Text="", string? Task=null, JobState? Phase=null,
@@ -162,6 +164,11 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     // #228, Host R-58. Ordered URI pointers ONLY (never 600-char card summaries) + monotonic sensitivity watermark.
     string[]? ReferencedUris=null,
     SensitivityLevel? ReferenceWatermark=null,
+    // R-3, T-94 (#277 Tier A). Short summary of an announced-but-unexecuted next step on terminal answer.
+    string? AnnouncedAction=null,
+    // D-108 (#273, #274, #275). Closed-set Longe-formatted summary & optional quota recovery time (NEVER upstream raw text, R-8).
+    string? Detail=null,
+    DateTimeOffset? ResetAt=null,
     bool? ProjectInput=null,
     long? MemoryAnchorSeq=null,
     SensitivityLevel? PendingMemoryLevel=null,
