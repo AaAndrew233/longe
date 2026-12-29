@@ -175,8 +175,11 @@ public sealed class HostLifecycleLogTests : IDisposable
         }
     }
 
-    [Fact]
-    public void PreviousExitMissing_AfterLaunchOrQuitWithoutExit_AndHandlesTornTail()
+    [Theory]
+    [InlineData("partial_torn")]
+    [InlineData("version=0.1.0 event=exit reason=signal:TERM")]
+    [InlineData("version=0.1.0 event=exit reason=signal:TERM exit_code=0 in_flight_count=0")]
+    public void PreviousExitMissing_AfterLaunchOrQuitWithoutExit_AndHandlesTornTail(string fragment)
     {
         var dir = NewProfileDir("missing-exit");
         var path = Path.Combine(dir, HostLifecycleLog.FileName);
@@ -191,9 +194,10 @@ public sealed class HostLifecycleLogTests : IDisposable
         Assert.True(second.RecordQuitRequested("signal:TERM"));
 
         // Simulate a power-cut torn partial line without trailing newline
-        File.AppendAllText(path, "timestamp=2026-12-26T10:00:00.000Z pid=41002 partial_torn");
+        File.AppendAllText(path, "timestamp=2026-12-26T10:00:00.000Z pid=41002 " + fragment);
+        Assert.Equal("quit-requested", second.ReadRecent().Entries.Last().Event);
 
-        // Session 3: inserts newline cleanly, records previous-exit-missing (previous_pid=41002), then exits cleanly
+        // Session 3: discards the partial line, records previous-exit-missing (previous_pid=41002), then exits cleanly
         var third = new HostLifecycleLog(dir, pid: 41003, version: "0.1.0");
         Assert.True(third.RecordLaunch("crash-restart"));
         Assert.True(third.RecordQuitRequested("menu"));

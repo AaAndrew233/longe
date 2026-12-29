@@ -402,6 +402,7 @@ internal sealed class HostLifecycleLog
             return false;
 
         if (!IsValidReason(ev, reason)) return false;
+        if (ev == EventExit && (exitCode == null || inFlightCount == null)) return false;
         entry = new HostLifecycleEntry(
             timestamp,
             pid.Value,
@@ -513,19 +514,18 @@ internal sealed class HostLifecycleLog
             if (lineBytes.Length > maxBytes) return false;
 
             long currentSize = 0;
-            var needsLeadingNewline = false;
+            var tornTail = false;
             if (existingKind == LocalPathEntryKind.RegularFile)
             {
                 var info = new FileInfo(filePath);
                 currentSize = info.Length;
                 if (currentSize > 0)
-                    needsLeadingNewline = LastByteIsNotNewline(filePath);
+                    tornTail = LastByteIsNotNewline(filePath);
             }
 
-            var extra = needsLeadingNewline ? 1 : 0;
-            if (currentSize + extra + lineBytes.Length <= maxBytes)
+            if (!tornTail && currentSize + lineBytes.Length <= maxBytes)
             {
-                AppendDirect(filePath, lineBytes, needsLeadingNewline);
+                AppendDirect(filePath, lineBytes);
                 return true;
             }
 
@@ -538,7 +538,7 @@ internal sealed class HostLifecycleLog
         }
     }
 
-    private static void AppendDirect(string path, ReadOnlySpan<byte> lineBytes, bool needsLeadingNewline)
+    private static void AppendDirect(string path, ReadOnlySpan<byte> lineBytes)
     {
         var options = new FileStreamOptions
         {
@@ -552,7 +552,6 @@ internal sealed class HostLifecycleLog
         using (var stream = new FileStream(path, options))
         {
             stream.Seek(0, SeekOrigin.End);
-            if (needsLeadingNewline) stream.WriteByte((byte)'\n');
             stream.Write(lineBytes);
             stream.Flush(flushToDisk: true);
         }
@@ -564,14 +563,6 @@ internal sealed class HostLifecycleLog
         var existing = ReadTailBytes(path, Math.Max((long)maxBytes * 2, (long)retainedTargetBytes * 2));
         var budget = Math.Max(0, retainedTargetBytes - lineBytes.Length);
         var tail = SliceLineAlignedTail(existing, budget);
-        var needsNewline = tail.Length > 0 && tail[^1] != (byte)'\n';
-        if (needsNewline && tail.Length + 1 + lineBytes.Length > retainedTargetBytes && tail.Length > 0)
-        {
-            var nextNewline = tail.IndexOf((byte)'\n');
-            tail = nextNewline >= 0 && nextNewline + 1 < tail.Length ? tail[(nextNewline + 1)..] : [];
-            needsNewline = tail.Length > 0 && tail[^1] != (byte)'\n';
-        }
-
         var tempPath = Path.Combine(home, TempPrefix + Guid.NewGuid().ToString("N"));
         try
         {
@@ -587,7 +578,6 @@ internal sealed class HostLifecycleLog
             using (var stream = new FileStream(tempPath, options))
             {
                 if (tail.Length > 0) stream.Write(tail);
-                if (needsNewline) stream.WriteByte((byte)'\n');
                 stream.Write(lineBytes);
                 stream.Flush(flushToDisk: true);
             }
@@ -641,7 +631,9 @@ internal sealed class HostLifecycleLog
             if (n <= 0) break;
             read += n;
         }
-        return read == buffer.Length ? buffer : buffer[..read];
+        // Only a newline commits a record. Never complete a torn exit on the next append.
+        var end = buffer.AsSpan(0, read).LastIndexOf((byte)'\n') + 1;
+        return end == buffer.Length ? buffer : buffer[..end];
     }
 
     private static bool IsSafeDirectory(string path)

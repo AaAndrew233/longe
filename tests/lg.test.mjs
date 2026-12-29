@@ -440,7 +440,9 @@ test('Issue #280. lifecycle subcommand reads recent lines read-only, validates f
     'timestamp=2026-12-26T09:05:00.120Z pid=1002 version=0.1.0 event=exit reason=menu exit_code=0 in_flight_count=0',
   ]
   const lifecyclePath = join(profile, 'host.lifecycle')
-  writeFileSync(lifecyclePath, lines.join('\n') + '\n', { mode: 0o600 })
+  // Ignore an incomplete exit and a full-looking final line without a newline.
+  const torn = lines[4].split(' exit_code=')[0]
+  writeFileSync(lifecyclePath, [...lines, torn, lines[4]].join('\n'), { mode: 0o600 })
 
   const all = cli(dir, ['lifecycle'], 0)
   assert.equal(all.result.source, 'file')

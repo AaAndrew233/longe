@@ -122,6 +122,7 @@ export function parseLifecycleLine(rawLine) {
   }
 
   if (!timestamp || pid === null || !version || !event || !reasons[event].has(reason)) return null
+  if (event === 'exit' && (exitCode === null || inFlightCount === null)) return null
   const entry = { timestamp, pid, version, event, reason }
   if (exitCode !== null) entry.exitCode = exitCode
   if (inFlightCount !== null) entry.inFlightCount = inFlightCount
@@ -171,7 +172,7 @@ export function readLifecycleFile(profileHome = home, limit = DEFAULT_LIFECYCLE_
     throw new Failure('READ_ONLY')
   }
   const parsed = []
-  for (const raw of text.split('\n')) {
+  for (const raw of text.split('\n').slice(0, -1)) {
     const entry = parseLifecycleLine(raw)
     if (entry) parsed.push(entry)
   }
