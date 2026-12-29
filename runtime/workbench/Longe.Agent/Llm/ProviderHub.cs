@@ -742,7 +742,7 @@ internal sealed class ProviderHub : IAsyncDisposable
                     case "models":
                     {
                         var profile=Known(route);
-                        var current=ModelCatalog.CatalogFor(profile);
+                        var current=ModelCatalog.ConfiguredCatalog(profile);
                         var known=current.Concat(ProviderTemplates.Find(profile.Template)?.Models ?? [])
                             .Concat(ModelCatalog.CatalogFor(profile.Kind) ?? []).GroupBy(m=>m.Id).ToDictionary(g=>g.Key,g=>g.First());
                         var wanted=(request.Models ?? throw new DeskError("BAD_INPUT")).Distinct().ToArray();
@@ -1075,7 +1075,7 @@ internal sealed class ProviderHub : IAsyncDisposable
     /// <summary>D-66: discovery is additions-only; new custom entries start hidden without touching existing overrides.</summary>
     private void MergeDiscovered(ProviderProfile profile,DiscoveredModel[] items)
     {
-        var current=ModelCatalog.CatalogFor(profile);
+        var current=ModelCatalog.ConfiguredCatalog(profile);
         var known=current.Select(m=>m.Id).ToHashSet(StringComparer.Ordinal);
         var additions=items.Where(item=>!known.Contains(item.Id)).Select(item=>
         {

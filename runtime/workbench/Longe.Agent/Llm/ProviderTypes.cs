@@ -285,12 +285,17 @@ internal static class ModelCatalog
     };
 
     /// <summary>The route's own list, else its template's, else its kind's built-in list.</summary>
-    public static IReadOnlyList<ModelDescriptor> CatalogFor(ProviderProfile profile)
+    public static IReadOnlyList<ModelDescriptor> ConfiguredCatalog(ProviderProfile profile)
     {
         var template=profile.Template==null ? null : ProviderTemplates.Find(profile.Template);
-        var catalog=profile.Models ?? (template is {Models.Count:>0} ? template.Models : null) ??
+        return profile.Models ?? (template is {Models.Count:>0} ? template.Models : null) ??
             CatalogFor(profile.Kind) ?? [];
-        return catalog.Select(model=>{
+    }
+
+    // Capability overrides affect routing and presentation only. Persist the original descriptors.
+    public static IReadOnlyList<ModelDescriptor> CatalogFor(ProviderProfile profile)
+    {
+        return ConfiguredCatalog(profile).Select(model=>{
             var compat=profile.ResolveCompat(model.Id);
             var effortDisabled=compat.SupportsReasoningEffort==false && compat.ThinkingFormat is null or "" or "none" or "openai";
             var thinkingDisabled=compat.ThinkingFormat=="none" && compat.SupportsReasoningEffort!=true;
