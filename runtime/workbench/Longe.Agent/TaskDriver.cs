@@ -653,15 +653,15 @@ public sealed partial class AgentDesk
                             job.Stage==Stage.Answer && !unresolved && job.SteerQueue.Count>0 &&
                             round<rounds && left>0 && binding.Space.AllowsRequest)
                         {
-                            // D-109. Finish with the completed answer when the continuation cannot fit.
+                            // D-83 / D-109. Shorten can rebuild the turn from job.Messages, so
+                            // include the completed reply there before trying to trim older tools.
+                            job.Messages.Add(new("assistant",reply.Text,PrivateReasoning:reply.PrivateReasoning));
                             var candidate=BuildMessagesWithSteers(job,job.SteerQueue);
-                            var answer=new Line("assistant",reply.Text,PrivateReasoning:reply.PrivateReasoning);
-                            candidate.Insert(candidate.Count-1,answer);
-                            if (Fits(job,job.NextTurn(candidate.ToArray())))
-                            {
-                                job.Messages.Add(answer);
-                                continue;
-                            }
+                            var continuation=job.NextTurn(candidate.ToArray());
+                            if (job.Project!=null && !Fits(job,continuation))
+                                continuation=Shorten(job,continuation,candidate[^1]);
+                            if (Fits(job,continuation)) continue;
+                            job.Messages.RemoveAt(job.Messages.Count-1);
                         }
                         binding.Trace.Mark(job.RearviewId,"turn",RearviewMark.Ok);
                         Move(job,JobSignal.Finish,"answer",reply.Text,unresolved ? "NEEDS_INPUT" : null);
