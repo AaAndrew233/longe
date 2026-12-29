@@ -78,3 +78,5 @@ import Formal.AppNetwork
 import Formal.AppNetworkVectors
 import Formal.AppAccounts
 import Formal.AppAccountsVectors
+import Formal.ManuscriptProvenance
+import Formal.ManuscriptProvenanceVectors

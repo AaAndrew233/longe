@@ -114,6 +114,13 @@ public sealed class ResourceWriteHostTests : IDisposable
 
     private static JsonElement Elem(object o) => JsonSerializer.SerializeToElement(o);
 
+    /// <summary>What the trusted dialog sends: the decision together with the digest of the text it is showing.</summary>
+    private static JsonElement AcceptInput(AgentDesk desk, string session, string cardId)
+    {
+        var shown = AsJson(desk.Invoke("resourceWriteCard", Elem(new { session, cardId }), true));
+        return Elem(new { session, cardId, accept = true, proposedDigest = shown.GetProperty("proposedDigest").GetString() });
+    }
+
     private static JsonElement AsJson(object value) =>
         value is JsonElement je ? je : JsonSerializer.SerializeToElement(value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
@@ -410,7 +417,7 @@ public sealed class ResourceWriteHostTests : IDisposable
         Assert.Equal("pending", rw1.GetProperty("cards")[0].GetProperty("status").GetString());
 
         // Accept -> real Shiye worker writes atomically and Host verifies disk digest!
-        var decide1 = AsJson(await desk.ResourceWriteDecideHostAsync(Elem(new { session = sid, cardId = card1Id, accept = true }), CancellationToken.None));
+        var decide1 = AsJson(await desk.ResourceWriteDecideHostAsync(AcceptInput(desk, sid, card1Id), CancellationToken.None));
         Assert.True(decide1.GetProperty("ok").GetBoolean());
         Assert.Equal("applied", decide1.GetProperty("status").GetString());
         var digest1 = decide1.GetProperty("card").GetProperty("newDigest").GetString()!;
@@ -452,7 +459,7 @@ public sealed class ResourceWriteHostTests : IDisposable
         var card3Id = rw3.GetProperty("cards")[2].GetProperty("cardId").GetString()!;
 
         killBridge.KillNextApply = true;
-        var decide3 = AsJson(await desk.ResourceWriteDecideHostAsync(Elem(new { session = sid, cardId = card3Id, accept = true }), CancellationToken.None));
+        var decide3 = AsJson(await desk.ResourceWriteDecideHostAsync(AcceptInput(desk, sid, card3Id), CancellationToken.None));
         var st3 = decide3.GetProperty("status").GetString();
         Assert.Contains(st3, new[] { "applied", "outcome_unknown" });
 

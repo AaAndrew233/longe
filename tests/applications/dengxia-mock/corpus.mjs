@@ -1,19 +1,50 @@
-// M15 #334. Purely synthetic reading corpus for local mock Dengxia HTTP service.
+// M15 #334 & #336. Purely synthetic reading corpus for local mock Dengxia HTTP service.
 // ZERO real ancient texts or external copyrighted corpus.
 // Contains 3 synthetic books:
-//   1. shanlin-jia ("山林考略", 甲本, public, 2 volumes)
+//   1. shanlin-jia ("山林考略", 甲本, public, 2 volumes; v2 exceeds 64 KiB UTF-8 with CJK Extension B surrogate pairs and 25 paged search hits)
 //   2. shanlin-yi  ("山林考略", 乙本 — same title, distinct ID, public, 2 volumes)
 //   3. qunzu-miben ("分组秘录", group-only visibility = "yanxi", 2 volumes)
 
+import { createHash } from 'node:crypto'
+
+export const LONG_VOLUME_NEEDLE = '长卷考记'
+export const LONG_VOLUME_HIT_COUNT = 25
+
+export function sha256Hex(text) {
+  return createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex')
+}
+
 export function codePointLength(str) {
-  return [...String(str ?? '')].length
+  let count = 0
+  const s = String(str ?? '')
+  for (let i = 0; i < s.length;) {
+    const code = s.charCodeAt(i)
+    const step = code >= 0xd800 && code <= 0xdbff && i + 1 < s.length &&
+      s.charCodeAt(i + 1) >= 0xdc00 && s.charCodeAt(i + 1) <= 0xdfff ? 2 : 1
+    i += step
+    count++
+  }
+  return count
 }
 
 export function sliceCodePoints(str, start, end) {
-  const cps = [...String(str ?? '')]
-  const s = Math.max(0, Math.min(start, cps.length))
-  const e = Math.max(s, Math.min(end, cps.length))
-  return cps.slice(s, e).join('')
+  const s = String(str ?? '')
+  const startCp = Math.max(0, start)
+  const endCp = Math.max(startCp, end)
+  let cp = 0
+  let utf16Start = s.length
+  let utf16End = s.length
+  for (let i = 0; i < s.length;) {
+    if (cp === startCp) utf16Start = i
+    if (cp === endCp) { utf16End = i; break }
+    const code = s.charCodeAt(i)
+    const step = code >= 0xd800 && code <= 0xdbff && i + 1 < s.length &&
+      s.charCodeAt(i + 1) >= 0xdc00 && s.charCodeAt(i + 1) <= 0xdfff ? 2 : 1
+    i += step
+    cp++
+  }
+  if (cp <= startCp) return ''
+  return s.slice(utf16Start, utf16End)
 }
 
 function escapeHtml(text) {
@@ -28,7 +59,7 @@ function escapeHtml(text) {
  * Build a synthetic volume where every paragraph's `data-at` attribute equals the exact
  * Unicode code-point start offset in `plainText`, ensuring /text?parts= and /find stay aligned.
  */
-function buildVolume({ id, title, contentVersion, heading, blocks }) {
+export function buildVolume({ id, title, contentVersion, heading, blocks }) {
   const htmlParts = [`<h2 id="${escapeHtml(id)}-head">${escapeHtml(heading)}</h2>`]
   const plainParts = []
   let offset = 0
@@ -81,11 +112,43 @@ function buildVolume({ id, title, contentVersion, heading, blocks }) {
   return {
     id,
     title,
+    heading,
     contentVersion,
+    contentDigest: sha256Hex(plainText),
     codePointLength: codePointLength(plainText),
     plainText,
     html: htmlParts.join('\n')
   }
+}
+
+function buildLongSyntheticBlocks() {
+  // Generates >90 KiB UTF-8 synthetic prose (~30,000+ code points) densely populated with CJK Extension B
+  // non-BMP surrogate-pair characters (𠀁𠀂𠀃𡃁𪚥) and 25 hits of LONG_VOLUME_NEEDLE ("长卷考记")
+  // so ranged readItem requires 3+ wire chunks (<64 KiB each) and search requires cursor pagination (>20 hits).
+  // Deliberately avoids "𠀀字" so the single surrogate-lookup assertion on "𠀀字" remains exact.
+  const extChars = ['𠀁', '𠀂', '𠀃', '𡃁', '𪚥']
+  const seasons = ['立春', '雨水', '惊蛰', '春分', '清明', '谷雨', '立夏', '小满', '芒种', '夏至',
+    '小暑', '大暑', '立秋', '处暑', '白露', '秋分', '寒露', '霜降', '立冬', '小雪', '大雪', '冬至', '小寒', '大寒', '岁末']
+  const blocks = []
+  for (let sec = 0; sec < LONG_VOLUME_HIT_COUNT; sec++) {
+    const num = String(sec + 1).padStart(2, '0')
+    const ext = extChars[sec % extChars.length]
+    const season = seasons[sec % seasons.length]
+    blocks.push({
+      kind: 'plain',
+      text: `第${num}则（${season}）${LONG_VOLUME_NEEDLE}：山脊松柏经风愈健，岩隙${ext}泉清冽可鉴，行者录其草木花实与云雾消长之候。`
+    })
+    for (let k = 0; k < 11; k++) {
+      const e1 = extChars[(sec + k) % extChars.length]
+      const e2 = extChars[(sec + k + 2) % extChars.length]
+      const e3 = extChars[(sec + k + 4) % extChars.length]
+      blocks.push({
+        kind: 'plain',
+        text: `续录${num}-${String(k + 1).padStart(2, '0')}：${season}晨起循石径上行，见${e1}苔覆石、${e2}竹迎风，坡侧古杉与山茶相映成荫；午后观远峰烟岚舒卷，薄暮听溪流回响于${e3}谷之间，细记地脉水土、林木荣枯与寒暑微候以备后考。`
+      })
+    }
+  }
+  return blocks
 }
 
 export const MALICIOUS_FRAGMENT_PAYLOAD = [
@@ -168,7 +231,8 @@ export function createSyntheticCorpus() {
             {
               kind: 'plain',
               text: '卷二续记山脊松柏与寒梅：霜降前收干果，大雪后观云海。此处含四字节码点示例𠀀字用于验证码点坐标。'
-            }
+            },
+            ...buildLongSyntheticBlocks()
           ]
         })
       ]
