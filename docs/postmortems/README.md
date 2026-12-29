@@ -67,6 +67,10 @@
 
 - [294-continue-draft-attachments.md](294-continue-draft-attachments.md) — 点击「继续」会带上未发送的草稿附件（PR #294）
 
+### Worker
+
+- [371-worker-a11-script-race.md](371-worker-a11-script-race.md) — A-11 的外部回合抢先取走无效标签工具调用（#294、#295）
+
 ### Memory / AgentCore
 
 - [005-memory-compaction-pinned-loss-and-watermark-backflow.md](005-memory-compaction-pinned-loss-and-watermark-backflow.md) — 压缩后置顶失忆、记忆总预算超支、非授权围栏逃逸与过往会话检索命中高敏未抬升会话水位（#212、#213 / PR #221）
