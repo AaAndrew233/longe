@@ -68,6 +68,8 @@ import Formal.TeamHost
 import Formal.TeamHostVectors
 import Formal.LeadLegion
 import Formal.LeadLegionVectors
+import Formal.TurnSteering
+import Formal.TurnSteeringVectors
 import Formal.LibrarySkill
 import Formal.LibrarySkillVectors
 import Formal.RemoteAccess

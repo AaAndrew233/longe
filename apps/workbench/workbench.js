@@ -46,8 +46,16 @@ const causes={NO_TURN:'当前会话还没有已结束的轮次。',WORKSPACE:'�
   AGENT_SLOW:'它做了十五分钟还没有结束，已经停下。可以把事情拆小一点再交代。',
   MODEL_ERROR:'模型服务拒绝了这次请求。请另选模型，或在模型提供方里核对设置。',FORBIDDEN:'账户无权使用这个模型。请另选模型，或核对提供方账户。',
   MODEL:'这个模型当前不可用，请在输入框旁重新选择。',TIMEOUT:'等待模型服务超时，请稍后再试。',TRANSPORT:'连不上模型服务，请检查网络后再试。',
+  STREAM_IDLE:'等待模型输出超时，已停下。请稍后再试，或在高级设置里调整流式静默阈值。',
+  UNREACHABLE:'连不上这个地址，请核对「模型提供方」中的服务地址，或确认本机服务已启动。',
+  QUOTA:'额度已用尽。请在「用量与额度」查看配额与恢复时间，或切换其他模型。',
+  LOOP_REPEATED_CALL:'模型连续多次用同样的参数调用同一工具并得到同样的结果，已停下。可以换个说法、换模型，或直接点继续。',
+  LOOP_REASONING:'模型在思考中反复逐字复读同一段话，已停下。可以重试，或换一个模型。',
+  LOOP_TOOL_INPUT:'模型生成的工具参数陷入重复循环，已停下。可以换个说法、换模型，或直接点继续。',
   REDIRECT:'模型服务要求跳转到其他地址，已拒绝。请核对提供方地址。',UNEXPECTED_ROUTE:'返回结果的模型与所选不符，已停止。',
   INVALID_TOOL_ARGUMENTS:'模型给出的工具参数有误，没有执行。请重试或另选模型。',DUPLICATE_CALL:'模型重复提交了同一个工具请求，已停止。',
+  LEAKED_TOOL_CALL:'模型将工具调用以正文形式输出，未执行。请重试或另选模型。',
+  ANNOUNCED_NOT_DONE:'模型说接下来要继续处理，但这一步没有动手。',
   REVOKED:'原有授权已变更或撤回，请重新确认模型和材料后再发送。',CREDENTIAL_CHANGED:'密钥已变更，原授权已撤回。请重新选择模型。',
   KEYCHAIN:'无法读取设备安全存储里的密钥。请解锁后再试。',NO_KEYCHAIN:'当前设备没有可用的安全存储。',
   BAD_CREDENTIAL:'保存的密钥格式有误，请在模型提供方里重新保存。',
@@ -65,8 +73,11 @@ const causes={NO_TURN:'当前会话还没有已结束的轮次。',WORKSPACE:'�
   DELETE_FORBIDDEN:'本接口仅支持修改和新增，禁止删除条目。',
   DIGEST_MISMATCH:'原条目已发生变化，原差异卡已作废，请让 Agent 重读后再提议。',
   CONTENT_MISMATCH:'落盘内容与所接受的文本不一致，已按失败处理，请核对最新内容。',
-  OUTCOME_UNKNOWN:'写入结果不明（工作进程中断或超时），未自动重试，请核对最新摘要。'}
-const noteLabels={accepted:'你',answer:'Longe Agent',plan:'拟定计划',declined:'未采纳',published:'已发布',
+  OUTCOME_UNKNOWN:'写入结果不明（工作进程中断或超时），未自动重试，请核对最新摘要。',
+  STEER_QUEUE_FULL:'排队的插话最多 4 条，合计不能超过一份草稿。请等送达后再发。',
+  STEER_WAITING_PLAN:'当前正在等待你确认计划，请先在受信确认页处理计划或填写修改意见，不作为插话排队。',
+  STEER_WAITING_DECISION:'当前正在等待你的决定，请先完成当前确认后再发送。'}
+const noteLabels={accepted:'你',steerAccepted:'补充消息',answer:'Longe Agent',plan:'拟定计划',declined:'未采纳',published:'已发布',
   review:'文档提案',access:'访问模式',approvedPlan:'已接受计划',revisePlan:'修改计划的意见',answered:'访谈已确认',retry:'等待重试',failed:'执行中断',attemptFailed:'已中断的片段',
   interrupt:'上次执行已中断',stopped:'已终止',route:'模型',revoke:'授权',summary:'历史摘录',receipt:'发布回执',
   covenant:'约定卡',covenantAccepted:'已接受约定卡',covenantReturned:'退回约定卡的意见',
@@ -74,7 +85,7 @@ const noteLabels={accepted:'你',answer:'Longe Agent',plan:'拟定计划',declin
   projectPlanAmendReview:'计划契约修订草案',projectPlanAmended:'已批准契约修订',reviseProjectPlanAmend:'修改契约修订的意见',
   memorySaved:'个人记忆',memoryProposed:'建议记住',memoryNotice:'记忆提示',
   resourceWriteGrant:'外部写入授权',resourceWriteRevoked:'已撤回外部写入授权',resourceWriteProposed:'外部写入差异卡'}
-const stepLabels={accepted:'任务与来源',answer:'答复',plan:'拟定计划',approvedPlan:'接受计划',revisePlan:'继续修改计划',question:'提问',answered:'回答',access:'访问模式',erased:'删除附件内容',actionReview:'等待批准',actionApproved:'已批准操作',actionDenied:'已拒绝操作',declined:'未采纳',published:'已发布',
+const stepLabels={accepted:'任务与来源',steerAccepted:'插话已排队',steerDelivered:'插话已送达',steerNotDelivered:'插话未送达',answer:'答复',plan:'拟定计划',approvedPlan:'接受计划',revisePlan:'继续修改计划',question:'提问',answered:'回答',access:'访问模式',erased:'删除附件内容',actionReview:'等待批准',actionApproved:'已批准操作',actionDenied:'已拒绝操作',declined:'未采纳',published:'已发布',
   route:'切换模型',revoke:'已撤回授权',running:'开始任务',modelIntent:'准备模型请求',dispatch:'发出请求',settled:'用量',
   tool:'工具请求',toolStarted:'开始读取',modelInterrupted:'请求已中断',review:'文档提案',confirmed:'已记录文档决定',toolResult:'材料来源',toolInterrupted:'读取已中断',approved:'已批准',intent:'准备写入',
   issuing:'提交文档',receipt:'发布回执',unknown:'结果待核对',expired:'授权到期',notExecuted:'未执行',grant:'授权范围',
@@ -102,8 +113,15 @@ const call=(operation,value)=>Longe.service(operation,value)
 let session,state,through=0,version=0,edits=0,dirty=false,conflict=false,composing=false,aborted=false
 // #226: Single monotonic ledger unifying #record rows, #live stream, and SendKey (pending.request).
 const ledger=createThreadStateLedger()
-let pending,presenting,applying=false,sending=false,opening=false,saving,refreshing,saveTimer,timer,pinned=true
+let pending,presenting,applying=false,sending=false,opening=false,saving,refreshing,saveTimer,timer,pinned=true,pinForced=false,snapshotChangedLayout=false
 let continuePlanSeq=null
+// D-109, R-16 (#278). Track steering request IDs originated in this window so draft return
+// never overwrites another window's unsent draft.
+const localSteers=new Set()
+// S-97 cards require the normal submission receipts and cannot travel in a D-109 steer.
+const materialCards=[]
+const canSteerNow=()=>!!state?.busy&&!materialCards.length&&!!state?.canSteer&&!state.orphan&&!state.readOnly
+const steerQueueFull=()=>canSteerNow()&&(state.steerQueuedCount||0)>=(state.steerQueueLimit||4)
 function setContinuePlan(seq){
   continuePlanSeq=seq!=null?Number(seq):null
   const chip=$('planCarryChip')
@@ -125,7 +143,19 @@ let creating,listed,watching,listEpoch=0,listShown=0,posRaf=0,resolveEpoch=0
 let sendShortcut=Longe.sendShortcut==='mod-enter'?'mod-enter':'enter'
 if(Longe.chatWidth==='wide')document.documentElement.dataset.chatWidth='wide'
 function syncSendHint(){
-  $('send').title=sendShortcut==='mod-enter'?'发送消息 ('+(apple?'⌘ Enter':'Ctrl+Enter')+')':'发送消息 (Enter)'
+  // S-97. A stopped provider owns this button until the cards are sent or removed.
+  const reopen=$('send').classList.contains('reopen')
+  const shortcut=sendShortcut==='mod-enter'?(apple?'⌘ Enter':'Ctrl+Enter'):'Enter'
+  if(canSteerNow()){
+    const limit=state.steerQueueLimit||4
+    $('send').title=materialCards.length?'材料要等这次任务结束后再发送，也可以先移除材料卡':steerQueueFull()
+      ?'插话排队已满（'+(state.steerQueuedCount||0)+'/'+limit+'），等待下一步送达'
+      :'补发插话，下一步生效 ('+shortcut+')'
+    $('send').setAttribute('aria-label',reopen?'打开灯下并发送':'补发插话')
+  }else{
+    $('send').title='发送消息 ('+shortcut+')'
+    $('send').setAttribute('aria-label',reopen?'打开灯下并发送':'发送消息')
+  }
 }
 function guard(action){return async(...args)=>{try{await action(...args)}catch(e){if(!aborted)alertBox(msg(e))}}}
 function click(name,action){$(name).onclick=guard(action)}
@@ -154,7 +184,18 @@ function resize(){
   input.style.height='auto'
   input.style.height=Math.max(48,input.scrollHeight)+'px'
 }
+const nearBottom=()=>reading.scrollHeight-reading.scrollTop-reading.clientHeight<36
+function syncScrollPin(){
+  if(view!=='chat'||pinForced||!reading.clientHeight)return
+  // #147: scroll events fire asynchronously after scrollTop changes; sync before mutating or auto-scrolling.
+  if(pinned&&!nearBottom()){
+    pinned=false
+    $('latest').hidden=false
+  }
+}
+function pinToBottom(){pinned=true;pinForced=true}
 function latest(){
+  pinForced=false
   if(view!=='chat'){pinned=true;return}
   reading.scrollTop=reading.scrollHeight
   pinned=true
@@ -163,7 +204,8 @@ function latest(){
 reading.addEventListener('scroll',()=>{
   if(view!=='chat')return
   if(!posRaf)posRaf=requestAnimationFrame(()=>{posRaf=0;updatePosition()})
-  pinned=reading.scrollHeight-reading.scrollTop-reading.clientHeight<36
+  pinned=nearBottom()
+  if(!pinned)pinForced=false
   $('latest').hidden=pinned
 },{passive:true})
 // S-91..94. The group bar and composer can shrink the reading area without
@@ -253,10 +295,12 @@ function actions(){
   $('backToWork').hidden=!state?.tutorial
   if(!state)return
   input.readOnly=aborted||opening||state.readOnly
-  $('send').hidden=!!state.busy
+  const steering=canSteerNow()
+  $('send').hidden=!!state.busy&&!steering
   $('stop').hidden=!state.busy
   $('stop').disabled=!stoppable()
-  $('send').disabled=locked||materialCards.some(c=>c.invalid||c.changed)||spacePaused()||!!pending||conflict||(!input.value.trim()&&!draftFiles().length)||!!adding.length||imageRefused()||oversizeImages().length>0||state.orphan||state.readOnly
+  $('send').disabled=locked||materialCards.some(c=>c.invalid||c.changed)||spacePaused()||!!pending||conflict||(!input.value.trim()&&!draftFiles().length)||!!adding.length||imageRefused()||oversizeImages().length>0||state.orphan||state.readOnly||steerQueueFull()||steering&&materialCards.length>0
+  syncSendHint()
   $('model').disabled=locked||spacePaused()||state.readOnly||state.busy||!!pending
   $('clearSkill').disabled=locked||state.readOnly||state.busy||!!pending
   if($('clearPlanCarry'))$('clearPlanCarry').disabled=locked||state.readOnly||state.busy||!!pending
@@ -271,17 +315,30 @@ function actions(){
   $('permissions').disabled=isLocalAgent(activeAgentId())||locked||spacePaused()||state.readOnly||!!pending
   $('add').disabled=$('chooseProject').disabled=locked||spacePaused()||state.readOnly||!!pending
   $('contextRing').disabled=locked||!!pending
-  $('draft').textContent=state.readOnly?'只读':conflict?'草稿有冲突':dirty?'草稿待保存':input.value||draftFiles().length?'草稿已保存':''
+  if($('continueBtn'))$('continueBtn').disabled=locked||spacePaused()||!!pending||conflict||!!adding.length||imageRefused()||state.orphan||state.readOnly||!!state.busy
+  renderAnnouncedContinue()
+  const queued=steering?(state.steerQueuedCount||0):0
+  $('draft').textContent=state.readOnly?'只读':conflict?'草稿有冲突':dirty?'草稿待保存':
+    queued>0&&!input.value&&!draftFiles().length?'已排队 '+queued+'/'+(state.steerQueueLimit||4)+' 条插话':
+    input.value||draftFiles().length?'草稿已保存':''
 }
 function updatePlaceholder(){
   if(!state)return
   const first=!state.hasTurns
-  if(skill)input.placeholder=skillHints[skill.id]||'使用「'+skill.label+'」描述你的需求，/ 切换技能，@ 文件或对话'
+  if(canSteerNow()){
+    const limit=state.steerQueueLimit||4
+    input.placeholder=materialCards.length?'材料要等这次任务结束后再发送，也可以先移除材料卡':steerQueueFull()
+      ?'插话排队已满（'+(state.steerQueuedCount||0)+'/'+limit+'），等待下一步送达'
+      :'任务进行中，可补发一句话，下一步生效'
+  }
+  else if(skill)input.placeholder=skillHints[skill.id]||'使用「'+skill.label+'」描述你的需求，/ 切换技能，@ 文件或对话'
   else if(activeAgentId()==='liupei')input.placeholder='用白话交代一件事，六辔 Agent 先请你确认约定卡，再只读取证'
   else if(isLocalAgent(activeAgentId()))input.placeholder='交代一件事，'+activeAgent().label+' 只看不写，改法会写给你'
   else input.placeholder=first?'描述你想要完成的任务，/ 调用技能或指令，@ 文件或对话':'发消息，/ 调用技能或指令，@ 文件或对话'
 }
 function render(){
+  if(!snapshotChangedLayout)syncScrollPin()
+  snapshotChangedLayout=false
   const s=state
   const has=!!s.hasTurns
   const first=!has
@@ -350,6 +407,7 @@ function render(){
   }
   renderTodos()
   renderAsk()
+  renderAnnouncedContinue()
   renderResourceWriteCards()
   const rwCards=s.resourceWrite?.cards||[]
   const rwPending=rwCards.filter(c=>c.status==='pending')
@@ -400,6 +458,7 @@ function blank() {
   state={title:'新会话',model:'',label:'选择模型',naming:preferredModel,access:'ask',agent:preferredAgent,executor:preferredAgent,sources:[],unresolved:[],available:[]}
   session=null
   skill=null
+  localSteers.clear()
   setContinuePlan(null)
   sideVersion=''
   ledger.applySnapshot([],{reason:'reset'})
@@ -445,8 +504,9 @@ async function list() {
   return sessions
 }
 async function ensureSession() {
+  if(creating)return creating
   if(session)return
-  if(!creating)creating=(async()=>{
+  creating=(async()=>{
     const target=id()
     await call('create',{session:target,agent:preferredAgent})
     session=target
@@ -468,6 +528,7 @@ function sync(initial){
   refreshing=(async()=>{
     let data=initial
     const replay=through===0
+    const returnedMine=[]
     while(true){
       const fetchMeta=ledger.beginSnapshotFetch()
       data=data||await call('snapshot',{session:selected,after:through})
@@ -488,14 +549,21 @@ function sync(initial){
       if(state.executor||state.agent)preferredAgent=state.executor||state.agent
       if(data.toolSchemas)schemas=data.toolSchemas
       if(data.history.length){
+        syncScrollPin()
         const ordered=ledger.applySnapshot(data.history.map(entry=>({
           seq:entry.seq,sendKey:entry.item?.kind==='accepted'?entry.item.request:null,item:entry.item,raw:entry
         })),{startedAt:fetchMeta.startedAt,authoritative:false,headEventSeq:data.seq})
         const known=new Set(ordered.filter(r=>r.status==='accepted'&&r.seq!=null).map(r=>r.seq))
         for(const entry of data.history){
           if(entry.seq<=through||!known.has(entry.seq))continue
+          snapshotChangedLayout=true
           events.push(entry)
           renderEvent(entry,replay)
+          const item=entry.item
+          if(item.kind==='steerDelivered'&&item.request)localSteers.delete(item.request)
+          else if(item.kind==='steerNotDelivered'&&item.request&&localSteers.delete(item.request)&&!replay){
+            returnedMine.push(item)
+          }
         }
       }
       through=Math.max(through,data.through)
@@ -506,9 +574,25 @@ function sync(initial){
       data=null
     }
     if(!dirty&&!sending&&!conflict&&!saving&&readVersion===version){
-      if(input.value!==state.draft){ input.value=state.draft;resize() }
-      version=state.draftVersion
+      // S-17. A draft that arrives without typing can resize the transcript; measure before it does.
+      const place=text=>{
+        if(!snapshotChangedLayout)syncScrollPin()
+        input.value=text
+        resize()
+        snapshotChangedLayout=true
+      }
+      const returnedText=input.value?'':returnedMine.map(x=>x.text).filter(Boolean).join('\n\n')
+      if(returnedText&&state.draft!==returnedText){
+        // R-16: Another window already owns state.draft; restore locally without overwriting it.
+        place(returnedText)
+        dirty=true
+        edits++
+      }else{
+        if(input.value!==state.draft)place(state.draft)
+        version=state.draftVersion
+      }
     }
+    if(returnedMine.length>0)toast('未送达的插话已退回草稿')
     render()
     if(materialCards.length&&!sending)await refreshMaterials()
     const change=[session,state.title,state.busy,state.pending,state.draftVersion,state.project,state.readOnly,state.archived,state.pinned].join('/')
@@ -572,7 +656,7 @@ input.addEventListener('keydown',event=>{
     return
   }
   event.preventDefault()
-  if(!$('send').disabled&&!state.busy)guard(send)()
+  if(!$('send').disabled&&(!state.busy||canSteerNow()))guard(send)()
 })
 function unsure(){
   if(pending?.request){
@@ -634,7 +718,6 @@ async function settled(result){
 }
 // S-97. Only Host-delivered wiring requests reach this handler. Keep previews in
 // this document, outside draft autosave, sessionStorage and the message ledger.
-const materialCards=[]
 const materialStatus=card=>call('materialCard',{session,caller:card.caller,pointer:card.pointer})
 function drawMaterials(){
   const rail=$('materialCards')
@@ -667,6 +750,7 @@ function drawMaterials(){
     }
     rail.append(row)
   }
+  updatePlaceholder()
   const reopen=materialCards.some(c=>!c.invalid&&c.status.stopped)
   $('send').classList.toggle('reopen',reopen)
   $('send').setAttribute('aria-label',reopen?'打开灯下并发送':'发送消息')
@@ -729,14 +813,79 @@ async function readyMaterials(){
     throw new Error('PROVIDER_STOPPED')
   }
 }
+function latestAnnouncedTurn(){
+  if(!state||!session||state.readOnly||state.archived||state.busy||state.orphan||state.pending||pending||sending)return null
+  const last=traceModel.turns.at(-1)
+  if(!last||last.phase!=='completed')return null
+  const check=(state.turnChecks||[]).find(c=>c.task===last.id&&c.announcedNotDone)
+  if(check)return check
+  const ans=events.findLast(e=>e.item.kind==='answer'&&e.item.task===last.id)
+  if(ans?.item.code==='ANNOUNCED_NOT_DONE')return {task:last.id,announcedAction:ans.item.announcedAction||null}
+  return null
+}
+function renderAnnouncedContinue(){
+  const bar=$('announcedContinue')
+  if(!bar)return
+  const hit=latestAnnouncedTurn()
+  const focused=!hit&&document.hasFocus()&&bar.contains(document.activeElement)
+  bar.hidden=!hit
+  if(focused)input.focus({preventScroll:true})
+  if(!hit)return
+  const text=announcedNotDoneText(hit.announcedAction)
+  if($('announcedContinueText').textContent!==text)$('announcedContinueText').textContent=text
+}
+async function continueAnnounced(){
+  // R-2, #277 Tier A. Clicking "继续" submits an ordinary user request; never auto-sends.
+  if(!latestAnnouncedTurn()||sending||presenting||opening||starting||pending||conflict||spacePaused()||aborted||composing)return
+  if(draftFiles().length||materialCards.length||(input.value.trim()&&input.value.trim()!=='继续')){
+    alertBox('输入框里已有草稿或材料，请先发送或清空后再点「继续」。')
+    return
+  }
+  if(input.value!=='继续'){
+    input.value='继续'
+    dirty=true
+    edits++
+    resize()
+    actions()
+  }
+  await send()
+}
 async function send(){
-  if(sending||presenting||opening||starting||pending||conflict||spacePaused()||!state||state.busy||adding.length||!input.value.trim()&&!draftFiles().length||imageRefused()||oversizeImages().length>0||aborted||composing)return
+  const steeringMode=canSteerNow()
+  if(sending||presenting||opening||starting||pending||conflict||spacePaused()||!state||(state.busy&&!steeringMode)||steerQueueFull()||steeringMode&&materialCards.length||adding.length||!input.value.trim()&&!draftFiles().length||imageRefused()||oversizeImages().length>0||aborted||composing)return
   sending=true
   hide();actions()
   let delegatedToModelPicker=false
+  let steerReqId=null
   try{
-    // A new conversation starts on the saved default, so it has to exist before asking for a model.
-    if(!session)await ensureSession()
+    if(steeringMode){
+      await flush()
+      await fresh()
+      if(dirty||conflict||version!==state.draftVersion||input.value!==state.draft){
+        if(!conflict)alertBox('草稿已变化，请核对后再发。')
+        return
+      }
+      if(!canSteerNow()){
+        alertBox('任务状态已变化，草稿已保留，请核对后再发。')
+        return
+      }
+      steerReqId=id()
+      const steerPayload={session,task:state.task,request:steerReqId,draftVersion:version,
+        revision:state.revision,text:input.value,
+        attachments:draftFiles().length?draftFiles().map(f=>f.id):null}
+      localSteers.add(steerReqId)
+      await call('steer',steerPayload)
+      await fresh()
+      if(!dirty&&input.value===steerPayload.text){
+        input.value=state.draft
+        resize()
+      }
+      version=state.draftVersion
+      if(dirty)await flush()
+      return
+    }
+    // A new conversation starts on the saved default, so wait for creation and its first snapshot before checking model.
+    if(!session||creating)await ensureSession()
     if(aborted)return
     if(state.worktreeCleaned){
       await flush()
@@ -757,7 +906,7 @@ async function send(){
       return
     }
     if(materialCards.length)await readyMaterials()
-    pinned=true
+    pinToBottom()
     const exec=activeAgentId()
     const writeMode=exec!=='liupei'&&!isLocalAgent(exec)&&!!state.canWrite&&(!skill||!!skill.library)
     const carry=continuePlanSeq!=null&&exec==='longe'&&!writeMode&&!skill&&state.bound?continuePlanSeq:null
@@ -773,6 +922,7 @@ async function send(){
     renderPendingSend(sendKey,pending.text,draftFiles())
     await settled(await call('submit',pending))
   } catch(e){
+    if(steerReqId)localSteers.delete(steerReqId)
     const attemptedKey=pending?.request
     if(pending){
       try{ if(!await call('pending',{session}))pending=null }catch{}
@@ -848,7 +998,7 @@ async function present(view,material,targetTask){
       if(answer.detached)toast('已绑定新项目；会话已自动移出「'+(answer.detachedFromGroupName||'会话组')+'」，原有标签已保留',null,null,4800)
       else if(answer.organizationSyncPending)toast('已绑定新项目；会话组将在下次刷新时同步',null,null,4200)
     }
-    if(view==='review'&&answer)pinned=true
+    if(view==='review'&&answer)pinToBottom()
   }finally{
     presenting=null
     applying=false
@@ -920,6 +1070,7 @@ async function choose(next,{tutorial=false,exercise=false,projectSession,empty=f
     input.value=''
     resetFiles()
     skill=null
+    localSteers.clear()
     setContinuePlan(null)
     if(preview?.executor||preview?.agent)preferredAgent=preview.executor||preview.agent
     resetLiupeiOptions()
@@ -930,7 +1081,7 @@ async function choose(next,{tutorial=false,exercise=false,projectSession,empty=f
     $('jump').replaceChildren()
     clearTrace()
     hide()
-    pinned=true
+    pinToBottom()
     if(empty){
       blank()
       // Nothing polls an unsent page. Keep watching what still runs elsewhere.
@@ -969,6 +1120,26 @@ async function fill(){
   await fresh()
 }
 click('backToWork',resumeWork)
+let cancelPendingFocus=null
+function cancelFocusWait(){cancelPendingFocus?.();cancelPendingFocus=null}
+window.addEventListener('pointerdown',cancelFocusWait,true)
+window.addEventListener('keydown',cancelFocusWait,true)
+window.addEventListener('blur',cancelFocusWait)
+function focusComposerIfOwned(){
+  cancelFocusWait()
+  if(aborted||document.querySelector('dialog[open],:popover-open'))return
+  if(document.hasFocus()){input.focus({preventScroll:true});return}
+  const onFocus=()=>{
+    cancelFocusWait()
+    if(!aborted&&document.hasFocus()&&!document.querySelector('dialog[open],:popover-open'))input.focus({preventScroll:true})
+  }
+  const stop=setTimeout(cancelFocusWait,1000)
+  cancelPendingFocus=()=>{
+    clearTimeout(stop)
+    window.removeEventListener('focus',onFocus)
+  }
+  window.addEventListener('focus',onFocus,{once:true})
+}
 // Only the host's bound port delivers navigation. It never authorizes a model, a file or a write.
 window.addEventListener('longe:workspace',({detail:{selection,preferences,storage}})=>guard(async()=>{
   if(aborted)return
@@ -1001,6 +1172,7 @@ click('storageCleanup',()=>Longe.storage('cleanup'))
 click('storageDetails',()=>Longe.storage('details'))
 click('storageHide',()=>{spaceDismissed=space?.status;renderSpace();input.focus({preventScroll:true})})
 click('send',send)
+click('continueBtn',continueAnnounced)
 async function stopTask(){hideToast();await call('stop',{session,task:state.task});await fresh()}
 click('stop',stopTask)
 async function compact(){
@@ -1023,10 +1195,12 @@ Longe.signal.addEventListener('abort',()=>{
   clearTimeout(saveTimer)
   if(posRaf){cancelAnimationFrame(posRaf);posRaf=0}
   hideToast()
+  cancelFocusWait()
   closeTransientOverlays(true)
   openedColdReviews.clear()
   openedTurnChecks.clear()
   openedCalls.clear()
+  localSteers.clear()
   catalog=skill=libraryHistory=null
   forgetLibrary()
   setContinuePlan(null)

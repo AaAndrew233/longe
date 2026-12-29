@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Longe.Agent.Core;
 using Longe.Agent.Core.Ports;
 using Longe.Agent.Core.References;
 using Longe.Agent.Ports;
@@ -17,6 +19,9 @@ internal sealed record Submission(string Session,string Request,long Expected,lo
     string Model,string Text,bool Write=false,SkillChoice? Skill=null,string? Method=null,
     string[]? Attachments=null,string? Executor=null,LiupeiOptions? MethodOptions=null,
     long? ContinuePlanSeq=null, OfferedSegment[]? Cards=null);
+// R-2, R-3, D-109 (#278). Minimal steering payload: Wire.Json rejects any authority-escalating field.
+internal sealed record SteerInput(string Session,string Task,string Request,long DraftVersion,string Revision,
+    string Text,string[]? Attachments=null);
 internal sealed record StopInput(string Session,string Task);
 internal sealed record ReviewInput(string Session,string Task,string Decision,bool Approve,string? Revise=null,AccessMode? Mode=null,
     string? ExpectedKind=null,string? PlanDigest=null,long? ExpectedSeq=null,string? PermissionRevision=null,long? Generation=null);
@@ -235,6 +240,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
                     (false,"erase")=>Erase(input.Input<EraseInput>()),
                     (false,"lookup")=>Lookup(input.Input<RequestRef>()),
                     (false,"submit" or "void")=>LibrarySubmit(input.Input<Submission>(),operation=="void",library,notes),
+                    (false,"steer")=>Steer(input.Input<SteerInput>()),
                     (false,"stop")=>Stop(input.Input<StopInput>()),
                     (false,"answer")=>Answer(input.Input<AnswerInput>()),
                     (false,"output")=>Output(input.Input<OutputInput>()),
@@ -605,6 +611,11 @@ public sealed partial class AgentDesk : IAsyncDisposable
             turnLedger.TerminalSeq,turnLedger.Phase,turnLedger.TerminalCode,
             turnLedger.Generation,turnLedger.SnapshotId) : null;
         var turnChecks=TurnChecksFor(s,orphan);
+        var steerSlot=job==null ? SteerSlot.Idle :
+            TurnSteeringCore.SlotOf(job.Cancel.IsCancellationRequested ? SteerTurnPhase.Stopping : TurnPhaseOf(s.Phase),WaitKindOf(job));
+        var canSteer=job!=null && !s.ReadOnly && !s.Archived &&
+            job.Executor=="longe" && LocalAgents.Seat(s.Model)==null &&
+            steerSlot is SteerSlot.Accepted or SteerSlot.Running or SteerSlot.WaitingActionApproval;
         return new SnapshotView(
             s.Id,s.Seq,s.Title,s.Draft,s.DraftVersion,s.DraftFiles,DraftImageDimensions(s),ErasedIn(s),model?.Images,
             model is {Images:true} ? model.MaxImageDimension : null,s.Model,s.Tutorial,Seated(s),
@@ -616,6 +627,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
             s.Torn,s.Task,orphan ? JobState.Interrupted : s.Phase,orphan,
             orphan ? s.RecoveredDocument() : s.Document,unresolved,
             job!=null,job?.Pending?.Kind,
+            canSteer,job?.SteerQueue.Count ?? 0,TurnSteeringCore.MaxQueue,
             job?.Pending is {Questions:{} questions} wait ? new AskWaitView(wait.Id,wait.Until,wait.Lead,questions) : null,
             job?.Pending is {Kind:ProjectPlan.DecisionKind,ProjectPlan:{} draft} planWait ? new PendingProjectPlanView(
                 planWait.Id,planWait.PlanSeq,planWait.ProjectPlanDigest,planWait.Until,draft) : null,
@@ -762,12 +774,99 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var note=s.Requests.GetValueOrDefault(request);
         var turn=note?.Task!=null ? s.Turns.GetValueOrDefault(note.Task) : null;
         var unresolved=note?.Task!=null ? s.UnresolvedFor(note.Task) : [];
+        if (note?.Kind=="steerAccepted" && s.Steers.TryGetValue(request,out var steer))
+        {
+            return new SteerLookupView(
+                request,steer.StateKind,steer.Status,note.Task,note.DraftVersion,s.Seq,
+                steer.AcceptedSeq,steer.DeliveredStep,steer.SettledSeq,steer.NotDeliveredCode,
+                turn?.Phase,turn?.TerminalSeq,turn?.TerminalCode,turn?.Generation,turn?.SnapshotId,
+                unresolved);
+        }
         var update=orgSync!=null && (orgSync.Promoted || orgSync.GroupAttachSkipped!=null) ? orgSync : null;
         return new LookupView(
             request,note?.Kind ?? "missing",note?.Task,note?.DraftVersion,s.Seq,
             turn?.AcceptedSeq,turn?.Phase,turn?.TerminalSeq,
             turn?.TerminalCode,turn?.Generation,turn?.SnapshotId,
             unresolved,update?.GroupId,update?.GroupAttachSkipped,update?.OrgRevision);
+    }
+
+    // R-2, R-3, R-16, R-17, R-25, R-51, D-109 (#278).
+    // Admit an in-turn steering message for an active Longe Agent task without interrupting the current step,
+    // without escalating authority/access/approvals, and with strict idempotency + queue cap.
+    private static bool FitsReturnedDraft(List<QueuedSteer> queue,string text,AttachmentStamp[] files)
+    {
+        if (queue.Count>=TurnSteeringCore.MaxQueue) return false;
+        var texts=queue.Select(st=>st.Text).Append(text).Where(t=>t.Length>0);
+        if (string.Join("\n\n",texts).Length>32000) return false;
+        var allFiles=queue.SelectMany(st=>st.Attachments).Concat(files).DistinctBy(f=>f.Id).ToArray();
+        return allFiles.Length<=Attachments.MaxCount && allFiles.Sum(f=>f.Size)<=Attachments.MaxTotal;
+    }
+
+    private object Steer(SteerInput input)
+    {
+        var s=log.Read(input.Session);
+        Wire.RequireId(input.Task);
+        Wire.RequireId(input.Request);
+        Wire.Plain(input.Text,32000,input.Attachments is {Length:>0});
+        var fingerprint=Wire.Digest(new SteerFingerprintPayload(binding.Identity,"steer",input));
+        var prior=s.Requests.GetValueOrDefault(input.Request);
+        var seen=prior==null ? SeenSteerKind.Missing :
+            prior.Kind=="steerAccepted" && prior.Task==input.Task && prior.Fingerprint==fingerprint
+                ? SeenSteerKind.Same : SeenSteerKind.Conflict;
+        var activeJob=active.GetValueOrDefault(s.Id);
+        var seat=LocalAgents.Seat(s.Model);
+        var effectiveExecutor=activeJob?.Executor ?? s.Executor;
+        var execKind=seat!=null ? SteerExecutorKind.LocalAgent :
+            effectiveExecutor=="liupei" ? SteerExecutorKind.Liupei : SteerExecutorKind.Longe;
+        var matchedJob=activeJob!=null && activeJob.Id==input.Task && s.Task==input.Task;
+        var phase=matchedJob && activeJob!.Cancel.IsCancellationRequested
+            ? SteerTurnPhase.Stopping
+            : TurnPhaseOf(s.Phase);
+        var slot=TurnSteeringCore.SlotOf(phase,matchedJob ? WaitKindOf(activeJob) : SteerWaitKind.None);
+        var view=View(s);
+        var grant=view.Grant;
+        var validBinding=!s.ReadOnly && !s.Archived && matchedJob &&
+            input.Revision==grant.Revision &&
+            s.Model==activeJob!.Selection &&
+            (!activeJob.Snapshot.External || grant.External) &&
+            input.DraftVersion==s.DraftVersion &&
+            s.Draft==input.Text &&
+            s.DraftFiles.Select(f=>f.Id).SequenceEqual(input.Attachments ?? []);
+        // D-109: all queued inputs must fit in one draft on stop or restart.
+        var queueFull=matchedJob && !FitsReturnedDraft(activeJob!.SteerQueue,input.Text,s.DraftFiles);
+        var verdict=TurnSteeringCore.DecideAccept(seen,execKind,slot,validBinding,queueFull);
+        if (verdict==SteerAcceptVerdict.Replayed) return Lookup(new(s.Id,input.Request));
+        if (verdict!=SteerAcceptVerdict.Accepted)
+            throw new DeskError(TurnSteeringCore.RejectionErrorCode(verdict) ?? "STALE");
+
+        // Host R-27: check storage gate after replay has been answered.
+        binding.Space.RequireRequest();
+        var job=activeJob!;
+        var files=s.DraftFiles;
+        // R-25 & R-51: validate attachments and egress binding BEFORE persisting steerAccepted.
+        var profile=job.Model.Profile;
+        if (files.Any(f=>f.Image) && !profile.Images) throw new DeskError("NO_IMAGES");
+        foreach (var stamp in files)
+        {
+            var data=Load(stamp);
+            // D-114. The active route may have a lower limit than the selected group.
+            if (!stamp.Image || profile.MaxImageDimension<=0) continue;
+            var (width,height)=Attachments.Measure(data);
+            if (Math.Max(width,height)>profile.MaxImageDimension)
+                throw new DeskError("IMAGE_DIMENSION_LIMIT",
+                    Attachments.DimensionLimitMessage(stamp.Name,width,height,profile.Label,profile.MaxImageDimension));
+        }
+        job.Grant.Check();
+        ValidateModel(job.Model,job.Snapshot,job.Grant,job.Write,s.Id,job.Id);
+
+        var order=++job.SteerOrder;
+        var entry=log.Append(s,new Note("steerAccepted",input.Text,job.Id,
+            Request:input.Request,Fingerprint:fingerprint,DraftVersion:input.DraftVersion,
+            Step:order.ToString(CultureInfo.InvariantCulture),
+            Attachments:files.Length==0 ? null : files,Generation:binding.Generation));
+        job.SteerQueue.Add(new QueuedSteer(input.Request,fingerprint,input.Text,files,entry.Seq));
+        ClearUploadsForSession(s.Id);
+        return Lookup(new(s.Id,input.Request));
     }
 
     private object Submit(Submission input,bool retire,PreparedLibrary? library,NoteProjection? notes)
@@ -898,7 +997,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         if (s.ReferenceWatermark>modelMaxSens) throw new DeskError("WATERMARK_EXCEEDED");
         if ((input.Cards?.Length ?? 0) != (notes?.Segments?.Length ?? 0)) throw new DeskError("REVOKED");
         var referencesBlock=BuildReferencesForTurn(s,referencedUris,modelMaxSens,notes);
-        var job=new Job(s,Wire.Id(),grant,model,snapshot,input.Text,input.Write,editor.Revision,skill,method,project,files,executor,methodOptions,graphInputs,pinnedInstructions,carriedPlan,memoryToolsEnabled,referencesBlock)
+        var job=new Job(s,Wire.Id(),grant,model,snapshot,input.Text,input.Write,editor.Revision,skill,method,project,files,executor,methodOptions,graphInputs,pinnedInstructions,carriedPlan,memoryToolsEnabled,referencesBlock,binding.GuardSettings?.Invoke())
         {
             Web=webSession, Clock=groupClock, Notes=notes,
             TurnHadExternalOrToolOutput=HasExternalOrToolContext(s,files) || referencesBlock.Entries.Any(e=>e.Status==ReferenceOutcomeStatus.Card)
