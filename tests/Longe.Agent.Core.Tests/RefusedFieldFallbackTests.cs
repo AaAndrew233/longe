@@ -342,23 +342,27 @@ public sealed class RefusedFieldFallbackTests
         memory.Record("gw", "fp-1", "model-a", "wire-a", [RefusedFieldKind.StreamOptions]);
         memory.Record("gw", "fp-1", "model-b", "wire-b", [RefusedFieldKind.ToolChoice]);
 
-        Assert.Equal([RefusedFieldKind.StreamOptions], memory.GetDropped("fp-1", "wire-a").ToArray());
-        Assert.Equal([RefusedFieldKind.ToolChoice], memory.GetDropped("fp-1", "wire-b").ToArray());
-        Assert.Empty(memory.GetDropped("fp-2", "wire-a"));
-        Assert.Empty(memory.GetDropped("fp-1", "wire-c"));
+        Assert.Equal([RefusedFieldKind.StreamOptions], memory.GetDropped("gw", "fp-1", "wire-a").ToArray());
+        Assert.Equal([RefusedFieldKind.ToolChoice], memory.GetDropped("gw", "fp-1", "wire-b").ToArray());
+        Assert.Empty(memory.GetDropped("gw", "fp-2", "wire-a"));
+        Assert.Empty(memory.GetDropped("gw", "fp-1", "wire-c"));
+
+        Assert.Empty(memory.GetDropped("other", "fp-1", "wire-a"));
+        memory.Record("other", "fp-1", "model-a", "wire-a", [RefusedFieldKind.CacheControl]);
 
         // Solidifying wire-a removes wire-a and rebinds untouched sibling wire-b to new fingerprint
         memory.RebindRouteAfterSolidify("gw", "fp-1", "fp-2", "wire-a");
-        Assert.Empty(memory.GetDropped("fp-1", "wire-a"));
-        Assert.Empty(memory.GetDropped("fp-2", "wire-a"));
-        Assert.Equal([RefusedFieldKind.ToolChoice], memory.GetDropped("fp-2", "wire-b").ToArray());
+        Assert.Empty(memory.GetDropped("gw", "fp-1", "wire-a"));
+        Assert.Empty(memory.GetDropped("gw", "fp-2", "wire-a"));
+        Assert.Equal([RefusedFieldKind.ToolChoice], memory.GetDropped("gw", "fp-2", "wire-b").ToArray());
         var snap = Assert.Single(memory.SnapshotForRoute("gw", "fp-2"));
         Assert.Equal("model-b", snap.ModelId);
 
         // ForgetRoute clears everything for that route
         memory.ForgetRoute("gw");
-        Assert.Empty(memory.GetDropped("fp-2", "wire-b"));
+        Assert.Empty(memory.GetDropped("gw", "fp-2", "wire-b"));
         Assert.Empty(memory.SnapshotForRoute("gw", "fp-2"));
+        Assert.Equal([RefusedFieldKind.CacheControl], memory.GetDropped("other", "fp-1", "wire-a").ToArray());
     }
 
     [Fact]

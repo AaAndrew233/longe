@@ -72,7 +72,7 @@ public sealed class CacheControlRejectionCache
     private readonly RefusedFieldMemory memory = new();
 
     public bool IsRejected(string scopeKey, string wireModel) =>
-        memory.GetDropped(scopeKey, wireModel).Contains(RefusedFieldKind.CacheControl);
+        memory.GetDropped(scopeKey, scopeKey, wireModel).Contains(RefusedFieldKind.CacheControl);
 
     public void MarkRejected(string scopeKey, string wireModel)
     {

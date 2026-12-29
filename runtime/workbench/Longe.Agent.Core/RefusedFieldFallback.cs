@@ -794,12 +794,12 @@ public sealed record RefusedFieldRecord(
 
 /// <summary>
 /// Thread-safe in-process memory of auto-dropped closed-vocabulary fields keyed by
-/// <c>(profile.Fingerprint, wireModel)</c> (#282, #227). Invalidates automatically when the
+/// <c>(route, profile.Fingerprint, wireModel)</c> (#282, #227). Invalidates automatically when the
 /// route's fingerprint changes, when <see cref="ForgetRoute"/> is called, or when solidified.
 /// </summary>
 public sealed class RefusedFieldMemory
 {
-    private readonly record struct Key(string Fingerprint, string WireModel);
+    private readonly record struct Key(string Route, string Fingerprint, string WireModel);
 
     private sealed class Entry(string route, string fingerprint, string modelId, string wireModel)
     {
@@ -814,11 +814,11 @@ public sealed class RefusedFieldMemory
     private readonly object gate = new();
     private readonly Dictionary<Key, Entry> entries = new();
 
-    public IReadOnlySet<RefusedFieldKind> GetDropped(string fingerprint, string wireModel)
+    public IReadOnlySet<RefusedFieldKind> GetDropped(string route, string fingerprint, string wireModel)
     {
         lock (gate)
         {
-            if (!entries.TryGetValue(new Key(fingerprint, wireModel), out var entry) || entry.FieldSet.Count == 0)
+            if (!entries.TryGetValue(new Key(route, fingerprint, wireModel), out var entry) || entry.FieldSet.Count == 0)
                 return EmptySet;
             return new HashSet<RefusedFieldKind>(entry.FieldSet);
         }
@@ -834,7 +834,7 @@ public sealed class RefusedFieldMemory
         ArgumentNullException.ThrowIfNull(fields);
         lock (gate)
         {
-            var key = new Key(fingerprint, wireModel);
+            var key = new Key(route, fingerprint, wireModel);
             if (!entries.TryGetValue(key, out var entry))
                 entries[key] = entry = new Entry(route, fingerprint, modelId, wireModel);
             else if (!string.IsNullOrEmpty(modelId))
@@ -867,10 +867,10 @@ public sealed class RefusedFieldMemory
         }
     }
 
-    public bool ForgetEntry(string fingerprint, string wireModel)
+    public bool ForgetEntry(string route, string fingerprint, string wireModel)
     {
         lock (gate)
-            return entries.Remove(new Key(fingerprint, wireModel));
+            return entries.Remove(new Key(route, fingerprint, wireModel));
     }
 
     public void Clear()
@@ -886,7 +886,7 @@ public sealed class RefusedFieldMemory
     {
         lock (gate)
         {
-            entries.Remove(new Key(oldFingerprint, solidifiedWireModel));
+            entries.Remove(new Key(route, oldFingerprint, solidifiedWireModel));
             if (string.Equals(oldFingerprint, newFingerprint, StringComparison.Ordinal)) return;
 
             var siblings = entries
@@ -898,7 +898,7 @@ public sealed class RefusedFieldMemory
             {
                 entries.Remove(oldKey);
                 entry.Fingerprint = newFingerprint;
-                entries[new Key(newFingerprint, entry.WireModel)] = entry;
+                entries[new Key(route, newFingerprint, entry.WireModel)] = entry;
             }
         }
     }

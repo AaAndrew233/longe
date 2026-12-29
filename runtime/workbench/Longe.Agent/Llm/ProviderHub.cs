@@ -780,7 +780,7 @@ internal sealed class ProviderHub : IAsyncDisposable
                         var modelId=request.Model;
                         var wireModel=ModelCatalog.WireId(profile,modelId);
                         var locks=BuildExplicitLocks(profile.ExplicitCompat(modelId));
-                        var dropped=refusedFields.GetDropped(profile.Fingerprint,wireModel)
+                        var dropped=refusedFields.GetDropped(profile.Route,profile.Fingerprint,wireModel)
                             .Where(field=>!locks.IsLocked(field)).ToArray();
                         if (dropped.Length==0)
                         {
@@ -1184,7 +1184,7 @@ internal sealed class ProviderHub : IAsyncDisposable
         // Never start a request already known to violate its bound transport ceiling (#227).
         if (turn.CacheRetryWatermark.HasValue) RequireFallbackRetry();
 
-        var dropped=new HashSet<RefusedFieldKind>(refusedFields.GetDropped(call.Route.Fingerprint,call.WireModel));
+        var dropped=new HashSet<RefusedFieldKind>(refusedFields.GetDropped(call.Route.Route,call.Route.Fingerprint,call.WireModel));
         var locks=BuildExplicitLocks(call.Route.ExplicitCompat(call.Model.Id));
         // #282. Aliases can share a wire model while requiring different compat settings.
         dropped.RemoveWhere(locks.IsLocked);
