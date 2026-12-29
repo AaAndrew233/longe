@@ -540,8 +540,11 @@ internal sealed class GitTaskBoardWorktreeAllocator : ITaskBoardWorktreeAllocato
             return false;
         // A checkout exposes the whole repository. Never widen a subdirectory grant.
         var res = RunGit(rootPath, "rev-parse", "--show-toplevel");
-        return res.ExitCode == 0 &&
-            string.Equals(res.StdOut.TrimEnd('\r', '\n'), WorktreeAutoCleanup.Normalize(rootPath), StringComparison.Ordinal);
+        var top = res.StdOut.TrimEnd('\r', '\n');
+        // Git prints forward slashes on Windows, so compare both paths in the same form.
+        return res.ExitCode == 0 && top.Length > 0 && string.Equals(
+            WorktreeAutoCleanup.Normalize(top), WorktreeAutoCleanup.Normalize(rootPath),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     }
 
     public bool TryAllocate(string parentRoot, string parentWorkspaceId, string cardId,
@@ -649,7 +652,8 @@ internal sealed record TaskBoardSessionLive(
     long HeadSeq,
     bool TurnRunning,
     string? LastReply,
-    bool Interrupted = false);
+    bool Interrupted = false,
+    bool Orphaned = false);
 
 internal sealed record TaskBoardAuthCheck(
     bool Valid,
@@ -733,6 +737,8 @@ internal sealed class TaskBoardEngine : IDisposable
     private bool disposed;
     private PersistedBoard? state;
     private bool broken;
+    // Snapshots poll under the desk lock. Ask Git once per project, and again before each dispatch.
+    private (string Root, bool Git)? repository;
 
     internal string FilePath => filePath;
 
@@ -798,7 +804,7 @@ internal sealed class TaskBoardEngine : IDisposable
             {
                 if (string.IsNullOrEmpty(nextAuth.ProjectRoot))
                     degrade = null;
-                else if (!worktreeAllocator.IsGitRepository(nextAuth.ProjectRoot))
+                else if (!IsGitLocked(nextAuth.ProjectRoot, refresh: true))
                     degrade = "当前项目不是 Git 仓库根目录，写任务自动退化为串行执行（parallel = 1）。";
             }
 
@@ -1070,6 +1076,7 @@ internal sealed class TaskBoardEngine : IDisposable
         var idx = FindCardIndexLocked(board, cardId);
         var card = board.Cards[idx];
         var authCheck = adapter.ValidatePreauth(board.Auth);
+        repository = null;
         var effPar = ComputeEffectiveParallelLocked(board, out var degradeReason);
         var env = new TaskBoardDispatchEnv(
             Preauthorized: authCheck.Valid,
@@ -1287,11 +1294,18 @@ internal sealed class TaskBoardEngine : IDisposable
             return TaskBoardDecisions.EffectiveParallel(board.Auth.RequestedParallel, true, true, false);
         if (string.IsNullOrEmpty(board.Auth.ProjectRoot))
             return TaskBoardDecisions.EffectiveParallel(board.Auth.RequestedParallel, true, true, false);
-        var isGit = worktreeAllocator.IsGitRepository(board.Auth.ProjectRoot);
+        var isGit = IsGitLocked(board.Auth.ProjectRoot, refresh: false);
         if (!isGit)
             degradeReason = "当前项目不是 Git 仓库根目录，写任务自动退化为串行执行（parallel = 1）。";
         var canWt = isGit && (string.IsNullOrEmpty(degradeReason) || !degradeReason.Contains("工作树", StringComparison.Ordinal));
         return TaskBoardDecisions.EffectiveParallel(board.Auth.RequestedParallel, isGit, canWt, true);
+    }
+
+    private bool IsGitLocked(string root, bool refresh)
+    {
+        if (refresh || repository is not { } known || !string.Equals(known.Root, root, StringComparison.Ordinal))
+            repository = known = (root, worktreeAllocator.IsGitRepository(root));
+        return known.Git;
     }
 
     private static int CountDoingLocked(PersistedBoard board) =>
@@ -1398,6 +1412,8 @@ internal sealed class TaskBoardEngine : IDisposable
             }
             state = loaded;
             var now = clock.GetUtcNow();
+            for (var i = 0; i < loaded.Cards.Count; i++)
+                loaded.Cards[i] = RecoverCardLocked(loaded.Cards[i], now);
             foreach (var card in loaded.Cards)
             {
                 if (card is { Column: TaskBoardColumn.Doing, PendingReviewSeq: { } seq, PendingReviewDueAt: { } due })
@@ -1412,6 +1428,27 @@ internal sealed class TaskBoardEngine : IDisposable
             state = new PersistedBoard(CurrentVersion, 0, new TaskBoardAuthConfig(), []);
             return state;
         }
+    }
+
+    // CR-26. A run cut off by the last exit reports nothing afterwards. Say so instead of holding a slot in silence.
+    // The next successful write persists the result; until then every load derives the same one.
+    private TaskBoardCardRecord RecoverCardLocked(TaskBoardCardRecord card, DateTimeOffset now)
+    {
+        if (card.Column != TaskBoardColumn.Doing) return card;
+        var env = new TaskBoardDispatchEnv(true, false, false, 0, 1, card.Revision, 0, false);
+        if (card.Dispatching)
+        {
+            var abort = TaskBoardDecisions.StepCard(card.ToModel(), new(TaskBoardOpKind.AbortStartFailed), env);
+            return ApplyModel(card, abort.Card, now) with
+            {
+                LastErrorCode = "RESTART",
+                LastErrorMessage = "启动过程中应用退出，卡片已退回待办。请先查看会话列表，确认没有重复任务后再启动。"
+            };
+        }
+        if (card.Anomaly || card.SessionId is not { } id || !adapter.ReadSession(id).Orphaned) return card;
+        var ended = TaskBoardDecisions.StepCard(card.ToModel(), new(TaskBoardOpKind.TurnEnded, TurnEnd: TaskBoardTurnEnd.Interrupted), env);
+        return ended.Outcome != TaskBoardStepOutcome.Applied ? card
+            : ApplyModel(card, ended.Card, now) with { PendingReviewDueAt = null, AnomalyCode = "interrupted" };
     }
 
     private PersistedBoard SaveLocked(PersistedBoard board)

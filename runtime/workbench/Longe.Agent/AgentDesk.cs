@@ -1141,8 +1141,11 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var s=log.Read(request.Session);
         Fresh(s,request.Expected);
         if (active.ContainsKey(s.Id)) throw new DeskError("BUSY");
+        var orphan=s.Busy;
         log.Recover(s);
         documents.Reconcile(log,s);
+        // CR-26 (#234). The interruption is recorded here, not by the driver that was cut off.
+        if (orphan) NotifyTaskBoardPhase(s.Id,JobState.Interrupted,"interrupted",s.Seq);
         return new SeqView(s.Seq);
     }
 

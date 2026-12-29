@@ -63,7 +63,7 @@ function tbErrorMessage(e){
   return msg(e)
 }
 
-async function tbMutate(payload,successText=''){
+async function tbMutate(payload,successText='',retried=false){
   try{
     const next=await call('taskBoard',payload)
     tbSnapshot=next
@@ -73,6 +73,15 @@ async function tbMutate(payload,successText=''){
     renderTaskBoard()
     if(typeof list==='function')list().catch(()=>{})
   }catch(e){
+    if(e?.message==='STALE'&&!retried){
+      await tbRefresh(true)
+      // Agents keep moving other cards. That alone must not refuse a decision about a card which has not
+      // changed since the user saw it, nor a new card.
+      const unchanged=payload.action==='createCard'||
+        tbSnapshot.cards.some(c=>c.id===payload.cardId&&c.revision===payload.expectedCardRevision)
+      if(unchanged&&tbSnapshot.boardRevision!==payload.expectedBoardRevision)
+        return tbMutate({...payload,expectedBoardRevision:tbSnapshot.boardRevision},successText,true)
+    }
     tbSetStatus(tbErrorMessage(e),true)
     await tbRefresh(true)
   }

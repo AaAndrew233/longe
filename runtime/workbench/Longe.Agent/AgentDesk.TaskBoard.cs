@@ -286,7 +286,8 @@ public sealed partial class AgentDesk : ITaskBoardHostAdapter
             var running = s.Busy || active.ContainsKey(s.Id);
             var lastReply = s.OwnEvents.LastOrDefault(e => e.Item.Kind == "answer")?.Item.Text;
             var interrupted = s.Phase == JobState.Interrupted && !running;
-            return new(true, s.Seq, running, lastReply, interrupted);
+            return new(true, s.Seq, running, lastReply, interrupted,
+                Orphaned: s.Busy && !active.ContainsKey(s.Id));
         }
         catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException or JsonException)
         {

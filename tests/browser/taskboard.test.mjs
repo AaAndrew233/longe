@@ -140,6 +140,9 @@ test('TaskBoard four-column dispatch, fenced [Board context], 4s debounce review
   await button(ownerDialog(page), '保存预授权').click()
   await ownerDialog(page).waitFor({ state: 'hidden' })
 
+  // The notice above the form goes away with this refresh and moves the form up.
+  await desk.locator('#tbMetaPill', { hasText: '看板回环模型' }).waitFor()
+
   // Create primary card + hostile sibling title card.
   await desk.locator('#tbAddFold > summary').click()
   await desk.locator('#tbNewTitle').fill('实现登录校验')
@@ -231,8 +234,20 @@ test('TaskBoard four-column dispatch, fenced [Board context], 4s debounce review
   await otherCard('review').waitFor()
 
   // Re-open board, test rework review -> doing and human done.
+  // CR-24. Another card changing while this window still shows the older board must not refuse the move.
+  // Polling is held from the moment the opening refresh has finished until the card has been dropped.
+  await desk.locator('body').evaluate(() => {
+    window.realInterval = window.setInterval
+    window.setInterval = () => { window.boardOpened = true; return 0 }
+  })
   await desk.locator('#openTaskBoard').click()
   await desk.locator('#taskBoardDialog[open]').waitFor()
+  while (!await desk.locator('body').evaluate(() => window.boardOpened)) await page.waitForTimeout(20)
+  await second.locator('#tbAddFold > summary').click()
+  await second.locator('#tbNewTitle').fill('另一窗口新建')
+  await second.locator('#tbAddSubmit').click()
+  await second.locator('.tbCardTitle', { hasText: '另一窗口新建' }).waitFor()
+  assert.equal(await desk.locator('.tbCardTitle', { hasText: '另一窗口新建' }).count(), 0)
   // Exercise the DOM drop handlers in the sandboxed frame with a shared drag payload.
   const dataTransfer = await reviewCard.evaluateHandle(() => new DataTransfer())
   const doing = desk.locator('.tbCol[data-column="doing"]')
@@ -240,6 +255,10 @@ test('TaskBoard four-column dispatch, fenced [Board context], 4s debounce review
   await doing.dispatchEvent('dragover', { dataTransfer })
   await doing.dispatchEvent('drop', { dataTransfer })
   await dataTransfer.dispose()
+  await desk.locator('body').evaluate(() => {
+    window.setInterval = window.realInterval
+    tbPollTimer = setInterval(() => tbRefresh(true), 2000)
+  })
   await desk.locator('.tbCol[data-column="doing"] .tbCardTitle', { hasText: '实现登录校验' }).waitFor()
   await otherCard('doing').waitFor()
   await button(otherCard('doing'), '标记完成').click()

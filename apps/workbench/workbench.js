@@ -503,7 +503,7 @@ async function list() {
   renderPendingOrgChip()
   if(typeof syncTaskBoardHeader==='function'){
     syncTaskBoardHeader()
-    if($('taskBoardDialog')?.open)tbRefresh(true)
+    tbRefresh(true) // The header badge must also move while the board is closed.
   }
   // A task left running in another conversation still reports its progress to the rail.
   clearTimeout(watching)

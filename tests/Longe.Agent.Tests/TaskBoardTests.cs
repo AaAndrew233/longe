@@ -72,6 +72,7 @@ public sealed class TaskBoardTests : IDisposable
         public List<ManagedWorktreeEntry> Worktrees { get; } = [];
         public Dictionary<string, (long HeadSeq, bool Running, string? Reply)> Sessions { get; } = new(StringComparer.Ordinal);
         public Action? BeforeStart { get; set; }
+        public HashSet<string> Orphans { get; } = new(StringComparer.Ordinal);
 
         public TaskBoardAuthCheck ValidatePreauth(TaskBoardAuthConfig config)
         {
@@ -102,7 +103,7 @@ public sealed class TaskBoardTests : IDisposable
         {
             Assert.True(Monitor.IsEntered(SessionSync));
             return Sessions.TryGetValue(sessionId, out var s)
-                ? new(true, s.HeadSeq, s.Running, s.Reply, Interrupted)
+                ? new(true, s.HeadSeq, s.Running, s.Reply, Interrupted, Orphans.Contains(sessionId))
                 : new(false, -1, false, null);
         }
 
@@ -111,8 +112,13 @@ public sealed class TaskBoardTests : IDisposable
 
     private sealed class NoopWorktreeAllocator(bool isGit, bool canCreate) : ITaskBoardWorktreeAllocator
     {
+        public int Probes { get; private set; }
         public int Calls { get; private set; }
-        public bool IsGitRepository(string rootPath) => isGit;
+        public bool IsGitRepository(string rootPath)
+        {
+            Probes++;
+            return isGit;
+        }
         public bool TryAllocate(string parentRoot, string parentWorkspaceId, string cardId,
             out ManagedWorktreeEntry? entry, out string? errorMessage)
         {
@@ -386,6 +392,111 @@ public sealed class TaskBoardTests : IDisposable
         Assert.Equal(TaskBoardColumn.Doing, restored.Snapshot().Cards[0].Column);
         clock.Advance(TimeSpan.FromSeconds(1));
         Assert.Equal(TaskBoardColumn.Review, restored.Snapshot().Cards[0].Column);
+    }
+
+    [Fact]
+    public void CA33_RestartMarksCutOffRunAndRollsBackUnfinishedDispatch()
+    {
+        var adapter = new FakeAdapter();
+        string running;
+        using (var board = CreateEngine(adapter))
+        {
+            var s = board.ConfigureAuth(LocalAuth(0, parallel: 2));
+            s = board.CreateCard(s.BoardRevision, "执行中断");
+            s = board.CreateCard(s.BoardRevision, "派发中断");
+            s = board.StartCard(s.BoardRevision, s.Cards[0].Id, s.Cards[0].Revision);
+            running = s.Cards[0].SessionId!;
+            // The application exits after the dispatch mark is durable and before a session is linked.
+            adapter.BeforeStart = () => throw new InvalidOperationException("exit");
+            Assert.Throws<InvalidOperationException>(() => board.StartCard(s.BoardRevision, s.Cards[1].Id, s.Cards[1].Revision));
+        }
+        adapter.BeforeStart = null;
+        adapter.Orphans.Add(running);
+        using var restored = CreateEngine(adapter);
+        var after = restored.Snapshot();
+        Assert.Equal(TaskBoardColumn.Doing, after.Cards[0].Column);
+        Assert.True(after.Cards[0].Anomaly);
+        Assert.Equal("interrupted", after.Cards[0].AnomalyCode);
+        Assert.Equal(TaskBoardColumn.Todo, after.Cards[1].Column);
+        Assert.True(after.Cards[1].ErrorReceipt);
+        Assert.Equal(1, after.DoingCount);
+        Assert.Equal(1, adapter.StartedCount);
+        // The user can act on the recovered card without another reload.
+        after = restored.StartCard(after.BoardRevision, after.Cards[1].Id, after.Cards[1].Revision);
+        Assert.Equal(TaskBoardColumn.Doing, after.Cards[1].Column);
+        Assert.True(after.Cards[0].Anomaly);
+    }
+
+    // Goes through the desk and its journal: the restart is visible on the board, and settling the task keeps it so.
+    [Fact]
+    public async Task CA33_DeskRestartAndReconcileKeepTheCutOffCardVisible()
+    {
+        var model = new HeldModel();
+        await using var t = new TestSession([model]);
+        var board = t.Call("taskBoardAuth", new { expectedBoardRevision = 0, modelId = "practice", accessMode = "plan" }, true);
+        board = t.Call("taskBoard", new { action = "createCard", expectedBoardRevision = Rev(board), title = "执行中断" });
+        board = t.Call("taskBoard", new { action = "startCard", expectedBoardRevision = Rev(board),
+            cardId = Card(board).GetProperty("id").GetString(), expectedCardRevision = Card(board).GetProperty("revision").GetInt64() });
+        var session = Card(board).GetProperty("sessionId").GetString()!;
+        await model.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // An orderly exit records its own stop. Put back the files of a process that died mid-run.
+        var files = Directory.GetFiles(t.Store, "*", SearchOption.AllDirectories)
+            .Where(f => Path.GetFileName(f) == TaskBoardEngine.FileName || Path.GetFileName(f).StartsWith(session, StringComparison.Ordinal))
+            .ToDictionary(f => f, ReadShared);
+        Assert.True(files.Count >= 2);
+        await t.Desk.DisposeAsync();
+        foreach (var (file, bytes) in files) File.WriteAllBytes(file, bytes);
+        t.Desk = new AgentDesk(t.App, [new HeldModel()]);
+        AssertCutOff();
+        var before = t.Call("snapshot", new { session });
+        Assert.True(before.GetProperty("orphan").GetBoolean());
+        t.Call("reconcile", new { session, expected = before.GetProperty("seq").GetInt64() });
+        AssertCutOff();
+        // After settlement the session is no longer busy, so only the saved mark can explain the card.
+        await t.Restart(new HeldModel());
+        AssertCutOff();
+
+        void AssertCutOff()
+        {
+            var card = Card(t.Call("taskBoard", new { action = "snapshot" }));
+            Assert.Equal("doing", card.GetProperty("column").GetString());
+            Assert.True(card.GetProperty("anomaly").GetBoolean());
+            Assert.Equal("interrupted", card.GetProperty("anomalyCode").GetString());
+        }
+        static byte[] ReadShared(string file)
+        {
+            using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var copy = new MemoryStream();
+            input.CopyTo(copy);
+            return copy.ToArray();
+        }
+        static JsonElement Card(JsonElement view) => view.GetProperty("cards")[0];
+        static long Rev(JsonElement view) => view.GetProperty("boardRevision").GetInt64();
+    }
+
+    private sealed class HeldModel : IModel
+    {
+        internal readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ModelProfile Profile { get; } = new("practice", "等待模型", "local", false, 300000, 2048, MaxInput: 262144);
+        public int Measure(Turn turn) => 1;
+        public async Task<Completion> BeginAsync(Turn turn, Action<string> onText, CancellationToken token)
+        {
+            Started.TrySetResult();
+            await Task.Delay(Timeout.Infinite, token);
+            throw new InvalidOperationException();
+        }
+    }
+
+    [Fact]
+    public void CA37_PollingDoesNotProbeGitEveryTime()
+    {
+        var alloc = new NoopWorktreeAllocator(true, true);
+        using var board = CreateEngine(new FakeAdapter(), alloc);
+        board.ConfigureAuth(LocalAuth(0, parallel: 2, mode: AccessMode.AcceptEdits, projectRoot: dir));
+        var before = alloc.Probes;
+        for (var i = 0; i < 20; i++) board.Snapshot();
+        Assert.Equal(before, alloc.Probes);
     }
 
     [Fact]

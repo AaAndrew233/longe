@@ -168,10 +168,10 @@ async function loopbackModel(t){
       res.end('{"data":[]}')
       return
     }
-    const chunks=[]
-    req.on('data',d=>{chunks.push(d)})
+    let body=''
+    req.setEncoding('utf8')
+    req.on('data',d=>{body+=d})
     req.on('end',()=>{
-      const body=Buffer.concat(chunks).toString('utf8')
       bodies.push(JSON.parse(body||'{}'))
       if(tools.refuseUsage && bodies.at(-1).stream_options){
         res.writeHead(400,{'content-type':'application/json'})
