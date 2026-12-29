@@ -273,6 +273,7 @@ public sealed class RouteContractTests : IDisposable
         var p when p.StartsWith("/api/team/", StringComparison.Ordinal) => "Team (D-104)",
         var p when p.StartsWith("/api/remote", StringComparison.Ordinal) => "Remote Access (D-104)",
         "/api/references/resolve" => "Explicit References",
+        var p when p.StartsWith("/api/m3/transfer/", StringComparison.Ordinal) => "Lesson Transfer (R-63)",
         var p when p.StartsWith("/api/developer", StringComparison.Ordinal) => "Developer Mode (R-22..R-24)",
         var p when p.StartsWith("/api/views", StringComparison.Ordinal) => "System Views (S-10)",
         var p when p.StartsWith("/api/accounts", StringComparison.Ordinal) => "Remote Accounts (R-82..R-86)",
