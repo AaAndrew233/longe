@@ -525,6 +525,13 @@ async function runReader(t, ask) {
     const reader=readerSession.frame
     await reader.locator('#markStart').fill('0')
     await reader.locator('#markEnd').fill('12')
+    await reader.locator('#fragment h2').first().evaluate(heading => {
+      window.getSelection().selectAllChildren(heading)
+      document.querySelector('#sendToAgentBtn').click()
+    })
+    await reader.locator('#errorText',{hasText:'标题没有正文坐标'}).waitFor()
+    assert.equal(await desk.locator('.materialCard').count(),0)
+    await reader.locator('body').evaluate(()=>window.getSelection().removeAllRanges())
     await reader.locator('#sendToAgentBtn').click()
     await reader.locator('#offerResult',{hasText:'工作台已收下'}).waitFor()
     await desk.locator('.materialCard',{hasText:'晨雾起于松岗'}).waitFor()

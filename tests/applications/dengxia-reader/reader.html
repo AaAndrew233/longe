@@ -750,10 +750,9 @@ async function askAgent() {
     const range=selection.getRangeAt(0)
     const first=selectedOffset(range.startContainer,range.startOffset)
     const last=selectedOffset(range.endContainer,range.endOffset)
-    if(first!=null&&last>first){
-      $('markStart').value=first
-      $('markEnd').value=last
-    }
+    if(first==null||last==null||last<=first)return showError('请在正文内选择一段，标题没有正文坐标。')
+    $('markStart').value=first
+    $('markEnd').value=last
   }
   if (!activeBookId || !activeVolumeId) return
   const start = Math.max(0, Number($('markStart').value) || 0)
