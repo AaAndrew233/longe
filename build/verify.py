@@ -535,7 +535,8 @@ def browser():
         run(["node","--test",f"--test-concurrency={main_suite_concurrency}","--test-reporter=junit",
              "--test-reporter-destination=" + str(OUT / "browser.xml"),"tests/browser/entry.test.mjs",
              "tests/browser/connection.test.mjs",*workbench_files],
-            timeout=1800)
+            # D-59. Parallel profiles must not inherit one fixed port from the developer shell.
+            env=dict(os.environ, LONGE_DEV_PORT="0"), timeout=1800)
     except subprocess.CalledProcessError:
         # Tests use synthetic data and never include credentials. Do not print opaque session URLs.
         log = output("browser.xml").read_text()
