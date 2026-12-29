@@ -653,8 +653,15 @@ public sealed partial class AgentDesk
                             job.Stage==Stage.Answer && !unresolved && job.SteerQueue.Count>0 &&
                             round<rounds && left>0 && binding.Space.AllowsRequest)
                         {
-                            job.Messages.Add(new("assistant",reply.Text,PrivateReasoning:reply.PrivateReasoning));
-                            continue;
+                            // D-109. Finish with the completed answer when the continuation cannot fit.
+                            var candidate=BuildMessagesWithSteers(job,job.SteerQueue);
+                            var answer=new Line("assistant",reply.Text,PrivateReasoning:reply.PrivateReasoning);
+                            candidate.Insert(candidate.Count-1,answer);
+                            if (Fits(job,job.NextTurn(candidate.ToArray())))
+                            {
+                                job.Messages.Add(answer);
+                                continue;
+                            }
                         }
                         binding.Trace.Mark(job.RearviewId,"turn",RearviewMark.Ok);
                         Move(job,JobSignal.Finish,"answer",reply.Text,unresolved ? "NEEDS_INPUT" : null);

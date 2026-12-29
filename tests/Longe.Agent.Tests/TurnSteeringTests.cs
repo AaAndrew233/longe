@@ -31,7 +31,8 @@ public sealed class TurnSteeringTests
         }
 
         public bool AllowRetry => false;
-        public int Measure(Turn turn) => 128;
+        public Func<Turn, int> MeasureInput { get; init; } = _ => 128;
+        public int Measure(Turn turn) => MeasureInput(turn);
 
         public Task<Completion> BeginAsync(Turn turn, Action<string> onText, CancellationToken token)
         {
@@ -183,6 +184,33 @@ public sealed class TurnSteeringTests
             if (File.Exists(startedFlag)) File.Delete(startedFlag);
             if (File.Exists(releaseFlag)) File.Delete(releaseFlag);
         }
+    }
+
+    [Fact]
+    public async Task D109_ContinuationOverBudget_PreservesAnswerAndReturnsSteer()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var model = new ControlledModel(async (_, _, _, token) =>
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return new Completion("已完成的回复", [], new(10, 5));
+        })
+        {
+            MeasureInput = turn => turn.Messages[^1].Content.Contains("超出预算的插话") ? 400000 : 128
+        };
+        var (t, _) = CreateProjectSession(model);
+        await using var _ = t;
+        t.Send("原问题");
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Steer(t, "超出预算的插话");
+        release.TrySetResult();
+        var done = await t.Wait();
+        Assert.Equal("completed", done.GetProperty("phase").GetString());
+        Assert.Equal("已完成的回复", Assert.Single(t.Notes("answer")).GetProperty("text").GetString());
+        Assert.Equal("超出预算的插话", done.GetProperty("draft").GetString());
+        Assert.Single(model.Seen);
     }
 
     [Fact]
