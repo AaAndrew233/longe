@@ -297,10 +297,20 @@ public sealed partial class AgentDesk : ITaskBoardHostAdapter
     void ITaskBoardHostAdapter.RegisterWorktree(ManagedWorktreeEntry entry) =>
         managedWorktrees.Upsert(entry, persist: true);
 
-    private void NotifyTaskBoardPhase(string sessionId, JobState next, string? code, long headSeq)
+    private void NotifyTaskBoardPhase(string sessionId, JobState next, string? code, long headSeq) =>
+        TryNotifyTaskBoard(() => ApplyTaskBoardPhase(sessionId, next, code, headSeq));
+
+    private void TryNotifyTaskBoard(Action update)
     {
         if (taskBoard == null && !File.Exists(Path.Combine(log.DirectoryPath, TaskBoardEngine.FileName)))
             return;
+        // The journal transition is durable. A secondary board write must not strand the job.
+        try { update(); }
+        catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException or JsonException) { }
+    }
+
+    private void ApplyTaskBoardPhase(string sessionId, JobState next, string? code, long headSeq)
+    {
         switch (next)
         {
             case JobState.Waiting:
@@ -340,10 +350,6 @@ public sealed partial class AgentDesk : ITaskBoardHostAdapter
         }
     }
 
-    private void NotifyTaskBoardFollowUp(string sessionId)
-    {
-        if (taskBoard == null && !File.Exists(Path.Combine(log.DirectoryPath, TaskBoardEngine.FileName)))
-            return;
-        Board.OnHumanFollowUp(sessionId);
-    }
+    private void NotifyTaskBoardFollowUp(string sessionId) =>
+        TryNotifyTaskBoard(() => Board.OnHumanFollowUp(sessionId));
 }

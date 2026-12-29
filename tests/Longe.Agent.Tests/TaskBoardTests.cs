@@ -294,6 +294,20 @@ public sealed class TaskBoardTests : IDisposable
     }
 
     [Fact]
+    public void CA31_FailedWriteDoesNotPublishUnsavedCards()
+    {
+        var fail = false;
+        using var board = new TaskBoardEngine(dir, () =>
+        {
+            if (fail) throw new IOException();
+        }, OpenStorage.Instance, new FakeAdapter(), clock: clock);
+        var s = board.ConfigureAuth(LocalAuth(0));
+        fail = true;
+        Assert.Throws<IOException>(() => board.CreateCard(s.BoardRevision, "未保存"));
+        Assert.Empty(board.Snapshot().Cards);
+    }
+
+    [Fact]
     public void CA32_RestartResumesRemainingDebounce()
     {
         var adapter = new FakeAdapter();

@@ -1231,7 +1231,7 @@ internal sealed class TaskBoardEngine : IDisposable
                 LastReply = BoardContextFence.SummarizeReply(live.LastReply),
                 AnomalyCode = null
             };
-            SaveLocked(board);
+            board = SaveLocked(board);
             if (res.TriggersAutoFill)
                 TryAutoFillLocked(board);
             return true;
@@ -1342,7 +1342,14 @@ internal sealed class TaskBoardEngine : IDisposable
         return idx;
     }
 
+    // Cards are mutable during a transition. Publish them only after the write succeeds.
     private PersistedBoard LoadLocked()
+    {
+        var current = ReadStateLocked();
+        return current with { Cards = [.. current.Cards] };
+    }
+
+    private PersistedBoard ReadStateLocked()
     {
         if (state != null) return state;
         try
@@ -1385,7 +1392,7 @@ internal sealed class TaskBoardEngine : IDisposable
         var next = board with { BoardRevision = board.BoardRevision + 1 };
         OwnerOnlyPath.EnsureDirectory(directory);
         Wire.Write(filePath, JsonSerializer.SerializeToUtf8Bytes(next, AgentJsonContext.Strict.PersistedBoard));
-        state = next;
+        state = next with { Cards = [.. next.Cards] };
         return next;
     }
 
