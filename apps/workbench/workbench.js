@@ -110,7 +110,7 @@ const call=(operation,value)=>Longe.service(operation,value)
 let session,state,through=0,version=0,edits=0,dirty=false,conflict=false,composing=false,aborted=false
 // #226: Single monotonic ledger unifying #record rows, #live stream, and SendKey (pending.request).
 const ledger=createThreadStateLedger()
-let pending,presenting,applying=false,sending=false,opening=false,saving,refreshing,saveTimer,timer,pinned=true
+let pending,presenting,applying=false,sending=false,opening=false,saving,refreshing,saveTimer,timer,pinned=true,pinForced=false,snapshotChangedLayout=false
 let continuePlanSeq=null
 function setContinuePlan(seq){
   continuePlanSeq=seq!=null?Number(seq):null
@@ -162,7 +162,18 @@ function resize(){
   input.style.height='auto'
   input.style.height=Math.max(48,input.scrollHeight)+'px'
 }
+const nearBottom=()=>reading.scrollHeight-reading.scrollTop-reading.clientHeight<36
+function syncScrollPin(){
+  if(view!=='chat'||pinForced||!reading.clientHeight)return
+  // #147: scroll events fire asynchronously after scrollTop changes; sync before mutating or auto-scrolling.
+  if(pinned&&!nearBottom()){
+    pinned=false
+    $('latest').hidden=false
+  }
+}
+function pinToBottom(){pinned=true;pinForced=true}
 function latest(){
+  pinForced=false
   if(view!=='chat'){pinned=true;return}
   reading.scrollTop=reading.scrollHeight
   pinned=true
@@ -171,7 +182,8 @@ function latest(){
 reading.addEventListener('scroll',()=>{
   if(view!=='chat')return
   if(!posRaf)posRaf=requestAnimationFrame(()=>{posRaf=0;updatePosition()})
-  pinned=reading.scrollHeight-reading.scrollTop-reading.clientHeight<36
+  pinned=nearBottom()
+  if(!pinned)pinForced=false
   $('latest').hidden=pinned
 },{passive:true})
 // S-91..94. The group bar and composer can shrink the reading area without
@@ -292,6 +304,8 @@ function updatePlaceholder(){
   else input.placeholder=first?'描述你想要完成的任务，/ 调用技能或指令，@ 文件或对话':'发消息，/ 调用技能或指令，@ 文件或对话'
 }
 function render(){
+  if(!snapshotChangedLayout)syncScrollPin()
+  snapshotChangedLayout=false
   const s=state
   const has=!!s.hasTurns
   const first=!has
@@ -455,8 +469,9 @@ async function list() {
   return sessions
 }
 async function ensureSession() {
+  if(creating)return creating
   if(session)return
-  if(!creating)creating=(async()=>{
+  creating=(async()=>{
     const target=id()
     await call('create',{session:target,agent:preferredAgent})
     session=target
@@ -498,12 +513,14 @@ function sync(initial){
       if(state.executor||state.agent)preferredAgent=state.executor||state.agent
       if(data.toolSchemas)schemas=data.toolSchemas
       if(data.history.length){
+        syncScrollPin()
         const ordered=ledger.applySnapshot(data.history.map(entry=>({
           seq:entry.seq,sendKey:entry.item?.kind==='accepted'?entry.item.request:null,item:entry.item,raw:entry
         })),{startedAt:fetchMeta.startedAt,authoritative:false,headEventSeq:data.seq})
         const known=new Set(ordered.filter(r=>r.status==='accepted'&&r.seq!=null).map(r=>r.seq))
         for(const entry of data.history){
           if(entry.seq<=through||!known.has(entry.seq))continue
+          snapshotChangedLayout=true
           events.push(entry)
           renderEvent(entry,replay)
         }
@@ -516,7 +533,13 @@ function sync(initial){
       data=null
     }
     if(!dirty&&!sending&&!conflict&&!saving&&readVersion===version){
-      if(input.value!==state.draft){ input.value=state.draft;resize() }
+      if(input.value!==state.draft){
+        // S-17. Measure before a remote draft shrinks the transcript, just as for new history.
+        if(!snapshotChangedLayout)syncScrollPin()
+        input.value=state.draft
+        resize()
+        snapshotChangedLayout=true
+      }
       version=state.draftVersion
     }
     render()
@@ -782,8 +805,8 @@ async function send(){
   hide();actions()
   let delegatedToModelPicker=false
   try{
-    // A new conversation starts on the saved default, so it has to exist before asking for a model.
-    if(!session)await ensureSession()
+    // A new conversation starts on the saved default, so wait for creation and its first snapshot before checking model.
+    if(!session||creating)await ensureSession()
     if(aborted)return
     if(state.worktreeCleaned){
       await flush()
@@ -804,7 +827,7 @@ async function send(){
       return
     }
     if(materialCards.length)await readyMaterials()
-    pinned=true
+    pinToBottom()
     const exec=activeAgentId()
     const writeMode=exec!=='liupei'&&!isLocalAgent(exec)&&!!state.canWrite&&(!skill||!!skill.library)
     const carry=continuePlanSeq!=null&&exec==='longe'&&!writeMode&&!skill&&state.bound?continuePlanSeq:null
@@ -895,7 +918,7 @@ async function present(view,material,targetTask){
       if(answer.detached)toast('已绑定新项目；会话已自动移出「'+(answer.detachedFromGroupName||'会话组')+'」，原有标签已保留',null,null,4800)
       else if(answer.organizationSyncPending)toast('已绑定新项目；会话组将在下次刷新时同步',null,null,4200)
     }
-    if(view==='review'&&answer)pinned=true
+    if(view==='review'&&answer)pinToBottom()
   }finally{
     presenting=null
     applying=false
@@ -976,7 +999,7 @@ async function choose(next,{tutorial=false,exercise=false,projectSession,empty=f
     $('jump').replaceChildren()
     clearTrace()
     hide()
-    pinned=true
+    pinToBottom()
     if(empty){
       blank()
       // Nothing polls an unsent page. Keep watching what still runs elsewhere.
@@ -1015,6 +1038,26 @@ async function fill(){
   await fresh()
 }
 click('backToWork',resumeWork)
+let cancelPendingFocus=null
+function cancelFocusWait(){cancelPendingFocus?.();cancelPendingFocus=null}
+window.addEventListener('pointerdown',cancelFocusWait,true)
+window.addEventListener('keydown',cancelFocusWait,true)
+window.addEventListener('blur',cancelFocusWait)
+function focusComposerIfOwned(){
+  cancelFocusWait()
+  if(aborted||document.querySelector('dialog[open],:popover-open'))return
+  if(document.hasFocus()){input.focus({preventScroll:true});return}
+  const onFocus=()=>{
+    cancelFocusWait()
+    if(!aborted&&document.hasFocus()&&!document.querySelector('dialog[open],:popover-open'))input.focus({preventScroll:true})
+  }
+  const stop=setTimeout(cancelFocusWait,1000)
+  cancelPendingFocus=()=>{
+    clearTimeout(stop)
+    window.removeEventListener('focus',onFocus)
+  }
+  window.addEventListener('focus',onFocus,{once:true})
+}
 // Only the host's bound port delivers navigation. It never authorizes a model, a file or a write.
 window.addEventListener('longe:workspace',({detail:{selection,preferences,storage}})=>guard(async()=>{
   if(aborted)return
@@ -1070,6 +1113,7 @@ Longe.signal.addEventListener('abort',()=>{
   clearTimeout(saveTimer)
   if(posRaf){cancelAnimationFrame(posRaf);posRaf=0}
   hideToast()
+  cancelFocusWait()
   closeTransientOverlays(true)
   openedColdReviews.clear()
   openedTurnChecks.clear()

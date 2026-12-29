@@ -16,4 +16,4 @@ PR #295 重绘前读取当前展开状态，忽略已移除节点的延迟事件
 
 ## 防再犯
 
-`tests/browser/workbench.test.mjs` 的 D-108 用例检查下限告警可见、方向键调整及恢复默认。
+`tests/browser/workbench-settings.test.mjs` 的 D-108 用例检查下限告警可见、方向键调整及恢复默认。

@@ -3165,8 +3165,11 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
       // would land in the conversation. Enter there sends the draft.
       if (data?.focus === true) {
         if (target === homePage() && target === active && !target.expired && !settingsPage?.openState && !document.querySelector('dialog[open],:popover-open') &&
-            !document.activeElement?.closest('input,textarea,[contenteditable],#projectPanel') && !railKeys.held)
+            !document.activeElement?.closest('input,textarea,[contenteditable],#projectPanel') && !railKeys.held) {
+          // Move focus to the frame synchronously so a late focus message cannot steal focus back from the rail (#147).
+          target.pane.querySelector('iframe')?.focus({preventScroll:true})
           target.port.postMessage({selection:{action:'focus'}})
+        }
         return
       }
       if (data?.panelSummary && typeof data.panelSummary === 'object' && target === homePage() && !target.expired) {
