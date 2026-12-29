@@ -357,6 +357,12 @@ def formal():
     org_runs = [r.attrib["testName"] for r in cases if "SessionOrganizationFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(org_cases) != 140 or len(org_runs) != len(org_cases) or len(set(org_runs)) != len(org_cases):
         raise ValueError("Incomplete or duplicate session-organization replay")
+    # S-11, S-12 / R-10. 64 validity combinations, four fixed and eight dynamic budgets, 16 clock projections.
+    meter_bytes = (ROOT / "formal/vectors/context-meter-vectors.json").read_bytes()
+    meter_cases = json.loads(meter_bytes)["vectors"]
+    meter_runs = [r.attrib["testName"] for r in cases if "ContextMeterFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    if len(meter_cases) != 92 or len(meter_runs) != len(meter_cases) or len(set(meter_runs)) != len(meter_cases):
+        raise ValueError("Incomplete or duplicate context-meter replay")
     # #228 / #334 / #339 / R-56 / R-87 / R-88 / A-102 / A-142 / A-144: shared C#/JS reference parser + Lean parse/owner replay,
     # fragment sanitizer whitelist parity, local fake Dengxia server unit checks, and Shiye manuscript provenance JS replay.
     run(["node", "--test", "--test-reporter=junit",
@@ -389,6 +395,12 @@ def formal():
             raise ValueError(f"Incomplete or duplicate replay of {file}")
         collab_vectors[file] = {"vectors": len(rows), "sha256": sha256(raw).hexdigest()}
     collab_total = sum(x["vectors"] for x in collab_vectors.values())
+    # S-13 / R-5. The replay enumerates all 64 permission rows in one test.
+    web_bytes = (ROOT / "formal/vectors/web-permission-vectors.json").read_bytes()
+    web_rows = json.loads(web_bytes)["vectors"]
+    web_runs = [r for r in cases if r.attrib["testName"].endswith("WebPermissionFormalVectorTests.ExhaustivePermissionMatrixMatchesLean")]
+    if len(web_rows) != 64 or len(web_runs) != 1:
+        raise ValueError("Missing web permission replay")
     # D-102, D-107 (#209, #210). Unified memory policy formal replay.
     memory_policy = (ROOT / "formal/vectors/memory-policy-vectors.json").read_bytes()
     memory_policy_cases = json.loads(memory_policy)["vectors"]
@@ -397,15 +409,17 @@ def formal():
         raise ValueError("Incomplete or duplicate memory-policy replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)
-                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + len(ms_prov_cases) + 3),
+                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + len(ms_prov_cases) + len(meter_cases) + 3),
             "collaboration":collab_vectors,
             "manuscriptProvenanceVectors":len(ms_prov_cases), "manuscriptProvenanceSha256":sha256(ms_prov).hexdigest(),
             "resourceGrantVectors":len(resource_grant_cases), "resourceGrantSha256":sha256(resource_grant).hexdigest(),
             "referencesJsParity": ref_js,
+            "webPermissionVectors":len(web_rows), "webPermissionSha256":sha256(web_bytes).hexdigest(),
             "worker":worker_vectors,
             "memoryPolicyVectors":len(memory_policy_cases), "memoryPolicySha256":sha256(memory_policy).hexdigest(),
             "rearviewVectors":len(rearview_cases), "rearviewSha256":sha256(rearview).hexdigest(),
             "sessionOrganizationVectors":len(org_cases),
+            "contextMeterVectors":len(meter_cases), "contextMeterSha256":sha256(meter_bytes).hexdigest(),
             "sessionOrganizationSha256":sha256(org_bytes).hexdigest(),
             "hostVectors":count,
             "storageVectors":len(storage_inputs), "storageSha256":sha256(storage).hexdigest(),
@@ -535,6 +549,21 @@ def browser():
     help_detail = len(list(ET.parse(output("help-detail.xml")).iter("testcase")))
     if help_detail < 2:
         raise ValueError("Missing help detail checks")
+    # S-27 (#41), S-28 (#46). Pure meeting-room core + strict mutant check, and real E2E flow.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "m3-lesson-core.xml"),"tests/m3/lesson-core.test.mjs"])
+    run(["python3","-B","build/check-results.py","m3-lesson-core.xml"])
+    m3_lesson_core = len(list(ET.parse(output("m3-lesson-core.xml")).iter("testcase")))
+    if m3_lesson_core < 3:
+        raise ValueError("Missing M3 lesson-core unit checks")
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "m3-lesson-transfer.xml"),
+         "tests/browser/m3-lesson-transfer.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","m3-lesson-transfer.xml"])
+    m3_e2e = len(list(ET.parse(output("m3-lesson-transfer.xml")).iter("testcase")))
+    if m3_e2e < 1:
+        raise ValueError("Missing M3 lesson/transfer browser check")
     # S-10 / R-15. Real separate OS windows verified via CDP windowId on the prebuilt Host.
     run(["node","--test","--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "windows.xml"),"tests/browser/windows.test.mjs"],
@@ -590,6 +619,13 @@ def browser():
         if len(list(ET.parse(output(result)).iter("testcase"))) < minimum:
             raise ValueError("Missing local/team isolation checks")
     for image in ("team-dual-light", "team-dual-dark", "team-public-390", "team-private-390", "team-no-model"):
+        output(image + ".png")
+    # S-13 / #310. Real desktop search settings and both approval scopes, with no live external requests.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "web-search.xml"),"tests/browser/web-search.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","web-search.xml"])
+    for image in ("web-search-light", "web-search-dark", "web-review-once", "web-review-session"):
         output(image + ".png")
     # M11 / D-102 (#215). Desktop unified memory dialog, dual-track notices, consolidation & archive restore.
     run(["node","--test","--test-reporter=junit",
@@ -695,6 +731,8 @@ def browser():
                  "shiye-app-light","shiye-app-dark","shiye-grant-light","shiye-grant-dark",
                  # M6 #229. Shiye @note: picker, PROVIDER_STOPPED prompt and isolated listing, light and dark.
                  "shiye-pointers-light","shiye-pointers-dark",
+                 # M3 #41, #46. Offline lesson and single-document project transfer.
+                 "m3-lesson-1120","m3-lesson-390","m3-transfer-1120","m3-transfer-dark-390",
                  # M15 #333. Workbench one-click note capture, trusted rewire/incognito modals, and Shiye rebind UI, light and dark.
                  "note-capture-workbench-light","note-capture-workbench-dark","note-capture-shiye-rebind-light",
                  "note-capture-rewire-modal-light","note-capture-incognito-modal-light",
@@ -734,6 +772,8 @@ def browser():
     evidence["threadLedger"] = {"cases": len(ledger_rows), "replayed": len(expected)}
     evidence["mainSuiteSeconds"] = main_suite_seconds
     evidence["helpDetail"] = help_detail
+    evidence["m3LessonCore"] = m3_lesson_core
+    evidence["m3LessonTransfer"] = m3_e2e
     windows = json.loads(output("windows.json").read_bytes())
     window_checks = {"independentBoundsVerified": True, "tutorialReattached": True, "sameSessionTasks": 1,
                      "closeViewPreservedTask": True, "explicitStopTerminated": True, "crossWorkspaceLeaks": 0,
