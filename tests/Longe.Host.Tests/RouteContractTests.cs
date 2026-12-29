@@ -159,6 +159,7 @@ namespace Longe.Host.Tests;
 // route: GET /api/terminal/follow
 // route: POST /api/usage
 // route: GET /api/wiring
+// route: GET /api/workbench/modules
 // route: POST /api/wiring/confirm
 // route: POST /api/wiring/revoke
 // route: GET /api/wiring/follow
@@ -273,6 +274,7 @@ public sealed class RouteContractTests : IDisposable
         var p when p.StartsWith("/api/team/", StringComparison.Ordinal) => "Team (D-104)",
         var p when p.StartsWith("/api/remote", StringComparison.Ordinal) => "Remote Access (D-104)",
         "/api/references/resolve" => "Explicit References",
+        "/api/workbench/modules" => "Workbench Modules (R-90..R-93)",
         var p when p.StartsWith("/api/developer", StringComparison.Ordinal) => "Developer Mode (R-22..R-24)",
         var p when p.StartsWith("/api/views", StringComparison.Ordinal) => "System Views (S-10)",
         var p when p.StartsWith("/api/accounts", StringComparison.Ordinal) => "Remote Accounts (R-82..R-86)",

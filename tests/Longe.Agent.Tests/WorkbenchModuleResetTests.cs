@@ -59,10 +59,10 @@ public sealed class WorkbenchModuleResetTests : IDisposable
         "",
         (run, ct) => { ct.ThrowIfCancellationRequested(); run(); return Task.CompletedTask; });
 
-    private static JsonElement Arg(object value) => JsonSerializer.SerializeToElement(value, Wire.Json);
+    private static JsonElement Arg(object value) => TestWire.Element(value);
 
     [Fact]
-    public async Task R63_ModelModuleSwitchCancelsInFlightRequiresReselectAndPreservesSettings()
+    public async Task R92_ModelModuleSwitchCancelsInFlightRequiresReselectAndPreservesSettings()
     {
         // Place a sentinel built-in provider config on disk (D-17: untouched across module switches).
         var settingsPath = Path.Combine(_root, "builtin-providers-sentinel.json");
@@ -128,6 +128,7 @@ public sealed class WorkbenchModuleResetTests : IDisposable
         var afterCancel = Arg(desk.Invoke("snapshot", Arg(new { session = sid }), false));
         Assert.False(afterCancel.GetProperty("busy").GetBoolean());
         Assert.Equal("stopped", afterCancel.GetProperty("phase").GetString());
+        Assert.Equal("", afterCancel.GetProperty("model").GetString());
         Assert.True(afterCancel.GetProperty("modelReselectRequired").GetBoolean());
         Assert.Equal("cancelled", afterCancel.GetProperty("resources")[0].GetProperty("completionEvidence").GetString());
         Assert.DoesNotContain("late-result-must-never-land", afterCancel.GetRawText());
@@ -169,7 +170,7 @@ public sealed class WorkbenchModuleResetTests : IDisposable
     }
 
     [Fact]
-    public async Task R63_IdleSessionPersistsModelResetAcrossReload()
+    public async Task R92_IdleSessionPersistsModelResetAcrossReload()
     {
         var model = new BlockingModel("m5-model");
         var sid = Guid.NewGuid().ToString("N");

@@ -263,7 +263,7 @@ export function createWirings({ api,node,button,icon,rows,modal,close,notice,rep
     meta.append('接口 ',node('span',row.interface,'mono'),' · 操作 ',node('span',row.scope.join('、'),'mono'))
     body.append(head,meta)
     const why = []
-    if (row.interface === TERMINAL_IFACE) why.push('终端暂不开放接替（须先修订工作台 R-23，见待裁定 31）。')
+    if (row.interface === TERMINAL_IFACE) why.push('终端暂不开放接替。')
     else if (!options.compact && row.idle) why.push(words(row).join('') + '接替它的' + quoted(row.idle) + '停下时，' + quoted(row.user) + '先用自己带着的。')
     else if (!options.compact || !['OK','PROVIDER_STOPPED','NO_APP'].includes(row.code)) why.push(...words(row))
     if (!provider && !row.own && !only) why.push(row.candidates.length ? '可以接：' + row.candidates.map(c => c.name).join('、') + '。' :

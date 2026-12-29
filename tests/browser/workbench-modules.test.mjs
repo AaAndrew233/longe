@@ -132,7 +132,7 @@ test('M5 S-85..S-89 / replaceable workbench modules takeover, fallback, zero-sec
 
   // Wiring list shows terminal locked with zero action buttons (R-91 / R-23).
   const termRow = page.locator('#wiringList .wire').filter({ hasText: 'longe.workbench.terminal@1' })
-  await termRow.getByText('终端暂不开放接替（须先修订工作台 R-23，见待裁定 31）。').waitFor()
+  await termRow.getByText('终端暂不开放接替。').waitFor()
   assert.equal(await termRow.locator('button').count(), 0)
 
   // S-85 / A-149: install marked models taker A — preview highlights workbench module takeover; cancel changes nothing.

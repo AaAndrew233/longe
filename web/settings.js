@@ -1502,7 +1502,7 @@ export function createSettingsPage(ctx) {
       })
     }, 'secondary', 'refresh')
 
-    const lockNote = node('p', '终端暂不开放接替（须先修订工作台 R-23，见待裁定 31），始终使用工作台自带的受信终端。', 'spModuleLockNote')
+    const lockNote = node('p', '终端暂不开放接替，始终使用工作台自带的终端。', 'spModuleLockNote')
 
     contentEl.replaceChildren(
       pageHeader('终端', '配置项目右侧栏终端的默认 Shell、显示字号与行内自动补全。', [refreshBtn]),

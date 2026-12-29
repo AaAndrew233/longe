@@ -402,12 +402,12 @@ public sealed partial class AgentDesk : IAsyncDisposable
             {
                 try
                 {
-                    var s=log.Read(id);
+                    // R-92. Append to the job's live journal so its stop event follows the reset.
+                    var s=active.TryGetValue(id,out var running) ? running.Session : log.Read(id);
                     if (s.Tutorial || s.ReadOnly) continue;
                     modelReselectPending.Add(s.Id);
                     if (access.TryGetValue(s.Id,out var view)) view.WithdrawExternal();
-                    // Persist model reset on idle unarchived sessions so restart also requires explicit reselection.
-                    if (!s.Archived && !active.ContainsKey(s.Id) && s.Model.Length>0)
+                    if (!s.Archived && s.Model.Length>0)
                     {
                         log.Append(s,new Note("route","模型配置提供方已切换，请重新选择模型",
                             Model:"",References:[],Effort:"",Code:"MODULE_CHANGED"));
