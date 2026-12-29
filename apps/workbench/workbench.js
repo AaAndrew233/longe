@@ -447,6 +447,7 @@ function render(){
   actions()
   renderMode()
   syncMemoryHeader()
+  if(typeof syncCollabHeader==='function')syncCollabHeader()
   if(pinned&&view==='chat')latest()
 }
 // The choice belongs to this conversation. After a restart or a changed provider it must be confirmed again.
@@ -792,21 +793,31 @@ async function offerMaterial(offer,meta){
      typeof offer.text!=='string'||!offer.text.trim()||[...offer.text].length>1500||
      (offer.guide!=null&&(typeof offer.guide!=='string'||[...offer.guide].length>500))||
      (offer.question!=null&&(typeof offer.question!=='string'||offer.question.length>32000)))return refuse('BAD_INPUT')
-  if(materialCards.length>=5||sending||opening||pending)return refuse('BUSY')
+  // S-97. The first offer often opens this page itself, so it arrives while a conversation is still loading.
+  // Wait for that to settle, but answer well before the Host stops listening.
+  const until=Date.now()+5000
   try{
-    await ensureSession()
-    const card={caller:meta.callerIdentity,pointer:offer.pointer,label:offer.label,text:offer.text,
-      sensitivity:typeof offer.sensitivity==='string'?offer.sensitivity:'secret',guide:offer.guide}
-    const selected=session
-    card.status=await materialStatus(card)
-    if(selected!==session||sending||pending||opening||materialCards.length>=5)return refuse('BUSY')
-    materialCards.push(card)
-    if(!input.value&&!dirty&&!conflict&&!pending&&!state.readOnly&&offer.question){
-      input.value=offer.question
-      queueSave()
+    for(;;){
+      while(unsettled()&&!aborted&&Date.now()<until)await new Promise(go=>setTimeout(go,50))
+      if(materialCards.length>=5||unsettled()||pending||aborted)return refuse('BUSY')
+      await ensureSession()
+      const card={caller:meta.callerIdentity,pointer:offer.pointer,label:offer.label,text:offer.text,
+        sensitivity:typeof offer.sensitivity==='string'?offer.sensitivity:'secret',guide:offer.guide}
+      const selected=session
+      card.status=await materialStatus(card)
+      if(selected!==session||unsettled()){
+        if(aborted||Date.now()>=until)return refuse('BUSY')
+        continue
+      }
+      if(pending||materialCards.length>=5)return refuse('BUSY')
+      materialCards.push(card)
+      if(!input.value&&!dirty&&!conflict&&!pending&&!state.readOnly&&offer.question){
+        input.value=offer.question
+        queueSave()
+      }
+      drawMaterials()
+      return {accepted:true}
     }
-    drawMaterials()
-    return {accepted:true}
   }catch(e){return refuse(e.message==='BAD_INPUT'?'BAD_INPUT':'UNAVAILABLE')}
 }
 async function readyMaterials(){
@@ -1036,6 +1047,7 @@ function closeTransientOverlays(force=false){
   if($('organizer')?.open)$('organizer').close()
   if($('termCard')?.open)$('termCard').close()
   if($('memoryDialog')?.open)$('memoryDialog').close()
+  if($('collabDialog')?.open)$('collabDialog').close()
   if($('viewer')?.open&&(force||viewerPhase!=='erasing'))$('viewer').close()
 }
 async function choose(next,{tutorial=false,exercise=false,projectSession,empty=false,incognito=false}={}){
