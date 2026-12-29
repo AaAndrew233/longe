@@ -55,6 +55,8 @@ internal sealed record TaskBoardView(
 
 public sealed partial class AgentDesk : ITaskBoardHostAdapter
 {
+    object ITaskBoardHostAdapter.SessionSync => sync;
+
     private TaskBoardEngine? taskBoard;
     private TaskBoardEngine Board => taskBoard ??= new TaskBoardEngine(
         log.DirectoryPath, log.Own, binding.Space, this, worktreeAllocator: taskBoardWorktrees, clock: time, debounceDelay: taskBoardDebounce);
@@ -185,6 +187,7 @@ public sealed partial class AgentDesk : ITaskBoardHostAdapter
 
     TaskBoardAuthCheck ITaskBoardHostAdapter.ValidatePreauth(TaskBoardAuthConfig config)
     {
+        if (closed) throw new DeskError("DISABLED");
         if (!config.ConfiguredByOwner)
             return new(false, false, "PREAUTH_REQUIRED", "请先在受信看板设置中预授权模型目的地与访问权限。");
         if (config.AccessMode == AccessMode.Full && !config.AllowFullAccess)

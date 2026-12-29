@@ -40,7 +40,8 @@ function syncTaskBoardHeader(){
 async function tbRefresh(quiet=false){
   try{
     const next=await call('taskBoard',{action:'snapshot'})
-    if(aborted)return
+    if(aborted||next.boardRevision<tbSnapshot?.boardRevision)return
+    if(quiet&&next.boardRevision===tbSnapshot?.boardRevision&&next.broken===tbSnapshot.broken)return
     tbSnapshot=next
     syncTaskBoardHeader()
     renderTaskBoard()
@@ -51,10 +52,10 @@ async function tbRefresh(quiet=false){
 
 function tbErrorMessage(e){
   const code=e?.message||e
-  if(code==='STALE')return '看板状态已由另一窗口更新，已刷新为最新权威结果。'
+  if(code==='STALE')return '卡片已在其他窗口更新，请核对后重试。'
   if(code==='ROLE_DENIED')return 'Agent 无权自行迁移任务卡片（todo / done 由人工独占）。'
   if(code==='ALREADY_DISPATCHED')return '该卡片已在派发或已关联活跃会话，未重复启动。'
-  if(code==='PREAUTH_REQUIRED')return '请先点击「设置授权」显式预授权模型目的地与访问权限。'
+  if(code==='PREAUTH_REQUIRED')return '请先在「设置授权」中选择模型和权限。'
   if(code==='SILENT_FULL_ACCESS_DENIED')return '禁止静默赋予完全访问权限，请在「设置授权」中显式确认。'
   if(code==='QUOTA_FULL')return '已达当前并发上限，卡片留在待办等待空位。'
   if(code==='READ_ONLY')return '看板数据文件异常，已切为只读保护。'
@@ -66,7 +67,8 @@ async function tbMutate(payload,successText=''){
     const next=await call('taskBoard',payload)
     tbSnapshot=next
     syncTaskBoardHeader()
-    tbSetStatus(successText||'')
+    const failed=payload.action==='startCard'&&next.cards.find(c=>c.id===payload.cardId&&c.errorReceipt)
+    tbSetStatus(failed?(failed.lastErrorMessage||'启动失败，卡片已退回待办。'):successText,!!failed)
     renderTaskBoard()
     if(typeof list==='function')list().catch(()=>{})
   }catch(e){
@@ -102,14 +104,14 @@ function renderTaskBoard(){
   }
   const auth=snap.auth||{}
   const modeText=tbAccessLabels[auth.accessMode]||'默认权限'
-  const modelText=auth.configuredByOwner&&auth.modelId?auth.modelId:'未预授权'
+  const modelText=auth.configuredByOwner&&auth.modelId?(snap.availableModels.find(m=>m.id===auth.modelId)?.label||auth.modelId):'未预授权'
   if(meta){
     meta.textContent=`${modelText} · ${modeText} · 并发 ${snap.doingCount}/${snap.effectiveParallel}`
   }
   if(banner){
     const notices=[]
     if(snap.broken)notices.push('任务看板数据文件损坏，已切为只读展示，不会覆盖原文件。')
-    if(!auth.configuredByOwner)notices.push('启动卡片前请先在「设置授权」中显式预选模型目的地与访问权限。')
+    if(!auth.configuredByOwner)notices.push('请先在「设置授权」中选择模型和权限。')
     if(snap.serialDegradeReason)notices.push(snap.serialDegradeReason)
     banner.textContent=notices.join(' ')
     banner.hidden=notices.length===0
@@ -185,7 +187,7 @@ function renderTaskBoardCard(c,snap){
   if(c.dispatching)chips.append(node('span','派发中','tbChip'))
   if(c.needsYou)chips.append(node('span','需要你确认','tbChip needsYou'))
   if(c.anomaly)chips.append(node('span','异常：'+(c.anomalyCode||'未正常结束'),'tbChip anomaly'))
-  if(c.pendingReviewSeq!=null)chips.append(node('span','待防抖转审','tbChip'))
+  if(c.pendingReviewSeq!=null)chips.append(node('span','即将转入待验收','tbChip'))
   if(c.errorReceipt)chips.append(node('span','上次派发失败','tbChip anomaly'))
   if(c.worktreeBranch)chips.append(node('span',c.worktreeBranch,'tbChip branch'))
   if(chips.childElementCount>0)el.append(chips)
@@ -212,7 +214,7 @@ function renderTaskBoardCard(c,snap){
     if(!c.dispatching)actBtn('标记完成','outline',()=>tbMutate({action:'moveCard',expectedBoardRevision:snap.boardRevision,cardId:c.id,expectedCardRevision:c.revision,targetColumn:'done'}))
   } else if(c.column==='review'){
     if(c.sessionId)actBtn('打开会话','outline',()=>tbOpenSession(c.sessionId,false))
-    actBtn('打回返工','outline',()=>tbMutate({action:'moveCard',expectedBoardRevision:snap.boardRevision,cardId:c.id,expectedCardRevision:c.revision,targetColumn:'doing'},'已迁回进行中返工。'))
+    actBtn('打回返工','outline',()=>tbMutate({action:'moveCard',expectedBoardRevision:snap.boardRevision,cardId:c.id,expectedCardRevision:c.revision,targetColumn:'doing'},'已移回进行中。'))
     actBtn('验收完成','primary',()=>tbMutate({action:'moveCard',expectedBoardRevision:snap.boardRevision,cardId:c.id,expectedCardRevision:c.revision,targetColumn:'done'},'已标记完成。'))
     actBtn('退回待办','outline',()=>tbMutate({action:'moveCard',expectedBoardRevision:snap.boardRevision,cardId:c.id,expectedCardRevision:c.revision,targetColumn:'todo'}))
   } else {

@@ -62,6 +62,7 @@ public sealed class TaskBoardTests : IDisposable
 
     private sealed class FakeAdapter : ITaskBoardHostAdapter
     {
+        public object SessionSync { get; } = new();
         public bool FailNextStart { get; set; }
         public string FailCode { get; set; } = "MODEL";
         public bool ModelExternal { get; set; }
@@ -96,10 +97,13 @@ public sealed class TaskBoardTests : IDisposable
             return new(true, SessionId: sid);
         }
 
-        public TaskBoardSessionLive ReadSession(string sessionId) =>
-            Sessions.TryGetValue(sessionId, out var s)
+        public TaskBoardSessionLive ReadSession(string sessionId)
+        {
+            Assert.True(Monitor.IsEntered(SessionSync));
+            return Sessions.TryGetValue(sessionId, out var s)
                 ? new(true, s.HeadSeq, s.Running, s.Reply)
                 : new(false, -1, false, null);
+        }
 
         public void RegisterWorktree(ManagedWorktreeEntry entry) => Worktrees.Add(entry);
     }
@@ -133,7 +137,7 @@ public sealed class TaskBoardTests : IDisposable
         new(rev, "local-model", ExternalConfirmed: false, AccessMode: mode, AllowFullAccess: allowFull, ProjectRoot: projectRoot, Parallel: parallel);
 
     [Fact]
-    public void CA30_CA31_ConcurrentDoubleWindowStart_DispatchesOnlyOnce_AndRejectsStale()
+    public async Task CA30_CA31_ConcurrentDoubleWindowStart_DispatchesOnlyOnce_AndRejectsStale()
     {
         var adapter = new FakeAdapter();
         using var board = CreateEngine(adapter);
@@ -142,12 +146,16 @@ public sealed class TaskBoardTests : IDisposable
         var card = Assert.Single(s.Cards);
 
         // Two windows both read boardRevision and card.revision.
-        var win1 = board.StartCard(s.BoardRevision, card.Id, card.Revision);
+        async Task<Exception?> StartAsync() => await Task.Run(() =>
+            Record.Exception(() => board.StartCard(s.BoardRevision, card.Id, card.Revision)));
+        var results = await Task.WhenAll(StartAsync(), StartAsync());
+        Assert.Single(results, result => result == null);
+        var stale = Assert.IsType<DeskError>(Assert.Single(results, result => result != null));
+        Assert.Equal("STALE", stale.Code);
+        Assert.StartsWith(card.Title, Assert.Single(adapter.Prompts));
+        var win1 = board.Snapshot();
         Assert.Equal(TaskBoardColumn.Doing, Assert.Single(win1.Cards).Column);
         Assert.Equal(1, adapter.StartedCount);
-
-        var stale = Assert.Throws<DeskError>(() => board.StartCard(s.BoardRevision, card.Id, card.Revision));
-        Assert.Equal("STALE", stale.Code);
 
         // Even with fresh boardRevision, stale card revision or duplicate start is blocked.
         var dup = Assert.Throws<DeskError>(() => board.StartCard(win1.BoardRevision, card.Id, win1.Cards[0].Revision));

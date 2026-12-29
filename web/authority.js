@@ -1360,7 +1360,7 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
       : available.map(m=>({value:m.id,label:m.label+(m.external?'（外部）':'（本机）')})),{
       value:modelId,
       placeholder:'请选择模型',
-      onchange:v=>{modelId=v;syncExt()}
+      onchange:v=>{if(v!==modelId)extBox.item.checked=false;modelId=v;syncExt()}
     })
     const modelWrap=node('label','预授权模型目的地','ownerField')
     modelWrap.append(modelSel)
@@ -1372,12 +1372,12 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
     }
     syncExt()
 
-    const modeSel=picker('默认 R-22 访问权限',accessOptions.map(o=>({value:o.id,label:o.label+' — '+o.description})),{
+    const modeSel=picker('默认访问权限',accessOptions.map(o=>({value:o.id,label:o.label+' — '+o.description})),{
       value:accessMode,
       placeholder:'请选择访问权限',
-      onchange:v=>{accessMode=v;syncFull()}
+      onchange:v=>{if(v!==accessMode)fullBox.item.checked=false;accessMode=v;syncFull()}
     })
-    const modeWrap=node('label','默认 R-22 访问权限','ownerField')
+    const modeWrap=node('label','默认访问权限','ownerField')
     modeWrap.append(modeSel)
 
     const fullBox=toggle('我已知晓「完全访问」会直接放行常规修改与命令，明确授权本看板使用完全访问',allowFullAccess)
@@ -1387,11 +1387,11 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
     const projField=field('关联项目目录（可选，非 Git 写任务将自动退化串行）','/absolute/path/to/repo')
     projField.item.value=projectRoot
 
-    const parField=field('并发上限 parallel（1–8）','1')
+    const parField=field('并发上限（1–8）','1')
     parField.item.value=parallel
 
     page('任务看板预授权设置',[
-      node('p','自动拉起任务卡片会话时，仅使用此处由你显式确认的模型目的地与 R-22 访问档位；绝不静默赋予完全访问或未确认外部端点。','ownerNote'),
+      node('p','任务转入待验收后，看板会按以下授权自动开始下一张待办卡片。','ownerNote'),
       modelWrap,
       extBox.box,
       modeWrap,
@@ -1401,15 +1401,15 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
     ],[
       back(),
       commit('保存预授权','taskBoardAuth',()=>{
-        const parsed=Number.parseInt(parField.item.value.trim(),10)
+        const parsed=Number(parField.item.value.trim())
         return {
           expectedBoardRevision:snap.boardRevision,
           modelId,
-          externalConfirmed:extBox.item.checked,
+          externalConfirmed:!extBox.box.hidden&&extBox.item.checked,
           accessMode,
           allowFullAccess:fullBox.item.checked,
           projectRoot:projField.item.value.trim()||null,
-          parallel:Number.isFinite(parsed)?parsed:1
+          parallel:Number.isInteger(parsed)?parsed:0
         }
       })
     ])

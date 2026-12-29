@@ -199,9 +199,9 @@ SOFTWARE.
       <summary>+ 新建任务卡片</summary>
       <div id="tbAddForm" class="tbAddForm" role="group" aria-label="新建任务卡片">
         <input id="tbNewTitle" type="text" maxlength="160" placeholder="卡片标题（简明描述任务）" aria-label="卡片标题" autocomplete="off">
-        <textarea id="tbNewBody" maxlength="8000" placeholder="任务说明（派发时自动附带可折叠的 [Board context] 元数据）" aria-label="任务说明"></textarea>
+        <textarea id="tbNewBody" maxlength="8000" placeholder="任务说明（选填，留空时使用标题）" aria-label="任务说明"></textarea>
         <div class="tbAddFoot">
-          <small>默认进入「待办」，拖入或点击「开始执行」才派发。</small>
+          <small>有空位时，待办卡片可能自动开始。</small>
           <button id="tbAddSubmit" type="button" class="primary">添加卡片</button>
         </div>
       </div>

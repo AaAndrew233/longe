@@ -655,6 +655,8 @@ internal sealed record TaskBoardAuthCheck(
 
 internal interface ITaskBoardHostAdapter
 {
+    // CR-26. The timer must hold the session writer's lock through CAS, persistence and refill.
+    object SessionSync { get; }
     TaskBoardAuthCheck ValidatePreauth(TaskBoardAuthConfig config);
     TaskBoardStartResult StartSession(TaskBoardCardRecord card, TaskBoardAuthConfig config,
         string? effectiveRoot, string? effectiveWorkspaceId, string prompt);
@@ -721,7 +723,7 @@ internal sealed class TaskBoardEngine : IDisposable
     private readonly TimeSpan debounceDelay;
     private readonly ITaskBoardHostAdapter adapter;
     private readonly ITaskBoardWorktreeAllocator worktreeAllocator;
-    private readonly Lock sync = new();
+    private readonly object sync;
     private readonly Dictionary<string, ITimer> timers = new(StringComparer.Ordinal);
     private bool disposed;
     private PersistedBoard? state;
@@ -743,6 +745,7 @@ internal sealed class TaskBoardEngine : IDisposable
         this.ownWriter = ownWriter ?? throw new ArgumentNullException(nameof(ownWriter));
         this.storage = storage ?? throw new ArgumentNullException(nameof(storage));
         this.adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
+        sync = adapter.SessionSync;
         this.clock = clock ?? TimeProvider.System;
         this.debounceDelay = debounceDelay ?? DefaultDebounceDelay;
         this.worktreeAllocator = worktreeAllocator ?? new GitTaskBoardWorktreeAllocator(this.directory, this.clock);
@@ -1140,7 +1143,8 @@ internal sealed class TaskBoardEngine : IDisposable
             .OrderBy(c => c.Order)
             .Select(c => c.Title)
             .ToArray();
-        var prompt = BoardContextFence.BuildPrompt(card.Body, card.Id, TaskBoardColumn.Doing, siblingTitles);
+        var task = string.IsNullOrEmpty(card.Body) ? card.Title : card.Body;
+        var prompt = BoardContextFence.BuildPrompt(task, card.Id, TaskBoardColumn.Doing, siblingTitles);
 
         var start = adapter.StartSession(dispatchingCard, board.Auth, effRoot, effWorkspaceId, prompt);
         if (!start.Ok || string.IsNullOrEmpty(start.SessionId))
