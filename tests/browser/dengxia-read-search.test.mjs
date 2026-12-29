@@ -371,17 +371,12 @@ async function runReader(t, ask) {
   const readerKey = readerApp.key
 
   // Confirm wiring: Workbench -> Dengxia for longe.resource.read@1.
-  await trusted(page, '/api/wiring/confirm', {
+  if (!ask) await trusted(page, '/api/wiring/confirm', {
     user: wbKey,
     provider: readerKey,
     interface: 'longe.resource.read@1',
     userRevision: wbApp.installation.revision,
     providerRevision: readerApp.installation.revision
-  })
-
-  if (ask) await trusted(page, '/api/wiring/confirm', {
-    user: readerKey, provider: wbKey, interface: 'ai.longe.workbench.ask@1',
-    userRevision: readerApp.installation.revision, providerRevision: wbApp.installation.revision
   })
 
   // Open Dengxia reader in a dedicated browser tab so we can control its open/closed pure-page lifecycle cleanly.
@@ -397,6 +392,28 @@ async function runReader(t, ask) {
   }
 
   let readerSession = await openReaderTab()
+
+  // D-117. From a cold start, both grants require their own trusted confirmation.
+  if (ask) {
+    const {tab,frame}=readerSession
+    await frame.locator('#markStart').fill('0')
+    await frame.locator('#markEnd').fill('12')
+    await frame.locator('#sendToAgentBtn').click()
+    const setup=tab.locator('#modal[open]')
+    await setup.getByText('ai.longe.workbench.ask@1',{exact:true}).waitFor()
+    await setup.getByRole('button',{name:'取消'}).click()
+    await frame.locator('#offerResult',{hasText:'未收下'}).waitFor()
+    await frame.locator('#sendToAgentBtn').click()
+    for (const name of ['ai.longe.workbench.ask@1','longe.resource.read@1']) {
+      await setup.getByText(name,{exact:true}).waitFor()
+      await setup.getByRole('button',{name:'确认接线'}).click()
+    }
+    await setup.getByRole('button',{name:'打开工作台并交材料'}).click()
+    await frame.locator('#offerResult',{hasText:'工作台已收下'}).waitFor()
+    await tab.frameLocator('#surface .appPane[data-slot="side"] iframe').locator('.materialCard').waitFor()
+    await tab.close()
+    readerSession=await openReaderTab()
+  }
 
   // Open Workbench in main tab and configure loopback OpenAI-compatible mock model.
   await page.reload()
