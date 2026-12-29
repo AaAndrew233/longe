@@ -12,9 +12,10 @@
 
 ## 修法
 
-按来源、连接指纹和上游模型隔离记忆。分别固化思考格式和推理档位，编辑时读取完整配置。DeepSeek 关闭推理时未发送的档位仍按协议默认处理；仅剩开关时每种状态保留一个可选档位。首次生成分片后将流错误标为结果未定。仅从明确拒收的诊断中提取已发送字段。
+按来源、连接指纹和上游模型隔离记忆。分别固化思考格式和推理档位，编辑时读取完整配置。DeepSeek 关闭推理时未发送的档位仍按协议默认处理；仅剩开关时每种状态保留一个可选档位。会话记录原始偏好，仅发送和展示时映射。首次生成分片后将 SSE 错误事件标为结果未定，保留明确的 max_tokens 终止状态供上下文压缩恢复。仅从明确拒收的诊断中提取已发送字段。
 
 ## 防再犯
 
 - `tests/Longe.Agent.Core.Tests/RefusedFieldFallbackTests.cs` 覆盖值错误、结构化诊断、驼峰缓存键与来源隔离。
 - `tests/Longe.Agent.Tests/RefusedFieldFallbackReplayTests.cs` 覆盖首帧拒收、输出后错误状态、修改目录和 DeepSeek 兼容配置重载。
+- `tests/Longe.Agent.Tests/ContextBudgetAndRecoveryTests.cs` 核对输出上限被压低时允许一次压缩恢复。

@@ -1305,9 +1305,10 @@ internal sealed class ProviderHub : IAsyncDisposable
                     turn.OnResponseIds?.Invoke(null,null);
                     continue;
                 }
-                catch (ModelError err) when (emitted && err.Settled)
+                catch (ModelError err) when (emitted && err.Settled &&
+                    err.Code is "SERVER" or "RATE_LIMIT" or "AUTH" or "FORBIDDEN" or "MODEL_ERROR")
                 {
-                    // R-9 applies to the outer task retry and route failover as well.
+                    // R-9 covers SSE error events. A completed max_tokens stop remains settled for #300.
                     throw new ModelError(err.Code,false,err.RetryAfter,err.Usage,err.Refused,
                         err.ProviderRequestId ?? ids.RequestId,err.ProviderTraceId ?? ids.TraceId);
                 }
