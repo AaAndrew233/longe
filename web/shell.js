@@ -471,13 +471,16 @@ function renderConnection() {
 // MessageChannel. Never put titles, folder names or model settings into browser storage.
 let preferences={revision:-1,showTutorial:false,themeMode:null,showLandscape:true,showSolarTermName:true,chatWidth:'standard',sendShortcut:'enter',terminalFontSize:13,userInstructionsDir:null,
   layoutNav:'left',layoutSide:'right',layoutNavWidth:null,layoutSideWidth:360,layoutSideHeight:330,layoutRail:true,layoutTabs:true,rightPanelWidth:0,
-  deskStyle:'lacquer',deskOpen:true,deskHints:true,deskPassed:[],steward:'longe'}
+  deskStyle:'lacquer',deskOpen:true,deskHints:true,deskPassed:[],steward:'longe',
+  repeatedCallThreshold:20,reasoningLoopMinSpan:4000,runawayArgsWindow:16384,streamIdleTimeoutSeconds:60,streamAbsoluteTimeoutMinutes:60}
 // R-63. Paint immediately, but only a Host acknowledgement can replace this fallback.
 let confirmedPreferences = preferences
 // The host path of the user instructions folder stays in the trusted shell; sandboxed pages never get it (D-83).
-// Neither do the marks of reminders the owner turned down (R-50) or host window geometry (R-63).
+// Neither do the marks of reminders the owner turned down (R-50), host window geometry (R-63),
+// nor host runtime guard thresholds (D-108).
 const sandboxPreferences=()=>{const {userInstructionsDir:_hostOnly,deskPassed:_marks,
   layoutNav:_ln,layoutSide:_ls,layoutNavWidth:_lnw,layoutSideWidth:_lsw,layoutSideHeight:_lsh,layoutRail:_lr,layoutTabs:_lt,rightPanelWidth:_rpw,
+  repeatedCallThreshold:_g1,reasoningLoopMinSpan:_g2,runawayArgsWindow:_g3,streamIdleTimeoutSeconds:_g4,streamAbsoluteTimeoutMinutes:_g5,
   ...rest}=preferences;return rest}
 const homePage=()=>[...pages].find(p=>p.key===snapshot?.home?.key && !p.expired)
 const homeApp=()=>snapshot?.applications.find(a=>a.key===snapshot.home?.key && activeEntry(a))
@@ -887,7 +890,12 @@ function applyPreferences(value) {
     layoutSideHeight:Number.isInteger(value.layoutSideHeight)?value.layoutSideHeight:330,
     layoutRail:value.layoutRail!==false,
     layoutTabs:value.layoutTabs!==false,
-    rightPanelWidth:Number.isInteger(value.rightPanelWidth)?value.rightPanelWidth:0
+    rightPanelWidth:Number.isInteger(value.rightPanelWidth)?value.rightPanelWidth:0,
+    repeatedCallThreshold:Number.isInteger(value.repeatedCallThreshold)?Math.max(20,value.repeatedCallThreshold):20,
+    reasoningLoopMinSpan:Number.isInteger(value.reasoningLoopMinSpan)?Math.max(4000,value.reasoningLoopMinSpan):4000,
+    runawayArgsWindow:Number.isInteger(value.runawayArgsWindow)?Math.max(16384,value.runawayArgsWindow):16384,
+    streamIdleTimeoutSeconds:Number.isInteger(value.streamIdleTimeoutSeconds)?value.streamIdleTimeoutSeconds:60,
+    streamAbsoluteTimeoutMinutes:Number.isInteger(value.streamAbsoluteTimeoutMinutes)?value.streamAbsoluteTimeoutMinutes:60
   }
   workspace.applyPreferences(preferences)
   rightPanel.setWidth(preferences.rightPanelWidth)
@@ -2299,6 +2307,11 @@ async function scoped(target,payload,data) {
   }
   const valid=typeof session==='string' && /^[a-f0-9]{32}$/.test(session)
   if (data.operation==='authority') {
+    if (op==='usage') {
+      if (!valid || target!==homePage() || target.pane.hidden || document.querySelector('dialog[open]')) throw failure('DENIED')
+      settingsPage.open('usage', { trigger: el('openUsage') })
+      return true
+    }
     if (!valid || target.pane.hidden || document.querySelector('dialog[open]') ||
         !['agent','materials','model','models','editor','review','publication','project','access','worktree','material','file','export','coldReview','hostVerify','normsCheckup','resourceGrant','resourceRevoke','resourceWriteGrant','resourceWriteRevoke','resourceWriteReview'].includes(op)) throw failure('DENIED')
     const workspaceId = target.sessions?.find(r => r.session === session)?.workspace || ''

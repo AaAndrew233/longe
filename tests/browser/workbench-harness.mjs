@@ -173,6 +173,10 @@ async function loopbackModel(t){
     req.on('data',d=>{body+=d})
     req.on('end',()=>{
       bodies.push(JSON.parse(body||'{}'))
+      if(tools.refuseUsage && bodies.at(-1).stream_options){
+        res.writeHead(400,{'content-type':'application/json'})
+        return res.end(JSON.stringify({error:{message:"Unsupported parameter: 'stream_options'"}}))
+      }
       const part=value=>res.write('data: '+JSON.stringify(value)+'\n\n')
       const last=JSON.parse(body||'{}').messages?.at(-1)?.content||''
       res.writeHead(200,{'content-type':'text/event-stream'})
