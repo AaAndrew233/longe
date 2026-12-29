@@ -82,3 +82,4 @@ import Formal.AppAccounts
 import Formal.AppAccountsVectors
 import Formal.ManuscriptProvenance
 import Formal.ManuscriptProvenanceVectors
+import Formal.MaterialCard
