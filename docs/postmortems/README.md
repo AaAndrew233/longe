@@ -49,6 +49,10 @@
 
 - [004-workbench-esc-stop-swallowed-during-submit-settle.md](004-workbench-esc-stop-swallowed-during-submit-settle.md) — 停止按钮已可点但发送收尾标记仍为真时第一次 `Esc` 被吞，需按三次才能停止（PR #201）
 
+### Worker
+
+- [007-worker-a11-script-race.md](007-worker-a11-script-race.md) — A-11 的外部回合抢先取走无效标签工具调用（#294、#295）
+
 ### Memory / AgentCore
 
 - [005-memory-compaction-pinned-loss-and-watermark-backflow.md](005-memory-compaction-pinned-loss-and-watermark-backflow.md) — 压缩后置顶失忆、记忆总预算超支、非授权围栏逃逸与过往会话检索命中高敏未抬升会话水位（#212、#213 / PR #221）
