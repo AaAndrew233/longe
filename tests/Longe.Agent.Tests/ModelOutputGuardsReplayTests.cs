@@ -45,19 +45,19 @@ public sealed class ModelOutputGuardsReplayTests
     {
         var sb = new StringBuilder();
         foreach (var c in chunks)
-            sb.Append("data: ").Append(Wire.Text(new { choices = new[] { new { index = 0, delta = new { content = c } } } })).Append("\n\n");
+            sb.Append("data: ").Append(TestWire.Text(new { choices = new[] { new { index = 0, delta = new { content = c } } } })).Append("\n\n");
         return sb.ToString();
     }
 
     private static string SseFinish(string reason, int promptTokens = 40, int completionTokens = 15) =>
-        "data: " + Wire.Text(new
+        "data: " + TestWire.Text(new
         {
             choices = new[] { new { index = 0, delta = new { }, finish_reason = reason } },
             usage = new { prompt_tokens = promptTokens, completion_tokens = completionTokens }
         }) + "\n\ndata: [DONE]\n\n";
 
     private static string SseToolCall(string callId, string name, object args, int promptTokens = 30, int completionTokens = 10) =>
-        "data: " + Wire.Text(new
+        "data: " + TestWire.Text(new
         {
             choices = new[]
             {
@@ -73,7 +73,7 @@ public sealed class ModelOutputGuardsReplayTests
                                 index = 0,
                                 id = callId,
                                 type = "function",
-                                function = new { name, arguments = JsonSerializer.Serialize(args, Wire.Json) }
+                                function = new { name, arguments = JsonSerializer.Serialize(args, TestWire.Json) }
                             }
                         }
                     }
@@ -287,8 +287,8 @@ public sealed class ModelOutputGuardsReplayTests
                 (a, _) => { a(); return Task.CompletedTask; });
             await using var hub = new ProviderHub(b, _ => new FixtureSecret(), TimeProvider.System);
             foreach (var r in new[] { "one", "two" })
-                hub.Update(JsonSerializer.SerializeToElement(new { action = "save", route = r, profile = new { kind = "openai-compatible", baseURL = "http://127.0.0.1:9/v1", models = new object[] { new { id = "m" } } } }, Wire.Json));
-            hub.Update(JsonSerializer.SerializeToElement(new { action = "group", group = new { id = "g1", name = "g", strategy = "order", sources = new[] { new { provider = "one", model = "m" }, new { provider = "two", model = "m" } } } }, Wire.Json));
+                hub.Update(JsonSerializer.SerializeToElement(new { action = "save", route = r, profile = new { kind = "openai-compatible", baseURL = "http://127.0.0.1:9/v1", models = new object[] { new { id = "m" } } } }, TestWire.Json));
+            hub.Update(JsonSerializer.SerializeToElement(new { action = "group", group = new { id = "g1", name = "g", strategy = "order", sources = new[] { new { provider = "one", model = "m" }, new { provider = "two", model = "m" } } } }, TestWire.Json));
             var groupTask = hub.Start((GroupModel)hub.Find("group:g1")!, null, 10);
             var dummyTurn = new Turn("s", "j", "1/1/x", Stage.Answer, "q", [new("system", "s"), new("user", "u")], [], null, ["read_file"]);
             Assert.False(groupTask.Advance(new ModelError("LEAKED_TOOL_CALL", settled: false), dummyTurn));
@@ -305,8 +305,8 @@ public sealed class ModelOutputGuardsReplayTests
     public async Task Issue276_SyntheticProbe_SplitReasoningToolCallWithheldAndSelfCorrected()
     {
         var splitSse =
-            "data: " + Wire.Text(new { choices = new[] { new { index = 0, delta = new { reasoning_content = "思考中 <tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"notice.md\"" } } } }) + "\n\n" +
-            "data: " + Wire.Text(new { choices = new[] { new { index = 0, delta = new { content = "}}</tool_call>" } } } }) + "\n\n" +
+            "data: " + TestWire.Text(new { choices = new[] { new { index = 0, delta = new { reasoning_content = "思考中 <tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"notice.md\"" } } } }) + "\n\n" +
+            "data: " + TestWire.Text(new { choices = new[] { new { index = 0, delta = new { content = "}}</tool_call>" } } } }) + "\n\n" +
             SseFinish("stop", promptTokens: 31, completionTokens: 14);
 
         var shown = new List<string>();
@@ -474,7 +474,7 @@ public sealed class ModelOutputGuardsReplayTests
                     displayName = "回环测试",
                     models = new object[] { new { id = "m1", name = "M1", contextWindow = 65536, maxTokens = 4096 } }
                 }
-            }, Wire.Json));
+            }, TestWire.Json));
             var routeModel = hub.Find("loop/m1")!;
             var (t, _) = CreateProjectSession(routeModel, mode: "full");
             await using (t)
