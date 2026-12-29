@@ -339,8 +339,11 @@ internal sealed record ResourceReadFailure(bool Ok, string Code, string? Error);
 internal sealed record ResourceDigestChangedFailure(bool Ok, string Code, string Error, string CurrentDigest, int TotalLength);
 internal sealed record ResourceReadSource(string Provider, string AppIdentity, long AppGeneration,
     string InterfaceId, string GrantId, string BookId, string BookName, string Digest);
-internal sealed record ResourceReadRow(string Id, string Title, string Body, string Digest, string? Pointer = null);
-internal sealed record ResourceReadSuccess(bool Ok, ResourceReadSource Source, ResourceReadRow[] Items, string? Sensitivity = null);
+// Truncated is only written when true. OmittedItems counts the items the provider had no room to return.
+internal sealed record ResourceReadRow(string Id, string Title, string Body, string Digest, string? Pointer = null,
+    bool? Truncated = null);
+internal sealed record ResourceReadSuccess(bool Ok, ResourceReadSource Source, ResourceReadRow[] Items, string? Sensitivity = null,
+    int? OmittedItems = null);
 internal sealed record ResourceSearchHitRow(string ItemId, string ItemTitle, int Start, int End,
     string Snippet, string Digest, string? Pointer);
 internal sealed record ResourceSearchSuccess(bool Ok, ResourceReadSource Source, string Query,
