@@ -408,8 +408,10 @@ svg.ico { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColo
 .manuscriptBar {
   flex-wrap: wrap;
 }
-.msTitleField { max-width: 180px; }
-.msAuthorField { max-width: 130px; }
+.msField { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.msField .metaLabel { white-space: nowrap; }
+.bookBar .msTitleField { max-width: 180px; }
+.bookBar .msAuthorField { max-width: 130px; }
 .pubTag {
   font-size: var(--text-xs);
   color: var(--muted);
@@ -608,5 +610,6 @@ svg.ico { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColo
   .pane.editor { max-height: none; }
   .bookBar { flex-wrap: wrap; padding: 8px 12px; }
   .bookBar .textInput { flex: 1; min-width: 120px; max-width: none; }
+  .msField { flex: 1; }
   .editorBody { padding: 12px 16px; }
 }

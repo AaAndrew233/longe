@@ -987,6 +987,10 @@ public sealed class ResourceWriteTests : IDisposable
     [InlineData("A\nB", "A\nB\nn", "A\nB1\nn", "A\nB1\nn")]
     [InlineData("A", "A\nn", "A\nn\nm", "A\nn\nm")]
     [InlineData("A\nB", "A", "A\nB1", "A\nB1")]
+    // Blank lines, leading and trailing breaks come through as each side left or changed them.
+    [InlineData("A\n\nB\n\nC\n", "A\n\nC\n", "A\n\nB\n\nC\n\nn\n", "A\n\nC\n\nn\n")]
+    [InlineData("A\n\n\nB\nC", "A1\n\n\nB\nC", "A\n\n\nB\n\nC", "A1\n\n\nB\n\nC")]
+    [InlineData("", "n", "m", "n\nm")]
     public void MergingTwoProposalsNeverMisplacesOrDropsText(string origin, string earlier, string later, string expected) =>
         Assert.Equal(expected, ResourceWriteTools.MergeSameItemBody(origin, earlier, later));
 
@@ -1020,6 +1024,7 @@ public sealed class ResourceWriteTests : IDisposable
             var merged = ResourceWriteTools.MergeSameItemBody(Text(origin), Text(mine), Text(theirs));
             string[] Rows(string text) => text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
             Assert.Equal(both, Rows(merged));
+            Assert.Equal(Text(both), merged);
         }
     }
 

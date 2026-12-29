@@ -372,18 +372,28 @@ internal static class ResourceWriteTools
     /// Hunks that share no baseline line are both kept. Where they overlap, the whole connected region takes the
     /// newer incoming version. Insertions at the edge of a replacement, or two insertions at one point, are both
     /// kept, except that an earlier insertion the incoming text already repeats is not written twice. Incoming text
-    /// is never dropped.</summary>
+    /// is never dropped. Only lines with text are aligned: the blank lines between paragraphs all look alike and
+    /// would otherwise line up one paragraph with another.</summary>
     internal static string MergeSameItemBody(string baseBody, string currentAfter, string incomingAfter)
     {
         if (string.Equals(currentAfter, incomingAfter, StringComparison.Ordinal)) return incomingAfter;
         if (string.Equals(currentAfter, baseBody, StringComparison.Ordinal)) return incomingAfter;
         if (string.Equals(incomingAfter, baseBody, StringComparison.Ordinal)) return currentAfter;
 
-        var baseLines = baseBody.Split('\n');
-        var cur = DiffHunks(baseLines, currentAfter.Split('\n'));
-        var inc = DiffHunks(baseLines, incomingAfter.Split('\n'));
+        var origin = SplitText(baseBody);
+        var current = SplitText(currentAfter);
+        var incoming = SplitText(incomingAfter);
+        var cur = DiffHunks(origin.Lines, current.Lines);
+        var inc = DiffHunks(origin.Lines, incoming.Lines);
 
-        var merged = new List<string>();
+        // A kept line takes the gap after it from the side that changed it, the newer one first.
+        var curGaps = GapsByBaseLine(origin, current, cur);
+        var incGaps = GapsByBaseLine(origin, incoming, inc);
+        var baseLines = new TextLine[origin.Lines.Length];
+        for (var i = 0; i < baseLines.Length; i++)
+            baseLines[i] = new(origin.Lines[i].Text, Newer(origin.Lines[i].Gap, curGaps[i], incGaps[i]));
+
+        var merged = new List<TextLine>();
         int pos = 0, ci = 0, ii = 0;
         while (ci < cur.Count || ii < inc.Count)
         {
@@ -394,10 +404,7 @@ internal static class ResourceWriteTools
                 var later = inc[ii++];
                 AppendSlice(merged, baseLines, pos, later.BaseStart);
                 if (!StartsWithLines(later.Replacement, earlier) && !EndsWithLines(later.Replacement, earlier))
-                {
                     merged.AddRange(earlier);
-                    if (!string.IsNullOrEmpty(earlier[^1]) && !string.IsNullOrEmpty(later.Replacement[0])) merged.Add("");
-                }
                 merged.AddRange(later.Replacement);
                 pos = later.BaseStart;
                 continue;
@@ -442,10 +449,63 @@ internal static class ResourceWriteTools
         }
 
         AppendSlice(merged, baseLines, pos, baseLines.Length);
-        return string.Join('\n', merged);
+        return JoinText(merged, Newer(origin.Lead, current.Lead, incoming.Lead), Newer(origin.Tail, current.Tail, incoming.Tail),
+            UsualGap(incoming) ?? UsualGap(current) ?? UsualGap(origin) ?? "\n");
     }
 
-    private readonly record struct LineHunk(int BaseStart, int BaseEnd, string[] Replacement)
+    // One line with text, and the line breaks (with any blank lines) between it and the next one. Empty for the last.
+    private readonly record struct TextLine(string Text, string Gap);
+
+    private sealed record TextLines(string Lead, TextLine[] Lines, string Tail);
+
+    private static TextLines SplitText(string text)
+    {
+        List<(int Start, int End)> spans = [];
+        for (var at = 0; at <= text.Length;)
+        {
+            var end = text.IndexOf('\n', at);
+            if (end < 0) end = text.Length;
+            if (!text.AsSpan(at, end - at).IsWhiteSpace()) spans.Add((at, end));
+            at = end + 1;
+        }
+        if (spans.Count == 0) return new(text, [], "");
+        var lines = new TextLine[spans.Count];
+        for (var i = 0; i < lines.Length; i++)
+            lines[i] = new(text[spans[i].Start..spans[i].End], i + 1 < lines.Length ? text[spans[i].End..spans[i + 1].Start] : "");
+        return new(text[..spans[0].Start], lines, text[spans[^1].End..]);
+    }
+
+    private static string JoinText(List<TextLine> lines, string lead, string tail, string usualGap)
+    {
+        var text = new StringBuilder(lead);
+        for (var i = 0; i < lines.Count; i++)
+        {
+            text.Append(lines[i].Text);
+            if (i + 1 < lines.Count) text.Append(lines[i].Gap.Length > 0 ? lines[i].Gap : usualGap);
+        }
+        return text.Append(tail).ToString();
+    }
+
+    private static string? UsualGap(TextLines text) => text.Lines.Length > 1 ? text.Lines[0].Gap : null;
+
+    private static string Newer(string origin, string current, string incoming) => incoming != origin ? incoming : current;
+
+    private static string[] GapsByBaseLine(TextLines origin, TextLines other, List<LineHunk> hunks)
+    {
+        var gaps = origin.Lines.Select(l => l.Gap).ToArray();
+        int at = 0, shift = 0;
+        foreach (var hunk in hunks.Append(new LineHunk(gaps.Length, gaps.Length, [])))
+        {
+            for (; at < hunk.BaseStart; at++)
+                // The last line has no gap; that says nothing about the lines the other side keeps after it.
+                if (other.Lines[at + shift].Gap is { Length: > 0 } gap) gaps[at] = gap;
+            at = hunk.BaseEnd;
+            shift += hunk.Replacement.Length - (hunk.BaseEnd - hunk.BaseStart);
+        }
+        return gaps;
+    }
+
+    private readonly record struct LineHunk(int BaseStart, int BaseEnd, TextLine[] Replacement)
     {
         internal bool Inserts => BaseStart == BaseEnd;
     }
@@ -453,32 +513,36 @@ internal static class ResourceWriteTools
     private static bool Precedes(LineHunk a, LineHunk b) =>
         a.BaseStart < b.BaseStart || (a.BaseStart == b.BaseStart && a.BaseEnd < b.BaseEnd);
 
-    private static bool EndsWithLines(string[] full, string[] suffix) =>
-        suffix.Length <= full.Length && full.AsSpan(full.Length - suffix.Length).SequenceEqual(suffix);
+    private static bool EndsWithLines(TextLine[] full, TextLine[] suffix) =>
+        suffix.Length <= full.Length && SameText(full.AsSpan(full.Length - suffix.Length), suffix);
 
-    private static void AppendSlice(List<string> target, string[] source, int from, int to)
+    private static void AppendSlice(List<TextLine> target, TextLine[] source, int from, int to)
     {
         for (var i = from; i < to && i < source.Length; i++) target.Add(source[i]);
     }
 
-    private static bool StartsWithLines(string[] full, string[] prefix)
+    private static bool StartsWithLines(TextLine[] full, TextLine[] prefix) =>
+        prefix.Length <= full.Length && SameText(full.AsSpan(0, prefix.Length), prefix);
+
+    private static bool SameText(ReadOnlySpan<TextLine> a, ReadOnlySpan<TextLine> b)
     {
-        if (prefix.Length > full.Length) return false;
-        for (var i = 0; i < prefix.Length; i++)
-            if (!string.Equals(full[i], prefix[i], StringComparison.Ordinal)) return false;
+        for (var i = 0; i < a.Length; i++)
+            if (!SameText(a[i], b[i])) return false;
         return true;
     }
 
-    private static List<LineHunk> DiffHunks(string[] baseLines, string[] otherLines)
+    private static bool SameText(TextLine a, TextLine b) => string.Equals(a.Text, b.Text, StringComparison.Ordinal);
+
+    private static List<LineHunk> DiffHunks(TextLine[] baseLines, TextLine[] otherLines)
     {
         var m = baseLines.Length;
         var n = otherLines.Length;
         var prefix = 0;
-        while (prefix < m && prefix < n && string.Equals(baseLines[prefix], otherLines[prefix], StringComparison.Ordinal))
+        while (prefix < m && prefix < n && SameText(baseLines[prefix], otherLines[prefix]))
             prefix++;
         var suffix = 0;
         while (suffix < m - prefix && suffix < n - prefix &&
-               string.Equals(baseLines[m - 1 - suffix], otherLines[n - 1 - suffix], StringComparison.Ordinal))
+               SameText(baseLines[m - 1 - suffix], otherLines[n - 1 - suffix]))
             suffix++;
 
         var midM = m - prefix - suffix;
@@ -493,7 +557,7 @@ internal static class ResourceWriteTools
             {
                 for (var j = midN - 1; j >= 0; j--)
                 {
-                    if (string.Equals(baseLines[prefix + i], otherLines[prefix + j], StringComparison.Ordinal))
+                    if (SameText(baseLines[prefix + i], otherLines[prefix + j]))
                         dp[i, j] = dp[i + 1, j + 1] + 1;
                     else
                         dp[i, j] = Math.Max(dp[i + 1, j], dp[i, j + 1]);
@@ -502,7 +566,7 @@ internal static class ResourceWriteTools
             int bi = 0, oi = 0;
             while (bi < midM && oi < midN)
             {
-                if (string.Equals(baseLines[prefix + bi], otherLines[prefix + oi], StringComparison.Ordinal))
+                if (SameText(baseLines[prefix + bi], otherLines[prefix + oi]))
                 {
                     matches.Add((prefix + bi, prefix + oi));
                     bi++;

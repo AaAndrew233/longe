@@ -99,10 +99,14 @@
       <div id="manuscriptEditorPane" class="modePane" hidden>
         <div id="manuscriptBar" class="bookBar manuscriptBar" hidden>
           <span id="msCoverDot" class="coverDot" aria-hidden="true"></span>
-          <label class="metaLabel" for="msTitleInput">书名</label>
-          <input id="msTitleInput" class="textInput msTitleField" type="text" maxlength="64" placeholder="书稿书名" aria-label="书稿书名">
-          <label class="metaLabel" for="msAuthorInput">署名</label>
-          <input id="msAuthorInput" class="textInput msAuthorField" type="text" maxlength="64" placeholder="署名（可选）" aria-label="书稿署名">
+          <span class="msField">
+            <label class="metaLabel" for="msTitleInput">书名</label>
+            <input id="msTitleInput" class="textInput msTitleField" type="text" maxlength="64" placeholder="书稿书名" aria-label="书稿书名">
+          </span>
+          <span class="msField">
+            <label class="metaLabel" for="msAuthorInput">署名</label>
+            <input id="msAuthorInput" class="textInput msAuthorField" type="text" maxlength="64" placeholder="署名（可选）" aria-label="书稿署名">
+          </span>
           <span id="msIdTag" class="idTag" title="书稿不透明稳定编号"></span>
           <span id="msPublishedTag" class="pubTag" title="只留当前稿与一份上次发布稿占位，不留每次差异历史">尚无已发布稿</span>
           <span class="spacer"></span>

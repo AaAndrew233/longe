@@ -140,6 +140,12 @@ test('M15 #339 Part 1 / Manuscript container, notebook deep copy, provenance evo
   browser = await chromium.launch({ executablePath: chrome, headless: true, args: ['--disable-background-networking'] })
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 }, locale: 'zh-CN', reducedMotion: 'reduce' })
   ctx.setDefaultTimeout(20000)
+  // Application calls travel over a WebSocket. A step may hold some of them back for a while.
+  let socketGate = null
+  await ctx.routeWebSocket(/.*/, ws => {
+    const server = ws.connectToServer()
+    ws.onMessage(message => socketGate ? socketGate(message, () => server.send(message)) : server.send(message))
+  })
   ctx.on('page', p => p.on('pageerror', e => errors.push(e.message)))
   await ctx.route('**/*', route => {
     if (new URL(route.request().url()).origin === origin) return route.continue()
@@ -422,29 +428,30 @@ test('M15 #339 Part 1 / Manuscript container, notebook deep copy, provenance evo
 
   // Typing that goes on during a save is kept and stays unsaved, with the caret where it was.
   const box = n => shFrame2.locator('#paragraphList .paraCard').nth(n).locator('.paraInput')
-  const holdSave = async () => {
-    let release, entered
+  const holdSave = () => {
+    let entered
     const reached = new Promise(resolve => { entered = resolve })
-    const gate = new Promise(resolve => { release = resolve })
-    const handler = async route => {
-      if ((route.request().postData() || '').includes('saveVolume')) { entered(); await gate }
-      await route.continue()
+    const waiting = []
+    socketGate = (message, send) => {
+      if (!String(message).includes('"saveVolume"')) return send()
+      waiting.push(send)
+      entered()
     }
-    await page.route('**/*', handler)
-    return { reached, release: async () => { release(); await page.waitForTimeout(100); await page.unroute('**/*', handler) } }
+    return { reached, release: () => { socketGate = null; for (const send of waiting) send() } }
   }
   const saveNow = async () => {
     await press(page, shFrame2.locator('#saveBtn'))
     await shFrame2.locator('#status').getByText('已保存').waitFor()
   }
   await box(0).fill('甲段。\n\n乙段。')
-  const held = await holdSave()
+  const held = holdSave()
   await press(page, shFrame2.locator('#saveBtn'))
-  await held.reached
+  await Promise.race([held.reached, page.waitForTimeout(20000).then(() => assert.fail('the save was never sent'))])
   await box(2).click()
   await page.keyboard.press('End')
   await page.keyboard.type('存时续写')
-  await held.release()
+  held.release()
+  await shFrame2.locator('#paragraphList .paraCard').nth(3).waitFor()
   await shFrame2.locator('#status').getByText('有修改未保存').waitFor()
   assert.equal(await shFrame2.locator('#paragraphList .paraCard').count(), 4, 'a blank line splits the saved paragraph')
   assert.ok((await box(3).inputValue()).endsWith('存时续写'))
