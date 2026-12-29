@@ -5346,6 +5346,24 @@ test('D-67 / Cindy-style full-screen Settings: search, new preferences, send sho
   await sp.waitFor()
   await shot(page,'settings-general-light')
 
+  // D-108 (#273, #274). Verify the lower bound, keyboard adjustment and reset
+  // through the trusted settings page, including the host-confirmed rerenders.
+  await sp.locator('#advancedSettingsFold summary').click()
+  const repeated=sp.locator('#guardRepeatedCallInput')
+  await repeated.fill('19')
+  await repeated.press('Enter')
+  await sp.locator('#advancedSettingsNotice[role=alert]').waitFor()
+  assert.equal(await repeated.inputValue(),'20')
+  const idle=sp.locator('#streamIdleTimeoutInput')
+  await idle.press('ArrowUp')
+  await idle.press('Enter')
+  await sp.locator('#resetAdvancedGuards:enabled').waitFor()
+  assert.equal(await idle.inputValue(),'65')
+  await sp.locator('#resetAdvancedGuards').click()
+  await sp.locator('#resetAdvancedGuards:disabled').waitFor()
+  assert.equal(await idle.inputValue(),'60')
+  await shot(page,'settings-advanced-light')
+
   // Verify 9 reorganized navigation tabs and zero native form controls inside Settings.
   assert.equal(await sp.locator('.spNavItem[role=tab]').count(),9)
   assert.equal(await sp.evaluate(root=>[...root.querySelectorAll('select,input')]

@@ -239,29 +239,41 @@ public sealed class ReasoningLoopGuard
         if (string.IsNullOrEmpty(text) || text.Length < effMinSpan)
             return null;
 
-        var s = text.Length > effWindow ? text.Substring(text.Length - effWindow, effWindow) : text;
+        var s = text.AsSpan(Math.Max(0, text.Length - effWindow));
         var n = s.Length;
-        if (n < effMinSpan || n <= NeedleLength)
+        if (!s[..^1].Contains(s[^NeedleLength..], StringComparison.Ordinal))
             return null;
 
-        var needle = s.AsSpan(n - NeedleLength, NeedleLength);
-        var i = s.AsSpan(0, n - 1).LastIndexOf(needle, StringComparison.Ordinal);
-        if (i < 0)
-            return null;
-
-        var period = n - NeedleLength - i;
-        if (period <= 0)
-            return null;
-
-        var j = n - period - 1;
-        while (j >= 0 && s[j] == s[j + period])
-            j--;
-
-        var span = n - (j + 1);
-        if (span >= effMinSpan && span >= MinRepeats * period)
-            return new ReasoningLoopHit(span, period, span / period);
-
-        return null;
+        // The closest needle match can be inside one copy. Compute the KMP prefix
+        // function backwards to find each suffix's shortest period in linear time.
+        var prefix = System.Buffers.ArrayPool<int>.Shared.Rent(n);
+        try
+        {
+            prefix[0] = 0;
+            var longest = 0;
+            for (var i = 1; i < n; i++)
+            {
+                var matched = prefix[i - 1];
+                var current = s[n - 1 - i];
+                while (matched > 0 && current != s[n - 1 - matched])
+                    matched = prefix[matched - 1];
+                if (current == s[n - 1 - matched])
+                    matched++;
+                prefix[i] = matched;
+                var span = i + 1;
+                var period = span - matched;
+                if (span >= effMinSpan && span / period >= MinRepeats)
+                    longest = span;
+            }
+            if (longest == 0)
+                return null;
+            var unit = longest - prefix[longest - 1];
+            return new ReasoningLoopHit(longest, unit, longest / unit);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<int>.Shared.Return(prefix);
+        }
     }
 }
 

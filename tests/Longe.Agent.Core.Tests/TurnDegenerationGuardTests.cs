@@ -174,6 +174,19 @@ public sealed class TurnDegenerationGuardTests
     }
 
     [Fact]
+    public void ReasoningLoopGuard_RepeatedSuffixWithinEachCopyDoesNotHideTheFullPeriod()
+    {
+        // D-108 (#273). A shorter match inside the final copy is not the full period.
+        var unit = "A" + new string('b', 999);
+        var text = string.Concat(Enumerable.Repeat(unit, 4));
+        var hit = new ReasoningLoopGuard().Append(text);
+        Assert.NotNull(hit);
+        Assert.Equal(unit.Length, hit.Period);
+        Assert.Equal(4, hit.Repeats);
+        Assert.Null(ReasoningLoopGuard.Detect(text.Replace("bA", "bC", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public void ReasoningLoopGuard_DoesNotFlagParaphrasedThinkingOrFewerThan4Copies()
     {
         // Paraphrased thinking: circles back on the same idea in different words each iteration.
