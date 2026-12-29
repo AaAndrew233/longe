@@ -175,6 +175,10 @@ async function loopbackModel(t){
     req.on('data',d=>{body+=d})
     req.on('end',()=>{
       bodies.push(JSON.parse(body||'{}'))
+      if(tools.refuseUsage && bodies.at(-1).stream_options){
+        res.writeHead(400,{'content-type':'application/json'})
+        return res.end(JSON.stringify({error:{message:"Unsupported parameter: 'stream_options'"}}))
+      }
       const part=value=>res.write('data: '+JSON.stringify(value)+'\n\n')
       const last=JSON.parse(body||'{}').messages?.at(-1)?.content||''
       res.writeHead(200,{'content-type':'text/event-stream'})
@@ -4106,6 +4110,36 @@ test('S-14 / retries stay on one closed line that updates in place and replays t
   await desk.locator('#traceTab').click()
   assert.equal(await desk.locator('#blocks .assistant').count(),8)
   assert.equal(unexpected,0)
+  assert.deepEqual(errors,[])
+  assert.deepEqual(outside,[])
+})
+
+test('S-37 #282 / save a learned streaming fallback from provider settings',async t=>{
+  const {launch,errors,outside}=await entry(t)
+  const page=await launch(),desk=await openApp(page),view=centre(page)
+  const model=await loopbackModel(t)
+  model.tools.refuseUsage=true
+  await model.connect(page)
+  await say(page,'记录用量')
+  assert.ok(model.bodies[0].stream_options)
+  assert.equal(model.bodies[1].stream_options,undefined)
+  await desk.locator('#model').click()
+  await button(models(page),'管理模型提供方').click()
+  const notice=view.locator('.mcFallbackItem')
+  assert.match(await notice.innerText(),/stream_options/)
+  assert.match(await notice.innerText(),/该来源不提供用量/)
+  assert.equal(await notice.locator('.mcFallbackJson').textContent(),
+    '{"modelCompat":{"echo":{"supportsUsageInStreaming":false}}}')
+  await shot(page,'fallback')
+  await page.setViewportSize({width:390,height:844})
+  assert.ok(await notice.evaluate(el=>el.scrollWidth<=el.clientWidth))
+  await shot(page,'fallback-390')
+  await button(notice,'写入 compat 配置').click()
+  await notice.waitFor({state:'detached'})
+  await button(view,'编辑连接').click()
+  await button(sheet(page),'高级设置（JSON）').click()
+  const saved=JSON.parse(await sheet(page).getByLabel('高级设置').inputValue())
+  assert.equal(saved.modelCompat.echo.supportsUsageInStreaming,false)
   assert.deepEqual(errors,[])
   assert.deepEqual(outside,[])
 })

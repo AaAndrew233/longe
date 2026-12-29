@@ -133,6 +133,10 @@ public sealed class RefusedFieldFallbackTests
         """{"error":{"message":"Unsupported value: 'reasoning_effort' is not supported with this model.","code":"invalid_value"}}""",
         "Value 'xhigh' for 'reasoning_effort' is not supported",
         "temperature must be 1",
+        "Unknown parameter: temperature; cache_control is valid",
+        "Invalid model for cache_control",
+        """{"error":{"input":"Unsupported parameter: stream_options","message":"bad request"}""",
+        """[{"input":"Unsupported parameter: stream_options"}]""",
         "Invalid value for 'tool_choice': must be 'auto' or 'none'",
         "Invalid parameter: 'reasoning_effort' must be one of low, medium, high",
         // Fields outside Longe's closed vocabulary

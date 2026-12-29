@@ -349,14 +349,14 @@ function buildCentre({call,explain,register,focus=null,container=null,onChanged=
           const item=node('div',null,'mcFallbackItem')
           const info=node('div',null,'mcFallbackInfo')
           const headline=node('p',null,'mcFallbackHeadline')
-          headline.append('此来源的 ',node('b',fb.modelName||fb.model),' 模型已自动不发送 ')
+          headline.append(node('b',fb.modelName||fb.model),' 已自动省略 ')
           ;(fb.fields||[]).forEach((name,idx)=>{
             if(idx)headline.append('、')
             headline.append(node('code',name,'mcFallbackCode'))
           })
           info.append(headline)
           if(fb.usageUnreported){
-            info.append(node('p','该来源不提供用量，流式回复的用量将标为未上报。','mcFallbackHint'))
+            info.append(node('p','该来源不提供用量。流式回复的用量将标为未上报。','mcFallbackHint'))
           }
           const compatSnippet=JSON.stringify({modelCompat:{[fb.model]:fb.compatPatch||{}}})
           const compatLine=node('div',null,'mcFallbackCompat')

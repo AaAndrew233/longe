@@ -300,7 +300,7 @@ internal static class ChatCompletionsWire
                      string.Equals(typeEl.GetString(),"error",StringComparison.OrdinalIgnoreCase));
                 if (isErrorEvent)
                 {
-                    if (detectRefusedSseError?.Invoke(kind,data) is { Count:>0 } refusedFields)
+                    if (frames==1 && detectRefusedSseError?.Invoke(kind,data) is { Count:>0 } refusedFields)
                         throw new RefusedFieldSignal(refusedFields);
                     throw new ModelError("SERVER",true);
                 }

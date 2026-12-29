@@ -19,7 +19,7 @@ public sealed class RefusedFieldFallbackReplayTests
 {
     private const string SecretUpstreamProse = "SECRET_GATEWAY_TRACE_ID_9F8E7D http://10.88.77.66:9000/internal";
 
-    private static string SseData(object payload) => "data: " + Wire.Text(payload) + "\n\n";
+    private static string SseData(object payload) => "data: " + JsonSerializer.Serialize(payload) + "\n\n";
     private static string AnthropicEvent(string type, object payload) => "event: " + type + "\n" + SseData(payload);
 
     private static Turn SampleTurn(string[]? tools = null, SensitivityLevel? watermark = SensitivityLevel.Public) => new(

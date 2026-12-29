@@ -483,7 +483,7 @@ public static partial class RefusedFieldFallback
             using var doc = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = 16 });
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
-                return isSse ? [] : DetectFromDiagnosticText(text);
+                return [];
 
             // Anti-spoofing (#227): never classify payloads that also carry generated choices/deltas/reasoning.
             foreach (var prop in root.EnumerateObject())
@@ -508,9 +508,8 @@ public static partial class RefusedFieldFallback
         }
         catch (JsonException)
         {
-            // Non-JSON or truncated JSON (>4 KiB body cut mid-object): never match SSE; for HTTP 400/422 fall back
-            // to plain-text regex matching only when no echoed "input" field spoofing is present.
-            return isSse ? [] : DetectFromDiagnosticText(text);
+            // A truncated JSON envelope may contain an echoed prompt instead of a diagnostic.
+            return [];
         }
     }
 
@@ -665,32 +664,15 @@ public static partial class RefusedFieldFallback
 
         // 6. Unquoted / camelCase / spaced cache_control refusal directives (#227 compatibility):
         // e.g. "cache_control is not supported", "cacheControl is unsupported on this model", "invalid cache control directive".
-        if (!seen.Contains(RefusedFieldKind.CacheControl) && !extraTextPathMatched && MatchesCacheControlRefusalText(text))
+        if (!seen.Contains(RefusedFieldKind.CacheControl) && !extraTextPathMatched && CacheDirectivePattern().IsMatch(text))
             AddToken("cache_control");
 
         return result;
     }
 
-    private static bool MatchesCacheControlRefusalText(string text)
-    {
-        var mentionsCacheControl =
-            text.Contains("cache_control", StringComparison.OrdinalIgnoreCase) ||
-            text.Contains("cacheControl", StringComparison.OrdinalIgnoreCase) ||
-            text.Contains("cache control", StringComparison.OrdinalIgnoreCase);
-        if (!mentionsCacheControl) return false;
-
-        return text.Contains("unknown", StringComparison.OrdinalIgnoreCase) ||
-               text.Contains("extra", StringComparison.OrdinalIgnoreCase) ||
-               text.Contains("unsupported", StringComparison.OrdinalIgnoreCase) ||
-               text.Contains("not permitted", StringComparison.OrdinalIgnoreCase) ||
-               text.Contains("not supported", StringComparison.OrdinalIgnoreCase) ||
-               text.Contains("unexpected", StringComparison.OrdinalIgnoreCase) ||
-               text.Contains("invalid", StringComparison.OrdinalIgnoreCase) ||
-               text.Contains("unrecognized", StringComparison.OrdinalIgnoreCase) ||
-               text.Contains("forbidden", StringComparison.OrdinalIgnoreCase) ||
-               text.Contains("disallowed", StringComparison.OrdinalIgnoreCase) ||
-               text.Contains("not allowed", StringComparison.OrdinalIgnoreCase);
-    }
+    [GeneratedRegex(@"\b(?:(?:unknown|unsupported|unexpected|unrecognized|forbidden|disallowed)\s+cache[ _]?control|invalid cache control directive|cache[ _]?control\s+(?:is\s+)?(?:unsupported|not supported|not allowed|not permitted|forbidden|disallowed))\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex CacheDirectivePattern();
 
     private static void AddPydanticLocRaw(string rawSegments, Action<string?> addToken)
     {

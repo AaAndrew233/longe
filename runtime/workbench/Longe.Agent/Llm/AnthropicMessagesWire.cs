@@ -211,7 +211,7 @@ internal static class AnthropicMessagesWire
                     case "ping": break;
                     case "error":
                     {
-                        if (detectRefusedSseError?.Invoke(kind,data) is { Count:>0 } refusedFields)
+                        if (frames==1 && detectRefusedSseError?.Invoke(kind,data) is { Count:>0 } refusedFields)
                             throw new RefusedFieldSignal(refusedFields);
                         var code=root.TryGetProperty("error",out var errObj) && errObj.ValueKind==JsonValueKind.Object &&
                             errObj.TryGetProperty("type",out var errType) && errType.ValueKind==JsonValueKind.String ?
