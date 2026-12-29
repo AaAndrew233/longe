@@ -144,6 +144,7 @@ public sealed partial class VerifiedPackage
         verdict.Code switch
         {
             "UNSUPPORTED_DECLARATION" => new HostError(verdict.Code,400,verdict.Detail.ToArray()),
+            "TERMINAL_TAKEOVER_FORBIDDEN" => new HostError(verdict.Code,409,verdict.Detail.ToArray()),
             "NETWORK_LOOPBACK_NOT_ALLOWED" => new HostError(verdict.Code,400,verdict.Detail.ToArray()),
             "INCOMPATIBLE" => new HostError(verdict.Code,400,new IncompatibleContractDetail(
                 app?.Contract,

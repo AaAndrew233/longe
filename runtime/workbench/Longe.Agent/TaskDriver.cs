@@ -184,12 +184,12 @@ public sealed partial class AgentDesk
         internal bool ReceivedEvidence;
         internal readonly List<MethodFact> HarnessFacts=[];
         internal readonly HashSet<string> PendingTools=new(StringComparer.Ordinal);
-        internal readonly Dictionary<string,BackgroundCommand> Commands=new(StringComparer.Ordinal);
         // D-109, #278. Bounded FIFO queue of accepted steering inputs, streaming state, and stop reason.
         internal readonly List<QueuedSteer> SteerQueue=[];
         internal int SteerOrder;
         internal bool Streaming;
         internal string? StopReason;
+        internal readonly Dictionary<string,BackgroundCommand> Commands=new(StringComparer.Ordinal);
         // R-34 (D-46). Set when 六辔 Agent loads a plain-language task: the case ledger, the move the
         // program allows this round and the readings it was computed from.
         internal LiupeiCase? Case;

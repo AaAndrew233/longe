@@ -224,6 +224,7 @@ internal sealed record NoteCaptureExecuteResponse(string Status, string Pointer,
 [JsonSerializable(typeof(ViewOpenRequest))]
 [JsonSerializable(typeof(ViewCloseRequest))]
 [JsonSerializable(typeof(WiringView))]
+[JsonSerializable(typeof(WorkbenchModulesView))]
 [JsonSerializable(typeof(WiringChange))]
 [JsonSerializable(typeof(WiringConnection))]
 [JsonSerializable(typeof(WiringConnection[]))]

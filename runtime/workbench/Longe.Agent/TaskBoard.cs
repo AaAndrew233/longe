@@ -999,6 +999,17 @@ internal sealed class TaskBoardEngine : IDisposable
         }
     }
 
+    // Host R-92 (#135). The owner's saved destination ends with the model configuration it was chosen from.
+    internal void WithdrawAuth()
+    {
+        lock (sync)
+        {
+            var board = LoadLocked();
+            if (broken || !board.Auth.ConfiguredByOwner) return;
+            SaveLocked(board with { Auth = board.Auth with { ConfiguredByOwner = false, ExternalConfirmed = false, AllowFullAccess = false } });
+        }
+    }
+
     internal void OnSessionResumed(string sessionId)
     {
         if (string.IsNullOrEmpty(sessionId)) return;
