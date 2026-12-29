@@ -7,7 +7,7 @@ using Xunit;
 
 namespace Longe.Host.Tests;
 
-// M5 #135, D-71, R-77..R-80, A-122..A-128.
+// M5 #135, D-71, R-90..R-93, A-149..A-155.
 // End-to-end Host verification for replaceable workbench modules using zero-secret fixture packages.
 public sealed partial class CenterScenarios
 {
@@ -74,9 +74,9 @@ public sealed partial class CenterScenarios
         Assert.Single(center.WorkbenchModules().Modules, m => m.Kind == kind);
 
     [Fact]
-    public async Task A111_TerminalTakeoverIsHardRefusedBeforeConfirmation()
+    public async Task A154_TerminalTakeoverIsHardRefusedBeforeConfirmation()
     {
-        // R-78, D-71 point 3. Closed to takeover regardless of developer mode or signer.
+        // R-91, D-71 point 3. Closed to takeover regardless of developer mode or signer.
         foreach (var devMode in new[] { false, true })
         {
             var factsHost = new HostFacts(devMode, Admission.Registered, Admission.Registry);
@@ -149,7 +149,7 @@ public sealed partial class CenterScenarios
     }
 
     [Fact]
-    public async Task A106_A107_A108_A109_A110_ReplaceableModuleLifecycleAndNotifications()
+    public async Task A149_A150_A151_A152_A153_ReplaceableModuleLifecycleAndNotifications()
     {
         var events = new List<(string Interface, string? ProviderKey, bool Own, string Reason)>();
         var host = await Open();
@@ -165,7 +165,7 @@ public sealed partial class CenterScenarios
             Assert.True(ModuleOf(center, "terminal").Own);
             Assert.Empty(events);
 
-            // A-124: unmarked provider for models leaves all three workbench modules unchanged.
+            // A-151: unmarked provider for models leaves all three workbench modules unchanged.
             var unmarkedPkg = ModulePkg("dev.longe.m5.models.unmarked", "未标模型面板", WbModelsOffer(), supersedes: false);
             var unmarkedPreview = center.Inspect(unmarkedPkg);
             Assert.Empty(unmarkedPreview.Takeover);
@@ -175,7 +175,7 @@ public sealed partial class CenterScenarios
             Assert.True(ModuleOf(center, "terminal").Own);
             Assert.Empty(events);
 
-            // A-122: marked taker A shows takeover of built-in models in preview, cancelling changes nothing, confirming switches.
+            // A-149: marked taker A shows takeover of built-in models in preview, cancelling changes nothing, confirming switches.
             var takerAPkg = ModulePkg("dev.longe.m5.models.a", "模型面板甲", WbModelsOffer(), supersedes: true);
             var previewA = center.Inspect(takerAPkg);
             var lineA = Assert.Single(previewA.Takeover);
@@ -189,7 +189,7 @@ public sealed partial class CenterScenarios
             Assert.Equal(takerAKey, afterA.Provider!.Key);
             Assert.Single(events, e => e.Interface == WbModels && e.ProviderKey == takerAKey && !e.Own);
 
-            // A-123: second marked taker B lists taker A as being replaced, stale seen list returns TAKEOVER_CHANGED.
+            // A-150: second marked taker B lists taker A as being replaced, stale seen list returns TAKEOVER_CHANGED.
             var takerBPkg = ModulePkg("dev.longe.m5.models.b", "模型面板乙", WbModelsOffer(), supersedes: true);
             var previewB = center.Inspect(takerBPkg);
             var lineB = Assert.Single(previewB.Takeover);
@@ -209,12 +209,12 @@ public sealed partial class CenterScenarios
             Assert.Equal("active", App(center, takerAKey).Installation.State);
             Assert.Equal(2, events.Count(e => e.Interface == WbModels));
 
-            // A-124: manual switch back to unmarked provider and back to built-in.
+            // A-151: manual switch back to unmarked provider and back to built-in.
             Confirm(center, benchKey, unmarkedKey, WbModels);
             Assert.Equal(unmarkedKey, ModuleOf(center, "models").Provider!.Key);
             Assert.Equal(3, events.Count(e => e.Interface == WbModels));
 
-            // A-125: disable falls back to built-in while keeping consent; re-enable resumes taker automatically.
+            // A-152: disable falls back to built-in while keeping consent; re-enable resumes taker automatically.
             Assert.Equal("applied", (await Do(center, unmarkedKey, "disable")).Phase);
             var fallback = ModuleOf(center, "models");
             Assert.True(fallback.Own);
@@ -227,7 +227,7 @@ public sealed partial class CenterScenarios
             Assert.Equal(unmarkedKey, ModuleOf(center, "models").Provider!.Key);
             Assert.Equal(5, events.Count(e => e.Interface == WbModels));
 
-            // A-125: uninstall falls back to built-in and voids consent (never auto-assigns taker A or B).
+            // A-152: uninstall falls back to built-in and voids consent (never auto-assigns taker A or B).
             Assert.Equal("applied", (await Do(center, unmarkedKey, "uninstall")).Phase);
             var afterRemove = ModuleOf(center, "models");
             Assert.True(afterRemove.Own);
@@ -258,9 +258,9 @@ public sealed partial class CenterScenarios
     }
 
     [Fact]
-    public async Task A112_EmbeddedModuleViewsEnforceTripleLivenessAndPerAppQuota()
+    public async Task A155_EmbeddedModuleViewsEnforceTripleLivenessAndPerAppQuota()
     {
-        // R-80, D-71 point 8.
+        // R-93, D-71 point 8.
         var host = await Open();
         var center = host.Center;
         try

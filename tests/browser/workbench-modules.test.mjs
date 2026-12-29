@@ -8,7 +8,7 @@ import { chromium } from 'playwright-core'
 import { root } from '../../tools/lg/client.mjs'
 import { act, chrome, install, manage, modal, report, review, row, shots, trusted, visit, wire, wireAct } from './apps-harness.mjs'
 
-// M5 #135, D-71, R-77..R-80, A-122..A-128.
+// M5 #135, D-71, R-90..R-93, A-149..A-155.
 // Real Host, real bundled workbench, real Settings page and zero-secret test-only fixtures (never preinstalled).
 async function startM5(t) {
   assert.ok(chrome, 'The local machine needs a system Chrome or Chromium binary')
@@ -95,7 +95,7 @@ async function installBundledWorkbench(page) {
   await row(page, 'Agent 工作台').getByText('运行中').waitFor()
 }
 
-test('M5 S-73..S-77 / replaceable workbench modules takeover, fallback, zero-secret view and terminal refusal', { timeout: 240000 }, async t => {
+test('M5 S-85..S-89 / replaceable workbench modules takeover, fallback, zero-secret view and terminal refusal', { timeout: 240000 }, async t => {
   const own = await startM5(t)
   const { page } = own
 
@@ -109,12 +109,12 @@ test('M5 S-73..S-77 / replaceable workbench modules takeover, fallback, zero-sec
   assert.equal(byKind(modules0, 'terminal').own, true)
   assert.equal(byKind(modules0, 'terminal').replaceable, false)
 
-  // S-77 / A-127: packing a terminal takeover package is hard-refused before confirmation.
+  // S-89 / A-154: packing a terminal takeover package is hard-refused before confirmation.
   const badPack = own.runRaw('./lg', 'pack', own.badFolder, join(own.dir, 'bad-terminal.longe'), '--write')
   assert.equal(badPack.ok, false)
   assert.equal(badPack.data?.code, 'TERMINAL_TAKEOVER_FORBIDDEN')
 
-  // S-74 / A-124: unmarked terminal and models providers install without changing any workbench module.
+  // S-86 / A-151: unmarked terminal and models providers install without changing any workbench module.
   await review(page, own.file('m5-terminal-unmarked'))
   assert.equal(await modal(page).getByRole('heading', { name: '接替' }).count(), 0)
   await act(page, '确认安装')
@@ -130,12 +130,12 @@ test('M5 S-73..S-77 / replaceable workbench modules takeover, fallback, zero-sec
   assert.equal(byKind(modulesUnmarked, 'usage').own, true)
   assert.equal(byKind(modulesUnmarked, 'terminal').own, true)
 
-  // Wiring list shows terminal locked with zero action buttons (R-78 / R-23).
+  // Wiring list shows terminal locked with zero action buttons (R-91 / R-23).
   const termRow = page.locator('#wiringList .wire').filter({ hasText: 'longe.workbench.terminal@1' })
   await termRow.getByText('终端暂不开放接替（须先修订工作台 R-23，见待裁定 31）。').waitFor()
   assert.equal(await termRow.locator('button').count(), 0)
 
-  // S-73 / A-122: install marked models taker A — preview highlights workbench module takeover; cancel changes nothing.
+  // S-85 / A-149: install marked models taker A — preview highlights workbench module takeover; cancel changes nothing.
   await review(page, own.file('m5-models-taker-a'))
   await modal(page).getByRole('heading', { name: '接替' }).waitFor()
   const previewText = await modal(page).locator('#body').innerText()
@@ -167,7 +167,7 @@ test('M5 S-73..S-77 / replaceable workbench modules takeover, fallback, zero-sec
   await shots(page, 'm5-models-replaced', '#settingsPage .spMain', [1120, 390])
   await closeSettings(page)
 
-  // S-73 / A-123: install second taker B — preview names taker A as replaced, B takes over while A stays running.
+  // S-85 / A-150: install second taker B — preview names taker A as replaced, B takes over while A stays running.
   await review(page, own.file('m5-models-taker-b'))
   const previewB = await modal(page).locator('#body').innerText()
   assert.ok(previewB.includes('测试模型面板甲'), previewB)
@@ -177,7 +177,7 @@ test('M5 S-73..S-77 / replaceable workbench modules takeover, fallback, zero-sec
   await row(page, '测试模型面板甲').getByText('运行中').waitFor()
   assert.equal(byKind(await trusted(page, '/api/workbench/modules'), 'models').provider.packageId, 'dev.longe.m5.models.b')
 
-  // S-75 / A-125: disable B -> automatic fallback to built-in; uninstall B -> consent voided, stays built-in.
+  // S-87 / A-152: disable B -> automatic fallback to built-in; uninstall B -> consent voided, stays built-in.
   await row(page, '测试模型面板乙').getByRole('button', { name: '管理测试模型面板乙' }).click()
   await act(page, '停用')
   await act(page, '确认停用')

@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Longe.Agent.Tests;
 
-// M5 #135, R-79, D-17, D-71. Verifies that switching or falling back the workbench models module
+// M5 #135, R-92, D-17, D-71. Verifies that switching or falling back the workbench models module
 // cancels in-flight turns, requires explicit model reselection before submitting again,
 // and never alters or exposes built-in provider settings or credentials.
 public sealed class WorkbenchModuleResetTests : IDisposable

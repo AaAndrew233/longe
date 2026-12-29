@@ -97,14 +97,14 @@ internal sealed class TeamHostStore : IDisposable
     internal const int LockoutFailureThreshold = 5;
     internal static readonly TimeSpan LockoutDuration = TimeSpan.FromMinutes(5);
 
-    private static readonly JsonSerializerOptions StoreJsonOptions = new()
+    private static readonly TeamFilesJson StoreJson = new(new JsonSerializerOptions
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = false,
         AllowDuplicateProperties = false,
         WriteIndented = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
-    };
+    });
 
     private static readonly string[] MemberRoleAllowedCapabilities =
         ["team-feed:read", "team-feed:submit", "team-object:read", "team-slot:revise"];
@@ -171,7 +171,7 @@ internal sealed class TeamHostStore : IDisposable
         var expected = OwnerOnlyPath.CaptureFile(file, false);
         using var input = OwnerOnlyPath.OpenFile(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         OwnerOnlyPath.ValidateFile(input, expected);
-        var saved = JsonSerializer.Deserialize<TeamHostStateFile>(input, StoreJsonOptions)
+        var saved = JsonSerializer.Deserialize(input, StoreJson.TeamHostStateFile)
             ?? throw new TeamProtocolException("STORAGE", 503, "团队档案不可用。");
         return saved.LocalOwner != null && saved.LocalPort is > 0 and <= 65535 &&
             saved.Members.Any(m => m.MemberId == saved.LocalOwner && m.Role == "organizer" && m.Status == "active");
@@ -184,7 +184,7 @@ internal sealed class TeamHostStore : IDisposable
             lastFile=OwnerOnlyPath.CaptureFile(stateFilePath,false);
             using var input=OwnerOnlyPath.OpenFile(stateFilePath,FileMode.Open,FileAccess.Read,FileShare.Read | FileShare.Delete);
             OwnerOnlyPath.ValidateFile(input,lastFile);
-            return JsonSerializer.Deserialize<TeamHostStateFile>(input, StoreJsonOptions)
+            return JsonSerializer.Deserialize(input, StoreJson.TeamHostStateFile)
                 ?? throw new InvalidOperationException("Corrupted team host state file.");
         }
 
@@ -203,7 +203,7 @@ internal sealed class TeamHostStore : IDisposable
     {
         RequireStore();
         var expected=lastFile==null ? AtomicFileTargetExpectation.Missing : AtomicFileTargetExpectation.Existing(lastFile);
-        var bytes=JsonSerializer.SerializeToUtf8Bytes(target,StoreJsonOptions);
+        var bytes=JsonSerializer.SerializeToUtf8Bytes(target, StoreJson.TeamHostStateFile);
         BeforePublish?.Invoke();
         // Publish a new value before exposing it to observers. On an ambiguous disk fault the
         // writer is quarantined until reopen. It must not continue from a possibly stale snapshot.
@@ -631,7 +631,7 @@ internal sealed class TeamHostStore : IDisposable
             {
                 TeamOutboundGuard.EnsureSafeForTeam(text, retained);
                 var combined = TeamSnippetMaterializer.ValidateSubmission(text,
-                    retained.Select(x => JsonSerializer.SerializeToElement(x, JsonSerializerOptions.Web)).ToArray(),
+                    retained.Select(x => JsonSerializer.SerializeToElement(x, TeamJsonContext.Wire.MaterializedSnippet)).ToArray(),
                     actor.DisplayName, scanner);
                 if (!combined.Ok)
                     throw new TeamProtocolException(combined.ErrorCode ?? "INVALID_REFERENCE", 400, "原摘录已无法通过校验。");
@@ -892,3 +892,9 @@ internal sealed class TeamHostStore : IDisposable
             TeamHostPolicy.CapabilityBoundaryNotice,
             IsOsSandbox: false);
 }
+
+// The store writes camelCase and rejects unmapped or duplicate fields. Member
+// metadata keeps its original PascalCase spelling and its own default options.
+[JsonSerializable(typeof(TeamHostStateFile))]
+[JsonSerializable(typeof(Longe.Agent.Team.TeamConnectionMetadata))]
+internal sealed partial class TeamFilesJson : JsonSerializerContext;

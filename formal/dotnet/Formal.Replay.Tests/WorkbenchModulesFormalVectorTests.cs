@@ -5,7 +5,7 @@ using Xunit;
 
 namespace Formal.Replay.Tests;
 
-/// <summary>M5 #135, R-77..R-80, D-71. Exhaustively replays every Formal.WorkbenchModules vector against Host rules.</summary>
+/// <summary>M5 #135, R-90..R-93, D-71. Exhaustively replays every Formal.WorkbenchModules vector against Host rules.</summary>
 public sealed class WorkbenchModulesFormalVectorTests
 {
     private const string FileName = "workbench-modules-vectors.json";

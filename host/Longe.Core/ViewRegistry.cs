@@ -120,7 +120,7 @@ public sealed record ViewSummary(string ViewId, string AppKey, string AppName, s
     long? ConsentSerial = null);
 public sealed record ViewsSnapshot(int Pending, int Active, int Closed, int Revoked, ViewSummary[] Views);
 
-// S-10 / R-15, M5 R-64 (D-71 point 8). Tracks Host-issued system and embedded module views in memory.
+// S-10 / R-15, M5 R-93 (D-71 point 8). Tracks Host-issued system and embedded module views in memory.
 public sealed class ViewRegistry
 {
     public const string TutorialAppKey = "host:tutorial";
@@ -162,7 +162,7 @@ public sealed class ViewRegistry
         "tutorial" => id is "cover" or "start" or "update" or "access" or "data" or "pending" or "agent" or "terms" or "lesson",
         "application" => id is { Length: 64 } && id.All(char.IsAsciiHexDigitLower),
         "session" or "tools" or "review" => id is { Length: 32 } && id.All(char.IsAsciiHexDigitLower),
-        // M5 R-62, R-64. Only replaceable workbench modules may mount embedded module views; terminal never can.
+        // M5 R-91, R-93. Only replaceable workbench modules may mount embedded module views; terminal never can.
         "module" => id is "models" or "usage",
         _ => false
     };

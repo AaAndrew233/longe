@@ -30,6 +30,10 @@ public sealed record TunnelMessage
     [JsonPropertyName("code")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Code { get; init; }
 }
 
+[JsonSerializable(typeof(TunnelMessage))]
+[JsonSerializable(typeof(RelayEnvelope))]
+internal sealed partial class RelayJsonContext : JsonSerializerContext;
+
 public static class RelayTunnelCodec
 {
     public static readonly JsonSerializerOptions Json = new()
@@ -38,10 +42,12 @@ public static class RelayTunnelCodec
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    public static byte[] Serialize(TunnelMessage message) => JsonSerializer.SerializeToUtf8Bytes(message, Json);
+    internal static readonly RelayJsonContext Wire = new(new JsonSerializerOptions(Json));
+
+    public static byte[] Serialize(TunnelMessage message) => JsonSerializer.SerializeToUtf8Bytes(message, Wire.TunnelMessage);
 
     public static TunnelMessage Deserialize(ReadOnlySpan<byte> utf8) =>
-        JsonSerializer.Deserialize<TunnelMessage>(utf8, Json)
+        JsonSerializer.Deserialize(utf8, Wire.TunnelMessage)
         ?? throw new RelayE2EException(RelayErrorCodes.FrameInvalid, "Empty tunnel message.");
 
     /// <summary>R-6. Auth/control messages always travel with ControlAuth=true and compression disabled.</summary>

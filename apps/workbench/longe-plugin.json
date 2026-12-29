@@ -71,7 +71,23 @@
         "listContainers",
         "listItems",
         "readContainer",
-        "readItem"
+        "readItem",
+        "search"
+      ],
+      "providers": "many"
+    },
+    {
+      "interface": "longe.note.capture@1",
+      "scope": [
+        "capture"
+      ],
+      "providers": "one"
+      },
+      {
+      "interface": "longe.resource.write@1",
+      "scope": [
+        "propose",
+        "apply"
       ],
       "providers": "many"
     },
