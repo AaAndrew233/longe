@@ -279,8 +279,7 @@ public sealed partial class AgentDesk : ITaskBoardHostAdapter
 
     TaskBoardSessionLive ITaskBoardHostAdapter.ReadSession(string sessionId)
     {
-        if (!Wire.ValidId(sessionId) || !log.Exists(sessionId))
-            return new(false, -1, false, null);
+        if (!Wire.ValidId(sessionId)) return new(false, -1, false, null);
         try
         {
             var s = log.Read(sessionId);
@@ -289,9 +288,10 @@ public sealed partial class AgentDesk : ITaskBoardHostAdapter
             var interrupted = s.Phase == JobState.Interrupted && !running;
             return new(true, s.Seq, running, lastReply, interrupted);
         }
-        catch (DeskError)
+        catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException or JsonException)
         {
-            return new(false, -1, false, null);
+            // A damaged journal cannot confirm completion or release a still-running job.
+            return new(false, -1, active.ContainsKey(sessionId), null);
         }
     }
 

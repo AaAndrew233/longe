@@ -332,6 +332,19 @@ public sealed class TaskBoardTests : IDisposable
     }
 
     [Fact]
+    public async Task CA32_MalformedJournalCannotConfirmCompletionOrBreakBoardReads()
+    {
+        await using var session = new TestSession();
+        ITaskBoardHostAdapter adapter = session.Desk;
+        lock (adapter.SessionSync)
+        {
+            Assert.True(adapter.ReadSession(session.Id).Exists);
+            File.WriteAllText(Path.Combine(session.Store, session.Id + ".events"), "{invalid\n");
+            Assert.False(adapter.ReadSession(session.Id).Exists);
+        }
+    }
+
+    [Fact]
     public void CA32_JournalInterruptionSurvivesRejectedBoardWrite()
     {
         var fail = false;
