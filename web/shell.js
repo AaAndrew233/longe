@@ -3050,7 +3050,7 @@ async function prepareReaderOffer(reader) {
   ])
   await closed()
   if (!approved || !live()) return false
-  await openApp(desk,true)
+  await openApp(desk,reader===active)
   const until=Date.now()+30000
   while (live() && Date.now()<until) {
     const view=await api('wiring')

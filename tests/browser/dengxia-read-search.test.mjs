@@ -380,12 +380,16 @@ async function runReader(t, ask) {
   })
 
   // Open Dengxia reader in a dedicated browser tab so we can control its open/closed pure-page lifecycle cleanly.
-  async function openReaderTab() {
+  async function openReaderTab(mainKey) {
     run('./desktop/应用管理.command')
     const tab = await ctx.newPage()
     await tab.goto(readFileSync(env.LONGE_TEST_FILE, 'utf8'))
     await tab.locator('#list').waitFor()
-    await tab.locator(`#list article[data-key="${readerKey}"]`).getByRole('button', { name: '打开', exact: true }).click()
+    await tab.locator(`#list article[data-key="${mainKey || readerKey}"]`).getByRole('button', { name: '打开', exact: true }).click()
+    if (mainKey) {
+      await tab.locator('#toggleSide').click()
+      await tab.locator('#sideChoices').getByRole('button',{name:'选择灯下并排打开'}).click()
+    }
     const rf = tab.frameLocator('#surface .appPane[aria-label="灯下"] iframe')
     await rf.locator('#fragment', { hasText: 'SHANLIN-JIA-V1' }).waitFor()
     return { tab, frame: rf }
@@ -412,6 +416,18 @@ async function runReader(t, ask) {
     await frame.locator('#offerResult',{hasText:'工作台已收下'}).waitFor()
     await tab.frameLocator('#surface .appPane[data-slot="side"] iframe').locator('.materialCard').waitFor()
     await tab.close()
+
+    // S-97. Keeping the reader alive matters when it is already in the side pane.
+    const shiye=cat.find(c=>JSON.parse(c.bundle.manifest).packageId==='ai.longe.shiye')
+    if (!st1.applications.some(a=>a.key===shiye.key)) await installBundle(shiye.bundle)
+    const beside=await openReaderTab(shiye.key)
+    await beside.frame.locator('#markStart').fill('0')
+    await beside.frame.locator('#markEnd').fill('12')
+    await beside.frame.locator('#sendToAgentBtn').click()
+    await beside.tab.locator('#modal[open]').getByRole('button',{name:'打开工作台并交材料'}).click()
+    await beside.frame.locator('#offerResult',{hasText:'工作台已收下'}).waitFor({timeout:5000})
+    await appFrame(beside.tab).locator('.materialCard').waitFor()
+    await beside.tab.close()
     readerSession=await openReaderTab()
   }
 

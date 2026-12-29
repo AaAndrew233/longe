@@ -12,9 +12,9 @@
 
 ## 修法
 
-宿主沿用接线确认弹窗，逐条确认并按需打开工作台。无法定位时拒绝选区。原文保留换行，继续转义标签。点击时按受理序号重取并核对摘要。
+宿主沿用接线确认弹窗，逐条确认并在灯下所在窗格的另一侧打开工作台，避免替换交材料的页面。无法定位时拒绝选区。原文保留换行，继续转义标签。点击时按受理序号重取并核对摘要。
 
 ## 防再犯
 
-- `tests/browser/dengxia-read-search.test.mjs` 覆盖冷启动取消、确认与继续，标题选区拦截和改文后点击出处。
+- `tests/browser/dengxia-read-search.test.mjs` 覆盖主区和辅助栏的冷启动、取消与继续，标题选区拦截和改文后点击出处。
 - `formal/dotnet/Formal.Replay.Tests/MaterialCardTests.cs` 核对换行、缩进和标签转义。
