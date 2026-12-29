@@ -351,6 +351,35 @@ public sealed class TurnGuardsWatchdogRetryTests
     }
 
     [Fact]
+    public async Task Issue273_RepeatedCall_ClosesAllCompletedReadsInTriggeringBatch()
+    {
+        // D-108. Read 20 trips the guard, but read 21 is already complete.
+        var model = new ScriptModel(
+            new("script/batch", "Script", "local", false, 262144, 2048, Dialogue: true),
+            (_, n) => new Completion("", Enumerable.Range(0, 3)
+                .Select(i => new ToolCall($"read-{n}-{i}", ProjectTools.ReadFile, "{\"path\":\"a.txt\"}"))
+                .ToArray(), new(10, 5)));
+
+        await using var t = new TestSession([new PracticeModel(), model]);
+        var folder = Path.Combine(t.Root, "cpwork");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "a.txt"), "constant-file-body\n");
+        t.Id = Wire.Id();
+        t.Call("create", new { session = t.Id });
+        t.Call("project", new { session = t.Id, expected = t.Seq, root = folder }, true);
+        t.Route(model.Profile.Id, [], external: false);
+
+        t.Send("反复检查文件");
+        var done = await WaitLongAsync(t);
+
+        Assert.Equal("failed", done.GetProperty("phase").GetString());
+        Assert.Equal("LOOP_REPEATED_CALL", Assert.Single(t.Notes("failed")).GetProperty("code").GetString());
+        Assert.Equal(7, model.CallCount);
+        Assert.Equal(21, t.Notes("toolResult").Count());
+        Assert.Empty(t.Notes("toolInterrupted"));
+    }
+
+    [Fact]
     public async Task Issue273_RepeatedCall_SpansAcrossTurnCheckpoint64_AndPollingIsExempt()
     {
         // Tight window so #64 TurnCheckpoint fires mid-turn around step ~10; RepeatedCallGuard must persist across it!

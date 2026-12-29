@@ -656,7 +656,11 @@ public sealed partial class AgentDesk
                     Check(job);
                     Longe.Agent.Core.RepeatedCallHit? batchHit=null;
                     for (int i=0;i<batch.Length;i++)
-                        batchHit??=Finish(job,batch[i].Call,batch[i].Key,done[i],done[i].Text);
+                    {
+                        // D-108. Close every completed read before reporting the first hit.
+                        var hit=Finish(job,batch[i].Call,batch[i].Key,done[i],done[i].Text);
+                        batchHit??=hit;
+                    }
                     if (batchHit!=null) throw RepeatedCallError(batchHit);
                 }
             }
