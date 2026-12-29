@@ -714,7 +714,7 @@ def browser():
         raise ValueError("Missing M15 #334/#336 fragment sanitizer, dengxia-app & dengxia-read-search browser checks")
     # M5 #135, D-71, R-90..R-93, A-149..A-155. Replaceable workbench modules and terminal hard refusal.
     run(["node","--test","--test-reporter=junit",
-         "--test-reporter-destination=" + str(OUT / "workbench-modules.xml"),"tests/browser/workbench-modules.test.mjs"],
+         "--test-reporter-destination=" + str(OUT / "workbench-modules.xml"),"tests/browser/m5-workbench-modules.test.mjs"],
         env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
     run(["python3","-B","build/check-results.py","workbench-modules.xml"])
     if len(list(ET.parse(output("workbench-modules.xml")).iter("testcase"))) < 1:
