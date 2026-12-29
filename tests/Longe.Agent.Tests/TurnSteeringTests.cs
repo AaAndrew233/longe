@@ -187,6 +187,16 @@ public sealed class TurnSteeringTests
     }
 
     [Fact]
+    public void D109_PracticeMeeting_UsesLatestExplicitCorrection()
+    {
+        var question = PracticeModel.CorrectMeetingTime(TestSession.Prompt,
+            ["上一场 10:30 结束", "更正，上一场会议 11:00 结束", "请列出依据"]);
+        Assert.Contains("上一场会议 11:00 结束", question);
+        Assert.DoesNotContain("上一场 10:00 结束", question);
+        Assert.Contains("10:09、10:10", question);
+    }
+
+    [Fact]
     public async Task D109_ContinuationOverBudget_PreservesAnswerAndReturnsSteer()
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -1303,6 +1303,14 @@ public sealed partial class AgentDesk
                             OnResponseIds=OnResponseIds,
                             EffectiveMaxTokens=job.Snapshot.DynamicOutputCeiling ? budget.EffectiveMaxTokens : null
                         };
+                        if (job.Model is PracticeModel && isolatedTurn==null)
+                        {
+                            var corrections=job.Session.Steers.Values
+                                .Where(st=>st.TaskId==job.Id && (st.Status=="delivered" ||
+                                    (st.Status=="queued" && steerBatch!=null)))
+                                .OrderBy(st=>st.AcceptedSeq).Select(st=>st.Text);
+                            turn=turn with {Question=PracticeModel.CorrectMeetingTime(turn.Question,corrections)};
+                        }
                         job.Model.Preflight(turn);
                         // D-28 / #63 / D-111 (#299). Record configured Reserve separately from actual EffectiveMaxTokens.
                         var s=job.Snapshot;
