@@ -197,6 +197,47 @@ public sealed class TurnSteeringTests
     }
 
     [Fact]
+    public async Task D109_TrimmingToolsKeepsEarlierImageOmitted()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var model = new ControlledModel(async (_, step, _, token) =>
+        {
+            if (step <= 2)
+                return new Completion("读取文件", [new ToolCall($"read-{step}", ProjectTools.ReadFile,
+                    JsonSerializer.Serialize(new { path = "src/app.txt" }, TestWire.Json))], new(10, 5));
+            if (step == 3)
+            {
+                started.TrySetResult();
+                await release.Task.WaitAsync(token);
+            }
+            return new Completion("完成", [], new(10, 5));
+        }, maxInput: 10000)
+        {
+            MeasureInput = turn => turn.Messages[^1].Content.Contains("补发截图") &&
+                (turn.Messages.Count(m => m.Files is { Length: > 0 }) > 1 ||
+                 turn.Messages.First(m => m.Role == "tool").Content.Contains("OLD_TOOL")) ? 400000 : 128
+        };
+        var (t, folder) = CreateProjectSession(model, mode: "full");
+        await using var _ = t;
+        File.WriteAllText(Path.Combine(folder, "src/app.txt"), "OLD_TOOL" + new string('x', 600));
+        var image = AttachmentTests.Png(1500, 1500);
+        Attach(t, "old.png", "image/png", image);
+        var oldId = t.Snapshot().GetProperty("attachments")[0].GetProperty("id").GetString()!;
+        t.Call("submit", t.Request("读文件") with { Attachments = [oldId] });
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Attach(t, "new.png", "image/png", image);
+        Steer(t, "补发截图");
+        release.TrySetResult();
+        await t.Wait();
+        Assert.Single(t.Notes("steerDelivered"));
+        var sent = model.Seen[^1].Messages;
+        Assert.Contains(sent, line => line.Content.Contains("old.png") && line.Files == null);
+        Assert.Equal("new.png", Assert.Single(sent[^1].Files!).Stamp.Name);
+        Assert.DoesNotContain("OLD_TOOL", sent.First(m => m.Role == "tool").Content);
+    }
+
+    [Fact]
     public async Task D109_ContinuationOverBudget_PreservesAnswerAndReturnsSteer()
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -659,7 +659,7 @@ public sealed partial class AgentDesk
                             var candidate=BuildMessagesWithSteers(job,job.SteerQueue);
                             var continuation=job.NextTurn(candidate.ToArray());
                             if (job.Project!=null && !Fits(job,continuation))
-                                continuation=Shorten(job,continuation,candidate[^1]);
+                                continuation=Shorten(job,continuation,candidate);
                             if (Fits(job,continuation)) continue;
                             job.Messages.RemoveAt(job.Messages.Count-1);
                         }
@@ -1142,14 +1142,13 @@ public sealed partial class AgentDesk
                 Check(job);
                 if (isolatedTurn==null) RefreshClock(job);
                 Turn probe;
-                Line? steerTail=null;
+                List<Line>? steerCandidate=null;
                 if (isolatedTurn==null && job.SteerQueue.Count>0)
                 {
                     try
                     {
-                        var cand=BuildMessagesWithSteers(job,job.SteerQueue);
-                        steerTail=cand[^1];
-                        probe=job.NextTurn(cand.ToArray());
+                        steerCandidate=BuildMessagesWithSteers(job,job.SteerQueue);
+                        probe=job.NextTurn(steerCandidate.ToArray());
                     }
                     catch (DeskError)
                     {
@@ -1160,7 +1159,7 @@ public sealed partial class AgentDesk
                 {
                     probe=isolatedTurn?.Invoke() ?? job.NextTurn();
                 }
-                if (!Fits(job,probe) && job.Project!=null && isolatedTurn==null) probe=Shorten(job,probe,steerTail);
+                if (!Fits(job,probe) && job.Project!=null && isolatedTurn==null) probe=Shorten(job,probe,steerCandidate);
                 needsCheckpoint=!Fits(job,probe) && isolatedTurn==null && binding.Space.AllowsChange;
             }
             if (needsCheckpoint)
@@ -1280,12 +1279,7 @@ public sealed partial class AgentDesk
                         measurement=Meter(job,turn);
                         if (!Fits(job,measurement) && job.Project!=null && isolatedTurn==null)
                         {
-                            turn=Shorten(job,turn,steerProposedMessages?[^1]);
-                            if (steerProposedMessages!=null)
-                            {
-                                steerProposedMessages=BuildMessagesWithSteers(job,steerBatch!);
-                                turn=job.NextTurn(steerProposedMessages.ToArray());
-                            }
+                            turn=Shorten(job,turn,steerProposedMessages);
                             measurement=Meter(job,turn);
                         }
                         var estimatedInput=measurement.Reading.Input;

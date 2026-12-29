@@ -505,15 +505,16 @@ public sealed partial class AgentDesk
     // Tier 3: failed tool outputs and non-zero / timed-out run_command errors;
     // D-84: omitted command outputs keep their ArtifactId.
     // Tier 4 (protected): last 4 tool messages (SkipLast(4)) and pinned dual-chain instructions in system prompt.
-    private static Turn Shorten(Job job,Turn turn,Line? extraTail=null)
+    private static Turn Shorten(Job job,Turn turn,List<Line>? steerCandidate=null)
     {
-        Turn Rebuild()=>extraTail==null ? job.NextTurn() : job.NextTurn([..job.Messages,extraTail]);
+        // D-109. Keep R-25 image omissions when replacing earlier tool results.
+        Turn Rebuild()=>job.NextTurn(steerCandidate?.ToArray());
         var allTools=job.Messages.Select((m,i)=>(Message:m,Index:i))
             .Where(x=>x.Message.Role=="tool")
             .ToList();
         if (allTools.Count<=1) return turn;
 
-        static void ReplaceToolMessage(Job job,int index)
+        void ReplaceToolMessage(int index)
         {
             var msg=job.Messages[index];
             // D-84: an omitted command output keeps its ArtifactId so the model can still read it back.
@@ -524,6 +525,7 @@ public sealed partial class AgentDesk
             if (job.ToolMeta.Remove(msg,out var meta)) job.ToolMeta[updated]=meta;
             if (job.ToolArtifacts.Remove(msg,out var keptArt)) job.ToolArtifacts[updated]=keptArt;
             job.Messages[index]=updated;
+            if (steerCandidate!=null) steerCandidate[index]=updated;
         }
 
         // Track the latest message index per read_file target path to identify superseded reads.
@@ -566,7 +568,7 @@ public sealed partial class AgentDesk
             foreach (var index in bucket)
             {
                 if (Fits(job,turn)) return turn;
-                ReplaceToolMessage(job,index);
+                ReplaceToolMessage(index);
                 turn=Rebuild();
             }
         }
@@ -579,7 +581,7 @@ public sealed partial class AgentDesk
                 if (Fits(job,turn)) return turn;
                 if (item.Message.Content.Length<=Omitted.Length*4 ||
                     item.Message.Content.StartsWith("（较早的",StringComparison.Ordinal)) continue;
-                ReplaceToolMessage(job,item.Index);
+                ReplaceToolMessage(item.Index);
                 turn=Rebuild();
             }
         }
