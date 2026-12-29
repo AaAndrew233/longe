@@ -22,6 +22,8 @@ public sealed class ContextMeterTests(ITestOutputHelper output)
     {
         private readonly HttpListener listener;
         private readonly Task loop;
+        // Close completes a pending accept before IsListening turns false on Linux.
+        private volatile bool closing;
         internal readonly Uri Address;
         internal readonly ConcurrentQueue<string> Seen=[];
         internal Func<int,string> Next=i=>Reply(i==1 ? 1500 : 3100);
@@ -44,9 +46,9 @@ public sealed class ContextMeterTests(ITestOutputHelper output)
                     await r.OutputStream.WriteAsync(Wire.Utf8.GetBytes(Next(Seen.Count)));
                 }
             }
-            catch (Exception ex) when (!listener.IsListening && ex is HttpListenerException or ObjectDisposedException) { }
+            catch (Exception ex) when (closing && ex is HttpListenerException or ObjectDisposedException) { }
         }
-        public async ValueTask DisposeAsync() { listener.Close(); await loop; }
+        public async ValueTask DisposeAsync() { closing=true; listener.Close(); await loop; }
     }
 
     private static string Event(object item)=>"data: "+TestWire.Text(item)+"\n\n";

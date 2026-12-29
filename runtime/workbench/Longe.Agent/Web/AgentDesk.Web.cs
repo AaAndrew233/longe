@@ -36,8 +36,13 @@ public sealed partial class AgentDesk
         e.Item.ProjectInput == true || e.Item.Kind == "grant" && e.Item.Sources?.Length > 0 ||
         e.Item.Kind == "accepted" &&
             (e.Item.Sources?.Length > 0 || e.Item.Attachments?.Length > 0 || e.Item.ReferencedUris?.Length > 0) ||
-        e.Item.Kind == "tool" && (e.Item.Code is Contracts.Read or ResourceGrantPolicy.ToolName ||
-            e.Item.Code != null && ProjectTools.Known(e.Item.Code)) || e.Item.Kind == "hostVerifyResult");
+        e.Item.Kind == "tool" && ReadsProject(e.Item.Code) || e.Item.Kind == "hostVerifyResult");
+
+    // R-5. Every tool that can bring project, app or past-session text into this session counts as a read.
+    // Use the shared resource predicate so new read tools cannot fall back to session-wide approval.
+    internal static bool ReadsProject(string? tool) => tool != null &&
+        (tool is Contracts.Read or ResourceWritePolicy.ToolName or Longe.Agent.Memory.DesktopMemoryTools.SearchPastSessions ||
+            ResourceGrantPolicy.IsReadTool(tool) || ProjectTools.Known(tool));
 
     private WebDecision WebPolicy(Job job, bool single = false)
     {
