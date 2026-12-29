@@ -358,9 +358,9 @@ F-11（S-66 至 S-76）是第二版的场景，按 [D-98](../decisions.md) 撤�
 
 用户在 Codex 做过的会话里想直接改文件，把 Agent 换回 Longe Agent。换回不用确认，但要重新选模型：先前交给 Codex 的许可就此收回，内容要不要交给下一个去处，照 R-10 重新确认。会话里 Codex 说过的话都在，标着是它说的。再换到 Codex，要重新点头。
 
-### S-89 第三方单本只读资源授权与回执冻结
+### S-89 第三方单本只读资源授权、按能力暴露搜索与分段读及回执冻结
 
-用户在工作台打开「授权外部资料…」，在宿主受信界面里看见已接线的 `longe.resource.read@1` 提供方及其已保存容器清单（同名容器按不透明编号区分），并显式看到「已交给外部模型的内容无法追回。」提示。用户选定单一容器并确认后，工作台签发绑定 `(sessionId, appIdentity, appGeneration, resourceId, read, executor, interfaceId, providerDigest)` 的 `#62` 一次性回执并冻结进当轮 `#63` 能力快照；仅允许 Longe Agent 在该会话内只读一次，撤权可在另一窗口立即生效且在 `STORAGE_PAUSED` 下仍可执行。
+用户在工作台打开「授权外部资料…」，在宿主受信界面里看见已接线的 `longe.resource.read@1` 提供方及其已保存容器清单（同名容器按不透明编号区分），并显式看到「已交给外部模型的内容无法追回。」提示。用户选定单一容器并确认后，工作台签发绑定 `(sessionId, appIdentity, appGeneration, resourceId, read, executor, interfaceId, providerDigest)` 的 `#62` 一次性回执并冻结进当轮 `#63` 能力快照；仅允许 Longe Agent 在该会话内只读。按提供方声明的能力动态暴露 `search_resource`（单次最多 20 条 + 续取游标）与 `read_resource_item`（按 Unicode 码点左闭右开分段读、整条摘要变化拒绝拼接），老版本无 `search` 或无范围字段的提供方不暴露对应工具且不报错；未授权或不存在/远端不可见容器返回不可区分的 `(MISSING)`；答复带密级并在交付模型前核对外发授权；出处指针由 Longe 按已授权容器与返回范围拼接，不信提供方自写指针；提供方未启动答复 `PROVIDER_STOPPED`；撤权可在另一窗口立即生效且在 `STORAGE_PAUSED` 下仍可执行，迟到结果不交付。
 
 ### S-95 长对话不爆窗、停止收净孤儿进程与 90% 窗口压缩守卫
 

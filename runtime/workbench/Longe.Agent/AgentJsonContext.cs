@@ -326,10 +326,18 @@ internal sealed record ResourceToolArgument(string ResourceId, string Action);
 internal sealed record ResourceToolContext(string Tool, string Provider, string AppIdentity, long AppGeneration,
     string ResourceId, string Label, string Action);
 internal sealed record ResourceReadFailure(bool Ok, string Code, string? Error);
+internal sealed record ResourceDigestChangedFailure(bool Ok, string Code, string Error, string CurrentDigest, int TotalLength);
 internal sealed record ResourceReadSource(string Provider, string AppIdentity, long AppGeneration,
     string InterfaceId, string GrantId, string BookId, string BookName, string Digest);
-internal sealed record ResourceReadRow(string Id, string Title, string Body, string Digest);
-internal sealed record ResourceReadSuccess(bool Ok, ResourceReadSource Source, ResourceReadRow[] Items);
+internal sealed record ResourceReadRow(string Id, string Title, string Body, string Digest, string? Pointer = null);
+internal sealed record ResourceReadSuccess(bool Ok, ResourceReadSource Source, ResourceReadRow[] Items, string? Sensitivity = null);
+internal sealed record ResourceSearchHitRow(string ItemId, string ItemTitle, int Start, int End,
+    string Snippet, string Digest, string? Pointer);
+internal sealed record ResourceSearchSuccess(bool Ok, ResourceReadSource Source, string Query,
+    ResourceSearchHitRow[] Hits, string? NextCursor, string Sensitivity);
+internal sealed record ResourceReadItemSuccess(bool Ok, ResourceReadSource Source, string ItemId,
+    string Title, string Body, ExternalResourceRange Range, int TotalLength, int? NextStart,
+    string Digest, string ContentDigest, string? Pointer, string Sensitivity);
 
 internal sealed record OrgRevisionReply(long OrgRevision);
 internal sealed record OrgTagReply(SessionTagRecord Tag, long OrgRevision);
@@ -352,7 +360,7 @@ internal sealed record ResourceChoiceDigest(string Id, long Seq, string Executor
 internal sealed record ResourceIdentityDigest(string AppIdentity, string ResourceId);
 internal sealed record ProviderChoiceView(string AppKey, string AppIdentity, string AppName, string Publisher,
     long AppGeneration, string InterfaceId, string StatusCode, bool Usable, bool? ProviderUp = null, string? Stamp = null,
-    bool? HasWorker = null, bool? IsBundled = null);
+    bool? HasWorker = null, bool? IsBundled = null, bool? SupportsSearch = null, bool? SupportsRange = null);
 internal sealed record ResourceChoicesView(string Session, string Executor, bool ExternalModel,
     string ModelLabel, ProviderChoiceView[] Providers);
 internal sealed record ResourceContainersView(ProviderChoiceView Provider, ExternalResourceContainer[] Containers,
@@ -600,9 +608,18 @@ internal sealed record WorktreeChoiceView(bool Ok, string Choice, string? Branch
 [JsonSerializable(typeof(ResourceToolArgument))]
 [JsonSerializable(typeof(ResourceToolContext))]
 [JsonSerializable(typeof(ResourceReadFailure))]
+[JsonSerializable(typeof(ResourceDigestChangedFailure))]
 [JsonSerializable(typeof(ResourceReadSource))]
 [JsonSerializable(typeof(ResourceReadRow))]
 [JsonSerializable(typeof(ResourceReadSuccess))]
+[JsonSerializable(typeof(ResourceSearchHitRow))]
+[JsonSerializable(typeof(ResourceSearchSuccess))]
+[JsonSerializable(typeof(ResourceReadItemSuccess))]
+[JsonSerializable(typeof(ExternalResourceRange))]
+[JsonSerializable(typeof(ExternalResourceSearchHit))]
+[JsonSerializable(typeof(ExternalResourceSearchResult))]
+[JsonSerializable(typeof(SearchResourceArgs))]
+[JsonSerializable(typeof(ReadResourceItemArgs))]
 [JsonSerializable(typeof(List<ManagedWorktreeEntry>))]
 [JsonSerializable(typeof(OrganizationCatalogFile))]
 [JsonSerializable(typeof(ResourceToolContext[]))]

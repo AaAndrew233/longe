@@ -44,6 +44,13 @@
 | A-38 | 落盘中途杀掉拾页工作进程或超时后，绝不自动重试、不假显示成已接受；重开核对最新摘要后如实说明磁盘上是旧文或新文；落盘内容与接受不一致算失败。 | `ResourceWriteTests` + `ResourceWriteHostTests` |
 | A-39 | 模型在回复中声称「我已经改好了」而无已接受差异卡时，界面绝不显示已修改；单条超过 64 KiB 与单轮超过 10 张待决差异卡均被拒；改动超过一半时卡片默认先展示字数变化与改后全文、差异可展开。 | `ResourceWriteTests` + `ResourceWriteHostTests` + `tests/browser/resource-write.test.mjs` |
 | A-40 | 每张差异卡均记入会话轨迹（提议者、目标条目、摘要、用户决定）；一张一次性落盘回执至多生效一次。 | `ResourceWriteFormalVectorTests` + `ResourceWriteTests` + `tests/browser/resource-write.test.mjs` |
+| A-41 | `longe.resource.read@1` 在同一次接口结构修改中加入可选 `search` 与 `readItem` 可选码点范围输入（不出 `@2`）；`Formal.ResourceGrant` 补全搜索与分段读定理（零 `sorry`、过公理审计）且 1,240 条穷举向量回放一致。 | `formal/gate/formal-gate.sh` + `ResourceGrantFormalVectorTests` |
+| A-42 | 升级后已有接线因结构摘要/范围变化仅要求重新确认一次，确认前旧授权不生效；老版本无 `search`/无范围字段的提供方仍按原方式只读，工作台不暴露 `search_resource` 且不报错；不认识字段照旧拒绝。 | `ShiyeResourceTests` + `ResourceGrantTests` |
+| A-43 | 未授权容器与不存在/远端不可见容器的读、搜、探测存在性返回完全不可区分的 `(MISSING)`，未授权时不调用提供方、不泄露提供方是否启动。 | `ResourceGrantFormalVectorTests` + `ResourceGrantTests` + `ShiyeResourceTests` |
+| A-44 | 拾页 300,000 字长笔记（含 CJK 扩展区代理对汉字）可按词搜索（单次最多 20 条 + `nextCursor` 续取）并按 Unicode 码点左闭右开分段完整读完，切口不断裂扩展区汉字，拼接全文摘要与整条内容摘要一致。 | `ShiyeWorkerMigrationTests` + `ResourceGrantTests` |
+| A-45 | 分段读取中途条目内容变更导致整条摘要变化时，后续分段立即被拒（`DIGEST_CHANGED`），绝不把两版内容拼在一起。 | `ResourceGrantFormalVectorTests` + `ResourceGrantTests` |
+| A-46 | 搜索与分段读答复带密级（公开 `Public`、受限 `Confidential`、缺省按 `Secret`）并在交付模型前核对外发授权；出处指针由 Longe 按已授权容器与返回范围拼接，忽略提供方自写指针；提供方未启动答复 `PROVIDER_STOPPED`；撤权后迟到结果不交付；停用再启用须重授权。 | `ResourceGrantTests` + `ShiyeResourceTests` |
+| A-47 | 灯下最小阅读应用与假服务接入 `longe.resource.read@1`（含搜索、分段读、跳转原段与远端不可见变 `(MISSING)`）。 | 待 `#334` 合并后于 `#336` 第 2 个 PR 实现并验收（当前未验证） |
 
 ## 明确未覆盖（留给后续 M6 任务）
 

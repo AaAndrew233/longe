@@ -561,3 +561,14 @@ test('M15 #331 / lg code for ACCOUNT_* and data seed accounts', t => {
   assert.equal(cli(dir, ['data', 'seed', 'accounts'], 0).status, 'preview')
   assert.equal(cli(dir, ['data', 'seed', 'accounts', 'extra', '--write'], 2).code, 'USAGE')
 })
+
+// M15 #334 (S-82..S-84, A-145, A-147). `lg data seed dengxia` preview, usage, and idempotent write validation.
+test('M15 #334 / lg data seed dengxia previews by default and requires an initialized profile to write', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'longe-dx-lg-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  assert.equal(cli(dir, ['data', 'seed', 'dengxia'], 0).status, 'preview')
+  assert.equal(cli(dir, ['data', 'seed', 'dengxia', 'extra', '--write'], 2).code, 'USAGE')
+  assert.equal(cli(dir, ['data', 'seed', 'dengxia', '--write'], 3).code, 'OFFLINE')
+  assert.deepEqual(readdirSync(dir), [])
+})

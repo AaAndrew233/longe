@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Longe.Agent.Core.Ports;
 
 namespace Longe.Agent;
 
@@ -153,7 +154,9 @@ public sealed partial class AgentDesk
 
     // The read tool disappears once consumed. The right to use its output stays revocable.
     // Check against the original grant, never a replacement grant for the same book.
-    private void CheckResourceDelivery(Job job)
+    // When a pure-page provider merely closed (StatusCode == "PROVIDER_STOPPED") without revoke/generation/wiring
+    // drift, allow delivering the PROVIDER_STOPPED error guidance back to the model when allowStopped == true.
+    private void CheckResourceDelivery(Job job, bool allowStopped = false)
     {
         if (job.BoundResource is not { } original) return;
         var g = LatestResourceGrant(job.Session);
@@ -161,7 +164,9 @@ public sealed partial class AgentDesk
             Now >= g.Meta.Until || g.Meta.Executor != job.Executor || job.Session.Archived || job.Session.ReadOnly)
             throw new DeskError("REVOKED");
         var provider = LiveProviderFor(g.Meta.AppIdentity, g.Meta.AppKey);
-        if (!g.Matches(provider) || provider?.Usable != true) throw new DeskError("REVOKED");
+        if (!g.Matches(provider)) throw new DeskError("REVOKED");
+        if (provider?.Usable != true && !(allowStopped && provider?.StatusCode == "PROVIDER_STOPPED"))
+            throw new DeskError("REVOKED");
     }
 
     private ExternalToolCapability[] ResourceCapabilitiesFor(Conversation session, string executor)
@@ -187,6 +192,40 @@ public sealed partial class AgentDesk
                     g.Meta.GrantId,
                     CapabilityAvailability.Available,
                     VerificationStatus.Verified));
+                if (ResourceGrantPolicy.ExposeTool(true, provider.Usable, g.Meta.Executor == executor, provider.SupportsSearch))
+                {
+                    caps.Add(new ExternalToolCapability(
+                        ResourceGrantPolicy.SearchToolName,
+                        g.Meta.InterfaceId,
+                        g.Meta.AppIdentity,
+                        g.Meta.AppName,
+                        g.Meta.AppGeneration,
+                        g.Meta.ResourceId,
+                        g.Meta.ResourceLabel,
+                        g.Meta.Action,
+                        g.Meta.Executor,
+                        g.Meta.ProviderDigest,
+                        g.Meta.GrantId,
+                        CapabilityAvailability.Available,
+                        VerificationStatus.Verified));
+                }
+                if (ResourceGrantPolicy.ExposeTool(true, provider.Usable, g.Meta.Executor == executor, provider.SupportsRange))
+                {
+                    caps.Add(new ExternalToolCapability(
+                        ResourceGrantPolicy.ReadItemToolName,
+                        g.Meta.InterfaceId,
+                        g.Meta.AppIdentity,
+                        g.Meta.AppName,
+                        g.Meta.AppGeneration,
+                        g.Meta.ResourceId,
+                        g.Meta.ResourceLabel,
+                        g.Meta.Action,
+                        g.Meta.Executor,
+                        g.Meta.ProviderDigest,
+                        g.Meta.GrantId,
+                        CapabilityAvailability.Available,
+                        VerificationStatus.Verified));
+                }
             }
         }
         caps.AddRange(ResourceWriteCapabilitiesFor(session, executor));
@@ -202,7 +241,8 @@ public sealed partial class AgentDesk
         return new ResourceChoicesView(s.Id, s.Executor, model?.Profile.External ?? false,
             model?.Profile.Label ?? s.Model, providers.Select(p => new ProviderChoiceView(
                 p.AppKey, p.AppIdentity, p.AppName, p.Publisher, p.AppGeneration,
-                p.InterfaceId, p.StatusCode, p.Usable, p.ProviderUp, ChoiceStamp(s, p), p.HasWorker, p.IsBundled)).ToArray());
+                p.InterfaceId, p.StatusCode, p.Usable, p.ProviderUp, ChoiceStamp(s, p), p.HasWorker, p.IsBundled,
+                p.SupportsSearch ? true : null, p.SupportsRange ? true : null)).ToArray());
     }
 
     // Trusted Host UI: fetch container list from one wired provider (NEVER exposed to sandbox or Agent).
@@ -389,14 +429,22 @@ public sealed partial class AgentDesk
         return JsonSerializer.SerializeToElement(response, AgentJsonContext.Strict.ResourceContainersView);
     }
 
-    // M6 #136, R-3 / R-7. Executes one read_resource tool call against the bound single-resource grant.
-    // Re-verifies every binding before consuming the #62 receipt AND again before returning the result.
-    private async Task<(string Output, SourceStamp[] Sources, bool Failed)> ExecuteResourceReadAsync(
+    private static string FormatSensitivityTag(SensitivityLevel level) => level switch
+    {
+        SensitivityLevel.Public => "public",
+        SensitivityLevel.Internal => "internal",
+        SensitivityLevel.Confidential => "confidential",
+        _ => "secret"
+    };
+
+    // M6 #136, R-3 / R-7, M15 #336. Executes one read_resource tool call against the bound single-resource grant.
+    // Re-verifies every binding before consuming the #62 receipt AND again (including sensitivity egress) before delivering.
+    private async Task<(string Output, SourceStamp[] Sources, bool Failed, SensitivityLevel? Watermark)> ExecuteResourceReadAsync(
         Job job, ToolCall call, CancellationToken token)
     {
         ReadResourceArgs args;
         if (!ResourceGrantTools.TryParse(call, out var parsed, out var parseErr))
-            return (Wire.Text(new ResourceReadFailure(false, "BAD_INPUT", parseErr)), [], true);
+            return (Wire.Text(new ResourceReadFailure(false, "BAD_INPUT", parseErr)), [], true, null);
         args = parsed!;
 
         LiveResourceGrant? candidate;
@@ -411,7 +459,7 @@ public sealed partial class AgentDesk
             {
                 var verdict = ResourceGrantPolicy.AuthorizeRead(
                     GrantState.Revoked, false, args.EffectiveAction == ResourceGrantPolicy.ReadAction, false, true);
-                return (Wire.Text(new ResourceReadFailure(false, ResourceGrantTools.DescribeDenied(verdict), ResourceGrantTools.DescribeChinese(verdict))), [], true);
+                return (Wire.Text(new ResourceReadFailure(false, ResourceGrantTools.DescribeDenied(verdict), ResourceGrantTools.DescribeChinese(verdict))), [], true, null);
             }
             provider = LiveProviderFor(candidate.Meta.AppIdentity, candidate.Meta.AppKey);
             var isRead = args.EffectiveAction == ResourceGrantPolicy.ReadAction;
@@ -441,7 +489,7 @@ public sealed partial class AgentDesk
                 var message = code == "PROVIDER_STOPPED"
                     ? (provider?.HasWorker == true ? "提供该资料的应用后台程序暂不可用，已拒绝读取。" : "提供该资料的应用页面尚未打开，已拒绝读取。")
                     : ResourceGrantTools.DescribeChinese(verdictCheck);
-                return (Wire.Text(new ResourceReadFailure(false, code, message)), [], true);
+                return (Wire.Text(new ResourceReadFailure(false, code, message)), [], true, null);
             }
             // #62. Transition Approved -> Consumed at most once before calling provider.
             linked = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -450,11 +498,11 @@ public sealed partial class AgentDesk
                 if (candidate.Revoked || candidate.Ledger.State != GrantState.Approved)
                 {
                     linked.Dispose();
-                    return (Wire.Text(new ResourceReadFailure(false, "REVOKED:GRANT_UNAVAILABLE", ResourceGrantTools.DescribeChinese(ResourceReadVerdict.DenyState))), [], true);
+                    return (Wire.Text(new ResourceReadFailure(false, "REVOKED:GRANT_UNAVAILABLE", ResourceGrantTools.DescribeChinese(ResourceReadVerdict.DenyState))), [], true, null);
                 }
                 candidate.InFlight = linked;
                 candidate.MarkConsumed(job.Session.Seq);
-                job.ResourceConsumed=true;
+                job.ResourceConsumed = true;
             }
         }
 
@@ -479,7 +527,17 @@ public sealed partial class AgentDesk
                     throw new DeskError("WIRING_ENDED");
                 Check(job, files: false);
                 if (data.Container == null || data.Container.Id != candidate.Meta.ResourceId)
-                    return (Wire.Text(new ResourceReadFailure(false, "DENIED:CROSS_RESOURCE", "未找到已授权的容器，已拒绝读取。")), [], true);
+                    return (Wire.Text(new ResourceReadFailure(false, "DENIED:CROSS_RESOURCE", "未找到已授权的容器，已拒绝读取。")), [], true, null);
+                var sens = ResourceGrantPolicy.ParseSensitivityFailClosed(data.Sensitivity);
+                var modelMax = ReferenceLimit(job.Model);
+                var egressAllowed = SensitivityPolicy.AllowsEgress(sens, modelMax);
+                if (!ResourceGrantPolicy.DeliverEgress(
+                    candidate.Revoked, true, candidate.Provenance.SessionId == job.Session.Id,
+                    true, true, true, egressAllowed, hostPointerOnly: true))
+                {
+                    return (Wire.Text(new ResourceReadFailure(false, "WATERMARK_EXCEEDED",
+                        "该资料密级超出当前模型允许的外发等级，已拒绝交付给模型。")), [], true, null);
+                }
                 var digest = string.IsNullOrEmpty(data.Digest) ? Wire.Digest(data) : data.Digest;
                 var stamp = new SourceStamp(
                     Wire.Digest(new ResourceIdentityDigest(candidate.Meta.AppIdentity, candidate.Meta.ResourceId))[..32],
@@ -488,19 +546,22 @@ public sealed partial class AgentDesk
                 var payload = Wire.Text(new ResourceReadSuccess(true,
                     new ResourceReadSource(candidate.Meta.AppName, candidate.Meta.AppIdentity, candidate.Meta.AppGeneration,
                         candidate.Meta.InterfaceId, candidate.Meta.GrantId, data.Container.Id, data.Container.Name, digest),
-                    data.Items.Select(i => new ResourceReadRow(i.Id, i.Title, i.Body ?? "", i.Digest)).ToArray()));
-                return (payload, [stamp], false);
+                    data.Items.Select(i => new ResourceReadRow(
+                        i.Id, i.Title, i.Body ?? "", i.Digest,
+                        ResourceGrantTools.BuildCitationPointer(EffectiveReferenceRegistry, candidate.Meta.AppIdentity, candidate.Meta.ResourceId, i.Id))).ToArray(),
+                    FormatSensitivityTag(sens)));
+                return (payload, [stamp], false, sens);
             }
         }
         catch (DeskError err)
         {
             return (Wire.Text(new ResourceReadFailure(false, err.Code, err.Code is "WIRING_ENDED" or "REVOKED"
                 ? "授权或应用版本在读取期间已变化，结果未交付。" : err.Code == "PROVIDER_STOPPED"
-                ? (provider?.HasWorker == true ? "提供方后台程序暂不可用，已拒绝读取。" : "提供方页面未打开，已拒绝读取。") : "读取失败。")), [], true);
+                ? (provider?.HasWorker == true ? "提供方后台程序暂不可用，已拒绝读取。" : "提供方页面未打开，已拒绝读取。") : "读取失败。")), [], true, null);
         }
         catch (OperationCanceledException)
         {
-            return (Wire.Text(new ResourceReadFailure(false, "REVOKED", "授权已撤回，迟到结果未交付。")), [], true);
+            return (Wire.Text(new ResourceReadFailure(false, "REVOKED", "授权已撤回，迟到结果未交付。")), [], true, null);
         }
         finally
         {
@@ -509,6 +570,355 @@ public sealed partial class AgentDesk
                 if (ReferenceEquals(candidate.InFlight, linked)) candidate.InFlight = null;
             }
             linked.Dispose();
+        }
+    }
+
+    // M15 #336. Shared pre-call check & same-turn receipt binding for search_resource and read_resource_item.
+    // Unauthorized, cross-container, cross-executor, revoked, expired, or un-reconfirmed wiring always collapse
+    // to indistinguishable "(MISSING)" without calling the provider or revealing provider state.
+    private bool TryAcquireTurnResourceOp(
+        Job job,
+        string requestedResourceId,
+        string toolId,
+        ResourceReadOp op,
+        CancellationToken token,
+        out LiveResourceGrant? candidate,
+        out ExternalResourceProvider? provider,
+        out IExternalResourceBridge? bridge,
+        out CancellationTokenSource? linked,
+        out string? refusalJson)
+    {
+        candidate = null;
+        provider = null;
+        bridge = null;
+        linked = null;
+        refusalJson = null;
+
+        lock (sync)
+        {
+            bridge = binding.ExternalResources;
+            candidate = LatestResourceGrant(job.Session);
+            if (bridge == null || candidate == null)
+            {
+                refusalJson = Wire.Text(new ResourceReadFailure(false, "(MISSING)", "(MISSING)"));
+                return false;
+            }
+
+            var liveGrant = candidate;
+            provider = LiveProviderFor(liveGrant.Meta.AppIdentity, liveGrant.Meta.AppKey);
+            var sameContainer = requestedResourceId == liveGrant.Meta.ResourceId;
+            var sameExecutor = job.Executor == liveGrant.Meta.Executor && job.Executor == "longe";
+            var sameSession = liveGrant.Provenance.SessionId == job.Session.Id;
+            var sameBinding = provider != null && liveGrant.Matches(provider);
+            var wiringConfirmed = sameBinding && provider!.StatusCode != "WIRING_RECONFIRM" && provider.StatusCode != "WIRING_MISSING";
+            var providerUp = provider != null && provider.Usable;
+            var snapValid = job.Snapshot.ExternalTools?.Any(t =>
+                t.GrantId == liveGrant.Meta.GrantId &&
+                t.ResourceId == liveGrant.Meta.ResourceId &&
+                t.AppGeneration == liveGrant.Meta.AppGeneration &&
+                t.AppIdentity == liveGrant.Meta.AppIdentity &&
+                t.ProviderDigest == liveGrant.Meta.ProviderDigest &&
+                t.InterfaceId == liveGrant.Meta.InterfaceId &&
+                t.Executor == liveGrant.Meta.Executor &&
+                t.Action == liveGrant.Meta.Action &&
+                t.ToolId == toolId) == true;
+            var sameTurnActive = !liveGrant.Revoked && Now < liveGrant.Meta.Until && sameSession && snapValid &&
+                (liveGrant.Ledger.State == GrantState.Approved ||
+                 (liveGrant.Ledger.State == GrantState.Consumed && job.ActiveResourceTurnGrantId == liveGrant.Meta.GrantId));
+            var capSupported = op == ResourceReadOp.Search
+                ? provider?.SupportsSearch == true
+                : provider?.SupportsRange == true;
+
+            var outcome = ResourceGrantPolicy.AuthorizeOp(
+                op, sameTurnActive, wiringConfirmed, sameContainer, sameExecutor, capSupported, providerUp, remoteVisible: true);
+            if (outcome != ResourceProbeOutcome.Allow)
+            {
+                refusalJson = outcome switch
+                {
+                    ResourceProbeOutcome.ProviderStopped => Wire.Text(new ResourceReadFailure(
+                        false, "PROVIDER_STOPPED",
+                        provider?.HasWorker == true
+                            ? "提供该资料的应用后台程序暂不可用，请到应用管理检查或重试。"
+                            : "提供该资料的应用页面尚未打开，请点击「打开」后再试。")),
+                    ResourceProbeOutcome.DenyCapability => Wire.Text(new ResourceReadFailure(
+                        false, "INTERFACE_NOT_DECLARED",
+                        "当前提供方版本不支持该操作。")),
+                    ResourceProbeOutcome.DenyWrite => Wire.Text(new ResourceReadFailure(
+                        false, "DENIED:WRITE_NOT_ALLOWED",
+                        ResourceGrantTools.DescribeChinese(ResourceReadVerdict.DenyWrite))),
+                    _ => Wire.Text(new ResourceReadFailure(false, "(MISSING)", "(MISSING)"))
+                };
+                return false;
+            }
+
+            linked = CancellationTokenSource.CreateLinkedTokenSource(token);
+            lock (resourceSync)
+            {
+                if (candidate.Revoked || Now >= candidate.Meta.Until)
+                {
+                    linked.Dispose();
+                    linked = null;
+                    refusalJson = Wire.Text(new ResourceReadFailure(false, "(MISSING)", "(MISSING)"));
+                    return false;
+                }
+                if (candidate.Ledger.State == GrantState.Approved)
+                {
+                    // #62: Consume the one-time receipt once, binding continuation strictly to this admitted Job.
+                    candidate.MarkConsumed(job.Session.Seq);
+                    job.ResourceConsumed = true;
+                    job.ActiveResourceTurnGrantId = candidate.Meta.GrantId;
+                }
+                else if (candidate.Ledger.State != GrantState.Consumed || job.ActiveResourceTurnGrantId != candidate.Meta.GrantId)
+                {
+                    linked.Dispose();
+                    linked = null;
+                    refusalJson = Wire.Text(new ResourceReadFailure(false, "(MISSING)", "(MISSING)"));
+                    return false;
+                }
+                candidate.InFlight = linked;
+            }
+            return true;
+        }
+    }
+
+    // M15 #336 (M15-4). Executes search_resource against a single authorized container (max 20 hits + cursor).
+    private async Task<(string Output, SourceStamp[] Sources, bool Failed, SensitivityLevel? Watermark)> ExecuteResourceSearchAsync(
+        Job job, ToolCall call, CancellationToken token)
+    {
+        if (!ResourceGrantTools.TryParseSearch(call, out var parsed, out var parseErr))
+            return (Wire.Text(new ResourceReadFailure(false, "BAD_INPUT", parseErr)), [], true, null);
+        var args = parsed!;
+
+        if (!TryAcquireTurnResourceOp(job, args.ResourceId, ResourceGrantPolicy.SearchToolName, ResourceReadOp.Search, token,
+            out var candidate, out var provider, out var bridge, out var linked, out var refusal))
+        {
+            return (refusal!, [], true, null);
+        }
+
+        bool StillAllowed()
+        {
+            if (closed || linked!.IsCancellationRequested || candidate!.Revoked || Now >= candidate.Meta.Until) return false;
+            var p = LiveProviderFor(candidate.Meta.AppIdentity, candidate.Meta.AppKey);
+            return ResourceGrantPolicy.DeliverResult(
+                candidate.Revoked, candidate.Matches(p) && p?.Usable == true, candidate.Provenance.SessionId == job.Session.Id,
+                p?.AppIdentity == candidate.Meta.AppIdentity, p?.AppGeneration == candidate.Meta.AppGeneration,
+                args.ResourceId == candidate.Meta.ResourceId);
+        }
+
+        try
+        {
+            var data = await bridge!.SearchAsync(
+                provider!.AppKey, provider.AppGeneration, candidate!.Meta.ResourceId, args.Query, args.Cursor, StillAllowed, linked!.Token)
+                .ConfigureAwait(false);
+            lock (sync)
+            {
+                if (!StillAllowed())
+                    throw new DeskError("WIRING_ENDED");
+                Check(job, files: false);
+                if (data.Container == null || data.Container.Id != candidate.Meta.ResourceId)
+                    return (Wire.Text(new ResourceReadFailure(false, "(MISSING)", "(MISSING)")), [], true, null);
+
+                var sens = ResourceGrantPolicy.ParseSensitivityFailClosed(data.Sensitivity);
+                var modelMax = ReferenceLimit(job.Model);
+                var egressAllowed = SensitivityPolicy.AllowsEgress(sens, modelMax);
+                if (!ResourceGrantPolicy.DeliverEgress(
+                    candidate.Revoked, true, candidate.Provenance.SessionId == job.Session.Id,
+                    true, true, true, egressAllowed, hostPointerOnly: true))
+                {
+                    return (Wire.Text(new ResourceReadFailure(false, "WATERMARK_EXCEEDED",
+                        "搜索结果的密级超出当前模型允许的外发等级，已拒绝交付给模型。")), [], true, null);
+                }
+
+                var limit = ResourceGrantPolicy.ClampSearchLimit(data.Hits.Length);
+                var rows = new List<ResourceSearchHitRow>(limit);
+                for (var i = 0; i < limit; i++)
+                {
+                    var h = data.Hits[i];
+                    if (!ResourceGrantTools.ValidResourceId(h.ItemId) || h.Start < 0 || h.End < h.Start) continue;
+                    // #336: Citation pointer is ALWAYS assembled by Longe from the authorized container and range.
+                    var pointer = ResourceGrantTools.BuildCitationPointer(EffectiveReferenceRegistry,
+                        candidate.Meta.AppIdentity, candidate.Meta.ResourceId, h.ItemId, h.Start, h.End);
+                    rows.Add(new ResourceSearchHitRow(h.ItemId, h.ItemTitle, h.Start, h.End, h.Snippet, h.Digest, pointer));
+                }
+
+                var searchDigest = Wire.Digest(data);
+                var stamp = new SourceStamp(
+                    Wire.Digest(new ResourceIdentityDigest(candidate.Meta.AppIdentity, candidate.Meta.ResourceId))[..32],
+                    $"{candidate.Meta.AppName} · {data.Container.Name} ({data.Container.Id})",
+                    searchDigest, false, false);
+                var payload = Wire.Text(new ResourceSearchSuccess(
+                    true,
+                    new ResourceReadSource(candidate.Meta.AppName, candidate.Meta.AppIdentity, candidate.Meta.AppGeneration,
+                        candidate.Meta.InterfaceId, candidate.Meta.GrantId, data.Container.Id, data.Container.Name, searchDigest),
+                    args.Query,
+                    [.. rows],
+                    string.IsNullOrEmpty(data.NextCursor) ? null : data.NextCursor,
+                    FormatSensitivityTag(sens)));
+                return (payload, [stamp], false, sens);
+            }
+        }
+        catch (DeskError err)
+        {
+            if (err.Code == "PROVIDER_STOPPED")
+                return (Wire.Text(new ResourceReadFailure(false, "PROVIDER_STOPPED",
+                    provider?.HasWorker == true ? "提供方后台程序暂不可用，已拒绝搜索。" : "提供方页面未打开，请点击「打开」后再试。")), [], true, null);
+            if (err.Code is "WIRING_ENDED" or "REVOKED")
+                return (Wire.Text(new ResourceReadFailure(false, err.Code, "授权或应用版本在搜索期间已变化，迟到结果未交付。")), [], true, null);
+            if (err.Code == "BAD_INPUT")
+                return (Wire.Text(new ResourceReadFailure(false, "BAD_INPUT", "搜索参数或续取游标无效。")), [], true, null);
+            return (Wire.Text(new ResourceReadFailure(false, "(MISSING)", "(MISSING)")), [], true, null);
+        }
+        catch (OperationCanceledException)
+        {
+            return (Wire.Text(new ResourceReadFailure(false, "REVOKED", "授权已撤回，迟到结果未交付。")), [], true, null);
+        }
+        finally
+        {
+            if (candidate != null && linked != null)
+            {
+                lock (resourceSync)
+                {
+                    if (ReferenceEquals(candidate.InFlight, linked)) candidate.InFlight = null;
+                }
+            }
+            linked?.Dispose();
+        }
+    }
+
+    // M15 #336. Executes read_resource_item with Unicode code point range [start, end),
+    // whole-item digest drift protection (never concatenates different revisions), sensitivity check,
+    // and Longe-assembled citation pointers.
+    private async Task<(string Output, SourceStamp[] Sources, bool Failed, SensitivityLevel? Watermark)> ExecuteResourceReadItemAsync(
+        Job job, ToolCall call, CancellationToken token)
+    {
+        if (!ResourceGrantTools.TryParseReadItem(call, out var parsed, out var parseErr))
+            return (Wire.Text(new ResourceReadFailure(false, "BAD_INPUT", parseErr)), [], true, null);
+        var args = parsed!;
+
+        if (!TryAcquireTurnResourceOp(job, args.ResourceId, ResourceGrantPolicy.ReadItemToolName, ResourceReadOp.ReadItem, token,
+            out var candidate, out var provider, out var bridge, out var linked, out var refusal))
+        {
+            return (refusal!, [], true, null);
+        }
+
+        bool StillAllowed()
+        {
+            if (closed || linked!.IsCancellationRequested || candidate!.Revoked || Now >= candidate.Meta.Until) return false;
+            var p = LiveProviderFor(candidate.Meta.AppIdentity, candidate.Meta.AppKey);
+            return ResourceGrantPolicy.DeliverResult(
+                candidate.Revoked, candidate.Matches(p) && p?.Usable == true, candidate.Provenance.SessionId == job.Session.Id,
+                p?.AppIdentity == candidate.Meta.AppIdentity, p?.AppGeneration == candidate.Meta.AppGeneration,
+                args.ResourceId == candidate.Meta.ResourceId);
+        }
+
+        try
+        {
+            var data = await bridge!.ReadItemAsync(
+                provider!.AppKey, provider.AppGeneration, candidate!.Meta.ResourceId, args.ItemId, args.Start, args.End, StillAllowed, linked!.Token)
+                .ConfigureAwait(false);
+            lock (sync)
+            {
+                if (!StillAllowed())
+                    throw new DeskError("WIRING_ENDED");
+                Check(job, files: false);
+                if (data.Container == null || data.Container.Id != candidate.Meta.ResourceId ||
+                    data.Item == null || data.Item.Id != args.ItemId)
+                {
+                    return (Wire.Text(new ResourceReadFailure(false, "(MISSING)", "(MISSING)")), [], true, null);
+                }
+
+                var wholeDigest = !string.IsNullOrEmpty(data.Digest) ? data.Digest : data.Item.Digest;
+                var actualRange = data.Range ?? new ExternalResourceRange(args.Start ?? 0, args.Start ?? 0);
+                var totalLength = data.TotalLength ?? actualRange.End;
+                var rangeVerdict = ResourceGrantPolicy.CheckRange(
+                    startNonNeg: actualRange.Start >= 0,
+                    endGeStart: actualRange.End >= actualRange.Start,
+                    startWithinTotal: actualRange.Start <= totalLength,
+                    boundarySafe: true);
+                if (rangeVerdict != ResourceRangeVerdict.Valid)
+                    return (Wire.Text(new ResourceReadFailure(false, "PROVIDER_FAILED", "提供方返回的码点范围无效。")), [], true, null);
+
+                // Digest drift protection: reject merging across two different revisions of the same item!
+                var itemKey = (candidate.Meta.AppIdentity, candidate.Meta.ResourceId, data.Item.Id);
+                var expectedMatches = string.IsNullOrEmpty(args.ExpectedDigest) ||
+                    string.Equals(args.ExpectedDigest, wholeDigest, StringComparison.Ordinal);
+                var priorMatches = actualRange.Start == 0 ||
+                    !job.ItemReadDigests.TryGetValue(itemKey, out var priorDigest) ||
+                    string.Equals(priorDigest, wholeDigest, StringComparison.Ordinal);
+                var mergeVerdict = ResourceGrantPolicy.MergeChunk(
+                    rangeOk: true, contiguous: true, sameWholeDigest: expectedMatches && priorMatches);
+                if (mergeVerdict == ResourceChunkMergeVerdict.ResetOnDigestChange)
+                {
+                    job.ItemReadDigests.Remove(itemKey);
+                    return (Wire.Text(new ResourceDigestChangedFailure(
+                        false, "DIGEST_CHANGED",
+                        "条目内容在分段读取期间已变化，严禁拼接不同版本，请丢弃已读片段并从 start=0 重新读取。",
+                        wholeDigest, totalLength)), [], true, null);
+                }
+
+                var sens = ResourceGrantPolicy.ParseSensitivityFailClosed(data.Sensitivity);
+                var modelMax = ReferenceLimit(job.Model);
+                var egressAllowed = SensitivityPolicy.AllowsEgress(sens, modelMax);
+                if (!ResourceGrantPolicy.DeliverEgress(
+                    candidate.Revoked, true, candidate.Provenance.SessionId == job.Session.Id,
+                    true, true, true, egressAllowed, hostPointerOnly: true))
+                {
+                    return (Wire.Text(new ResourceReadFailure(false, "WATERMARK_EXCEEDED",
+                        "该条目密级超出当前模型允许的外发等级，已拒绝交付给模型。")), [], true, null);
+                }
+
+                if (actualRange.Start == 0 || !job.ItemReadDigests.ContainsKey(itemKey))
+                    job.ItemReadDigests[itemKey] = wholeDigest;
+
+                // #336: Citation pointer is ALWAYS assembled by Longe from the authorized container and range.
+                var pointer = ResourceGrantTools.BuildCitationPointer(EffectiveReferenceRegistry,
+                    candidate.Meta.AppIdentity, candidate.Meta.ResourceId, data.Item.Id, actualRange.Start, actualRange.End);
+                var stamp = new SourceStamp(
+                    Wire.Digest(new ResourceIdentityDigest(candidate.Meta.AppIdentity, candidate.Meta.ResourceId))[..32],
+                    $"{candidate.Meta.AppName} · {data.Container.Name} / {data.Item.Title} ({actualRange.Start}..{actualRange.End})",
+                    wholeDigest, false, false);
+                var payload = Wire.Text(new ResourceReadItemSuccess(
+                    true,
+                    new ResourceReadSource(candidate.Meta.AppName, candidate.Meta.AppIdentity, candidate.Meta.AppGeneration,
+                        candidate.Meta.InterfaceId, candidate.Meta.GrantId, data.Container.Id, data.Container.Name, wholeDigest),
+                    data.Item.Id,
+                    data.Item.Title,
+                    data.Item.Body ?? "",
+                    actualRange,
+                    totalLength,
+                    data.NextStart,
+                    wholeDigest,
+                    data.Item.ContentDigest ?? "",
+                    pointer,
+                    FormatSensitivityTag(sens)));
+                return (payload, [stamp], false, sens);
+            }
+        }
+        catch (DeskError err)
+        {
+            if (err.Code == "PROVIDER_STOPPED")
+                return (Wire.Text(new ResourceReadFailure(false, "PROVIDER_STOPPED",
+                    provider?.HasWorker == true ? "提供方后台程序暂不可用，已拒绝读取。" : "提供方页面未打开，请点击「打开」后再试。")), [], true, null);
+            if (err.Code is "WIRING_ENDED" or "REVOKED")
+                return (Wire.Text(new ResourceReadFailure(false, err.Code, "授权或应用版本在读取期间已变化，迟到结果未交付。")), [], true, null);
+            if (err.Code == "BAD_INPUT")
+                return (Wire.Text(new ResourceReadFailure(false, "BAD_INPUT", "分段读取范围参数无效或越界。")), [], true, null);
+            return (Wire.Text(new ResourceReadFailure(false, "(MISSING)", "(MISSING)")), [], true, null);
+        }
+        catch (OperationCanceledException)
+        {
+            return (Wire.Text(new ResourceReadFailure(false, "REVOKED", "授权已撤回，迟到结果未交付。")), [], true, null);
+        }
+        finally
+        {
+            if (candidate != null && linked != null)
+            {
+                lock (resourceSync)
+                {
+                    if (ReferenceEquals(candidate.InFlight, linked)) candidate.InFlight = null;
+                }
+            }
+            linked?.Dispose();
         }
     }
 }

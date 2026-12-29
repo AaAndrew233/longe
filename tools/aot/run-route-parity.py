@@ -50,7 +50,8 @@ SECURITY_HEADERS = (
 POST_SAMPLES = {
     200: ("ticket", "terminal/model", "terminal/sources", "preferences", "rail", "rail/groups",
           "references/resolve", "storage/audit", "storage/recheck", "storage/scan", "void"),
-    400: ("developer", "developer/pack", "preview", "shiye/migrate", "shiye/capture/prepare", "shiye/capture", "source/{key}"),
+    400: ("developer", "developer/pack", "preview", "shiye/migrate", "shiye/capture/prepare", "shiye/capture",
+          "source/{key}", "network/loopback", "accounts/revoke-app", "accounts/sign-out"),
     401: ("session",),
     403: ("shutdown", "authority", "developer/folder", "preferences/instructions-folder",
           "remote/cards/{cardId}/confirm", "remote/cards/{cardId}/reject", "remote/devices/{deviceId}/revoke",
@@ -58,13 +59,15 @@ POST_SAMPLES = {
           "team/connect", "team/decision", "team/disconnect", "team/forget", "team/invite", "team/object",
           "team/policy", "team/preview", "team/private", "team/quote", "team/revoke"),
     404: ("wiring/revoke", "usage", "call", "picker", "service", "shelf", "views",
-          "views/{viewId}/attach", "views/{viewId}/close", "worker/retry"),
+          "views/{viewId}/attach", "views/{viewId}/close", "worker/retry",
+          "network/request", "accounts/consent-preview", "accounts/connect",
+          "accounts/login/{loginId}/cancel", "accounts/status"),
     409: ("terminal/claim", "terminal/close", "terminal/input", "terminal/open", "terminal/resize",
           "terminal/shell", "wiring/confirm", "actions", "storage/clean",
           "storage/sessions/delete", "trial"),
 }
 MISSING_GET = ("export/{key}", "files/{key}", "history/{key}", "open/{key}",
-               "receipt/{key}/{requestId}", "source/{key}", "views/{viewId}")
+               "receipt/{key}/{requestId}", "source/{key}", "views/{viewId}", "accounts/login/{loginId}")
 EXPECTED_STATUS = {("POST", "/api/" + path): status
                    for status, paths in POST_SAMPLES.items() for path in paths}
 EXPECTED_STATUS.update({("GET", "/api/" + path): 404 for path in MISSING_GET})
@@ -429,7 +432,8 @@ def fill_route(path: str) -> str:
             .replace("{id}", "b" * 32)
             .replace("{key}", "0" * 64)
             .replace("{requestId}", "0" * 32)
-            .replace("{viewId}", "0" * 32))
+            .replace("{viewId}", "0" * 32)
+            .replace("{loginId}", "0" * 32))
 
 
 def sample_body(path: str) -> bytes:
@@ -481,6 +485,14 @@ def sample_body(path: str) -> bytes:
         "/api/wiring/revoke": {"user": "0" * 64, "provider": "1" * 64, "interface": "a.b.c@1", "userRevision": 0, "providerRevision": 0},
         "/api/shelf": {"id": "missing"},
         "/api/source/{key}": {"text": "", "name": "x", "version": "1.0.0"},
+        "/api/network/loopback": {"origin": "https://not-loopback.invalid", "allowed": False},
+        "/api/network/request": {"key": "0" * 64, "generation": 1, "token": "0" * 64,
+                                 "destination": "missing", "path": "/open/v1/books", "method": "GET"},
+        "/api/accounts/consent-preview": {"appKey": "0" * 64, "slotId": "missing"},
+        "/api/accounts/connect": {"appKey": "0" * 64, "slotId": "missing"},
+        "/api/accounts/revoke-app": {"appKey": "not-a-key", "slotId": "missing"},
+        "/api/accounts/sign-out": {"issuer": "not-an-origin", "clientId": "missing"},
+        "/api/accounts/status": {"key": "0" * 64, "generation": 1, "token": "0" * 64, "slot": "missing"},
     }
     return json.dumps(bodies.get(path, {})).encode("utf-8")
 

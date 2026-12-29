@@ -85,15 +85,17 @@ public sealed partial class AgentDesk
                     AddSource(src);
             }
 
-            // 2. Authoritative referenced note URIs on the accepted turn resolved against an actual resource grant.
+            // 2. Authoritative referenced resource URIs on the accepted turn resolved against an actual resource grant.
             if (acceptedEntry?.Item.ReferencedUris is { Length: > 0 } uris)
             {
+                var registry = EffectiveReferenceRegistry;
                 foreach (var uri in uris)
                 {
-                    var parsed = ReferenceParser.ParseUri(uri, EffectiveReferenceRegistry);
-                    if (!parsed.Ok || parsed.Reference is not { Kind: "note", IsItemAddress: true } refObj) continue;
+                    var parsed = ReferenceParser.ParseUri(uri, registry);
+                    if (!parsed.Ok || parsed.Reference is not { IsItemAddress: true } refObj) continue;
+                    if (!registry.TryGet(refObj.Kind, out var spec) || spec is not { UsesResourceGrant: true }) continue;
                     var grant = FindGrantForBook(s, refObj.Id, answerSeq);
-                    if (grant == null) continue;
+                    if (grant == null || !spec.MatchesProvider(grant.AppIdentity)) continue;
                     var isShiye = !string.IsNullOrEmpty(bundledShiyeIdentity) &&
                         string.Equals(grant.AppIdentity, bundledShiyeIdentity, StringComparison.Ordinal);
                     AddSource(new TurnMaterialSource(
@@ -113,7 +115,7 @@ public sealed partial class AgentDesk
                     e.Seq < answerSeq &&
                     e.Item.Task == taskId &&
                     e.Item.Kind == "tool" &&
-                    e.Item.Code == ResourceGrantPolicy.ToolName);
+                    ResourceGrantPolicy.IsReadTool(e.Item.Code));
                 if (readInTurn)
                 {
                     var grant = FindLatestGrantBefore(s, answerSeq);
