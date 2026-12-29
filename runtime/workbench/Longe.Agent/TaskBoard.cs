@@ -266,7 +266,7 @@ internal static class TaskBoardDecisions
                             NeedsYou = false,
                             Anomaly = false
                         }, false),
-                    (TaskBoardColumn.Review, TaskBoardColumn.Doing) =>
+                    (TaskBoardColumn.Review, TaskBoardColumn.Doing) when s.HasActiveSession =>
                         new(TaskBoardStepOutcome.Applied, s with
                         {
                             Column = TaskBoardColumn.Doing,
@@ -1294,7 +1294,7 @@ internal sealed class TaskBoardEngine : IDisposable
     }
 
     private static int CountDoingLocked(PersistedBoard board) =>
-        board.Cards.Count(c => c.Column == TaskBoardColumn.Doing);
+        board.Cards.Count(c => c.Column == TaskBoardColumn.Doing && (c.HasActiveSession || c.Dispatching));
 
     private static TaskBoardCardRecord ApplyModel(TaskBoardCardRecord card, TaskBoardCardModel m, DateTimeOffset now) =>
         card with

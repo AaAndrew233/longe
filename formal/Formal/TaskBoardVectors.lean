@@ -130,6 +130,7 @@ def stepVectors : List String :=
       ("followup-todo-invalid", todoIdle, .humanFollowUp, baseEnv 1),
       ("human-move-doing-to-todo", doingActive, .humanMove .todo, baseEnv 3),
       ("human-move-review-to-todo", reviewCard, .humanMove .todo, baseEnv 6),
+      ("human-move-sessionless-review", { reviewCard with hasActiveSession := false }, .humanMove .doing, baseEnv 6),
       ("human-move-review-to-doing", reviewCard, .humanMove .doing, { baseEnv 6 with doingCount := 2, effectiveParallel := 2 }),
       ("human-move-review-to-done", reviewCard, .humanMove .done, baseEnv 6),
       ("human-move-doing-to-done-ok", doingActive, .humanMove .done, baseEnv 3),

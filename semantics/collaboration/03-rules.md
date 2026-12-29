@@ -133,7 +133,7 @@ App/项目元数据、任务正文、Agent 产出的技能、知识图谱边及�
 
 ## CR-27 返工流转与 parallel 并发配额协作（要形式化 · #234）
 
-卡片从 `doing` 迁入 `review` 后释放 `parallel` 自动补位名额。人在 `review` 列拖回 `doing` 或向关联会话发出显式追问触发返工时，迁移为 `doing`（清除旧 `completedSeq` 与 `needsYou`）；人工显式返工优先放行（即使当前 `doing` 数已达 `parallel` 上限也不拒绝），但不额外触发其他 `todo` 卡片自动补位。首次派发（含人工启动）须有空余名额。自动补位仅在当前占用配额的 `doing` 卡片数严格小于 `effectiveParallel` 时从 `todo` 按序启动，且永不超越配额上限。
+卡片从 `doing` 迁入 `review` 后释放 `parallel` 自动补位名额。人在 `review` 列拖回 `doing` 或向关联会话发出显式追问触发返工时，迁移为 `doing`（清除旧 `completedSeq` 与 `needsYou`）；人工显式返工优先放行（即使当前 `doing` 数已达 `parallel` 上限也不拒绝），但不额外触发其他 `todo` 卡片自动补位。未曾派发且没有会话的卡片须先退回待办再启动，不占返工名额。首次派发（含人工启动）须有空余名额。自动补位仅在当前占用配额的 `doing` 卡片数严格小于 `effectiveParallel` 时从 `todo` 按序启动，且永不超越配额上限。
 
 ## CR-28 Git 项目多卡并行托管 Worktree 隔离与非 Git 串行退化（#234、#230）
 

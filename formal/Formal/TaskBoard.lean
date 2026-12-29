@@ -243,7 +243,8 @@ def stepCard (s : CardState) (op : CardOp) (env : DispatchEnv) : StepResult :=
             needsYou := false
             anomaly := false }, false⟩
       | .review, .doing =>
-          ⟨.applied, { s with
+          if !s.hasActiveSession then ⟨.rejectedInvalidTransition, s, false⟩
+          else ⟨.applied, { s with
             column := .doing
             revision := s.revision + 1
             pendingReviewSeq := none
@@ -418,7 +419,7 @@ theorem applied_user_op_bumps_revision
     simp only [stepCard] at happ ⊢
     by_cases h1 : (env.expectedRev != s.revision) = true; · simp [h1] at happ
     cases hc : s.column <;> cases target <;> simp [h1, hc] at happ ⊢
-    cases hd : s.dispatching <;> simp [hd] at happ ⊢
+    all_goals cases hd : s.dispatching <;> cases hs : s.hasActiveSession <;> simp [hd, hs] at happ ⊢
 
 theorem stale_revision_rejects_user_op
     (s : CardState) (op : CardOp) (env : DispatchEnv)
@@ -557,6 +558,6 @@ theorem done_only_by_human
       simp only [stepCard] at hdone
       by_cases h1 : (env.expectedRev != s.revision) = true
       · simp [h1] at hdone; exact False.elim (hnot hdone)
-      · cases hc : s.column <;> cases target <;> simp [h1, hc] at hdone hnot ⊢
+      · cases hc : s.column <;> cases target <;> cases hs : s.hasActiveSession <;> simp [h1, hc, hs] at hdone hnot ⊢
 
 end Formal.TaskBoard

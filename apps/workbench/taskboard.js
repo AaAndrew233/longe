@@ -214,7 +214,7 @@ function renderTaskBoardCard(c,snap){
     if(!c.dispatching)actBtn('标记完成','outline',()=>tbMutate({action:'moveCard',expectedBoardRevision:snap.boardRevision,cardId:c.id,expectedCardRevision:c.revision,targetColumn:'done'}))
   } else if(c.column==='review'){
     if(c.sessionId)actBtn('打开会话','outline',()=>tbOpenSession(c.sessionId,false))
-    actBtn('打回返工','outline',()=>tbMutate({action:'moveCard',expectedBoardRevision:snap.boardRevision,cardId:c.id,expectedCardRevision:c.revision,targetColumn:'doing'},'已移回进行中。'))
+    if(c.sessionId)actBtn('打回返工','outline',()=>tbMutate({action:'moveCard',expectedBoardRevision:snap.boardRevision,cardId:c.id,expectedCardRevision:c.revision,targetColumn:'doing'},'已移回进行中。'))
     actBtn('验收完成','primary',()=>tbMutate({action:'moveCard',expectedBoardRevision:snap.boardRevision,cardId:c.id,expectedCardRevision:c.revision,targetColumn:'done'},'已标记完成。'))
     actBtn('退回待办','outline',()=>tbMutate({action:'moveCard',expectedBoardRevision:snap.boardRevision,cardId:c.id,expectedCardRevision:c.revision,targetColumn:'todo'}))
   } else {
