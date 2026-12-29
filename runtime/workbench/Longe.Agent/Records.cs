@@ -123,8 +123,9 @@ internal sealed record Usage(int Input, int Output, int Reasoning=0, decimal? Al
 internal sealed record RequestInfo(Stage Stage, string Label, string Destination, bool External,
     string Instruction, string[] Tools, int Capacity, int Reserve, int MaxInput,
     int EstimatedInput, int MessageCount, string? TargetId=null, string[]? Instructions=null,
-    int? EffectiveMaxTokens=null, bool? MaxTokensClamped=null);
-internal sealed record RequestTime(long ElapsedMs, long? FirstTextMs=null, long? LocalStallMs=null);
+    int? EffectiveMaxTokens=null, bool? MaxTokensClamped=null, int? EffectiveMaxInput=null,
+    Core.ContextReading? Context=null);
+internal sealed record RequestTime(long ElapsedMs, long? FirstTextMs=null, int? InputOverrun=null, long? LocalStallMs=null);
 internal sealed record Branch(string Parent,long Through,long RedactedThrough,string Title);
 internal sealed record ProjectRelation(string Parent,string Child,int Distance);
 internal sealed record Note(string Kind, string Text="", string? Task=null, JobState? Phase=null,
@@ -132,6 +133,7 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     string? Code=null, DocumentFact? Document=null, string? Step=null, Usage? Usage=null,
     SourceStamp[]? Sources=null, long[]? References=null, long? DraftVersion=null, string? Project=null,
     RequestInfo? Options=null, RequestTime? Timing=null, Branch? Origin=null, ProjectRelation[]? Links=null,
+    ContextBoundary? MeterBoundary=null, RuntimeStamp? RuntimeContext=null,
     SkillStamp? Skill=null, MethodStamp? Method=null, MethodFact? Finding=null,
     TodoItem[]? Todos=null, AskItem[]? Questions=null, string? Lead=null, AttachmentStamp[]? Attachments=null,
     long? Generation=null, CapabilityStamp? Capability=null,
@@ -165,6 +167,7 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     // D-108 (#273, #274, #275). Closed-set Longe-formatted summary & optional quota recovery time (NEVER upstream raw text, R-8).
     string? Detail=null,
     DateTimeOffset? ResetAt=null,
+    bool? ProjectInput=null,
     long? MemoryAnchorSeq=null,
     SensitivityLevel? PendingMemoryLevel=null,
     MemoryDelivery? Delivery=null,
@@ -223,6 +226,7 @@ internal sealed class Conversation(string id)
     internal bool CrossProjectArchiveSearch { get; private set; }
     internal List<Longe.Agent.Core.Memory.MemorySnapshotRecord> MemorySnapshots { get; } = [];
     internal long? LastSummarySeq { get; private set; }
+    internal long ClockCutoff { get; private set; }
     // R-22, D-36, D-40. The owner's choice for this conversation (default: ask). A branch keeps it.
     internal AccessMode Mode { get; private set; }=AccessMode.Ask;
     internal bool Named { get; private set; }
@@ -365,6 +369,8 @@ internal sealed class Conversation(string id)
         };
         if (note.ReferenceWatermark is { } wm)
             ReferenceWatermark=SensitivityPolicy.Raise(ReferenceWatermark,wm);
+        // S-12. Rebuild this boundary from durable facts for both live and inherited prefixes.
+        if (note.Kind is "summary" or "turnCheckpoint") ClockCutoff=frame.Seq;
         if (note.Kind=="agent") Executor=note.Code ?? "longe";
         // D-27. Older records used the local script implicitly. No new conversation does.
         if (note.Kind=="created")
