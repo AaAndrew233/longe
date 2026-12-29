@@ -34,6 +34,8 @@ public sealed record DeskBinding(string Identity, string Store, long Generation,
     public Func<ReferenceRegistry>? ReferenceRegistryProvider { get; init; }
     public Func<ParsedReference, (ReferenceAccessContext Context, ReferenceTargetObject Target)?>? ReferenceResolver { get; init; }
     public Func<string, bool, SensitivityLevel>? ModelMaxSensitivity { get; init; }
+    // D-108 (#273, #274). Live runtime guard & stream watchdog thresholds from Host trusted settings.
+    public Func<Longe.Agent.Core.AgentGuardSettings>? GuardSettings { get; init; }
 }
 // R-8, D-41, D-59. Only the Host names this place, and only for the workbench bundled with it. Earlier lists
 // the partitions the same bundled workbench used under older development signatures.
@@ -123,7 +125,7 @@ internal sealed record RequestInfo(Stage Stage, string Label, string Destination
     int EstimatedInput, int MessageCount, string? TargetId=null, string[]? Instructions=null,
     int? EffectiveMaxTokens=null, bool? MaxTokensClamped=null, int? EffectiveMaxInput=null,
     Core.ContextReading? Context=null);
-internal sealed record RequestTime(long ElapsedMs, long? FirstTextMs=null, int? InputOverrun=null);
+internal sealed record RequestTime(long ElapsedMs, long? FirstTextMs=null, int? InputOverrun=null, long? LocalStallMs=null);
 internal sealed record Branch(string Parent,long Through,long RedactedThrough,string Title);
 internal sealed record ProjectRelation(string Parent,string Child,int Distance);
 internal sealed record Note(string Kind, string Text="", string? Task=null, JobState? Phase=null,
@@ -162,6 +164,11 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     // #228, Host R-58. Ordered URI pointers ONLY (never 600-char card summaries) + monotonic sensitivity watermark.
     string[]? ReferencedUris=null,
     SensitivityLevel? ReferenceWatermark=null,
+    // R-3, T-94 (#277 Tier A). Short summary of an announced-but-unexecuted next step on terminal answer.
+    string? AnnouncedAction=null,
+    // D-108 (#273, #274, #275). Closed-set Longe-formatted summary & optional quota recovery time (NEVER upstream raw text, R-8).
+    string? Detail=null,
+    DateTimeOffset? ResetAt=null,
     bool? ProjectInput=null,
     long? MemoryAnchorSeq=null,
     SensitivityLevel? PendingMemoryLevel=null,
@@ -190,6 +197,40 @@ internal sealed record ColdReviewMeta(string OriginKind,string OriginLabel,bool 
 internal sealed record DeviationAttributionRecord(string Task,string Path,string Kind,string? Note=null);
 internal sealed record ColdReviewTriageRecord(string ReviewId,string Task,string Status,string? Reason=null);
 internal sealed record Entry(long Seq, DateTimeOffset Time, Note Item);
+
+// D-109, #278. Lifecycle of one accepted in-turn steering input: queued -> delivered | notDelivered.
+internal sealed class SteerRecord(string requestId,string taskId,string? fingerprint,string text,
+    AttachmentStamp[] attachments,long acceptedSeq)
+{
+    internal string RequestId { get; } = requestId;
+    internal string TaskId { get; } = taskId;
+    internal string? Fingerprint { get; } = fingerprint;
+    internal string Text { get; } = text;
+    internal AttachmentStamp[] Attachments { get; } = attachments;
+    internal long AcceptedSeq { get; } = acceptedSeq;
+    internal string Status { get; private set; } = "queued";
+    internal string? DeliveredStep { get; private set; }
+    internal long? SettledSeq { get; private set; }
+    internal string? NotDeliveredCode { get; private set; }
+    internal string StateKind => Status switch
+    {
+        "delivered" => "steerDelivered",
+        "notDelivered" => "steerNotDelivered",
+        _ => "steerAccepted"
+    };
+    internal void MarkDelivered(string? step,long seq)
+    {
+        Status="delivered";
+        DeliveredStep=step;
+        SettledSeq=seq;
+    }
+    internal void MarkNotDelivered(string? code,long seq)
+    {
+        Status="notDelivered";
+        NotDeliveredCode=code;
+        SettledSeq=seq;
+    }
+}
 
 // Memory is only a projection. Monotonic sequence, workspace binding and hash chain belong to disk.
 internal sealed class Conversation(string id)
@@ -254,6 +295,7 @@ internal sealed class Conversation(string id)
     internal void MarkBroken() => Broken = true;
     internal readonly Dictionary<string,Note> Requests=new(StringComparer.Ordinal);
     internal readonly Dictionary<string,TurnLedger> Turns=new(StringComparer.Ordinal);
+    internal readonly Dictionary<string,SteerRecord> Steers=new(StringComparer.Ordinal);
     internal readonly Dictionary<string,ExecutionResourceSnapshot> Resources=new(StringComparer.Ordinal);
     internal readonly Dictionary<string,GrantLedger> Grants=new(StringComparer.Ordinal);
     internal readonly List<TurnCheckpointRecord> Checkpoints=[];
@@ -294,6 +336,34 @@ internal sealed class Conversation(string id)
             if (note.Kind=="accepted" && !string.IsNullOrEmpty(note.Task) && Turns.ContainsKey(note.Task))
                 throw new DeskError("HISTORY_BROKEN");
         }
+        // R-2, R-3, D-109 (#278). Turn-steering journal invariants mirrored from Formal.TurnSteering.
+        if (note.Kind=="steerAccepted")
+        {
+            if (!Wire.ValidId(note.Request) || Requests.ContainsKey(note.Request!) ||
+                string.IsNullOrEmpty(note.Task) || note.Task!=Task || !Turns.TryGetValue(note.Task, out var steerTurn) ||
+                IsTerminal(steerTurn.Phase) || steerTurn.Phase==JobState.Stopping)
+                throw new DeskError("HISTORY_BROKEN");
+            if (note.Generation!=null && steerTurn.Generation!=null && note.Generation!=steerTurn.Generation)
+                throw new DeskError("HISTORY_BROKEN");
+            if (Steers.Values.Count(st=>st.TaskId==note.Task && st.Status=="queued")>=Longe.Agent.Core.TurnSteeringCore.MaxQueue)
+                throw new DeskError("HISTORY_BROKEN");
+        }
+        else if (note.Kind=="steerDelivered")
+        {
+            if (!Wire.ValidId(note.Request) || !Steers.TryGetValue(note.Request!, out var st) ||
+                st.TaskId!=note.Task || st.Status!="queued" || string.IsNullOrEmpty(note.Step) ||
+                string.IsNullOrEmpty(note.Task) || !Turns.TryGetValue(note.Task, out var steerTurn) ||
+                steerTurn.Phase!=JobState.Running)
+                throw new DeskError("HISTORY_BROKEN");
+            if (note.Generation!=null && steerTurn.Generation!=null && note.Generation!=steerTurn.Generation)
+                throw new DeskError("HISTORY_BROKEN");
+        }
+        else if (note.Kind=="steerNotDelivered")
+        {
+            if (!Wire.ValidId(note.Request) || !Steers.TryGetValue(note.Request!, out var st) ||
+                st.TaskId!=note.Task || st.Status!="queued")
+                throw new DeskError("HISTORY_BROKEN");
+        }
         if (note.Phase!=null)
         {
             var effectiveTask=note.Kind=="accepted" ? note.Task : Task;
@@ -313,6 +383,9 @@ internal sealed class Conversation(string id)
                 if (from==JobState.Waiting && to==JobState.Completed)
                     throw new DeskError("HISTORY_BROKEN");
                 if (from is JobState.Accepted or JobState.Running && to==JobState.Declined)
+                    throw new DeskError("HISTORY_BROKEN");
+                // R-3, D-109 (#278). Every queued steering input must be settled before a turn ends.
+                if (IsTerminal(to) && Steers.Values.Any(st=>st.TaskId==effectiveTask && st.Status=="queued"))
                     throw new DeskError("HISTORY_BROKEN");
             }
         }
@@ -426,11 +499,27 @@ internal sealed class Conversation(string id)
             Model=note.Model ?? throw new DeskError("HISTORY_BROKEN");
             Effort=note.Effort;
         }
-        if (note.Kind=="draft" || note.Kind=="accepted" && note.DraftVersion==DraftVersion && Draft==note.Text)
+        if (note.Kind=="draft" ||
+            (note.Kind is "accepted" or "steerAccepted" && note.DraftVersion==DraftVersion && Draft==note.Text &&
+             DraftFiles.Select(f=>f.Id).SequenceEqual((note.Attachments ?? []).Select(f=>f.Id))))
         {
             Draft=note.Kind=="draft" ? note.Text : "";
             DraftFiles=note.Kind=="draft" ? note.Attachments ?? [] : [];
             DraftVersion=frame.Seq;
+        }
+        if (note.Kind=="steerAccepted")
+        {
+            Requests.Add(note.Request!,note);
+            Steers[note.Request!]=new SteerRecord(note.Request!,note.Task!,note.Fingerprint,note.Text,
+                note.Attachments ?? [],frame.Seq);
+        }
+        else if (note.Kind=="steerDelivered" && note.Request!=null && Steers.TryGetValue(note.Request, out var deliveredSteer))
+        {
+            deliveredSteer.MarkDelivered(note.Step,frame.Seq);
+        }
+        else if (note.Kind=="steerNotDelivered" && note.Request!=null && Steers.TryGetValue(note.Request, out var returnedSteer))
+        {
+            returnedSteer.MarkNotDelivered(note.Code,frame.Seq);
         }
         if (note.Kind is "accepted" or "voided")
         {
