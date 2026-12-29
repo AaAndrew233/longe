@@ -145,7 +145,7 @@ public sealed class TurnSteeringTests
             Assert.Equal("completed", finalState.GetProperty("phase").GetString());
             Assert.Equal(2, model.Seen.Count);
 
-            // Verify journal ordering: toolStarted < steerAccepted < toolResult < steerDelivered < step 2 modelIntent.
+            // Verify journal ordering: toolStarted < steerAccepted < toolResult < step 2 modelIntent < dispatch < steerDelivered.
             var history = t.History().EnumerateArray().ToArray();
             long SeqOf(Func<JsonElement, bool> match) =>
                 history.First(e => match(e.GetProperty("item"))).GetProperty("seq").GetInt64();
@@ -156,8 +156,11 @@ public sealed class TurnSteeringTests
             var secondIntentSeq = history.Where(e => e.GetProperty("item").GetProperty("kind").GetString() == "modelIntent")
                 .Skip(1).First().GetProperty("seq").GetInt64();
             Assert.True(toolStartedSeq < steerAcceptedSeq);
-            Assert.True(toolResultSeq < steerDeliveredSeq);
-            Assert.True(steerDeliveredSeq < secondIntentSeq);
+            var secondDispatchSeq = history.Where(e => e.GetProperty("item").GetProperty("kind").GetString() == "dispatch")
+                .Skip(1).First().GetProperty("seq").GetInt64();
+            Assert.True(toolResultSeq < secondIntentSeq);
+            Assert.True(secondIntentSeq < secondDispatchSeq);
+            Assert.True(secondDispatchSeq < steerDeliveredSeq);
 
             // Step 2 model turn receives the steered user message right after the closed tool result.
             var step2 = model.Seen[1];

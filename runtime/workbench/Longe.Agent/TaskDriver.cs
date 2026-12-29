@@ -1298,21 +1298,6 @@ public sealed partial class AgentDesk
                             EffectiveMaxTokens=job.Snapshot.DynamicOutputCeiling ? budget.EffectiveMaxTokens : null
                         };
                         job.Model.Preflight(turn);
-                        if (steerProposedMessages!=null)
-                        {
-                            foreach (var st in steerBatch!)
-                            {
-                                log.Append(job.Session,new Note("steerDelivered",st.Text,job.Id,
-                                    Request:st.Request,Step:step,
-                                    Attachments:st.Attachments.Length==0 ? null : st.Attachments,
-                                    References:[st.AcceptedSeq],Generation:binding.Generation));
-                            }
-                            job.Messages.Clear();
-                            job.Messages.AddRange(steerProposedMessages);
-                            if (steerBatch!.Any(st=>st.Attachments.Length>0))
-                                job.TurnHadExternalOrToolOutput=true;
-                            job.SteerQueue.Clear();
-                        }
                         // D-28 / #63 / D-111 (#299). Record configured Reserve separately from actual EffectiveMaxTokens.
                         var s=job.Snapshot;
                         var options=new RequestInfo(turn.Stage,s.Label,s.Destination,s.External,
@@ -1337,6 +1322,22 @@ public sealed partial class AgentDesk
                         job.Streaming=true;
                         pending=job.Model.BeginAsync(turn,OnText,token);
                         phase=AttemptPhase.Dispatched;
+                        // D-109. A preflight or intent alone cannot acknowledge delivery.
+                        if (steerProposedMessages!=null)
+                        {
+                            foreach (var st in steerBatch!)
+                            {
+                                log.Append(job.Session,new Note("steerDelivered",st.Text,job.Id,
+                                    Request:st.Request,Step:step,
+                                    Attachments:st.Attachments.Length==0 ? null : st.Attachments,
+                                    References:[st.AcceptedSeq],Generation:binding.Generation));
+                            }
+                            job.Messages.Clear();
+                            job.Messages.AddRange(steerProposedMessages);
+                            if (steerBatch!.Any(st=>st.Attachments.Length>0))
+                                job.TurnHadExternalOrToolOutput=true;
+                            job.SteerQueue.Clear();
+                        }
                     }
                 },token).ConfigureAwait(false);
                 reply=await (pending ?? throw new DeskError("DENIED")).ConfigureAwait(false);
