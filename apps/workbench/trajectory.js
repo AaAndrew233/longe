@@ -309,6 +309,7 @@ function inspectRow(row){
         ? options.effectiveMaxTokens.toLocaleString()+'（按余量调低，配置上限 '+options.reserve.toLocaleString()+'）'
         : options.effectiveMaxTokens.toLocaleString()))
     if(row.code&&!['LOCAL_BYTES','PROVIDER'].includes(row.code))summary.push(pair('原因',causes[row.code]||row.code))
+    if(row.detail)summary.push(pair('说明',row.detail))
     if(row.retry)summary.push(pair(row.retryCode==='OVERFLOW_COMPACT_RETRY'?'溢出恢复':'重试',row.retry))
     summary.push(markdown(row.body||row.text||'无内容'))
     if(row.files)summary.push(fileList(row.files,true),...row.files.map(f=>pair(f.name,f.type+' · '+f.size.toLocaleString()+' 字节 · '+f.digest)))
@@ -347,6 +348,7 @@ function inspectRow(row){
         const first=row.timing?.firstTextMs
         list.push(pair('首段文本延迟',elapsed(first)))
         if(first!=null&&row.ms>=first)list.push(pair('生成',elapsed(row.ms-first)))
+        if(row.timing?.localStallMs>0)list.push(pair('本机阻塞',elapsed(row.timing.localStallMs)))
         if(!row.local&&row.usage?.output&&first!=null&&row.ms>first)
           list.push(pair('吞吐量',Math.round(1000*row.usage.output/(row.ms-first))+' tok/s'))
       }
