@@ -305,6 +305,16 @@ function renderEvent(entry,replay=false){
   if(e.kind==='accepted'&&(e.method||e.executor==='liupei'))block.append(methodNote(e.method,e.executor,e.methodOptions))
   if(type==='answer'){
     const accepted=events.find(x=>x.item.kind==='accepted'&&x.item.task===e.task)
+    for(const stamp of accepted?.item.segments||[]){
+      const source=accepted.item.materialSources?.find(s=>s.pointer===stamp.pointer)
+      const link=button('出处 · '+(source?.bookTitle||stamp.pointer),()=>Longe.openReference(stamp.pointer),'refLink')
+      link.title=stamp.pointer
+      link.dataset.refUri=stamp.pointer
+      block.append(link)
+      if(replay)Longe.replayMaterial(session,stamp.pointer).then(ok=>{
+        if(!ok){link.disabled=true;link.textContent='出处不可用 (MISSING)'}
+      }).catch(()=>{link.disabled=true;link.textContent='出处不可用 (MISSING)'})
+    }
     const seat=events.find(x=>x.item.kind==='modelIntent'&&x.item.task===e.task)?.item.model?.replace(/^agent:/,'')
     if(isLocalAgent(seat)){
       const head=node('div',null,'row deliveryHead')

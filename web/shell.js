@@ -2315,7 +2315,7 @@ async function scoped(target,payload,data) {
   if (data.operation!=='service' || (!valid && !['list','search','skills','organization','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))) throw failure('DENIED')
   const key='longe:request:'+target.key+':'+session
   if (op==='pending') return JSON.parse(sessionStorage.getItem(key)||'null')
-  if (!['list','search','organize','organization','fork','reference','create','snapshot','draft','attach','detach','attachment','erase','lookup','submit','void','stop','answer','output','compress','reconcile','reattach','resourceState','resourceWriteState','noteReferences','skills','files','find','coldReviewStop','attributeDeviation','triageColdReview','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))
+  if (!['list','search','organize','organization','fork','reference','create','snapshot','draft','attach','detach','attachment','erase','lookup','submit','void','stop','answer','output','compress','reconcile','reattach','materialCard','resourceState','resourceWriteState','noteReferences','skills','files','find','coldReviewStop','attributeDeviation','triageColdReview','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))
     throw failure('DENIED')
   if (op==='submit' && typeof input.request==='string') {
     const pending=JSON.parse(sessionStorage.getItem(key)||'null')
@@ -2491,6 +2491,7 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
         // M15 #332. Asks the trusted Host window to open the explicit cross-identity Shiye migration dialog.
         openShiyeMigration:()=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ openShiyeMigration:true }) }) },
         // M15 #333. User-triggered one-click capture of one Workbench Q&A answer into Shiye Notes via trusted Host flow.
+        replayMaterial:(session,uri)=>call('replayMaterial',{session,uri}),
         captureNote:(session,answerSeq)=>call('noteCapture',{session,answerSeq}),
         // M15 #334 (S-82, R-87). Open a registered longe:// pointer via the Host kind registry (never spoofed apps).
         openReference:uri=>call('openReference',uri),
@@ -3131,6 +3132,15 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
           else if (data.text==='cleanup') openStorage(el('openSettings'),true)
           reply({value:null})
         }
+        return
+      }
+      if (operation==='replayMaterial') {
+        if (target!==homePage() || target.expired) return reply({error:'DENIED'})
+        const {session,uri}=data.text||{}
+        try {
+          const res=await api('references/resolve',{key:target.key,generation:target.generation,token:payload.token,session,uri})
+          reply({value:res.status==='card'})
+        } catch { reply({value:false}) }
         return
       }
       if (operation==='noteCapture') {
