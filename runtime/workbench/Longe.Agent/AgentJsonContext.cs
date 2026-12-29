@@ -251,7 +251,7 @@ internal sealed record SnapshotView(
     PendingProjectPlanAmendView? PendingProjectPlanAmend, ProjectPlanRecord? ActivePlan,
     string? Action, int BackgroundCount, bool HasBackground, AccessMode? Access, string Agent, bool Folder,
     WorktreeCleanedView? WorktreeCleaned, string Stream, int StreamCursor,
-    long Frame, string? Attempt, long Generation, CapabilityStamp? Capability, ResourceGrantStateView Resource, TurnView? Turn,
+    long Frame, string? Attempt, long Generation, CapabilityStamp? Capability, ResourceGrantStateView Resource, ResourceWriteStateView ResourceWrite, TurnView? Turn,
     TurnCheckSummary[] TurnChecks, bool HostVerifying, DeliveryMetricsSummary DeliveryMetrics,
     InstructionHealthView? Instructions, SkillCriteriaLink[] SkillCriteria,
     ColdReviewView[] ColdReviews, NormsCheckupView[] NormsCheckups,
@@ -355,13 +355,14 @@ internal sealed record OrgLinkReply(long Seq, bool Detached, string? DetachedFro
     bool GroupDisbanded, bool OrganizationSyncPending, long OrgRevision);
 internal sealed record NoteSummary(string Id, string Title, string Uri);
 internal sealed record NoteList(string Status, string? ProviderKey, string? AppName,
-    string? BookId, string? BookName, NoteSummary[] Items);
+    string? BookId, string? BookName, NoteSummary[] Items, bool? HasWorker = null);
 
 internal sealed record ResourceChoiceDigest(string Id, long Seq, string Executor, string Model,
     ModelProfile? Profile, ExternalResourceProvider Provider);
 internal sealed record ResourceIdentityDigest(string AppIdentity, string ResourceId);
 internal sealed record ProviderChoiceView(string AppKey, string AppIdentity, string AppName, string Publisher,
-    long AppGeneration, string InterfaceId, string StatusCode, bool Usable, bool? ProviderUp = null, string? Stamp = null);
+    long AppGeneration, string InterfaceId, string StatusCode, bool Usable, bool? ProviderUp = null, string? Stamp = null,
+    bool? HasWorker = null, bool? IsBundled = null);
 internal sealed record ResourceChoicesView(string Session, string Executor, bool ExternalModel,
     string ModelLabel, ProviderChoiceView[] Providers);
 internal sealed record ResourceContainersView(ProviderChoiceView Provider, ExternalResourceContainer[] Containers,
@@ -501,6 +502,8 @@ internal sealed record WorktreeChoiceView(bool Ok, string Choice, string? Branch
 [JsonSerializable(typeof(Journal.Frame))]
 [JsonSerializable(typeof(Journal.Cursor))]
 [JsonSerializable(typeof(Journal.DeletionMarker))]
+[JsonSerializable(typeof(TurnMaterialSource))]
+[JsonSerializable(typeof(TurnMaterialSource[]))]
 [JsonSerializable(typeof(AnthropicMessagesWire.Thought[]))]
 [JsonSerializable(typeof(SuggestionRecord))]
 [JsonSerializable(typeof(TodoItem[]))]
@@ -663,6 +666,24 @@ internal sealed record WorktreeChoiceView(bool Ok, string Choice, string? Branch
 [JsonSerializable(typeof(ExternalResourceReadResult))]
 [JsonSerializable(typeof(ExternalResourceItemResult))]
 [JsonSerializable(typeof(ResourceGrantMeta))]
+[JsonSerializable(typeof(ResourceWriteCardMeta))]
+[JsonSerializable(typeof(ProposeResourceWriteArgs))]
+[JsonSerializable(typeof(ResourceWriteContainersInput))]
+[JsonSerializable(typeof(ResourceWriteGrantInput))]
+[JsonSerializable(typeof(ResourceWriteRevokeInput))]
+[JsonSerializable(typeof(ResourceWriteCardInput))]
+[JsonSerializable(typeof(ResourceWriteDecideInput))]
+[JsonSerializable(typeof(ResourceWriteReconcileInput))]
+[JsonSerializable(typeof(ResourceWriteCardSummaryView))]
+[JsonSerializable(typeof(ResourceWriteCardDetailView))]
+[JsonSerializable(typeof(ResourceWriteStateView))]
+[JsonSerializable(typeof(RevokeResourceWriteReply))]
+[JsonSerializable(typeof(ResourceWriteDecideReply))]
+[JsonSerializable(typeof(ResourceWriteReconcileReply))]
+[JsonSerializable(typeof(ResourceWriteToolSuccess))]
+[JsonSerializable(typeof(ResourceWriteToolFailure))]
+[JsonSerializable(typeof(ExternalResourceWriteProposeResult))]
+[JsonSerializable(typeof(ExternalResourceWriteApplyResult))]
 [JsonSerializable(typeof(WorktreeChoiceInput))]
 [JsonSerializable(typeof(NoteReferencesInput))]
 [JsonSerializable(typeof(ResolveReferenceInput))]

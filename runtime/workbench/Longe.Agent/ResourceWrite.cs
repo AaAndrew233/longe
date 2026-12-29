@@ -1,0 +1,580 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Longe.Agent;
+
+// M15 #338, M15-11, D-116, D-117, Shiye R-14 / R-15, Workbench R-60.
+// Write-side resource interface (longe.resource.write@1) contracts, pure policy mirrored 1-to-1 by
+// formal/Formal/ResourceWrite.lean, tool schema/parser, diff metrics, and journal metadata records.
+
+public sealed record ExternalResourceWriteProposeResult(
+    bool Ok,
+    string Code,
+    ExternalResourceContainer? Container,
+    ExternalResourceItem? Item,
+    string CurrentDigest,
+    string? Detail = null);
+
+public sealed record ExternalResourceWriteApplyResult(
+    bool Ok,
+    string Code,
+    ExternalResourceContainer? Container,
+    ExternalResourceItem? Item,
+    string PreviousDigest,
+    string NewDigest,
+    string ContentDigest,
+    string? Detail = null);
+
+internal enum ResourceGrantKind
+{
+    None,
+    ReadOnly,
+    WriteGrant
+}
+
+internal enum ResourceWriteGrantStatus
+{
+    Active,
+    Revoked,
+    Expired,
+    StaleGeneration,
+    WiringVoid
+}
+
+internal enum ResourceWriteOp
+{
+    Update,
+    Create,
+    Delete
+}
+
+internal enum ResourceWriteActor
+{
+    User,
+    Agent,
+    AppPage,
+    Executor
+}
+
+internal enum ResourceWriteCardStatus
+{
+    Pending,
+    Accepted,
+    Applied,
+    Rejected,
+    Voided,
+    OutcomeUnknown
+}
+
+internal enum ResourceWriteProposeVerdict
+{
+    ShowCard,
+    DenyReadOnly,
+    DenyNoWriteGrant,
+    DenyDelete,
+    DenyCrossContainer,
+    DenyCrossExecutor,
+    DenyBinding,
+    DenySizeLimit,
+    DenyPendingLimit,
+    DenyStaleDigest
+}
+
+internal enum ResourceWriteAcceptVerdict
+{
+    IssueReceipt,
+    DenyNonUser,
+    DenyCardState,
+    DenyGrantInvalid,
+    DenyDigestDrift
+}
+
+internal enum ResourceWriteApplyVerdict
+{
+    CommitWrite,
+    DenyNotAccepted,
+    DenyReceiptSpent,
+    DenyGrantInvalid,
+    DenyOldDigestMismatch,
+    DenyContentMismatch,
+    DenyDelete
+}
+
+internal enum ResourceWriteReconcileOutcome
+{
+    ConfirmedApplied,
+    ConfirmedUnchanged,
+    DriftedOther,
+    StillUnknown
+}
+
+/// <summary>M15 #338, Shiye R-14 / R-15, Workbench R-60.
+/// Pure decision rules replayed exhaustively against <c>formal/Formal/ResourceWrite.lean</c>.</summary>
+internal static class ResourceWritePolicy
+{
+    internal const string InterfaceId = "longe.resource.write@1";
+    internal const string ToolName = "propose_resource_write";
+    internal const string WriteAction = "write";
+    internal const string ToolVersion = "1.0.0";
+    internal const int MaxWriteBytes = 64 * 1024;
+    internal const int MaxPendingCardsPerTurn = 10;
+    internal const int MaxTitleChars = 120;
+
+    internal static bool WriteGrantValid(ResourceGrantKind kind, ResourceWriteGrantStatus status) =>
+        kind == ResourceGrantKind.WriteGrant && status == ResourceWriteGrantStatus.Active;
+
+    internal static bool WriteBindingsMatch(
+        bool sameSession, bool sameAppIdentity, bool sameAppGeneration,
+        bool sameContainer, bool sameExecutor, bool wiringUsable) =>
+        sameSession && sameAppIdentity && sameAppGeneration &&
+        sameContainer && sameExecutor && wiringUsable;
+
+    internal static ResourceWriteProposeVerdict EvaluatePropose(
+        ResourceGrantKind grantKind, bool grantActive, ResourceWriteOp op,
+        bool sameContainer, bool sameExecutor, bool bindingsOk,
+        bool withinSize, bool underPending, bool baseDigestOk)
+    {
+        if (op == ResourceWriteOp.Delete) return ResourceWriteProposeVerdict.DenyDelete;
+        if (grantKind == ResourceGrantKind.ReadOnly) return ResourceWriteProposeVerdict.DenyReadOnly;
+        if (grantKind == ResourceGrantKind.None || !grantActive) return ResourceWriteProposeVerdict.DenyNoWriteGrant;
+        if (!sameContainer) return ResourceWriteProposeVerdict.DenyCrossContainer;
+        if (!sameExecutor) return ResourceWriteProposeVerdict.DenyCrossExecutor;
+        if (!bindingsOk) return ResourceWriteProposeVerdict.DenyBinding;
+        if (!withinSize) return ResourceWriteProposeVerdict.DenySizeLimit;
+        if (!underPending) return ResourceWriteProposeVerdict.DenyPendingLimit;
+        if (!baseDigestOk) return ResourceWriteProposeVerdict.DenyStaleDigest;
+        return ResourceWriteProposeVerdict.ShowCard;
+    }
+
+    internal static ResourceWriteAcceptVerdict EvaluateAccept(
+        ResourceWriteActor actor, AccessMode _mode, ResourceWriteCardStatus card,
+        bool grantStillValid, bool sameGeneration, bool digestMatches)
+    {
+        if (actor != ResourceWriteActor.User) return ResourceWriteAcceptVerdict.DenyNonUser;
+        if (card != ResourceWriteCardStatus.Pending) return ResourceWriteAcceptVerdict.DenyCardState;
+        if (!grantStillValid || !sameGeneration) return ResourceWriteAcceptVerdict.DenyGrantInvalid;
+        if (!digestMatches) return ResourceWriteAcceptVerdict.DenyDigestDrift;
+        return ResourceWriteAcceptVerdict.IssueReceipt;
+    }
+
+    internal static ResourceWriteApplyVerdict EvaluateApply(
+        ResourceWriteCardStatus card, ResourceWriteOp op,
+        bool receiptFresh, bool grantStillValid, bool sameGeneration,
+        bool oldDigestMatches, bool appliedContentMatches)
+    {
+        if (op == ResourceWriteOp.Delete) return ResourceWriteApplyVerdict.DenyDelete;
+        if (card != ResourceWriteCardStatus.Accepted) return ResourceWriteApplyVerdict.DenyNotAccepted;
+        if (!receiptFresh) return ResourceWriteApplyVerdict.DenyReceiptSpent;
+        if (!grantStillValid || !sameGeneration) return ResourceWriteApplyVerdict.DenyGrantInvalid;
+        if (!oldDigestMatches) return ResourceWriteApplyVerdict.DenyOldDigestMismatch;
+        if (!appliedContentMatches) return ResourceWriteApplyVerdict.DenyContentMismatch;
+        return ResourceWriteApplyVerdict.CommitWrite;
+    }
+
+    internal static ResourceWriteCardStatus InvalidateInFlight(
+        ResourceWriteCardStatus card, bool revoked, bool generationChanged, bool wiringBroken) =>
+        card == ResourceWriteCardStatus.Pending && (revoked || generationChanged || wiringBroken)
+            ? ResourceWriteCardStatus.Voided
+            : card;
+
+    internal static ResourceWriteReconcileOutcome ReconcileUnknown(
+        bool probeSucceeded, bool matchesProposed, bool matchesBefore)
+    {
+        if (!probeSucceeded) return ResourceWriteReconcileOutcome.StillUnknown;
+        if (matchesProposed) return ResourceWriteReconcileOutcome.ConfirmedApplied;
+        if (matchesBefore) return ResourceWriteReconcileOutcome.ConfirmedUnchanged;
+        return ResourceWriteReconcileOutcome.DriftedOther;
+    }
+
+    internal static bool IsAppliedReceipt(ResourceWriteCardStatus card, bool _modelClaimsModified) =>
+        card == ResourceWriteCardStatus.Applied;
+}
+
+/// <summary>M15 #338. Durable session trace metadata for an external write diff card (never stores rejected bodies at provider).</summary>
+internal sealed record ResourceWriteCardMeta(
+    string CardId,
+    string TaskId,
+    string Step,
+    string Proposer,
+    string AppKey,
+    string AppIdentity,
+    string AppName,
+    string AppPublisher,
+    long AppGeneration,
+    string ContainerId,
+    string ContainerName,
+    string ItemId,
+    string Mode,
+    string BeforeTitle,
+    string AfterTitle,
+    int BeforeChars,
+    int AfterChars,
+    int CharDelta,
+    bool MajorChange,
+    string BeforeDigest,
+    string ProposedDigest,
+    string Status,
+    string Decision,
+    // Null fields are left out of the journal, so each one needs a default or the session cannot be read back.
+    string? NewDigest = null,
+    string? ReceiptId = null,
+    string? ReconciledState = null,
+    string? Code = null,
+    string? Message = null);
+
+internal sealed record ProposeResourceWriteArgs(
+    string ContainerId,
+    string Mode,
+    string? ItemId,
+    string? ExpectedDigest,
+    string Title,
+    string Body);
+
+internal sealed record ResourceWriteContainersInput(string Session, string ProviderKey, string? Stamp = null);
+internal sealed record ResourceWriteGrantInput(string Session, string ProviderKey, string ResourceId, string ResourceLabel = "", string? Executor = null, string? Choice = null);
+internal sealed record ResourceWriteRevokeInput(string Session, string? GrantId = null);
+internal sealed record ResourceWriteCardInput(string Session, string CardId);
+internal sealed record ResourceWriteDecideInput(string Session, string CardId, bool Accept);
+internal sealed record ResourceWriteReconcileInput(string Session, string CardId);
+
+internal sealed record ResourceWriteCardSummaryView(
+    string CardId,
+    string TaskId,
+    string Proposer,
+    string AppName,
+    string AppIdentity,
+    string AppPublisher,
+    long AppGeneration,
+    string ContainerId,
+    string ContainerName,
+    string ItemId,
+    string Mode,
+    string BeforeTitle,
+    string AfterTitle,
+    int BeforeChars,
+    int AfterChars,
+    int CharDelta,
+    bool MajorChange,
+    string BeforeDigest,
+    string ProposedDigest,
+    string? NewDigest,
+    string? ReceiptId,
+    string Status,
+    string Decision,
+    bool Applied,
+    string? ReconciledState = null,
+    string? Code = null,
+    string? Message = null);
+
+internal sealed record ResourceWriteCardDetailView(
+    string CardId,
+    string TaskId,
+    string Proposer,
+    string AppKey,
+    string AppName,
+    string AppIdentity,
+    string AppPublisher,
+    long AppGeneration,
+    string ContainerId,
+    string ContainerName,
+    string ItemId,
+    string Mode,
+    string BeforeTitle,
+    string AfterTitle,
+    string BeforeBody,
+    string AfterBody,
+    int BeforeChars,
+    int AfterChars,
+    int CharDelta,
+    double ChangeRatio,
+    bool MajorChange,
+    LineDiff.Change? Change,
+    string BeforeDigest,
+    string ProposedDigest,
+    string? NewDigest,
+    string? ReceiptId,
+    string Status,
+    string Decision,
+    bool Applied,
+    string? ReconciledState = null,
+    string? Code = null,
+    string? Message = null);
+
+internal sealed record ResourceWriteStateView(
+    bool HasGrant,
+    bool HasProviders,
+    bool? Usable = null,
+    string? Status = null,
+    string? GrantId = null,
+    string? AppName = null,
+    string? AppIdentity = null,
+    long? AppGeneration = null,
+    string? ResourceId = null,
+    string? ResourceLabel = null,
+    string? Action = null,
+    string? Executor = null,
+    string? InterfaceId = null,
+    string? ProviderStatus = null,
+    int PendingCount = 0,
+    ResourceWriteCardSummaryView[]? Cards = null);
+
+internal sealed record RevokeResourceWriteReply(int Revoked, int VoidedCards, ResourceWriteStateView State);
+internal sealed record ResourceWriteDecideReply(bool Ok, string Status, string Code, string Message, ResourceWriteCardSummaryView Card);
+internal sealed record ResourceWriteReconcileReply(bool Ok, string Outcome, string Status, string Code, string Message, ResourceWriteCardSummaryView Card);
+
+internal sealed record ResourceWriteToolSuccess(
+    bool Ok,
+    string Status,
+    bool Applied,
+    string CardId,
+    string ContainerId,
+    string ItemId,
+    string Mode,
+    string BeforeDigest,
+    string ProposedDigest,
+    string Message);
+
+internal sealed record ResourceWriteToolFailure(bool Ok, bool Applied, string Code, string Error);
+
+internal static class ResourceWriteTools
+{
+    internal static string ContentDigest(string title, string body) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(title + "\0" + body)));
+
+    internal static int CountRunes(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        var count = 0;
+        foreach (var _ in text.EnumerateRunes()) count++;
+        return count;
+    }
+
+    internal static (int BeforeChars, int AfterChars, int CharDelta, double ChangeRatio, bool MajorChange) ComputeChangeMetrics(
+        string mode, string beforeBody, string afterBody, LineDiff.Change? change)
+    {
+        var beforeChars = CountRunes(beforeBody);
+        var afterChars = CountRunes(afterBody);
+        var delta = afterChars - beforeChars;
+        if (mode == "create" || beforeChars == 0)
+            return (beforeChars, afterChars, delta, afterChars > 0 ? 1.0 : 0.0, true);
+        var denom = Math.Max(beforeChars, afterChars);
+        if (denom == 0) return (0, 0, 0, 0.0, false);
+
+        int deletedRunes = 0, insertedRunes = 0;
+        if (change != null)
+        {
+            foreach (var spot in change.Spots)
+            {
+                foreach (var row in spot.Rows)
+                {
+                    if (row.Mark is not ('-' or '+')) continue;
+                    var changedInRow = 0;
+                    for (var i = 1; i < row.Parts.Length; i += 2)
+                        changedInRow += CountRunes(row.Parts[i]);
+                    if (row.Mark == '-') deletedRunes += changedInRow;
+                    else insertedRunes += changedInRow;
+                }
+            }
+        }
+        double ratio;
+        if (change is { Hidden: > 0 })
+        {
+            var beforeLines = Math.Max(1, beforeBody.Split('\n').Length);
+            var afterLines = Math.Max(1, afterBody.Split('\n').Length);
+            var lineRatio = (double)Math.Max(change.Added, change.Removed) / Math.Max(beforeLines, afterLines);
+            var runeRatio = (double)Math.Max(Math.Max(deletedRunes, insertedRunes), Math.Abs(delta)) / denom;
+            ratio = Math.Clamp(Math.Max(lineRatio, runeRatio), 0.0, 1.0);
+        }
+        else
+        {
+            ratio = Math.Clamp((double)Math.Max(Math.Max(deletedRunes, insertedRunes), Math.Abs(delta)) / denom, 0.0, 1.0);
+        }
+        return (beforeChars, afterChars, delta, Math.Round(ratio, 4), ratio > 0.5);
+    }
+
+    internal static JsonObject Schema() => new()
+    {
+        ["type"] = "function",
+        ["function"] = new JsonObject
+        {
+            ["name"] = ResourceWritePolicy.ToolName,
+            ["description"] = "向当前会话已获写入授权的外部资源容器提出一条修改已有条目或新增条目的差异提议（单条不超过 64 KiB，单轮最多挂 10 张待决差异卡，禁止删除）。本工具绝不直接落盘，仅由 Longe 宿主绘制受信差异卡，须用户在受信界面逐次点击接受后才写入。",
+            ["parameters"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["additionalProperties"] = false,
+                ["required"] = new JsonArray("containerId", "mode", "title", "body"),
+                ["properties"] = new JsonObject
+                {
+                    ["containerId"] = new JsonObject { ["type"] = "string", ["description"] = "已获得写入授权的容器稳定编号（如笔记本 bookId）" },
+                    ["mode"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["enum"] = new JsonArray("update", "create"),
+                        ["description"] = "update 修改已有条目，create 新增条目；禁止删除"
+                    },
+                    ["itemId"] = new JsonObject { ["type"] = "string", ["description"] = "mode 为 update 时必填的目标条目稳定编号（如 noteId）；create 时可省略" },
+                    ["expectedDigest"] = new JsonObject { ["type"] = "string", ["description"] = "mode 为 update 时必填，读取该条目时得到的最新内容摘要 digest" },
+                    ["title"] = new JsonObject { ["type"] = "string", ["description"] = "改后或新增条目的标题（非空，最多 120 字符）" },
+                    ["body"] = new JsonObject { ["type"] = "string", ["description"] = "改后或新增条目的完整正文（UTF-8 不超过 64 KiB）" }
+                }
+            }
+        }
+    };
+
+    internal static bool TryParse(ToolCall call, out ProposeResourceWriteArgs? args, out string? error)
+    {
+        args = null;
+        error = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(call.Arguments, new JsonDocumentOptions { MaxDepth = 4, AllowDuplicateProperties = false });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                error = "参数须为 JSON 对象。";
+                return false;
+            }
+            string? containerId = null, mode = null, itemId = null, expectedDigest = null, title = null, body = null;
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                switch (prop.Name)
+                {
+                    case "containerId" or "bookId" or "resourceId":
+                        if (prop.Value.ValueKind != JsonValueKind.String) { error = $"{prop.Name} 须为字符串。"; return false; }
+                        if (containerId != null) { error = "容器编号字段重复。"; return false; }
+                        containerId = prop.Value.GetString();
+                        break;
+                    case "mode" or "action":
+                        if (prop.Value.ValueKind != JsonValueKind.String) { error = $"{prop.Name} 须为字符串。"; return false; }
+                        if (mode != null) { error = "操作类型字段重复。"; return false; }
+                        mode = prop.Value.GetString()?.Trim();
+                        break;
+                    case "itemId" or "noteId":
+                        if (prop.Value.ValueKind is JsonValueKind.Null) { itemId = null; break; }
+                        if (prop.Value.ValueKind != JsonValueKind.String) { error = $"{prop.Name} 须为字符串。"; return false; }
+                        if (itemId != null) { error = "条目编号字段重复。"; return false; }
+                        itemId = prop.Value.GetString();
+                        break;
+                    case "expectedDigest" or "baseDigest":
+                        if (prop.Value.ValueKind is JsonValueKind.Null) { expectedDigest = null; break; }
+                        if (prop.Value.ValueKind != JsonValueKind.String) { error = $"{prop.Name} 须为字符串。"; return false; }
+                        if (expectedDigest != null) { error = "摘要字段重复。"; return false; }
+                        expectedDigest = prop.Value.GetString()?.Trim();
+                        break;
+                    case "title":
+                        if (prop.Value.ValueKind != JsonValueKind.String) { error = "title 须为字符串。"; return false; }
+                        title = prop.Value.GetString();
+                        break;
+                    case "body":
+                        if (prop.Value.ValueKind != JsonValueKind.String) { error = "body 须为字符串。"; return false; }
+                        body = prop.Value.GetString();
+                        break;
+                    default:
+                        error = $"不支持的参数字段：{prop.Name}。";
+                        return false;
+                }
+            }
+            if (!ResourceGrantTools.ValidResourceId(containerId))
+            {
+                error = "缺少或无效的 containerId。";
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(mode))
+            {
+                error = "缺少 mode（仅允许 update 或 create）。";
+                return false;
+            }
+            // Allow "delete" through parser so ResourceWritePolicy.EvaluatePropose emits explicit DELETE_FORBIDDEN.
+            if (mode is not ("update" or "create" or "delete"))
+            {
+                error = "mode 仅允许 update 或 create，禁止删除。";
+                return false;
+            }
+            if (mode == "update")
+            {
+                if (!ResourceGrantTools.ValidResourceId(itemId)) { error = "修改已有条目必须提供有效的 itemId。"; return false; }
+                if (string.IsNullOrWhiteSpace(expectedDigest)) { error = "修改已有条目必须提供读取时的 expectedDigest。"; return false; }
+            }
+            else if (mode == "create" && !string.IsNullOrEmpty(itemId) && !ResourceGrantTools.ValidResourceId(itemId))
+            {
+                error = "提供的 itemId 格式无效。";
+                return false;
+            }
+            if (mode != "delete")
+            {
+                var trimmedTitle = (title ?? "").Trim();
+                if (trimmedTitle.Length == 0 || trimmedTitle.Length > ResourceWritePolicy.MaxTitleChars || trimmedTitle.Contains('\0'))
+                {
+                    error = $"title 须为 1 至 {ResourceWritePolicy.MaxTitleChars} 字符且不含空字符。";
+                    return false;
+                }
+                if (body == null || body.Contains('\0'))
+                {
+                    error = "缺少有效的 body 正文。";
+                    return false;
+                }
+                title = trimmedTitle;
+            }
+            else
+            {
+                title ??= "";
+                body ??= "";
+            }
+            args = new ProposeResourceWriteArgs(containerId!, mode!, itemId, expectedDigest, title!, body!);
+            return true;
+        }
+        catch (JsonException e)
+        {
+            error = e.Message;
+            return false;
+        }
+    }
+
+    internal static ResourceWriteOp ParseOp(string mode) => mode switch
+    {
+        "update" => ResourceWriteOp.Update,
+        "create" => ResourceWriteOp.Create,
+        _ => ResourceWriteOp.Delete
+    };
+
+    internal static string StatusName(ResourceWriteCardStatus status) => status switch
+    {
+        ResourceWriteCardStatus.Pending => "pending",
+        ResourceWriteCardStatus.Accepted => "accepted",
+        ResourceWriteCardStatus.Applied => "applied",
+        ResourceWriteCardStatus.Rejected => "rejected",
+        ResourceWriteCardStatus.Voided => "voided",
+        ResourceWriteCardStatus.OutcomeUnknown => "outcome_unknown",
+        _ => "voided"
+    };
+
+    internal static string DescribeProposeDenied(ResourceWriteProposeVerdict verdict) => verdict switch
+    {
+        ResourceWriteProposeVerdict.DenyDelete => "DENIED:DELETE_FORBIDDEN",
+        ResourceWriteProposeVerdict.DenyReadOnly => "DENIED:READ_ONLY_GRANT",
+        ResourceWriteProposeVerdict.DenyNoWriteGrant => "DENIED:NO_WRITE_GRANT",
+        ResourceWriteProposeVerdict.DenyCrossContainer => "DENIED:CROSS_CONTAINER",
+        ResourceWriteProposeVerdict.DenyCrossExecutor => "DENIED:EXECUTOR_MISMATCH",
+        ResourceWriteProposeVerdict.DenyBinding => "STALE:BINDING_MISMATCH",
+        ResourceWriteProposeVerdict.DenySizeLimit => "LIMIT:PAYLOAD_TOO_LARGE",
+        ResourceWriteProposeVerdict.DenyPendingLimit => "LIMIT:PENDING_LIMIT_EXCEEDED",
+        ResourceWriteProposeVerdict.DenyStaleDigest => "STALE:DIGEST_MISMATCH",
+        _ => "DENIED"
+    };
+
+    internal static string DescribeProposeChinese(ResourceWriteProposeVerdict verdict) => verdict switch
+    {
+        ResourceWriteProposeVerdict.DenyDelete => "已拒绝：外部资源写入接口仅支持修改与新增，禁止删除条目。",
+        ResourceWriteProposeVerdict.DenyReadOnly => "已拒绝：当前会话仅持有只读授权，只读授权不能用于写入，请单独申请写入授权。",
+        ResourceWriteProposeVerdict.DenyNoWriteGrant => "已拒绝：当前会话没有有效的外部资源写入授权。",
+        ResourceWriteProposeVerdict.DenyCrossContainer => "已拒绝：该写入授权不覆盖此容器，禁止跨容器写入。",
+        ResourceWriteProposeVerdict.DenyCrossExecutor => "已拒绝：写入授权绑定原执行者，不能转交给其他执行者。",
+        ResourceWriteProposeVerdict.DenyBinding => "已拒绝：会话、应用身份、安装代次或接线已变化，请重新申请写入授权。",
+        ResourceWriteProposeVerdict.DenySizeLimit => "已拒绝：单条改动不能超过 64 KiB（UTF-8）。",
+        ResourceWriteProposeVerdict.DenyPendingLimit => "已拒绝：单轮最多同时挂 10 张待决差异卡，请先等待用户处理现有差异卡。",
+        ResourceWriteProposeVerdict.DenyStaleDigest => "已拒绝：条目内容摘要与提供方当前版本不一致，请先重新读取后再提议。",
+        _ => "已拒绝：无法提出写入差异。"
+    };
+}

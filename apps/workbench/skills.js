@@ -85,7 +85,7 @@ function renderSkillSuggestions(){
   host.replaceChildren(head,list)
 }
 function syncActiveTags(){
-  $('activeTags').hidden=$('skillChip').hidden&&($('planCarryChip')?.hidden??true)&&($('resourceChip')?.hidden??true)&&($('pendingOrgChip')?.hidden??true)&&($('liupeiBar')?.hidden??true)
+  $('activeTags').hidden=$('skillChip').hidden&&($('planCarryChip')?.hidden??true)&&($('resourceChip')?.hidden??true)&&($('resourceWriteChip')?.hidden??true)&&($('pendingOrgChip')?.hidden??true)&&($('liupeiBar')?.hidden??true)
 }
 function renderSkill(){
   const active=!!skill

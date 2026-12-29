@@ -45,7 +45,30 @@ internal sealed record WiringMessage(
     string? Operation = null, string? Input = null, string? Connection = null, string? Output = null);
 internal sealed record WiringFrame(
     string Kind, string? Page = null, long? Id = null, string? Interface = null,
-    string? Operation = null, string? Input = null, string? Output = null, string? Error = null);
+    string? Operation = null, string? Input = null, string? Output = null, string? Error = null,
+    string? CallerIdentity = null);
+internal sealed record NoteCapturePrepareInput(string Session, long AnswerSeq);
+internal sealed record NoteCaptureSourceAppView(string ProviderIdentity, string AppName, string Publisher);
+internal sealed record NoteCapturePrepareResponse(
+    bool Ok,
+    bool TooLarge,
+    string ShiyeState,
+    string? ShiyeKey,
+    string ShiyeName,
+    string ShiyePublisher,
+    bool Incognito,
+    string TargetBookLabel,
+    string? SourceKey,
+    NoteCaptureSourceAppView[] UnsharedSources);
+internal sealed record NoteCaptureExecuteInput(
+    string Session,
+    long AnswerSeq,
+    bool ConfirmInstall = false,
+    bool ConfirmEnable = false,
+    bool ConfirmWire = false,
+    bool ConfirmUnsharedSources = false,
+    bool ConfirmIncognito = false);
+internal sealed record NoteCaptureExecuteResponse(string Status, string Pointer, string ShiyeKey);
 
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
@@ -95,6 +118,8 @@ internal sealed record WiringFrame(
 [JsonSerializable(typeof(ResourceListInput))]
 [JsonSerializable(typeof(ResourceContainerInput))]
 [JsonSerializable(typeof(ResourceItemInput))]
+[JsonSerializable(typeof(ResourceWriteProposeInput))]
+[JsonSerializable(typeof(ResourceWriteApplyInput))]
 [JsonSerializable(typeof(BuiltinServices.Parcel))]
 [JsonSerializable(typeof(LocalServer.Exchange))]
 [JsonSerializable(typeof(EndpointRecord))]
@@ -162,6 +187,11 @@ internal sealed record WiringFrame(
 [JsonSerializable(typeof(UsageErrorPayload))]
 [JsonSerializable(typeof(WiringMessage))]
 [JsonSerializable(typeof(WiringFrame))]
+[JsonSerializable(typeof(NoteCapturePrepareInput))]
+[JsonSerializable(typeof(NoteCaptureSourceAppView))]
+[JsonSerializable(typeof(NoteCapturePrepareResponse))]
+[JsonSerializable(typeof(NoteCaptureExecuteInput))]
+[JsonSerializable(typeof(NoteCaptureExecuteResponse))]
 // Core DTOs flowing through Host HTTP endpoints
 [JsonSerializable(typeof(CenterView))]
 [JsonSerializable(typeof(StorageHealthSnapshot))]
@@ -194,6 +224,12 @@ internal sealed record WiringFrame(
 [JsonSerializable(typeof(WiringConnection))]
 [JsonSerializable(typeof(WiringConnection[]))]
 [JsonSerializable(typeof(Draft))]
+[JsonSerializable(typeof(LegacyShiyeBookSummary))]
+[JsonSerializable(typeof(LegacyShiyeSourceView))]
+[JsonSerializable(typeof(ShiyeMigrationTargetView))]
+[JsonSerializable(typeof(ShiyeMigrationStatusView))]
+[JsonSerializable(typeof(ShiyeMigrateRequest))]
+[JsonSerializable(typeof(ShiyeMigrateResult))]
 [JsonSerializable(typeof(Command))]
 [JsonSerializable(typeof(IncompatibleContractDetail))]
 [JsonSerializable(typeof(DeveloperModeRefusalDetail))]
@@ -209,6 +245,38 @@ internal sealed record WiringFrame(
 [JsonSerializable(typeof(List<string>))]
 [JsonSerializable(typeof(IReadOnlyList<string>))]
 [JsonSerializable(typeof(JsonElement))]
+[JsonSerializable(typeof(NetworkDestination))]
+[JsonSerializable(typeof(NetworkDestination[]))]
+[JsonSerializable(typeof(WidenedPathItem))]
+[JsonSerializable(typeof(WidenedMethodItem))]
+[JsonSerializable(typeof(NetworkWidening))]
+[JsonSerializable(typeof(AppNetworkRequest))]
+[JsonSerializable(typeof(AppNetworkResponse))]
+[JsonSerializable(typeof(NetworkDiagnosticRecord))]
+[JsonSerializable(typeof(NetworkDiagnosticsView))]
+[JsonSerializable(typeof(LoopbackAllowlistView))]
+[JsonSerializable(typeof(LoopbackAllowlistChange))]
+[JsonSerializable(typeof(AccountSlot))]
+[JsonSerializable(typeof(AccountSlot[]))]
+[JsonSerializable(typeof(NormalizedAccountSlot))]
+[JsonSerializable(typeof(NormalizedAccountSlot[]))]
+[JsonSerializable(typeof(WidenedAccountScopesItem))]
+[JsonSerializable(typeof(WidenedAccountPathsItem))]
+[JsonSerializable(typeof(WidenedAccountMethodsItem))]
+[JsonSerializable(typeof(ChangedAccountIdentityItem))]
+[JsonSerializable(typeof(AccountWidening))]
+[JsonSerializable(typeof(AccountStatusView))]
+[JsonSerializable(typeof(AccountStatusRequest))]
+[JsonSerializable(typeof(AccountConsentPromptView))]
+[JsonSerializable(typeof(AccountAppGrantView))]
+[JsonSerializable(typeof(AccountGroupView))]
+[JsonSerializable(typeof(AccountLoginStatusView))]
+[JsonSerializable(typeof(AccountsStateView))]
+[JsonSerializable(typeof(AccountTargetRequest))]
+[JsonSerializable(typeof(AccountSignOutRequest))]
+[JsonSerializable(typeof(AccountLoginStartResponse))]
+[JsonSerializable(typeof(AccountSignOutResult))]
+[JsonSerializable(typeof(Dictionary<string, string>))]
 internal sealed partial class HostJsonContext : JsonSerializerContext
 {
     private static HostJsonContext? strictInstance;
