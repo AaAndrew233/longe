@@ -24,6 +24,8 @@
 
 ### Workbench / Agent
 
+- [325-background-write-denial.md](325-background-write-denial.md) — 后台列表与输出回读漏报可能的写入限制（PR #325）
+
 - [003-turn-check-interrupted-exit-zero-and-redraw-error.md](003-turn-check-interrupted-exit-zero-and-redraw-error.md) — 宿主中断后未闭合工具误报「均退出 0」与「只读」，无答复回合重绘核对卡抛 `NotFoundError`（PR #162）
 
 ### Workbench / UI
