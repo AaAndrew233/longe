@@ -549,9 +549,26 @@ internal sealed class Journal(string root, string identity, TimeProvider clock,
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
+    // D-109. The driver submits the entire queue under one lock. A delivery
+    // after dispatch proves the batch started, but dispatch alone does not.
+    private void RecoverSteerBatch(Conversation session)
+    {
+        if (session.Phase!=JobState.Running || session.Steers.Count==0) return;
+        var dispatch=session.Events.FindLast(e=>e.Item.Task==session.Task && e.Item.Kind=="dispatch");
+        if (dispatch==null || !session.Events.Exists(e=>e.Seq>dispatch.Seq &&
+            e.Item.Task==session.Task && e.Item.Step==dispatch.Item.Step && e.Item.Kind=="steerDelivered")) return;
+        var remaining=session.Steers.Values.Where(st=>st.TaskId==session.Task &&
+            st.Status=="queued" && st.AcceptedSeq<dispatch.Seq).OrderBy(st=>st.AcceptedSeq);
+        foreach (var st in remaining)
+            Append(session,new Note("steerDelivered",st.Text,session.Task,Request:st.RequestId,
+                Step:dispatch.Item.Step,Attachments:st.Attachments.Length==0 ? null : st.Attachments,
+                References:[st.AcceptedSeq],Generation:dispatch.Item.Generation));
+    }
+
     internal void Recover(Conversation session)
     {
         if (!session.Busy || session.ReadOnly) return;
+        RecoverSteerBatch(session);
         var steps=session.Events.Where(e=>e.Item.Task==session.Task && !string.IsNullOrEmpty(e.Item.Step))
             .GroupBy(e=>e.Item.Step).Select(g=>(Step:g.Key,Items:g.Select(e=>e.Item.Kind).ToHashSet())).ToArray();
         foreach (var (step,kinds) in steps)
