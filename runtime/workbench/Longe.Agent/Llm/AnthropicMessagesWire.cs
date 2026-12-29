@@ -125,18 +125,19 @@ internal static class AnthropicMessagesWire
                 };
             }).ToArray());
         }
-        if (call.Model.ReasoningEfforts.Count>0 && call.Compat.ThinkingFormat!="none")
+        var sendThinking=call.Compat.ThinkingFormat!="none";
+        if (call.Model.ReasoningEfforts.Count>0 && (sendThinking || DeepSeekThinking(call) && call.Compat.SupportsReasoningEffort==true))
         {
             if (DeepSeekThinking(call))
             {
                 var effort=call.Effort ?? call.Model.DefaultReasoningEffort ?? "high";
                 var disabled=effort is "off" or "none";
-                if (!Dropped(RefusedFieldKind.Thinking))
+                if (sendThinking && !Dropped(RefusedFieldKind.Thinking))
                 {
                     body["thinking"]=new JsonObject {["type"]=disabled ? "disabled" : "enabled"};
                     sent.Add(RefusedFieldKind.Thinking);
                 }
-                if (!disabled && !Dropped(RefusedFieldKind.OutputConfig))
+                if (!disabled && call.Compat.SupportsReasoningEffort!=false && !Dropped(RefusedFieldKind.OutputConfig))
                 {
                     body["output_config"]=new JsonObject {["effort"]=effort};
                     sent.Add(RefusedFieldKind.OutputConfig);

@@ -65,8 +65,8 @@ public sealed record RefusedFieldExplicitLocks(
         RefusedFieldKind.Thinking
             or RefusedFieldKind.Reasoning
             or RefusedFieldKind.EnableThinking
-            or RefusedFieldKind.ChatTemplateKwargs
-            or RefusedFieldKind.OutputConfig => ThinkingFormatLocked,
+            or RefusedFieldKind.ChatTemplateKwargs => ThinkingFormatLocked,
+        RefusedFieldKind.OutputConfig => ThinkingFormatLocked || ReasoningEffortLocked,
         RefusedFieldKind.CacheControl => CacheControlLocked,
         _ => true,
     };
@@ -309,6 +309,7 @@ public static partial class RefusedFieldFallback
                 case RefusedFieldKind.ToolChoice:
                     toolChoiceAuto = false;
                     break;
+                case RefusedFieldKind.OutputConfig:
                 case RefusedFieldKind.ReasoningEffort:
                     reasoningEffort = false;
                     break;
@@ -316,7 +317,6 @@ public static partial class RefusedFieldFallback
                 case RefusedFieldKind.Reasoning:
                 case RefusedFieldKind.EnableThinking:
                 case RefusedFieldKind.ChatTemplateKwargs:
-                case RefusedFieldKind.OutputConfig:
                     thinkingFormat = "none";
                     break;
                 case RefusedFieldKind.CacheControl:

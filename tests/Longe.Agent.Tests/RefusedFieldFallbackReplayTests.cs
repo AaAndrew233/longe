@@ -591,6 +591,43 @@ public sealed class RefusedFieldFallbackReplayTests
         Assert.DoesNotContain("\"thinking\"", reloadedBody);
     }
 
+    [Theory]
+    [InlineData("output_config", "thinking")]
+    [InlineData("thinking", "output_config")]
+    public async Task DeepSeekMessages_ApplyCompatKeepsTheAcceptedSibling(string refused, string accepted)
+    {
+        await using var gw = new StrictGateway((path, root) =>
+            root.TryGetProperty(refused, out _)
+                ? (400, "application/json", $"Unknown parameter: '{refused}'")
+                : (200, "text/event-stream", AnthropicOkStream()));
+        await using var t = new TestSession();
+        await t.Desk.DisposeAsync();
+        var hub = new ProviderHub(t.App, _ => new FixtureSecret());
+        t.Desk = new AgentDesk(t.App, [new PracticeModel()], directory: hub);
+        t.Call("provider", new
+        {
+            action = "save", route = "ds-gw",
+            profile = new
+            {
+                kind = "deepseek", api = Protocols.Messages, baseURL = gw.Base + "v1",
+                models = new[] { new { id = "ds", reasoningEfforts = new[] { "high" }, defaultReasoningEffort = "high" } }
+            }
+        }, true);
+        await ((RouteModel)hub.Find("ds-gw/ds")!).BeginAsync(SampleTurn(), _ => { }, default);
+        Assert.Equal(2, gw.Seen.Count);
+        t.Call("provider", new { action = "applyCompat", route = "ds-gw", model = "ds" }, true);
+
+        await using var reloaded = new ProviderHub(t.App, _ => new FixtureSecret());
+        await ((RouteModel)reloaded.Find("ds-gw/ds")!).BeginAsync(SampleTurn(), _ => { }, default);
+        Assert.Equal(3, gw.Seen.Count);
+        foreach (var request in gw.Seen.Skip(1))
+        {
+            using var body = JsonDocument.Parse(request.Body);
+            Assert.True(body.RootElement.TryGetProperty(accepted, out _));
+            Assert.False(body.RootElement.TryGetProperty(refused, out _));
+        }
+    }
+
     [Fact]
     public async Task ApplyCompat_PersistsModelCompatClearsMemoryAndSurvivesHubReload()
     {

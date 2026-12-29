@@ -297,7 +297,8 @@ internal static class ModelCatalog
     {
         return ConfiguredCatalog(profile).Select(model=>{
             var compat=profile.ResolveCompat(model.Id);
-            var effortDisabled=compat.SupportsReasoningEffort==false && compat.ThinkingFormat is null or "" or "none" or "openai";
+            var effortDisabled=profile.Api==Protocols.Chat && compat.SupportsReasoningEffort==false &&
+                compat.ThinkingFormat is null or "" or "none" or "openai";
             var thinkingDisabled=compat.ThinkingFormat=="none" && compat.SupportsReasoningEffort!=true;
             return effortDisabled || thinkingDisabled
                 ? model with { ReasoningEfforts=[],DefaultReasoningEffort=null } : model;

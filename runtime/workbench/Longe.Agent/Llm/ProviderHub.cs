@@ -787,7 +787,7 @@ internal sealed class ProviderHub : IAsyncDisposable
                             if (ModelCatalog.Resolve(profile,modelId)==null) throw new DeskError("BAD_INPUT");
                             break;
                         }
-                        var patch=RefusedFieldFallback.BuildCompatPatch(dropped);
+                        var patch=CompatPatchFor(profile,modelId,dropped);
                         var node=(JsonObject)settings.Providers[route!]!.DeepClone();
                         var mc=node["modelCompat"] as JsonObject ?? new JsonObject();
                         JsonObject entry;
@@ -946,6 +946,16 @@ internal sealed class ProviderHub : IAsyncDisposable
         return message;
     }
 
+    private static RefusedFieldCompatPatch CompatPatchFor(ProviderProfile profile,string model,IReadOnlyCollection<RefusedFieldKind> fields)
+    {
+        var patch=RefusedFieldFallback.BuildCompatPatch(fields);
+        // DeepSeek sends the thinking switch and effort independently on both protocols.
+        if (profile.Kind==ProviderKind.DeepSeek && patch.ThinkingFormat=="none" &&
+            patch.SupportsReasoningEffort==null && profile.ResolveCompat(model).SupportsReasoningEffort!=false)
+            return patch with { SupportsReasoningEffort=true };
+        return patch;
+    }
+
     private RefusedFallbackView[] DescribeRefusedFallbacks(ProviderProfile p)
     {
         var records=refusedFields.SnapshotForRoute(p.Route,p.Fingerprint);
@@ -961,7 +971,7 @@ internal sealed class ProviderHub : IAsyncDisposable
             var fields=rec.Fields.Where(field=>!locks.IsLocked(field)).ToArray();
             if (fields.Length==0) return null;
             var fieldNames=fields.Select(RefusedFieldFallback.WireName).ToArray();
-            var patch=RefusedFieldFallback.BuildCompatPatch(fields);
+            var patch=CompatPatchFor(p,modelId,fields);
             var patchNode=new JsonObject();
             if (patch.SupportsUsageInStreaming!=null) patchNode["supportsUsageInStreaming"]=patch.SupportsUsageInStreaming.Value;
             if (patch.SupportsToolChoiceAuto!=null) patchNode["supportsToolChoiceAuto"]=patch.SupportsToolChoiceAuto.Value;
