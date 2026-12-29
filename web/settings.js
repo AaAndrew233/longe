@@ -850,8 +850,12 @@ export function createSettingsPage(ctx) {
 
     const advFold = node('details', null, 'spAdvancedFold')
     advFold.id = 'advancedSettingsFold'
+    // A host refresh can replace the fold before its asynchronous toggle event.
+    advancedOpen = contentEl.querySelector('#advancedSettingsFold')?.open ?? advancedOpen
     advFold.open = advancedOpen
-    advFold.addEventListener('toggle', () => { advancedOpen = advFold.open })
+    advFold.addEventListener('toggle', () => {
+      if (advFold.isConnected) advancedOpen = advFold.open
+    })
 
     const advSummary = node('summary', null, 'spAdvancedSummary')
     const advSumText = node('div', null, 'spRowText')
@@ -3458,6 +3462,8 @@ export function createSettingsPage(ctx) {
         syncHelpPractice(helpPracticeBridge())
         return
       }
+      // D-108. A background refresh must not replace an uncommitted numeric edit.
+      if (activeTab === 'general' && document.activeElement?.matches('#advancedSettingsFold input')) return
       if (reason === 'preferences' && ['general', 'appearance', 'terminal', 'shortcuts'].includes(activeTab)) {
         renderActiveTab()
       } else if (reason === 'layout' && activeTab === 'appearance') {
