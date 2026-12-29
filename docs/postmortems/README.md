@@ -28,6 +28,8 @@
 
 ### Workbench / UI
 
+- [147-workbench-focus-scroll.md](147-workbench-focus-scroll.md) — 异步刷新抢走左栏焦点、把阅读位置拉回底部（#147 / PR #324）
+
 - [004-workbench-esc-stop-swallowed-during-submit-settle.md](004-workbench-esc-stop-swallowed-during-submit-settle.md) — 停止按钮已可点但发送收尾标记仍为真时第一次 `Esc` 被吞，需按三次才能停止（PR #201）
 
 ### Memory / AgentCore
