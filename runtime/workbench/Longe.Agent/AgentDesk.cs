@@ -861,12 +861,12 @@ public sealed partial class AgentDesk : IAsyncDisposable
             var dialogue=executor!="liupei" && group.Profile.Dialogue && snapshot.Capabilities.ToolCalling.Availability != CapabilityAvailability.Unavailable;
             var activeProject=dialogue ? project : null;
             var extraStamps=hasExtraGraph ? graphInputs!.Values.Select(v=>v.Stamp).ToArray() : [];
-            var estimated=EstimateAdmissionTokens(
+            var estimate=AdmissionMeter(s,group,
                 Contracts.Instruction(stage,grant,skill,method,dialogue,activeProject,extraStamps,executor,carriedPlan,extResources),
                 Contracts.Tools(stage,grant,method,dialogue,activeProject,hasExtraGraph,executor,carriedPlan!=null,memoryToolsEnabled,extResources),
-                History(s,view),input.Text);
+                History(s,view),input.Text,memoryToolsEnabled);
             model=providers!.Start(group,s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="modelIntent")?.Item.Model,
-                estimated,s.Effort,MaxDraftImageDimension(files));
+                0,s.Effort,MaxDraftImageDimension(files),estimate);
             snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,project,hasExtraGraph,executor,loading,carriedPlan!=null,memoryToolsEnabled,extResources);
             ValidateModel(model,snapshot,grant,input.Write,s.Id);
             RequireMemoryEgress(s,model);
@@ -917,7 +917,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
                 skills.Stamp(skill),Method:method,
             Attachments:files.Length==0 ? null : files,Generation:binding.Generation,
             Capability:snapshot.ToStamp(),Executor:executor=="longe" ? null : executor,MethodOptions:methodOptions,
-            ProjectPlan:carriedPlan,
+            ProjectPlan:carriedPlan,RuntimeContext:job.Clock,
             ReferencedUris:referencedUris.Length==0 ? null : referencedUris,
             ReferenceWatermark:raisedWatermark,Watermark:raisedWatermark));
         job.AcceptedUserSeq=acceptedEntry.Seq;

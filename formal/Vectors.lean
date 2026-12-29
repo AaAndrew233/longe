@@ -1,5 +1,6 @@
 import Formal.HostVectors
 import Formal.WorkbenchVectors
+import Formal.ContextMeterVectors
 import Formal.HarnessVectors
 import Formal.ViewsVectors
 import Formal.HarnessProtocolVectors
@@ -45,6 +46,7 @@ import Formal.ManuscriptProvenanceVectors
 
 def manifest : List Formal.VectorFile :=
   [ Formal.Host.vectorFile, Formal.Workbench.vectorFile, Formal.Workbench.ledgerVectorFile, Formal.Harness.vectorFile, Formal.Views.vectorFile, Formal.HarnessProtocol.vectorFile, Formal.Liupei.vectorFile,
+    Formal.ContextMeter.vectorFile,
     Formal.MemorySelection.vectorFile,
     Formal.Storage.vectorFile, Formal.LiupeiReins.vectorFile, Formal.Admission.vectorFile, Formal.Dependencies.vectorFile, Formal.DeveloperMode.vectorFile,
     Formal.TurnCheck.vectorFile, Formal.ColdReview.vectorFile, Formal.MemoryDelivery.vectorFile,
