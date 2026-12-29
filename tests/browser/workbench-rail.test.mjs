@@ -406,6 +406,10 @@ test('R-23 D-96 / a click hands the keyboard to the composer, unless the rail is
   await page.keyboard.press('End')
   await page.keyboard.press('Enter')
   await target('乙的核对清单').waitFor({state:'hidden'})
+  // R-23. Archiving removes the row before resumeWork finishes choosing the previous
+  // conversation. Check the hand-off before starting the separate keyboard scenario.
+  await desk.locator('#title').filter({hasText:'甲的交接安排'}).waitFor({state:'attached'})
+  await settled()
   assert.equal(await input.inputValue(),'')
   // Typing starts before the reading ends. A space presses the row again, which is still not working the rail.
   await page.locator('#newSession').click()

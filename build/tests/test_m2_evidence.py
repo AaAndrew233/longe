@@ -82,7 +82,7 @@ class ScopeTests(unittest.TestCase):
         names = [name for name, _ in WORKBENCH_TEST_FILES]
         self.assertEqual(len(names), len(set(names)))
         self.assertCountEqual(names, [path.name for path in root.glob("workbench-*.test.mjs")])
-        self.assertGreaterEqual(sum(count for _, count in WORKBENCH_TEST_FILES), 57)
+        self.assertGreaterEqual(sum(count for _, count in WORKBENCH_TEST_FILES), 58)
         self.assertFalse((root / "workbench.test.mjs").exists())
         for name, expected in WORKBENCH_TEST_FILES:
             path = root / name

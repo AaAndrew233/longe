@@ -246,7 +246,7 @@ test('T-94..T-97 / #151 turn check card summarizes edits, post-write commands, a
   await addFolder(page,folder)
 
   // Switch to full access so project tools execute cleanly in sequence.
-  await desk.locator('#permissions').click()
+  await press(page,desk.locator('#permissions'))
   await access(page).locator('.apRow[data-mode="full"]').click()
   await access(page).waitFor({state:'hidden'})
   await desk.locator('#mode').filter({hasText:'完全访问'}).waitFor()
@@ -343,7 +343,7 @@ test('#156 plan execution contract host confirmation, todos ref and turn check l
   await owner.waitFor({state:'hidden'})
 
   // Switch to Plan mode.
-  await desk.locator('#permissions').click()
+  await press(page,desk.locator('#permissions'))
   await access(page).locator('.apRow[data-mode="plan"]').click()
   await access(page).waitFor({state:'hidden'})
   await desk.locator('#mode').filter({hasText:'计划模式'}).waitFor()
@@ -493,7 +493,7 @@ test('#159 independent cold review host sheet, card and bring-back-to-draft',
   await owner.getByLabel('项目文件夹',{exact:true}).fill(folder)
   await button(owner,'添加项目').click()
   await owner.waitFor({state:'hidden'})
-  await desk.locator('#permissions').click()
+  await press(page,desk.locator('#permissions'))
   await access(page).locator('.apRow[data-mode="full"]').click()
   await access(page).waitFor({state:'hidden'})
 
@@ -558,7 +558,7 @@ test('#175-#179 requisite variety: 3-tier plan, pre-approval cold review, amend_
   await button(owner,'添加项目').click()
   await owner.waitFor({state:'hidden'})
 
-  await desk.locator('#permissions').click()
+  await press(page,desk.locator('#permissions'))
   await access(page).locator('.apRow[data-mode="plan"]').click()
   await access(page).waitFor({state:'hidden'})
 
@@ -750,6 +750,7 @@ test('#226 / ThreadStateLedger dual-window concurrent streaming, reconnect, Send
   await w2.waitForTimeout(200)
   pollGate.resolve()
   await desk2.locator('body').evaluate(()=>window.reopened)
+  assert.equal(await desk2.locator('[data-kind=accepted]').getAttribute('data-send-key'),sendKey)
   assert.equal(await desk2.locator('[data-kind=accepted]').count(),1)
   await w2.unroute('**/api/service')
 

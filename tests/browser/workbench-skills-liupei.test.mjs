@@ -63,6 +63,9 @@ test('S-20 S-21 / a skill belongs to one submission even if its reply is lost',
   await checkGeometry(page,390,760)
   await shot(page,'skill-narrow')
   const submissions=[]
+  // R-13. An optimistic bubble is also data-kind=accepted. Only a journalled bubble
+  // with a task id proves that the host has actually accepted this submission.
+  const committed=desk.locator('#record [data-kind=accepted][data-task]:not([data-delivery-state])')
   await page.route('**/api/service',async route=>{
     const {operation,input}=route.request().postDataJSON()
     if(operation==='submit'){
@@ -82,28 +85,42 @@ test('S-20 S-21 / a skill belongs to one submission even if its reply is lost',
   assert.match(await desk.locator('#record .skillNote').innerText(),/未使用教程/)
   await shot(page,'skill-recovered')
   const showing=await chip.isVisible()
-  // The answer can be drawn one poll before the task is idle, and Enter does nothing until then.
-  await desk.locator('#phase').filter({hasText:'已完成'}).waitFor()
-  await input.fill('只排两版会议卡，看看哪版更容易读。')
-  await input.press('Enter')
-  await desk.locator('[data-kind=accepted]').nth(1).waitFor()
+  // R-13. An answer can be painted before the prior send has finished. Wait for both the
+  // terminal status and the unlocked composer before pressing Enter on each successive turn.
+  const sendNext=async text=>{
+    await desk.locator('#phase').filter({hasText:'已完成'}).waitFor()
+    await desk.locator('#model:enabled').waitFor()
+    await input.fill(text)
+    await desk.locator('#send:enabled').waitFor()
+    await input.press('Enter')
+  }
+  await sendNext('只排两版会议卡，看看哪版更容易读。')
+  await committed.nth(1).waitFor()
   assert.deepEqual(submissions,['longe-verify-result',null])
   assert.equal(showing,false)
   assert.equal(await desk.locator('#record .skillNote').count(),1)
   await desk.locator('[data-kind=answer]').nth(1).waitFor()
-  await input.fill('为什么关窗后还在跑？')
-  await input.press('Enter')
+  await sendNext('为什么关窗后还在跑？')
+  await committed.nth(2).waitFor()
   await desk.locator('[data-kind=answer]').nth(2).waitFor()
+  await desk.locator('#model:enabled').waitFor()
   assert.equal(await desk.locator('#record .skillNote').count(),1)
   await input.fill('/挑漏洞')
   await desk.locator('#suggestions [role=option]').filter({hasText:'挑漏洞'}).waitFor()
   await input.press('Enter')
   await chip.filter({hasText:'挑漏洞'}).waitFor()
   await input.fill('请挑出这条规则的漏洞。')
-  await input.press('Enter')
-  await desk.locator('[data-kind=accepted]').nth(3).waitFor()
-  // The record can be drawn a moment before the composer clears its tag.
+  await desk.locator('#send:enabled').waitFor()
+  const lastSend=await hold(page,'service',call=>call.operation==='submit'&&call.input.skill?.id==='longe-find-holes')
+  try {
+    await input.press('Enter')
+    await desk.locator('#record [data-delivery-state=pending]').filter({hasText:'请挑出这条规则的漏洞。'}).waitFor()
+    assert.equal(await committed.count(),3)
+    assert.equal(await chip.isVisible(),true)
+  } finally {lastSend.release()}
+  await committed.nth(3).waitFor()
   await chip.waitFor({state:'hidden'})
+  assert.equal(await chip.isVisible(),false)
   assert.deepEqual(submissions,['longe-verify-result',null,null,'longe-find-holes'])
   await desk.locator('[data-kind=answer]').nth(3).waitFor()
   const notes=await desk.locator('#record .skillNote').allTextContents()

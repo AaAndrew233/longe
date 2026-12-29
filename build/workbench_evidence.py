@@ -56,7 +56,7 @@ WORKBENCH_TEST_FILES = (
     ("workbench-rail.test.mjs", 6),
     ("workbench-composer.test.mjs", 8),
     ("workbench-tools.test.mjs", 5),
-    ("workbench-replay.test.mjs", 5),
+    ("workbench-replay.test.mjs", 6),
     ("workbench-settings.test.mjs", 7),
     ("workbench-contracts.test.mjs", 9),
 )
