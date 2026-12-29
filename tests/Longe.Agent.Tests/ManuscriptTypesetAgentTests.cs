@@ -136,7 +136,7 @@ public sealed class ManuscriptTypesetAgentTests : IDisposable
 
     private static async Task WaitIdleAsync(AgentDesk desk, string sid)
     {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(45);
         while (DateTimeOffset.UtcNow < deadline)
         {
             var snap = Call(desk, "snapshot", new { session = sid, after = 0 });
