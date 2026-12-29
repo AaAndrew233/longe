@@ -766,54 +766,405 @@ $('closeAgentBtn').onclick = () => { agentOfferPanelEl.hidden = true }
 $('clearPointerBtn').onclick = () => { activeSpan = null; highlightLocatedParagraph(null); updatePointerChrome() }
 $('retryBtn').onclick = () => loadCatalog()
 
+const RESOURCE_WIRE_ROOM = 48 * 1024
+const RESOURCE_MAX_SEARCH_HITS = 20
+const RESOURCE_MAX_QUERY_CP = 256
+const RESOURCE_MAX_CURSOR_LEN = 128
+const RESOURCE_ID_RE = /^[A-Za-z0-9_-]{1,80}$/
+const RESOURCE_CURSOR_RE = /^(0|[1-9][0-9]{0,5}):(0|[1-9][0-9]{0,8})$/
+const textEncoder = new TextEncoder()
+
+function utf8Bytes(str) {
+  return textEncoder.encode(String(str ?? '')).length
+}
+
+function hasControlChars(str) {
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i)
+    if (c < 0x20 || c === 0x7f) return true
+  }
+  return false
+}
+
+function countCodePoints(str) {
+  let count = 0
+  for (let i = 0; i < str.length;) {
+    const c = str.charCodeAt(i)
+    const step = c >= 0xd800 && c <= 0xdbff && i + 1 < str.length &&
+      str.charCodeAt(i + 1) >= 0xdc00 && str.charCodeAt(i + 1) <= 0xdfff ? 2 : 1
+    i += step
+    count++
+  }
+  return count
+}
+
+function clipCodePoints(str, maxCp) {
+  const s = String(str ?? '')
+  let cp = 0
+  let i = 0
+  while (i < s.length && cp < maxCp) {
+    const c = s.charCodeAt(i)
+    const step = c >= 0xd800 && c <= 0xdbff && i + 1 < s.length &&
+      s.charCodeAt(i + 1) >= 0xdc00 && s.charCodeAt(i + 1) <= 0xdfff ? 2 : 1
+    i += step
+    cp++
+  }
+  return s.slice(0, i)
+}
+
+function jsonEscapedCpBytes(str, idx, step) {
+  if (step === 2) return 4
+  const c = str.charCodeAt(idx)
+  if (c === 0x22 || c === 0x5c || c === 0x08 || c === 0x0c || c === 0x0a || c === 0x0d || c === 0x09) return 2
+  if (c < 0x20) return 6
+  if (c < 0x80) return 1
+  if (c < 0x800) return 2
+  return 3
+}
+
+function sliceToWireBudget(str, maxJsonBytes) {
+  let utf16 = 0
+  let cpCount = 0
+  let used = 0
+  while (utf16 < str.length) {
+    const c = str.charCodeAt(utf16)
+    const isPair = c >= 0xd800 && c <= 0xdbff && utf16 + 1 < str.length &&
+      str.charCodeAt(utf16 + 1) >= 0xdc00 && str.charCodeAt(utf16 + 1) <= 0xdfff
+    const step = isPair ? 2 : 1
+    const need = jsonEscapedCpBytes(str, utf16, step)
+    if (used + need > maxJsonBytes && cpCount > 0) break
+    used += need
+    utf16 += step
+    cpCount++
+  }
+  return { slice: str.slice(0, utf16), codePoints: cpCount }
+}
+
+function assertAllowedFields(input, allowed) {
+  if (input === undefined || input === null) return {}
+  if (typeof input !== 'object' || Array.isArray(input)) throw new Error('BAD_INPUT')
+  for (const key of Object.keys(input)) {
+    if (!allowed.has(key)) throw new Error('BAD_INPUT')
+  }
+  return input
+}
+
+// M15-7 / #336: public -> "public" (Public), group -> "confidential" (Confidential), fallback fail-closed "secret".
+function bookSensitivity(book) {
+  if (book?.visibility === 'public') return 'public'
+  if (book?.visibility === 'group') return 'confidential'
+  return 'secret'
+}
+
+// Only an answer that says "you cannot see this" may become an empty container. A failing service is reported as a
+// failure, otherwise the agent would tell the user that an existing book does not exist.
+function visibleBody(res, ok) {
+  if ([401, 403, 404, 410].includes(res.status)) return null
+  if (res.status !== 200 || !res.data || !ok(res.data)) throw new Error('PROVIDER_FAILED')
+  return res.data
+}
+const isBook = d => Array.isArray(d.volumes)
+const isText = d => Boolean(d.parts?.[0])
+const volumeDigestOf = d => d.contentDigest || d.contentVersion || ''
+
+// M15 #336 (M15-4, Shiye R-3..R-8 / S-22). Complete longe.resource.read@1 provider on Dengxia pure-page app:
+// - Container = book, Item = volume; listContainers is reachable only by Host trusted authorization UI.
+// - Never supplies custom pointers (Longe Host assembles citation pointers from authorized container & range).
+// - Hidden/unauthorized/nonexistent books return empty container so Host collapses them to indistinguishable (MISSING).
+// - Surrogate-pair-safe Unicode code point slicing keeps every wire response strictly under 64 KiB.
 function registerResourceProvider() {
   if (!window.Longe?.provide) return
   window.Longe.provide({
     'longe.resource.read@1': {
-      listContainers: async () => {
+      listContainers: async input => {
+        assertAllowedFields(input, new Set())
+        await refreshAccountAvailability()
         const res = await apiGet('/open/v1/books')
-        if (res.status !== 200 || !Array.isArray(res.data?.books)) return { containers: [] }
-        return {
-          containers: res.data.books.map(b => ({
-            id: b.id, name: b.title, itemCount: b.volumes.length, updatedAt: ''
-          }))
+        if (res.status !== 200 || !Array.isArray(res.data?.books)) throw new Error('PROVIDER_FAILED')
+        const containers = []
+        let room = RESOURCE_WIRE_ROOM
+        for (const b of res.data.books) {
+          const row = { id: b.id, name: b.title, itemCount: b.volumes.length, updatedAt: '' }
+          const need = utf8Bytes(JSON.stringify(row)) + 1
+          if (room - need < 0 && containers.length > 0) break
+          room -= need
+          containers.push(row)
         }
+        return { containers }
       },
       listItems: async input => {
-        const bookId = String(input?.containerId || '')
+        const args = assertAllowedFields(input, new Set(['containerId']))
+        const bookId = typeof args.containerId === 'string' ? args.containerId : ''
+        if (!RESOURCE_ID_RE.test(bookId)) return { container: null, items: [] }
+        await refreshAccountAvailability()
         const res = await apiGet(`/open/v1/books/${encodeURIComponent(bookId)}`)
-        if (res.status !== 200 || !res.data) throw new Error('NOT_FOUND')
-        return {
-          container: { id: res.data.id, name: res.data.title, itemCount: res.data.volumes.length, updatedAt: '' },
-          items: res.data.volumes.map(v => ({ id: v.id, title: v.title, updatedAt: '', digest: v.contentVersion }))
+        if (!visibleBody(res, isBook)) {
+          return { container: null, items: [] }
         }
+        const container = { id: res.data.id, name: res.data.title, itemCount: res.data.volumes.length, updatedAt: '' }
+        const items = []
+        let room = RESOURCE_WIRE_ROOM - utf8Bytes(JSON.stringify(container)) - 256
+        for (const v of res.data.volumes) {
+          const row = { id: v.id, title: v.title, updatedAt: '', digest: v.contentDigest || v.contentVersion || '' }
+          const need = utf8Bytes(JSON.stringify(row)) + 1
+          if (room - need < 0 && items.length > 0) break
+          room -= need
+          items.push(row)
+        }
+        return { container, items, sensitivity: bookSensitivity(res.data) }
       },
       readContainer: async input => {
-        const bookId = String(input?.containerId || '')
+        const args = assertAllowedFields(input, new Set(['containerId']))
+        const bookId = typeof args.containerId === 'string' ? args.containerId : ''
+        if (!RESOURCE_ID_RE.test(bookId)) return { container: null, items: [], digest: '' }
+        await refreshAccountAvailability()
         const res = await apiGet(`/open/v1/books/${encodeURIComponent(bookId)}`)
-        if (res.status !== 200 || !res.data) throw new Error('NOT_FOUND')
-        return {
-          container: { id: res.data.id, name: res.data.title, itemCount: res.data.volumes.length, updatedAt: '' },
-          items: res.data.volumes.map(v => ({ id: v.id, title: v.title, updatedAt: '', digest: v.contentVersion })),
-          digest: res.data.volumes.map(v => v.contentVersion).join(',')
+        if (!visibleBody(res, isBook)) {
+          return { container: null, items: [], digest: '' }
         }
+        const sensitivity = bookSensitivity(res.data)
+        const container = { id: res.data.id, name: res.data.title, itemCount: res.data.volumes.length, updatedAt: '' }
+        const digests = res.data.volumes.map(volumeDigestOf)
+        const items = []
+        let room = RESOURCE_WIRE_ROOM - utf8Bytes(JSON.stringify(container)) - utf8Bytes(digests.join(',')) - 512
+        for (const [index, v] of res.data.volumes.entries()) {
+          // The text answer carries its own version. A book edited after its catalogue was read must not have the new
+          // text labelled with the old digest.
+          let version = v
+          const totalCp = Math.max(0, Number(v.codePointLength) || 0)
+          const overhead = utf8Bytes(JSON.stringify({
+            id: v.id, title: v.title, updatedAt: '', digest: volumeDigestOf(v), contentDigest: v.contentDigest || '',
+            body: '', excerpt: '', truncated: true
+          })) + 256
+          let body = ''
+          let truncated = false
+          if (totalCp > 0 && room - overhead > 256) {
+            const reqEnd = Math.min(totalCp, 8000)
+            const textRes = await apiGet(
+              `/open/v1/books/${encodeURIComponent(bookId)}/${encodeURIComponent(v.id)}/text`,
+              { parts: `0-${reqEnd}` }
+            )
+            if (!visibleBody(textRes, isText)) {
+              return { container: null, items: [], digest: '' }
+            }
+            version = textRes.data
+            digests[index] = volumeDigestOf(version)
+            const raw = String(textRes.data.parts[0].text || '')
+            const { slice, codePoints } = sliceToWireBudget(raw, Math.max(256, room - overhead))
+            body = slice
+            truncated = codePoints < (Number(textRes.data.codePointLength ?? totalCp) || totalCp)
+          } else if (totalCp > 0) {
+            truncated = true
+          }
+          const row = {
+            id: v.id,
+            title: v.title,
+            updatedAt: '',
+            digest: volumeDigestOf(version),
+            contentDigest: version.contentDigest || '',
+            body,
+            excerpt: clipCodePoints(body, 120),
+            ...(truncated ? { truncated: true } : {})
+          }
+          const rowBytes = utf8Bytes(JSON.stringify(row)) + 1
+          if (rowBytes > room && items.length > 0) break
+          room -= rowBytes
+          items.push(row)
+        }
+        return { container, items, digest: digests.join(','), sensitivity }
       },
       readItem: async input => {
-        const bookId = String(input?.containerId || '')
-        const volId = String(input?.itemId || '')
-        const meta = await apiGet(`/open/v1/books/${encodeURIComponent(bookId)}/${encodeURIComponent(volId)}`)
-        if (meta.status !== 200 || !meta.data) throw new Error('NOT_FOUND')
-        const len = Math.max(1, Number(meta.data.codePointLength) || 1)
+        const args = assertAllowedFields(input, new Set(['containerId', 'itemId', 'start', 'end']))
+        const bookId = typeof args.containerId === 'string' ? args.containerId : ''
+        const volId = typeof args.itemId === 'string' ? args.itemId : ''
+        if (!RESOURCE_ID_RE.test(bookId) || !RESOURCE_ID_RE.test(volId)) {
+          return { container: null, item: null, digest: '' }
+        }
+        let startCp = 0
+        if (args.start !== undefined && args.start !== null) {
+          if (!Number.isInteger(args.start) || args.start < 0) throw new Error('BAD_INPUT')
+          startCp = args.start
+        }
+        let endCp = null
+        if (args.end !== undefined && args.end !== null) {
+          if (!Number.isInteger(args.end) || args.end < 0 || args.end < startCp) throw new Error('BAD_INPUT')
+          endCp = args.end
+        }
+        await refreshAccountAvailability()
+        const bookRes = await apiGet(`/open/v1/books/${encodeURIComponent(bookId)}`)
+        if (!visibleBody(bookRes, isBook)) {
+          return { container: null, item: null, digest: '' }
+        }
+        const vol = bookRes.data.volumes.find(v => v.id === volId)
+        if (!vol) return { container: null, item: null, digest: '' }
+
+        const sensitivity = bookSensitivity(bookRes.data)
+        const container = {
+          id: bookRes.data.id,
+          name: bookRes.data.title,
+          itemCount: bookRes.data.volumes.length,
+          updatedAt: ''
+        }
+        const listedTotal = Math.max(0, Number(vol.codePointLength) || 0)
+        if (startCp > listedTotal) throw new Error('BAD_INPUT')
+        const targetEndCp = endCp !== null ? Math.min(endCp, listedTotal) : listedTotal
+        if (targetEndCp < startCp) throw new Error('BAD_INPUT')
+
+        if (startCp === targetEndCp) {
+          const metaRes = await apiGet(`/open/v1/books/${encodeURIComponent(bookId)}/${encodeURIComponent(volId)}`)
+          if (!visibleBody(metaRes, () => true)) return { container: null, item: null, digest: '' }
+          const freshTotal = Math.max(0, Number(metaRes.data.codePointLength ?? listedTotal))
+          if (startCp > freshTotal) throw new Error('BAD_INPUT')
+          const wholeDigest = metaRes.data.contentDigest || metaRes.data.contentVersion || ''
+          const wholeContentDigest = metaRes.data.contentDigest || ''
+          const nextStart = startCp < freshTotal ? startCp : null
+          const truncated = startCp > 0 || nextStart !== null
+          return {
+            container,
+            item: {
+              id: vol.id,
+              title: metaRes.data.volumeTitle || vol.title,
+              updatedAt: '',
+              digest: wholeDigest,
+              contentDigest: wholeContentDigest,
+              body: '',
+              excerpt: '',
+              ...(truncated ? { truncated: true } : {})
+            },
+            digest: wholeDigest,
+            range: { start: startCp, end: startCp },
+            totalLength: freshTotal,
+            nextStart,
+            sensitivity
+          }
+        }
+
+        const reqEndCp = Math.min(targetEndCp, startCp + 16000)
         const textRes = await apiGet(
           `/open/v1/books/${encodeURIComponent(bookId)}/${encodeURIComponent(volId)}/text`,
-          { parts: `0-${len}` }
+          { parts: `${startCp}-${reqEndCp}` }
         )
-        const body = textRes.status === 200 ? (textRes.data?.parts?.[0]?.text || '') : ''
-        return {
-          container: { id: meta.data.bookId, name: meta.data.bookTitle, itemCount: 0, updatedAt: '' },
-          item: { id: meta.data.volumeId, title: meta.data.volumeTitle, updatedAt: '', digest: meta.data.contentVersion, body },
-          digest: meta.data.contentVersion
+        if (!visibleBody(textRes, isText)) {
+          return { container: null, item: null, digest: '' }
         }
+        const freshTotal = Math.max(0, Number(textRes.data.codePointLength ?? listedTotal))
+        if (startCp > freshTotal) throw new Error('BAD_INPUT')
+        const wholeDigest = textRes.data.contentDigest || textRes.data.contentVersion || vol.contentDigest || vol.contentVersion || ''
+        const wholeContentDigest = textRes.data.contentDigest || ''
+        const volTitle = textRes.data.volumeTitle || vol.title
+        const rawSlice = String(textRes.data.parts[0].text || '')
+        const excerpt = clipCodePoints(rawSlice, 120)
+        const overhead = utf8Bytes(JSON.stringify({
+          container,
+          item: {
+            id: vol.id,
+            title: volTitle,
+            updatedAt: '',
+            digest: wholeDigest,
+            contentDigest: wholeContentDigest,
+            body: '',
+            excerpt,
+            truncated: true
+          },
+          digest: wholeDigest,
+          range: { start: startCp, end: freshTotal },
+          totalLength: freshTotal,
+          nextStart: freshTotal,
+          sensitivity
+        })) + 512
+        const bodyBudget = Math.max(512, RESOURCE_WIRE_ROOM - overhead)
+        const { slice, codePoints } = sliceToWireBudget(rawSlice, bodyBudget)
+        const actualEnd = startCp + codePoints
+        const nextStart = actualEnd < freshTotal ? actualEnd : null
+        const truncated = startCp > 0 || nextStart !== null
+        return {
+          container,
+          item: {
+            id: vol.id,
+            title: volTitle,
+            updatedAt: '',
+            digest: wholeDigest,
+            contentDigest: wholeContentDigest,
+            body: slice,
+            excerpt,
+            ...(truncated ? { truncated: true } : {})
+          },
+          digest: wholeDigest,
+          range: { start: startCp, end: actualEnd },
+          totalLength: freshTotal,
+          nextStart,
+          sensitivity
+        }
+      },
+      search: async input => {
+        const args = assertAllowedFields(input, new Set(['containerId', 'query', 'cursor']))
+        const bookId = typeof args.containerId === 'string' ? args.containerId : ''
+        if (!RESOURCE_ID_RE.test(bookId)) return { container: null, hits: [], nextCursor: null }
+        if (typeof args.query !== 'string') throw new Error('BAD_INPUT')
+        const query = args.query.trim()
+        if (!query || countCodePoints(query) > RESOURCE_MAX_QUERY_CP || hasControlChars(query)) {
+          throw new Error('BAD_INPUT')
+        }
+        let cursor = null
+        if (args.cursor !== undefined && args.cursor !== null) {
+          if (typeof args.cursor !== 'string') throw new Error('BAD_INPUT')
+          const trimmed = args.cursor.trim()
+          if (trimmed.length > 0) {
+            if (trimmed.length > RESOURCE_MAX_CURSOR_LEN || !RESOURCE_CURSOR_RE.test(trimmed)) {
+              throw new Error('BAD_INPUT')
+            }
+            cursor = trimmed
+          }
+        }
+        await refreshAccountAvailability()
+        const bookRes = await apiGet(`/open/v1/books/${encodeURIComponent(bookId)}`)
+        if (!visibleBody(bookRes, isBook)) {
+          return { container: null, hits: [], nextCursor: null }
+        }
+        const sensitivity = bookSensitivity(bookRes.data)
+        const container = {
+          id: bookRes.data.id,
+          name: bookRes.data.title,
+          itemCount: bookRes.data.volumes.length,
+          updatedAt: ''
+        }
+        const findQuery = { q: query, book: bookId, limit: String(RESOURCE_MAX_SEARCH_HITS) }
+        if (cursor) findQuery.cursor = cursor
+        const findRes = await apiGet('/open/v1/find', findQuery)
+        if (findRes.status === 400) throw new Error('BAD_INPUT')
+        if (!visibleBody(findRes, d => Array.isArray(d.hits))) return { container: null, hits: [], nextCursor: null }
+
+        const volIdxById = new Map(bookRes.data.volumes.map((v, i) => [v.id, i]))
+        const hits = []
+        let nextCursor = typeof findRes.data.nextCursor === 'string' && findRes.data.nextCursor
+          ? findRes.data.nextCursor : null
+        let room = RESOURCE_WIRE_ROOM - utf8Bytes(JSON.stringify(container)) - 512
+
+        for (const h of findRes.data.hits) {
+          if (hits.length >= RESOURCE_MAX_SEARCH_HITS) {
+            const vi = volIdxById.get(h.volumeId)
+            if (vi !== undefined) nextCursor = `${vi}:${h.start}`
+            break
+          }
+          // Strip any server-provided pointer; Longe Host assembles citation pointers itself.
+          const row = {
+            itemId: h.volumeId,
+            itemTitle: h.volumeTitle,
+            start: h.start,
+            end: h.end,
+            snippet: h.snippet,
+            digest: h.contentDigest || h.contentVersion || ''
+          }
+          const need = utf8Bytes(JSON.stringify(row)) + 1
+          if (room - need < 0 && hits.length > 0) {
+            const vi = volIdxById.get(h.volumeId)
+            if (vi !== undefined) nextCursor = `${vi}:${h.start}`
+            break
+          }
+          room -= need
+          hits.push(row)
+        }
+        return { container, hits, nextCursor, sensitivity }
       }
     }
   })
