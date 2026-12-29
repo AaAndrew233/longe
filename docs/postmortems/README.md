@@ -24,10 +24,12 @@
 
 ### Workbench / Agent
 
+- [273-reasoning-loop-period.md](273-reasoning-loop-period.md) — 推理段落内部的重复尾缀掩盖整段复读（PR #295）
 - [003-turn-check-interrupted-exit-zero-and-redraw-error.md](003-turn-check-interrupted-exit-zero-and-redraw-error.md) — 宿主中断后未闭合工具误报「均退出 0」与「只读」，无答复回合重绘核对卡抛 `NotFoundError`（PR #162）
 
 ### Workbench / UI
 
+- [274-advanced-settings-refresh.md](274-advanced-settings-refresh.md) — 后台刷新使高级设置折回（PR #295）
 - [004-workbench-esc-stop-swallowed-during-submit-settle.md](004-workbench-esc-stop-swallowed-during-submit-settle.md) — 停止按钮已可点但发送收尾标记仍为真时第一次 `Esc` 被吞，需按三次才能停止（PR #201）
 
 ### Memory / AgentCore
