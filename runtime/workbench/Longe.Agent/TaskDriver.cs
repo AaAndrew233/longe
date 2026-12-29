@@ -1140,7 +1140,7 @@ public sealed partial class AgentDesk
                 {
                     try
                     {
-                        var cand=BuildMessagesWithSteers(job,job.SteerQueue,job.Session.Seq+1);
+                        var cand=BuildMessagesWithSteers(job,job.SteerQueue);
                         steerTail=cand[^1];
                         probe=job.NextTurn(cand.ToArray());
                     }
@@ -1261,7 +1261,7 @@ public sealed partial class AgentDesk
                             if (deliverDecision==SteerDeliverDecision.Deliver)
                             {
                                 steerBatch=job.SteerQueue.ToArray();
-                                steerProposedMessages=BuildMessagesWithSteers(job,steerBatch,job.Session.Seq+1);
+                                steerProposedMessages=BuildMessagesWithSteers(job,steerBatch);
                             }
                         }
                         job.Step=step;
@@ -1276,7 +1276,7 @@ public sealed partial class AgentDesk
                             turn=Shorten(job,turn,steerProposedMessages?[^1]);
                             if (steerProposedMessages!=null)
                             {
-                                steerProposedMessages=BuildMessagesWithSteers(job,steerBatch!,job.Session.Seq+1);
+                                steerProposedMessages=BuildMessagesWithSteers(job,steerBatch!);
                                 turn=job.NextTurn(steerProposedMessages.ToArray());
                             }
                             measurement=Meter(job,turn);

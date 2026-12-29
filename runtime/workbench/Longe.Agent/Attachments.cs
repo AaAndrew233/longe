@@ -546,8 +546,10 @@ public sealed partial class AgentDesk
     // R-25, R-51, D-109 (#278). Purely constructs the candidate message list with the merged FIFO
     // steering batch materialized (UTF-8 text quoting + image bytes loaded so images always reach the
     // model wire — preventing Alma #588). Never mutates job.Messages before preflight succeeds.
-    private List<Line> BuildMessagesWithSteers(Job job,IReadOnlyList<QueuedSteer> batch,long firstDeliveredSeq)
+    private List<Line> BuildMessagesWithSteers(Job job,IReadOnlyList<QueuedSteer> batch)
     {
+        // D-109. modelIntent and dispatch precede the first delivery in this locked batch.
+        var firstDeliveredSeq=job.Session.Seq+3;
         var profile=job.Model.Profile;
         var mergedText=new StringBuilder();
         var steerImages=new List<LineFile>();
