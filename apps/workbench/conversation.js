@@ -977,7 +977,8 @@ function renderTurns(){
       return b
     }))
   }
-  updatePosition()
+  // Background refreshes should let readers browse the rail independently.
+  updatePosition(false)
 }
 // S-17. Accepted messages appear in turn order. Read live positions because
 // expanding evidence or reflowing a long answer changes subsequent offsets.
@@ -994,7 +995,7 @@ function readingTurn(buttons){
   return buttons[low]
 }
 let currentJump
-function updatePosition(reveal=false){
+function updatePosition(reveal=true){
   const jump=$('jump')
   if(jump.hidden||!jump.childElementCount)return
   const current=readingTurn(jump.children)

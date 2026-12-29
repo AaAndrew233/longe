@@ -49,4 +49,13 @@ test('Long conversations track the visible turn without scrolling the transcript
   context.document.activeElement=null
   context.updatePosition(true)
   assert.equal(jump.scrollTop,51*12-120)
+
+  // The reader browses the rail, then resumes scrolling within the same turn.
+  jump.scrollTop=0
+  context.updatePosition(false)
+  assert.equal(jump.scrollTop,0)
+  reading.scrollTop+=5
+  context.updatePosition()
+  assert.deepEqual([...selected],[50])
+  assert.equal(jump.scrollTop,51*12-120)
 })
