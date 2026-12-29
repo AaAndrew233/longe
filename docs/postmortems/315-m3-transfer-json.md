@@ -10,9 +10,11 @@
 
 宿主已登记 TransferSessionView，但路由调用的 Results.Json 重载仍允许反射和动态代码。已有双轨请求只触发读权限拒绝或找不到迁移会话，无法执行成功响应的序列化。
 
+新增的预览探针初版在 umask 0002 下会创建同组可写的目录，宿主拒绝读取，预览返回 503。
+
 ## 修法
 
-PR #367 在十个处理器中显式传入 HostJsonContext.Strict.TransferSessionView。双轨探针另用临时项目预览并回读同一会话。
+PR #367 在十个处理器中显式传入 HostJsonContext.Strict.TransferSessionView。双轨探针另用临时项目预览并回读同一会话，逐层以 0700 创建项目目录和语义包目录。
 
 ## 防再犯
 

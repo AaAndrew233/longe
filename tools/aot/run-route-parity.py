@@ -538,7 +538,9 @@ def persisted_groups(port, headers, call):
 def transfer_preview(port: int, headers: dict, home: Path) -> dict:
     # S-28 / R-63. Refusal samples never serialize a TransferSessionView.
     workspace = (home / "lesson").resolve()
-    (workspace / "semantics").mkdir(parents=True)
+    # ProjectFile requires owner-controlled directories even under umask 0002.
+    workspace.mkdir(mode=0o700)
+    (workspace / "semantics").mkdir(mode=0o700)
     target = "semantics/rules.md"
     document = workspace / target
     document.write_bytes(b"before\n")
