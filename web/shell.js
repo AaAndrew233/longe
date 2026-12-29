@@ -2066,7 +2066,7 @@ function accountsWideningNote(widening) {
   box.append(icon('alert'),copy)
   return box
 }
-// M15 #334 (S-82, R-56, R-88). Renders declared provided interfaces and operations in install precheck.
+// M15 #334 (S-84, R-89). Renders declared provided interfaces and operations in install precheck.
 function providesList(items) {
   const list = node('ul',null,'relations')
   for (const item of items) {
@@ -2088,7 +2088,7 @@ function providesList(items) {
   }
   return list
 }
-// M15 #334 (S-82, R-56, R-88). Renders declared consumed interfaces, scope, and cardinality in install precheck.
+// M15 #334 (S-84, R-89). Renders declared consumed interfaces, scope, and cardinality in install precheck.
 function consumesList(items) {
   const list = node('ul',null,'relations')
   for (const item of items) {
@@ -2212,7 +2212,7 @@ function showReview(review,bundle,source,note) {
   // R-82, D-118, D-119. Declared remote account slots and upgrade widening / clientId change reconfirmation.
   if (review.accountsWidened) facts.push(accountsWideningNote(review.accountsWidened))
   if (app.accounts?.length) facts.push(node('h3','账户槽位'),accountsList(app.accounts,app.network))
-  // M15 #334 (S-82, R-56, R-88). Declared interfaces this application provides and consumes.
+  // M15 #334 (S-84, R-89). Declared interfaces this application provides and consumes.
   if (app.provides?.length) facts.push(node('h3','开放的接口'),providesList(app.provides))
   if (app.consumes?.length) facts.push(node('h3','使用的接口'),consumesList(app.consumes))
   // R-16, D-63 fifth point. Each dependency as it stands now; another publisher's is marked, confirmed with this install.
@@ -2492,7 +2492,7 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
         openShiyeMigration:()=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ openShiyeMigration:true }) }) },
         // M15 #333. User-triggered one-click capture of one Workbench Q&A answer into Shiye Notes via trusted Host flow.
         captureNote:(session,answerSeq)=>call('noteCapture',{session,answerSeq}),
-        // M15 #334 (R-87, S-84). Open a registered longe:// pointer via the Host kind registry (never spoofed apps).
+        // M15 #334 (S-82, R-87). Open a registered longe:// pointer via the Host kind registry (never spoofed apps).
         openReference:uri=>call('openReference',uri),
         // S-27. Asks the Host window to check again or to show the details. It can change nothing else.
         storage:action=>call('storage',action),
@@ -3144,6 +3144,8 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
       }
       if (operation==='openReference') {
         if (target.expired || typeof data.text !== 'string' || !data.text) return reply({error:'BAD_INPUT'})
+        // R-87. Navigation follows a user's click on a page they can see; a page alone can neither steal the view nor probe installed applications.
+        if ((target !== active && target !== companion) || !userActed()) return reply({error:'DENIED'})
         try { reply({value:await handleOpenReference(data.text,target)}) }
         catch (e) { reply({error:e.code || 'UNAVAILABLE', ...(typeof e.detail === 'string' && e.detail ? {detail:e.detail} : {})}) }
         return
@@ -3228,7 +3230,7 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
   el('surface').append(pane)
   activate(target,side,keepRailFocus && railKeys.held)
 }
-// M15 #334 (R-56, R-87, S-84, A-144). Dispatch pointer clicks through the kind registry,
+// M15 #334 (S-82, R-56, R-87, A-143). Dispatch pointer clicks through the kind registry,
 // strictly verifying package ID + publisher fingerprint ownership; never opens spoofed apps.
 function liveReferenceRegistry() {
   return createStandardRegistry({
@@ -3263,8 +3265,10 @@ async function handleOpenReference(uri,sourcePage) {
   } else if (ref.kind === 'note') {
     requiredPkg = 'ai.longe.shiye'
     requiredName = '拾页笔记'
-    matched = apps.find(a => a.id === 'ai.longe.shiye' && activeEntry(a)) ||
-      apps.find(a => a.id === 'ai.longe.shiye')
+    // Shiye R-8. The bundled notes application comes first, whatever order the list arrives in.
+    const named = apps.filter(a => a.id === 'ai.longe.shiye')
+    const bundled = a => snapshot?.bundled?.some(item => item.key === a.key) === true
+    matched = named.find(a => bundled(a) && activeEntry(a)) || named.find(activeEntry) || named.find(bundled) || named[0]
   } else {
     const msg = '当前指针类型「' + requiredName + '」不支持直接跳转。'
     notice(msg,true)
@@ -3291,7 +3295,13 @@ async function handleOpenReference(uri,sourcePage) {
   const openSide = sourcePage === homePage() && !isDetachedWindow
   await openApp(matched,openSide)
   const dest = [...pages].find(p => !p.expired && p.key === matched.key && p.generation === matched.installation.generation)
-  if (dest) deliverReference(dest,refPayload)
+  // Opening yields to other work in progress or to a newer choice; say so instead of claiming success.
+  if (!dest || (dest !== active && dest !== companion)) {
+    const msg = '「' + (matched.name || requiredName) + '」没有打开，请稍后再点一次。'
+    notice(msg,true)
+    return { ok:false, code:'NOT_OPENED', message:msg }
+  }
+  deliverReference(dest,refPayload)
   return { ok:true, opened:matched.id, reference:refPayload }
 }
 el('pickSide').onclick = () => {

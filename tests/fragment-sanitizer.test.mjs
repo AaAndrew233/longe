@@ -10,11 +10,11 @@ import {
   sanitizeFragment
 } from '../web/fragment-sanitizer.js'
 
-// M15 #334 (R-89, T-97, A-142). Zero-dependency unit tests for web/fragment-sanitizer.js whitelist invariants
+// M15 #334 (R-88, T-97, A-144). Zero-dependency unit tests for web/fragment-sanitizer.js whitelist invariants
 // and exact source parity with tests/applications/dengxia-reader/reader.html.
 // Real Chromium DOMParser execution tests live in tests/browser/fragment-sanitizer.test.mjs.
 
-test('R-89 / T-97: fragment whitelist strictly excludes active, media, form, style, and link elements', () => {
+test('R-88 / T-97: fragment whitelist strictly excludes active, media, form, style, and link elements', () => {
   assert.ok(ALLOWED_TAGS.has('p'))
   assert.ok(ALLOWED_TAGS.has('table'))
   assert.ok(ALLOWED_TAGS.has('mark'))
@@ -39,7 +39,7 @@ test('R-89 / T-97: fragment whitelist strictly excludes active, media, form, sty
   assert.throws(() => sanitizeFragment('<p>x</p>', null, null), /FRAGMENT_SANITIZER_REQUIRES_DOM/)
 })
 
-test('R-89: minimal reader app embeds the shared fragment sanitizer whitelist without drift', () => {
+test('R-88: minimal reader app embeds the shared fragment sanitizer whitelist without drift', () => {
   const readerHtml = readFileSync(new URL('./applications/dengxia-reader/reader.html', import.meta.url), 'utf8')
   const embedded = /\/\/ === BEGIN SHARED FRAGMENT SANITIZER[\s\S]*?\/\/ === END SHARED FRAGMENT SANITIZER ===/.exec(readerHtml)
   assert.ok(embedded, 'reader.html must contain the shared fragment sanitizer section')

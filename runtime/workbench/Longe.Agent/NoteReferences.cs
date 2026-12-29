@@ -137,8 +137,11 @@ public sealed partial class AgentDesk
             listed.Items.Any(item => item == null || !ResourceGrantTools.ValidResourceId(item.Id) || !seen.Add(item.Id)))
             return new NoteList("missing",null,null,null,null,[]);
 
+        // R-87. The kind follows the provider that answered: an owned kind when its publisher matches, otherwise a note.
+        var kind = EffectiveReferenceRegistry.All.FirstOrDefault(spec =>
+            spec.UsesResourceGrant && spec.Owner != null && spec.MatchesProvider(provider.AppIdentity))?.Kind ?? "note";
         return new NoteList("ok",provider.AppKey,provider.AppName,listed.Container.Id,listed.Container.Name,
-            listed.Items.Select(item=>new NoteSummary(item.Id,item.Title,$"longe://note/{listed.Container.Id}/{item.Id}")).ToArray());
+            listed.Items.Select(item=>new NoteSummary(item.Id,item.Title,$"longe://{kind}/{listed.Container.Id}/{item.Id}")).ToArray());
     }
 
     private async Task<(ReferenceAccessContext Context, ReferenceTargetObject Target)?> ResolveOneResourcePointerAsync(

@@ -1,4 +1,4 @@
-// M15 #334 (R-89, T-97, A-142). Zero-dependency pure-JS DOM whitelist fragment sanitizer.
+// M15 #334 (R-88, T-97, A-144). Zero-dependency pure-JS DOM whitelist fragment sanitizer.
 // Aligns with #329 item 1 whitelist (tests/applications/fragment-probe/probe.html & docs/local-package.md).
 // Parses untrusted HTML fragments with DOMParser('text/html') and rebuilds clean nodes from scratch:
 // drops scripts, styles, iframes, objects, embeds, SVG/MathML, forms, media/images, all on* handlers,
@@ -92,7 +92,7 @@ function isAllowedAttrValue(tag, name, val) {
 }
 
 /**
- * R-89 / T-97. Sanitize an untrusted remote HTML fragment into a newly constructed DocumentFragment.
+ * R-88 / T-97. Sanitize an untrusted remote HTML fragment into a newly constructed DocumentFragment.
  * Never sets innerHTML on the live page; relies on DOMParser + node-by-node whitelist reconstruction.
  */
 export function sanitizeFragment(rawHtml, doc = globalThis.document, Parser = globalThis.DOMParser) {

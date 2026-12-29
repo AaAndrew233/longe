@@ -327,6 +327,13 @@ async function refreshOutside(bookId = selectedBookId, noteId = selectedNoteId) 
   } catch { /* The lists stay as they were; saving explains itself. */ }
 }
 
+async function openPointer(reference) {
+  if (busy || hasDirty()) return setStatus('当前有未保存内容，请先保存，再点一次指针', 'error')
+  await reloadAll(reference.id, reference.itemId)
+  const known = selectedBookId === reference.id && (!reference.itemId || notes.some(n => n.id === reference.itemId))
+  if (!known) setStatus('找不到这条笔记，它可能已被删除', 'error')
+}
+
 async function selectBook(bookId, preferNoteId = null) {
   const seq = ++loadSeq
   selectedBookId = bookId
@@ -667,6 +674,8 @@ window.addEventListener('longe:workspace', ({ detail }) => {
     const match = ptr.match(/^longe:\/\/note\/([^/]+)\/([^/]+)$/)
     refreshOutside(match ? match[1] : selectedBookId, match ? match[2] : selectedNoteId)
   }
+  // R-8, #334. The Host already parsed the pointer. Unsaved writing stays where it is.
+  if (detail?.reference?.kind === 'note') openPointer(detail.reference)
 })
 
 window.Longe.signal.addEventListener('abort', () => {

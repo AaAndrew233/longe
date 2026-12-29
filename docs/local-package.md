@@ -112,7 +112,7 @@ articleElement.replaceChildren(fragment)
 
 ### 接收指针点击定位
 
-当用户在工作台或其他应用点击已登记种类的指针（例如 `longe://dengxia/<书>/<卷>` 或 `longe://dengxia/<书>/<卷>:<起>-<止>`）时，宿主校验目标应用的包 ID 与发布者公钥指纹与登记表一致后，会打开（或切到）该应用，并通过 `longe:workspace` 事件把 `event.detail.reference`（`{ uri, kind, id, itemId, span }`）投递给页面，由页面按坐标定位展示。
+当用户在工作台或其他应用点击已登记种类的指针（例如 `longe://dengxia/<书>/<卷>` 或 `longe://dengxia/<书>/<卷>:<起>-<止>`）时，宿主校验目标应用的包 ID 与发布者公钥指纹与登记表一致后，会打开（或切到）该应用，并通过 `longe:workspace` 事件把 `event.detail.reference`（`{ raw, kind, id, itemId, span }`，`raw` 是指针原文）投递给页面，由页面按坐标定位展示。
 
 ### 如何经接线调用另一款应用
 

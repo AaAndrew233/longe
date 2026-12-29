@@ -355,7 +355,7 @@ def formal():
     org_runs = [r.attrib["testName"] for r in cases if "SessionOrganizationFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(org_cases) != 140 or len(org_runs) != len(org_cases) or len(set(org_runs)) != len(org_cases):
         raise ValueError("Incomplete or duplicate session-organization replay")
-    # #228 / #334 / R-56 / R-87 / R-89 / A-102 / A-142 / A-144: shared C#/JS reference parser + Lean parse/owner replay,
+    # #228 / #334 / R-56 / R-87 / R-88 / A-102 / A-142 / A-144: shared C#/JS reference parser + Lean parse/owner replay,
     # fragment sanitizer whitelist parity, and local fake Dengxia server unit checks.
     run(["node", "--test", "--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "references-js.xml"),

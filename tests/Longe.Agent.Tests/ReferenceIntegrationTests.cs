@@ -400,6 +400,12 @@ public sealed class ReferenceIntegrationTests
                 var res = await desk.ResolveReferenceAsync(
                     JsonSerializer.SerializeToElement(new { session = sid, uri, full = true }, TestWire.Json),
                     CancellationToken.None);
+                // The picker names items by the kind whose owner answered, never a note for a book.
+                var picked = Assert.IsType<JsonElement>(await desk.NoteReferencesAsync(
+                    JsonSerializer.SerializeToElement(new { session = sid }, TestWire.Json), CancellationToken.None));
+                var owned = pkgId == "ai.dengxia.reader" && providerFp == registeredFp;
+                Assert.Equal(owned ? "longe://dengxia/shanlin-jia/v1" : "longe://note/shanlin-jia/v1",
+                    picked.GetProperty("items")[0].GetProperty("uri").GetString());
                 return res;
             }
             finally

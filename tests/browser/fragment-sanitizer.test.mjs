@@ -4,7 +4,7 @@ import test from 'node:test'
 import { chromium } from 'playwright-core'
 import { MALICIOUS_FRAGMENT_PAYLOAD, createSyntheticCorpus } from '../applications/dengxia-mock/corpus.mjs'
 
-// M15 #334 (R-89, T-97, A-142). Real Chromium DOMParser whitelist sanitizer tests for web/fragment-sanitizer.js,
+// M15 #334 (R-88, T-97, A-144). Real Chromium DOMParser whitelist sanitizer tests for web/fragment-sanitizer.js,
 // plus identical-output parity check against tests/applications/dengxia-reader/reader.html.
 
 const chrome = [process.env.CHROME_BIN, process.env.CHROME_PATH, process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
@@ -15,7 +15,7 @@ const chrome = [process.env.CHROME_BIN, process.env.CHROME_PATH, process.env.PLA
 const sanitizerSource = readFileSync(new URL('../../web/fragment-sanitizer.js', import.meta.url), 'utf8')
 const readerHtmlSource = readFileSync(new URL('../applications/dengxia-reader/reader.html', import.meta.url), 'utf8')
 
-test('R-89 / A-142: Chromium DOMParser fragment-sanitizer strips scripts, events, style url(), javascript:/data: links, forms, and iframes', async t => {
+test('R-88 / A-144: Chromium DOMParser fragment-sanitizer strips scripts, events, style url(), javascript:/data: links, forms, and iframes', async t => {
   assert.ok(chrome, 'Chromium executable is required for real DOMParser fragment-sanitizer verification')
   const browser = await chromium.launch({ executablePath: chrome, headless: true, args: ['--disable-background-networking'] })
   t.after(() => browser.close())

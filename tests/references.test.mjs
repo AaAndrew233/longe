@@ -15,7 +15,7 @@ import {
   stripLocalCorrelationFields
 } from '../web/references.js'
 
-// #228, #334, Host R-56, R-87, A-102, A-144. Shared JSON parity vector suite + Lean formal vector replay in JS.
+// #228, #334, Host R-56, R-87, A-102, A-142. Shared JSON parity vector suite + Lean formal vector replay in JS.
 const fixture = JSON.parse(readFileSync(new URL('../contracts/reference-parser-vectors.json', import.meta.url), 'utf8'))
 const formalVectors = JSON.parse(readFileSync(new URL('../formal/vectors/references-vectors.json', import.meta.url), 'utf8'))
 const extended = createReferenceRegistry(fixture.extensions)
@@ -29,7 +29,7 @@ test('R-56 / A-102: built-in 7 kinds and immutable extension registry', () => {
   assert.throws(() => createReferenceRegistry([{ kind: 'rearview', publicOnly: false }]))
 })
 
-test('R-56 / R-87 / A-102 / A-144: URI cases match shared parity vectors', () => {
+test('R-56 / R-87 / A-102 / A-142: URI cases match shared parity vectors', () => {
   for (const c of fixture.uriCases) {
     const reg = c.useExtensions ? extended : undefined
     const res = parseReferenceUri(c.input, reg)
@@ -46,7 +46,7 @@ test('R-56 / R-87 / A-102 / A-144: URI cases match shared parity vectors', () =>
   }
 })
 
-test('R-56 / R-87 / A-102 / A-144: inline token cases match shared parity vectors', () => {
+test('R-56 / R-87 / A-102 / A-142: inline token cases match shared parity vectors', () => {
   for (const c of fixture.inlineCases) {
     const reg = c.useExtensions ? extended : undefined
     const res = parseInlineReferences(c.input, reg)
@@ -72,7 +72,7 @@ test('R-56 / R-87 / A-102 / A-144: inline token cases match shared parity vector
   }
 })
 
-test('R-87 / A-144: JS parser and ownership check replay every Lean parse_uri and owner vector', () => {
+test('R-87 / A-142: JS parser and ownership check replay every Lean parse_uri and owner vector', () => {
   const parseVectors = formalVectors.vectors.filter(v => v.op === 'parse_uri')
   const ownerVectors = formalVectors.vectors.filter(v => v.op === 'owner')
   assert.ok(parseVectors.length >= 38, `expected >= 38 Lean parse_uri vectors, got ${parseVectors.length}`)

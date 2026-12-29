@@ -569,7 +569,9 @@ function renderMarks() {
   })
 }
 
+let volumeRequest = 0
 async function openVolume(bookId, volumeId, span = null) {
+  const request = ++volumeRequest
   hideError()
   activeBookId = bookId
   activeVolumeId = volumeId
@@ -582,6 +584,7 @@ async function openVolume(bookId, volumeId, span = null) {
   setStatus(`正在读取 ${bookId}/${volumeId}…`)
   try {
     const res = await apiGet(`/open/v1/books/${encodeURIComponent(bookId)}/${encodeURIComponent(volumeId)}`)
+    if (request !== volumeRequest) return
     if (res.status !== 200 || !res.data || typeof res.data.html !== 'string') {
       fragmentEl.textContent = ''
       activeVolumeMeta = null
@@ -592,7 +595,7 @@ async function openVolume(bookId, volumeId, span = null) {
       return
     }
     activeVolumeMeta = res.data
-    // R-89 / T-97. Strictly reconstruct DOM nodes through the whitelist sanitizer; NEVER use innerHTML.
+    // R-88 / T-97. Strictly reconstruct DOM nodes through the whitelist sanitizer; NEVER use innerHTML.
     fragmentEl.replaceChildren(sanitizeFragment(res.data.html))
     if (span) {
       $('markStart').value = String(span.start)
@@ -602,6 +605,7 @@ async function openVolume(bookId, volumeId, span = null) {
     updatePointerChrome()
     setStatus(`已加载「${res.data.bookTitle}」${res.data.volumeTitle}（#${res.data.bookId}）`)
   } catch (err) {
+    if (request !== volumeRequest) return
     fragmentEl.textContent = ''
     activeVolumeMeta = null
     showError(`连不上灯下服务（${err?.message || 'NETWORK_UNREACHABLE'}）。请检查网络或服务状态后重试；已有划线未受影响。`)

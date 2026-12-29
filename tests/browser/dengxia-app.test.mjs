@@ -126,7 +126,7 @@ test('M15 #334 / S-82 S-83 S-84 / A-142..A-148: Dengxia minimal reader, precheck
   await page.goto(readFileSync(env.LONGE_TEST_FILE, 'utf8'))
   await page.locator('#library').waitFor()
 
-  // 2. A-143 / R-88: Install precheck displays publisher + fingerprint, network destinations, account slots, provides, and consumes up front.
+  // 2. A-147 / R-89: Install precheck displays publisher + fingerprint, network destinations, account slots, provides, and consumes up front.
   await page.locator('#file').setInputFiles(seed1.packages.reader.file)
   const modal = page.locator('#modal')
   await modal.waitFor()
@@ -230,7 +230,7 @@ test('M15 #334 / S-82 S-83 S-84 / A-142..A-148: Dengxia minimal reader, precheck
   assert.equal((await frame.locator('#agentPointer').innerText()).trim(), 'longe://dengxia/shanlin-jia/v1:0-12')
   assert.equal((await frame.locator('#agentExcerpt').innerText()).trim(), '晨雾起于松岗，清泉落于石')
 
-  // 5. A-145: Dynamic book hiding makes shanlin-jia unreadable & unsearchable while same-title shanlin-yi stays usable.
+  // 5. A-145 / A-146: Dynamic book hiding makes shanlin-jia unreadable & unsearchable while same-title shanlin-yi stays usable.
   mock.setBookVisibility('shanlin-jia', false)
   await frame.locator('#volTabs button[data-volume-id="v1"]').click()
   await frame.locator('#errorBanner:not([hidden])', { hasText: '不可见' }).waitFor()
@@ -242,7 +242,7 @@ test('M15 #334 / S-82 S-83 S-84 / A-142..A-148: Dengxia minimal reader, precheck
   await frame.locator('#searchHits .hitCard[data-pointer^="longe://dengxia/shanlin-yi/"]').waitFor()
   mock.setBookVisibility('shanlin-jia', true)
 
-  // 6. A-142: Malicious fragment injection runs ZERO scripts, ZERO bridge calls, and renders ZERO dangerous nodes.
+  // 6. A-144: Malicious fragment injection runs ZERO scripts, ZERO bridge calls, and renders ZERO dangerous nodes.
   mock.setMode('malicious')
   await frame.locator('#volTabs button[data-volume-id="v1"]').click()
   await frame.locator('#fragment', { hasText: '恶意片段残留文本' }).waitFor()
@@ -259,12 +259,20 @@ test('M15 #334 / S-82 S-83 S-84 / A-142..A-148: Dengxia minimal reader, precheck
   assert.ok(await frame.locator('#markList .markCard', { hasText: '第一条合成想法' }).isVisible(), 'malicious fragment must not overwrite saved marks via bridge')
   mock.setMode('normal')
 
-  // 7. A-144: Pointer click navigation opens `ai.dengxia.reader` at exact volume & span, NEVER opening imposter `dev.fake.dengxia`.
+  // 7. A-143: Pointer click navigation opens `ai.dengxia.reader` at exact volume & span, NEVER opening imposter `dev.fake.dengxia`.
   await page.locator('#openApps').click()
   await page.locator('#list .row', { hasText: '指针跳转测试页' }).getByRole('button', { name: '打开' }).click()
   const callerPane = page.locator('#surface .appPane[aria-label="指针跳转测试页"]')
   await callerPane.waitFor()
   const callerFrame = callerPane.frameLocator('iframe')
+  // R-87. A page that nobody clicked can neither take the view nor learn which applications exist.
+  await page.waitForFunction(() => !navigator.userActivation.isActive, null, { timeout: 15_000 })
+  const unprompted = await callerFrame.locator('body').evaluate(async () => {
+    try { return { value: await window.Longe.openReference('longe://dengxia/shanlin-jia/v2') } }
+    catch (error) { return { code: error.code || error.message } }
+  })
+  assert.deepEqual(unprompted, { code: 'DENIED' })
+  assert.ok(await callerPane.isVisible())
   await callerFrame.locator('#openSpan').click()
   await callerFrame.locator('#result[data-seq="1"]').waitFor({ state: 'attached' })
   const openRes = JSON.parse(await callerFrame.locator('#result').textContent())
@@ -275,7 +283,7 @@ test('M15 #334 / S-82 S-83 S-84 / A-142..A-148: Dengxia minimal reader, precheck
   await frame.locator('#fragment[data-located-span="0-18"]', { hasText: '卷二续记山脊松柏' }).waitFor()
   assert.ok((await frame.locator('#pointerBanner').innerText()).includes('longe://dengxia/shanlin-jia/v2:0-18'))
 
-  // 8. A-147: Offline / unreachable mock server clearly explains failure without blank screen or losing marks.
+  // 8. A-146: Offline / unreachable mock server clearly explains failure without blank screen or losing marks.
   await mock.close()
   await frame.locator('#volTabs button[data-volume-id="v1"]').click()
   await frame.locator('#errorBanner:not([hidden])', { hasText: '连不上灯下服务' }).waitFor()
@@ -283,7 +291,7 @@ test('M15 #334 / S-82 S-83 S-84 / A-142..A-148: Dengxia minimal reader, precheck
   // Saved mark on v1 stays visible even while offline!
   await frame.locator('#markList .markCard', { hasText: '第一条合成想法' }).waitFor()
 
-  // 9. A-144: After uninstalling `ai.dengxia.reader`, imposter `dev.fake.dengxia` STILL cannot take over `dengxia` pointer;
+  // 9. A-143: After uninstalling `ai.dengxia.reader`, imposter `dev.fake.dengxia` STILL cannot take over `dengxia` pointer;
   // clicking the pointer clearly tells user `灯下 (ai.dengxia.reader)` is not installed.
   await page.locator('#openApps').click()
   await page.getByRole('button', { name: '管理灯下', exact: true }).click()

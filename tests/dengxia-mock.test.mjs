@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { startMockDengxiaServer } from './applications/dengxia-mock/server.mjs'
 
-// M15 #334 (S-82, S-83, A-145). Unit verification for local fake Dengxia HTTP server.
+// M15 #334 (S-83, A-145). Unit verification for local fake Dengxia HTTP server.
 test('dengxia-mock serves 3 synthetic books (2 same-title, 1 group-only), excerpts, search, dynamic hiding, echo, malicious mode and timeout', async () => {
   const srv = await startMockDengxiaServer({ timeoutMs: 120 })
   try {
