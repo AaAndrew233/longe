@@ -616,21 +616,21 @@ internal sealed record TaskBoardCardRecord(
     int Order,
     bool Dispatching,
     bool HasActiveSession,
-    string? SessionId,
-    string? WorktreeWorkspaceId,
-    string? WorktreePath,
-    string? WorktreeBranch,
-    long? PendingReviewSeq,
-    DateTimeOffset? PendingReviewDueAt,
     bool NeedsYou,
     bool Anomaly,
-    string? AnomalyCode,
-    string? LastReply,
     bool ErrorReceipt,
-    string? LastErrorCode,
-    string? LastErrorMessage,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt)
+    DateTimeOffset UpdatedAt,
+    string? SessionId = null,
+    string? WorktreeWorkspaceId = null,
+    string? WorktreePath = null,
+    string? WorktreeBranch = null,
+    long? PendingReviewSeq = null,
+    DateTimeOffset? PendingReviewDueAt = null,
+    string? AnomalyCode = null,
+    string? LastReply = null,
+    string? LastErrorCode = null,
+    string? LastErrorMessage = null)
 {
     internal TaskBoardCardModel ToModel() =>
         new(Column, Revision, Dispatching, HasActiveSession, PendingReviewSeq, NeedsYou, Anomaly, ErrorReceipt);
@@ -714,8 +714,8 @@ internal sealed class TaskBoardEngine : IDisposable
         int Version,
         long BoardRevision,
         TaskBoardAuthConfig Auth,
-        string? SerialDegradeReason,
-        List<TaskBoardCardRecord> Cards);
+        List<TaskBoardCardRecord> Cards,
+        string? SerialDegradeReason = null);
 
     private readonly string directory;
     private readonly string filePath;
@@ -1366,7 +1366,7 @@ internal sealed class TaskBoardEngine : IDisposable
         {
             if (LocalPathProbe.InspectKind(filePath) != LocalPathEntryKind.RegularFile)
             {
-                state = new PersistedBoard(CurrentVersion, 0, new TaskBoardAuthConfig(), null, []);
+                state = new PersistedBoard(CurrentVersion, 0, new TaskBoardAuthConfig(), []);
                 return state;
             }
             var raw = Wire.Read(filePath, MaxFileBytes);
@@ -1374,7 +1374,7 @@ internal sealed class TaskBoardEngine : IDisposable
             if (loaded is not { Version: CurrentVersion, Cards: not null, Auth: not null })
             {
                 broken = true;
-                state = new PersistedBoard(CurrentVersion, 0, new TaskBoardAuthConfig(), null, []);
+                state = new PersistedBoard(CurrentVersion, 0, new TaskBoardAuthConfig(), []);
                 return state;
             }
             state = loaded;
@@ -1390,7 +1390,7 @@ internal sealed class TaskBoardEngine : IDisposable
         {
             // Never overwrite a corrupt taskboard-v1.json; degrade cleanly to read-only.
             broken = true;
-            state = new PersistedBoard(CurrentVersion, 0, new TaskBoardAuthConfig(), null, []);
+            state = new PersistedBoard(CurrentVersion, 0, new TaskBoardAuthConfig(), []);
             return state;
         }
     }
