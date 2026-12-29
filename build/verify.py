@@ -409,10 +409,17 @@ def formal():
     memory_policy_runs = [r.attrib["testName"] for r in cases if "MemoryPolicyFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(memory_policy_cases) != 1111 or len(memory_policy_runs) != len(memory_policy_cases) or len(set(memory_policy_runs)) != len(memory_policy_cases):
         raise ValueError("Incomplete or duplicate memory-policy replay")
+    # Collaboration CR-24..CR-28 (#234). TaskBoard four-column single-writer formal replay.
+    taskboard = (ROOT / "formal/vectors/taskboard-vectors.json").read_bytes()
+    taskboard_cases = json.loads(taskboard)["vectors"]
+    taskboard_runs = [r.attrib["testName"] for r in cases if "TaskBoardFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    if len(taskboard_cases) != 99 or len(taskboard_runs) != len(taskboard_cases) or len(set(taskboard_runs)) != len(taskboard_cases):
+        raise ValueError("Incomplete or duplicate taskboard replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)
-                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + len(ms_prov_cases) + len(meter_cases) + 3),
+                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + len(ms_prov_cases) + len(meter_cases) + len(taskboard_cases) + 3),
             "collaboration":collab_vectors,
+            "taskboardVectors":len(taskboard_cases), "taskboardSha256":sha256(taskboard).hexdigest(),
             "manuscriptProvenanceVectors":len(ms_prov_cases), "manuscriptProvenanceSha256":sha256(ms_prov).hexdigest(),
             "resourceGrantVectors":len(resource_grant_cases), "resourceGrantSha256":sha256(resource_grant).hexdigest(),
             "referencesJsParity": ref_js,
@@ -525,14 +532,20 @@ def browser():
         cwd=ROOT/"tests/browser")
     run(["python3", "-B", "tests/browser/production_entry.py"])
     run(["python3", "-B", "tests/browser/production_layout.py"])
-    # #146: the main browser suite combines entry, connection and workbench tests (57+ cases)
-    # and exceeds 900s under concurrent load; give this call 1800s and record its elapsed time.
+    # #146: run entry, connection and domain-split workbench suites (70+ cases) with bounded
+    # file-level concurrency (default 3 on >=8 cores, 2 on >=4 cores, else 1) and record elapsed time.
+    cpu_count = os.cpu_count() or 1
+    default_concurrency = 3 if cpu_count >= 8 else (2 if cpu_count >= 4 else 1)
+    raw_conc = os.environ.get("LONGE_BROWSER_CONCURRENCY")
+    main_suite_concurrency = max(1, int(raw_conc)) if raw_conc else default_concurrency
+    workbench_files = [f"tests/browser/{name}" for name, _ in workbench_evidence.WORKBENCH_TEST_FILES]
     main_suite_start = time.monotonic()
     try:
-        run(["node","--test","--test-reporter=junit",
+        run(["node","--test",f"--test-concurrency={main_suite_concurrency}","--test-reporter=junit",
              "--test-reporter-destination=" + str(OUT / "browser.xml"),"tests/browser/entry.test.mjs",
-             "tests/browser/connection.test.mjs","tests/browser/workbench.test.mjs"],
-            timeout=1800)
+             "tests/browser/connection.test.mjs",*workbench_files],
+            # D-59. Parallel profiles must not inherit one fixed port from the developer shell.
+            env=dict(os.environ, LONGE_DEV_PORT="0"), timeout=1800)
     except subprocess.CalledProcessError:
         # Tests use synthetic data and never include credentials. Do not print opaque session URLs.
         log = output("browser.xml").read_text()
@@ -672,6 +685,13 @@ def browser():
     run(["python3","-B","build/check-results.py","session-groups.xml"])
     if len(list(ET.parse(output("session-groups.xml")).iter("testcase"))) < 2:
         raise ValueError("Missing D-106 session groups browser checks")
+    # Collaboration CR-24..CR-29 (#234). TaskBoard four-column E2E browser check.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "taskboard.xml"),"tests/browser/taskboard.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","taskboard.xml"])
+    if len(list(ET.parse(output("taskboard.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing #234 TaskBoard browser check")
     # Host S-70 to S-72 / R-73 to R-76 (D-104, #247). Personal remote access UI in light/dark themes.
     run(["node","--test","--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "remote-access.xml"),"tests/browser/remote-access.test.mjs"],
@@ -715,6 +735,7 @@ def browser():
         raise ValueError("Missing M15 #337 highlights-capture browser checks")
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
                  "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
+                 "taskboard-1024-light","taskboard-1024-dark","taskboard-702-light","taskboard-702-dark","taskboard-390-light",
                  "agent-liupei-agent-1024","agent-liupei-agent-702",
                  "agent-season-day","agent-season-preview",
                  "agent-rightbar-empty","agent-terminal-start","agent-terminal-sticky","agent-terminal-1360","agent-terminal-702","agent-terminal-suggestion",
@@ -785,6 +806,8 @@ def browser():
     evidence = json.loads(output("entry.json").read_bytes())
     evidence["threadLedger"] = {"cases": len(ledger_rows), "replayed": len(expected)}
     evidence["mainSuiteSeconds"] = main_suite_seconds
+    evidence["mainSuiteConcurrency"] = main_suite_concurrency
+    evidence["mainSuiteFiles"] = ["entry.test.mjs", "connection.test.mjs", *(name for name, _ in workbench_evidence.WORKBENCH_TEST_FILES)]
     evidence["helpDetail"] = help_detail
     evidence["m3LessonCore"] = m3_lesson_core
     evidence["m3LessonTransfer"] = m3_e2e
@@ -841,22 +864,25 @@ def browser():
                  "restarted":True, "externalRequests":0}.items())):
         raise ValueError("Incomplete workbench and lifecycle evidence")
     cases = list(ET.parse(output("browser.xml")).iter("testcase"))
-    if not any(c.get("file", "").endswith("workbench.test.mjs") and
-               c.get("name", "").startswith("S-2 / A-5 A-6 A-7 A-9 A-10 A-20 /") for c in cases):
+    for name, expected_count in (("entry.test.mjs",9), ("connection.test.mjs",3), *workbench_evidence.WORKBENCH_TEST_FILES):
+        actual_count = sum(case.get("file","") == name or case.get("file","").endswith("/" + name) for case in cases)
+        if actual_count < expected_count:
+            raise ValueError(f"Missing browser suite: {name} ({actual_count} < {expected_count})")
+    workbench_cases = [case for case in cases if workbench_evidence.is_workbench_case(case)]
+    if len(workbench_cases) < sum(expected for _, expected in workbench_evidence.WORKBENCH_TEST_FILES):
+        raise ValueError("Missing split workbench browser cases")
+    if not any(c.get("name", "").startswith("S-2 / A-5 A-6 A-7 A-9 A-10 A-20 /") for c in workbench_cases):
         raise ValueError("Missing real skill choice, write approval and live wiring revocation")
-    for name, expected_count in (("entry.test.mjs",8), ("workbench.test.mjs",33), ("connection.test.mjs",3)):
-        if sum(case.get("file","").endswith(name) for case in cases) < expected_count:
-            raise ValueError("Missing browser suite: " + name)
     if sum(case.get("file","").endswith("entry.test.mjs") and case.get("name","").startswith("A-108 /")
            for case in cases) != 1:
         raise ValueError("Missing initial desktop appearance evidence")
     for prefix, count in (("#226 /", 1), ("S-26 / #225 ", 1), ("D-27 /", 2), ("D-28 /", 2), ("D-29 /", 2), ("D-33 /", 1), ("S-44 S-38 /", 1), ("D-35 S-37 /", 1), ("S-40 S-41 S-43 /", 1), ("S-40 /", 1), ("S-37 /", 1), ("S-45 S-46 S-49 /", 1), ("S-47 S-48 S-49 /", 1), ("S-50 S-51 /", 1), ("S-51 S-52 S-53 /", 1), ("S-54 S-55 S-56 S-57 /", 1), ("S-58 S-59 S-60 S-61 S-62 /", 1), ("S-63 S-64 S-65 /", 1), ("S-66 S-72 S-76 /", 1), ("S-20 S-21 /", 1), ("S-21 /", 1)):
-        if sum(case.get("file","").endswith("workbench.test.mjs") and case.get("name","").startswith(prefix)
-               for case in cases) < count:
+        if sum(case.get("name","").startswith(prefix) for case in workbench_cases) < count:
             raise ValueError("Missing workbench entry evidence for " + prefix)
+    evidence["mainSuiteTests"] = len(cases)
     evidence["additionalBrowserScenarios"] = {}
     _, evidence["m3BrowserScenarios"] = workbench_evidence.browser_scopes(
-        (case.attrib["name"] for case in cases if case.get("file", "").endswith("workbench.test.mjs")),
+        (case.attrib["name"] for case in workbench_cases),
         additional=evidence["additionalBrowserScenarios"])
     evidence["workbench"]["cycles"] = cycles["opens"]
     evidence["workbench"]["afterClose"] = {k: cycles[k] for k in ("documents", "listeners", "nodes", "heap")}
@@ -909,7 +935,7 @@ def browser():
     if (any(evidence.get(k) != val for k,val in require.items())
             or any(evidence["recovery"].get(k) != val for k,val in rescue.items())
             or any(evidence["consumer"].get(k) != val for k,val in consumer.items())
-            or len(list(ET.parse(output("browser.xml")).iter("testcase"))) < 43):
+            or len(cases) < 70):
         raise ValueError("Incomplete user-entry evidence")
     print("Entry evidence:",json.dumps(evidence,ensure_ascii=False),flush=True)
     return evidence

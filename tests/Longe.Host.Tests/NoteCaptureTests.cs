@@ -921,6 +921,52 @@ public sealed class NoteCaptureTests : IDisposable
                 Assert.Contains("灯下修订后的新想法", bodyText);
                 Assert.Contains(myPersonalNote, bodyText);
 
+                // A deletion without entries never empties a question-and-answer note or turns it into a highlight.
+                var edgeKey = dxIdentity + "/edge-book";
+                Task<JsonElement> Capture(string dedupeKey, bool deleted, params object[] entries) =>
+                    center.CallWiringAsync(dxPage, CoreAdmission.NoteCaptureInterface, "capture",
+                        JsonSerializer.SerializeToElement(new { sourceKey = edgeKey, bookTitle = "边界书", entries, dedupeKey, deleted }));
+                var qa = (await Capture("qa_dx", false, new { role = "question", text = "问在" }, new { role = "answer", text = "答在" }))
+                    .GetProperty("pointer").GetString()!.Split('/');
+                Assert.Equal("updated", (await Capture("qa_dx", true)).GetProperty("status").GetString());
+                Assert.Equal("existing", (await Capture("qa_dx", true)).GetProperty("status").GetString());
+                var qaAfter = await AskShiyeWorkerAsync(center, shiyeKey, "note", new { bookId = qa[3], noteId = qa[4], from = 0 });
+                Assert.Equal("note", qaAfter.GetProperty("note").GetProperty("kind").GetString());
+                Assert.True(qaAfter.GetProperty("note").GetProperty("sourceDeleted").GetBoolean());
+                Assert.Contains("问在", qaAfter.GetProperty("text").GetString());
+                Assert.Contains("答在", qaAfter.GetProperty("text").GetString());
+
+                // A long highlight with long personal words still opens, updates and takes its deletion mark.
+                var longQuote = string.Concat(Enumerable.Repeat("引\n", 4500));
+                var longNote = string.Concat(Enumerable.Repeat("我\n", 7000));
+                var big = (await Capture("hl_big", false, new { role = "quote", text = longQuote }, new { role = "thought", text = "想" }))
+                    .GetProperty("pointer").GetString()!.Split('/');
+                async Task<string> Part(string part)
+                {
+                    var text = "";
+                    for (int? from = 0; from != null;)
+                    {
+                        var page = await AskShiyeWorkerAsync(center, shiyeKey, "note", new { bookId = big[3], noteId = big[4], from, part });
+                        text += page.GetProperty("text").GetString();
+                        from = page.TryGetProperty("next", out var next) && next.ValueKind == JsonValueKind.Number ? next.GetInt32() : null;
+                    }
+                    return text;
+                }
+                var bigBefore = await AskShiyeWorkerAsync(center, shiyeKey, "note", new { bookId = big[3], noteId = big[4], from = 0 });
+                await AskShiyeWorkerAsync(center, shiyeKey, "saveHighlightNote", new
+                {
+                    bookId = big[3], noteId = big[4], userNote = longNote, revision = bigBefore.GetProperty("revision").GetInt64()
+                });
+                Assert.Equal("updated", (await Capture("hl_big", false, new { role = "quote", text = longQuote },
+                    new { role = "thought", text = new string('新', 3000) })).GetProperty("status").GetString());
+                Assert.Equal("updated", (await Capture("hl_big", true)).GetProperty("status").GetString());
+                var bigAfter = await AskShiyeWorkerAsync(center, shiyeKey, "note", new { bookId = big[3], noteId = big[4], from = 0 });
+                Assert.True(bigAfter.GetProperty("note").GetProperty("partsSeparate").GetBoolean());
+                Assert.True(bigAfter.GetProperty("note").GetProperty("sourceDeleted").GetBoolean());
+                Assert.Equal(longQuote.Trim(), (await Part("quote")).Trim());
+                Assert.Equal(new string('新', 3000), await Part("thought"));
+                Assert.Equal(longNote.TrimEnd(), await Part("userNote"));
+
                 // Count remains 5 highlights (no duplicate, no removal on external delete).
                 var bookAfter = await AskShiyeWorkerAsync(center, shiyeKey, "book", new { bookId, from = 0 });
                 Assert.Equal(5, bookAfter.GetProperty("book").GetProperty("highlightCount").GetInt32());

@@ -41,7 +41,7 @@
     "operations": [
       { "name": "state", "effect": "read", "input": ["from"], "output": ["revision", "books", "next", "migrationDismissed", "refused", "detail"] },
       { "name": "book", "effect": "read", "input": ["bookId", "from"], "output": ["revision", "book", "notes", "next", "refused", "detail"] },
-      { "name": "note", "effect": "read", "input": ["bookId", "noteId", "from"], "output": ["revision", "note", "text", "next", "totalLength", "refused", "detail"] },
+      { "name": "note", "effect": "read", "input": ["bookId", "noteId", "from", "part"], "output": ["revision", "note", "text", "next", "totalLength", "refused", "detail"] },
       { "name": "createBook", "effect": "write", "input": ["name", "revision"], "output": ["revision", "book", "refused", "detail"] },
       { "name": "renameBook", "effect": "write", "input": ["bookId", "name", "revision"], "output": ["revision", "book", "refused", "detail"] },
       { "name": "rebindSource", "effect": "write", "input": ["bookId", "sourceKey", "revision"], "output": ["revision", "book", "refused", "detail"] },

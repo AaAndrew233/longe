@@ -2,7 +2,7 @@ import { showFile } from './files.js'
 
 // W03, W06, W07, W09, D-40. Trusted controls live in the Host document. The sandbox can
 // request a view by name, never supply its wording, checkboxes, credential or decision.
-import { backdropClose, closePopup, entry, icon, iconButton, node, toggle } from './controls.js'
+import { backdropClose, closePopup, entry, icon, iconButton, node, picker, toggle } from './controls.js'
 import { centre, choose } from './models.js'
 const sessions=new WeakMap()
 const accessOptions=[
@@ -36,6 +36,11 @@ const errors={
   SUSPENDED:'这个提供方已停用。请先启用，或另选模型。', NO_SOURCE:'这条智能路由现在没有可用的来源。请核对来源，或另选模型。',
   SETTINGS:'设置未保存，请按提示修改。', RATE_LIMIT:'服务限流，请稍后再试。', SERVER:'模型服务暂不可用。',
   TIMEOUT:'连接超时。', TRANSPORT:'无法连接到服务。', REDIRECT:'服务要求跳转到其他地址，已拒绝。', MODEL_ERROR:'服务拒绝了这次请求。',
+  STREAM_IDLE:'等待模型输出超时，已停下。', UNREACHABLE:'连不上这个地址，请核对提供方设置或本机服务。',
+  QUOTA:'额度已用尽，请在「用量与额度」查看恢复时间。',
+  LOOP_REPEATED_CALL:'模型连续多次用相同参数调用同一工具并得到相同结果，已停下。',
+  LOOP_REASONING:'模型在思考中反复逐字复读同一段话，已停下。',
+  LOOP_TOOL_INPUT:'模型生成的工具参数陷入重复循环，已停下。',
   REVOKED:'提供方或凭据已变更，原有授权已撤回。请重新核对。', CREDENTIAL_CHANGED:'凭据已变更，请重新核对模型与外发范围。',
   POPUP_BLOCKED:'系统阻止了打开新窗口。你可以继续在当前窗口审阅。',
   SAME_ORIGIN:'所选复核模型与作者同源（同模型或同家族），请先明确勾选确认同源复核。',
@@ -44,6 +49,8 @@ const errors={
   PROVIDER_STOPPED:'提供该资料的应用页面尚未打开。请先在案头或应用管理中打开它的页面，再重试。',
   WIRING_MISSING:'尚未接线或接线已作废。请先在应用管理中确认与该应用的接线。',
   WIRING_RECONFIRM:'这条接线需要重新确认。请先在应用管理中处理。',
+  SILENT_FULL_ACCESS_DENIED:'禁止静默赋予完全访问权限，请明确勾选确认后再保存。',
+  PREAUTH_REQUIRED:'请先在受信看板设置中预授权模型目的地与访问权限。',
   WIRING_ENDED:'授权或应用版本在读取期间已变化，结果未交付。',
   PAYLOAD_TOO_LARGE:'单条写入内容超过 64 KiB 上限，未提交。',
   PENDING_LIMIT_EXCEEDED:'单轮待决差异卡已达 10 张上限，请先处理已有差异卡。',
@@ -1352,6 +1359,77 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
       commit('撤回授权','resourceRevoke',()=>({session,grantId:st.grantId}))
     ])
   }
+  async function taskBoardAuth(){
+    resetViewClass()
+    const snap=await snapshot()
+    const auth=snap.auth||{}
+    const available=Array.isArray(snap.availableModels)?snap.availableModels:[]
+    let modelId=auth.modelId||(available.find(m=>m.id!=='practice')?.id||available[0]?.id||'')
+    let accessMode=auth.accessMode||'ask'
+    let externalConfirmed=!!auth.externalConfirmed
+    let allowFullAccess=!!auth.allowFullAccess
+    let parallel=String(auth.requestedParallel||1)
+    let projectRoot=auth.projectRoot||''
+
+    const modelSel=picker('预授权模型',available.length===0
+      ? [{value:'',label:'暂无可用模型',disabled:true}]
+      : available.map(m=>({value:m.id,label:m.label+(m.external?'（外部）':'（本机）')})),{
+      value:modelId,
+      placeholder:'请选择模型',
+      onchange:v=>{if(v!==modelId)extBox.item.checked=false;modelId=v;syncExt()}
+    })
+    const modelWrap=node('label','预授权模型目的地','ownerField')
+    modelWrap.append(modelSel)
+
+    const extBox=toggle('我已确认向所选外部模型发送卡片任务内容',externalConfirmed)
+    const syncExt=()=>{
+      const cur=available.find(m=>m.id===modelId)
+      extBox.box.hidden=!cur?.external
+    }
+    syncExt()
+
+    const modeSel=picker('默认访问权限',accessOptions.map(o=>({value:o.id,label:o.label+' — '+o.description})),{
+      value:accessMode,
+      placeholder:'请选择访问权限',
+      onchange:v=>{if(v!==accessMode)fullBox.item.checked=false;accessMode=v;syncFull()}
+    })
+    const modeWrap=node('label','默认访问权限','ownerField')
+    modeWrap.append(modeSel)
+
+    const fullBox=toggle('我已知晓「完全访问」会直接放行常规修改与命令，明确授权本看板使用完全访问',allowFullAccess)
+    const syncFull=()=>{fullBox.box.hidden=accessMode!=='full'}
+    syncFull()
+
+    const projField=field('关联项目目录（可选，非 Git 写任务将自动退化串行）','/absolute/path/to/repo')
+    projField.item.value=projectRoot
+
+    const parField=field('并发上限（1–8）','1')
+    parField.item.value=parallel
+
+    page('任务看板预授权设置',[
+      node('p','任务转入待验收后，看板会按以下授权自动开始下一张待办卡片。','ownerNote'),
+      modelWrap,
+      extBox.box,
+      modeWrap,
+      fullBox.box,
+      projField.box,
+      parField.box
+    ],[
+      back(),
+      commit('保存预授权','taskBoardAuth',()=>{
+        const parsed=Number(parField.item.value.trim())
+        return {
+          expectedBoardRevision:snap.boardRevision,
+          modelId,
+          externalConfirmed:!extBox.box.hidden&&extBox.item.checked,
+          accessMode,
+          allowFullAccess:fullBox.item.checked,
+          projectRoot:projField.item.value.trim()||null,
+          parallel:Number.isInteger(parsed)?parsed:0
+        }
+      })
+    ])
+  }
   // M15 #338, Shiye R-14 / R-15, Workbench R-60. Independent write-side grant (longe.resource.write@1).
   async function resourceWriteGrant(){
     resetViewClass()
@@ -1608,6 +1686,6 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
     renderCard(data)
   }
   // Not awaited: a view closed during its first read is over at once, however long that read takes.
-  run(({agent,materials,editor,review,publication,project,material:showMaterial,file:projectFile,export:exportSession,coldReview,hostVerify,normsCheckup,resourceGrant,resourceRevoke,resourceWriteGrant,resourceWriteRevoke,resourceWriteReview})[view],true)
+  run(({agent,materials,editor,review,publication,project,material:showMaterial,file:projectFile,export:exportSession,coldReview,hostVerify,normsCheckup,resourceGrant,resourceRevoke,resourceWriteGrant,resourceWriteRevoke,resourceWriteReview,taskBoardAuth})[view],true)
   return result
 }

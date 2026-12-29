@@ -836,6 +836,7 @@ async function flushPendingQueue() {
   renderSyncChrome()
   try {
     while (Array.isArray(store.q) && store.q.length > 0 && captureConn && captureConn.usable) {
+      const sent = JSON.stringify(store.q[0])
       const head = decodeQueueItem(store.q[0], store)
       if (!head) {
         const dropBad = cloneStore()
@@ -847,9 +848,10 @@ async function flushPendingQueue() {
       try {
         await sendCaptureToShiye(head)
         const next = cloneStore()
-        if (Array.isArray(next.q) && next.q[0]?.[0] === head.id) next.q.shift()
+        // An edit made while this one was being sent replaced the row in place. It still has to go out.
+        if (JSON.stringify(next.q?.[0]) === sent) next.q.shift()
         if (Array.isArray(next.q) && !next.q.length) delete next.q
-        clearUnsynced(next, head.id)
+        if (!next.q?.some(row => row[0] === head.id)) clearUnsynced(next, head.id)
         await persistStore(next)
       } catch (err) {
         if (isWiringGoneError(err)) {
@@ -870,6 +872,8 @@ async function flushPendingQueue() {
     }
   } finally {
     flushingQueue = false
+    // More than one queue's worth was accepted. Offer the rest instead of forgetting it.
+    if (captureConn?.usable && !store.q?.length && unsyncedMarkDescriptors(store).length) awaitingBackfillForConn = captureConn.connection
     renderSyncChrome()
   }
 }

@@ -483,7 +483,8 @@ function renderEditor() {
       hlThought.textContent = '（未附灯下想法）'
       hlThought.classList.add('empty')
     }
-    if (document.activeElement !== highlightUserNote && !highlightNoteDirty) {
+    // Never leave another highlight's words in the box: saving would attach them here.
+    if (!highlightNoteDirty && highlightUserNote.value !== (activeNote.userNote || '')) {
       highlightUserNote.value = activeNote.userNote || ''
     }
     saveHighlightNoteBtn.disabled = busy || !highlightNoteDirty
@@ -1019,6 +1020,20 @@ async function fetchNoteBody(bookId, noteId) {
     }
     if (part.note.digest !== meta.digest) continue
     revision = part.revision
+    const fields = { quote: meta.quote || '', thought: meta.thought || '', userNote: meta.userNote || '' }
+    // A long highlight does not fit one answer. Its fields then arrive piece by piece.
+    if (meta.partsSeparate) {
+      for (const name of Object.keys(fields)) {
+        let from = 0
+        while (from != null && part.note.digest === meta.digest) {
+          part = await ask('note', { bookId, noteId, from, part: name })
+          fields[name] += part.text || ''
+          from = part.next
+        }
+      }
+      if (part.note.digest !== meta.digest) continue
+      revision = part.revision
+    }
     return {
       id: meta.id,
       kind: meta.kind || 'note',
@@ -1034,9 +1049,9 @@ async function fetchNoteBody(bookId, noteId) {
       volumeId: meta.volumeId || null,
       spanStart: typeof meta.spanStart === 'number' ? meta.spanStart : null,
       spanEnd: typeof meta.spanEnd === 'number' ? meta.spanEnd : null,
-      quote: typeof meta.quote === 'string' ? meta.quote : '',
-      thought: typeof meta.thought === 'string' ? meta.thought : '',
-      userNote: typeof meta.userNote === 'string' ? meta.userNote : '',
+      quote: fields.quote,
+      thought: fields.thought,
+      userNote: fields.userNote,
       userNoteUpdatedAt: meta.userNoteUpdatedAt || null,
       isNew: false
     }

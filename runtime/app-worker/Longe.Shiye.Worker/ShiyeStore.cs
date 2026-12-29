@@ -209,7 +209,7 @@ internal sealed partial class ShiyeStore
             {
                 "state" => await StateAsync(OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
                 "book" => await BookAsync(RequiredText(input, "bookId"), OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
-                "note" => await NoteAsync(RequiredText(input, "bookId"), RequiredText(input, "noteId"), OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
+                "note" => await NoteAsync(RequiredText(input, "bookId"), RequiredText(input, "noteId"), OptionalInt(input, "from", 0), OptionalText(input, "part"), stop).ConfigureAwait(false),
                 "createBook" => await CreateBookAsync(RequiredText(input, "name"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
                 "renameBook" => await RenameBookAsync(RequiredText(input, "bookId"), RequiredText(input, "name"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
                 "rebindSource" => await RebindSourceAsync(RequiredText(input, "bookId"), OptionalText(input, "sourceKey"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
@@ -714,8 +714,8 @@ internal sealed partial class ShiyeStore
                 if (existingIsHighlight)
                 {
                     // R-19 (#337): Highlights store personal UserNote separately from captured entries/color/version/deleted.
-                    // If the note was directly overwritten via legacy saveNote without a separated UserNote, preserve legacy protection.
-                    if (existingMeta.UserEdited && string.IsNullOrEmpty(existingMeta.UserNote))
+                    // A body edited directly (saveNote, an approved proposal) is never replaced; only the deletion mark is added.
+                    if (existingMeta.UserEdited)
                     {
                         if (deleted && !existingMeta.Deleted)
                         {
@@ -747,12 +747,8 @@ internal sealed partial class ShiyeStore
 
                     var effTitle = DeriveCaptureTitle(effEntries);
                     var effBody = FormatCapturedBody(effEntries, effPointers, pointerLabels, sessionPointer ?? existingMeta.SessionPointer, deleted, existingMeta.UserNote);
-                    if (Encoding.UTF8.GetByteCount(effBody) > CaptureMaxBytes ||
-                        Encoding.UTF8.GetByteCount(effTitle) + Encoding.UTF8.GetByteCount(effBody) > CaptureMaxBytes)
-                    {
-                        return Wire(new { status = "refused", refused = "too_large", detail = "单条内容超过 64 KiB 上限，已拒绝收进，未做截断。" });
-                    }
-
+                    // The incoming part was measured above, and personal words have their own limit. They must
+                    // not keep a later update or a deletion mark out.
                     var pointersChanged = !StringSequenceEqual(existingMeta.SourcePointers, effPointers);
                     var entriesChanged = !EntriesEqual(existingMeta.Entries, effEntries);
                     var changed = existingNote.Title != effTitle ||
@@ -806,6 +802,23 @@ internal sealed partial class ShiyeStore
                         WriteReadableAtomic(index);
                     }
                     return Wire(new { status = "existing", pointer });
+                }
+
+                // A deletion may arrive without entries. It only marks the note: its words and its kind stay.
+                if (deleted && entries.All(e => string.IsNullOrWhiteSpace(e.Text)))
+                {
+                    if (existingMeta.Deleted) return Wire(new { status = "existing", pointer });
+                    var tsMark = NowIso();
+                    existingMeta.Deleted = true;
+                    existingNote.Body = "[原划线已删]" + Environment.NewLine + Environment.NewLine + existingNote.Body;
+                    existingNote.UpdatedAt = tsMark;
+                    existingBook.UpdatedAt = tsMark;
+                    WriteBookAtomic(existingBook);
+                    ReplaceMeta(index, existingBook);
+                    index.Revision++;
+                    WriteIndexAtomic(index);
+                    WriteReadableAtomic(index);
+                    return Wire(new { status = "updated", pointer });
                 }
 
                 var qaChanged = existingNote.Title != title ||
@@ -1180,14 +1193,12 @@ internal sealed partial class ShiyeStore
             sb.AppendLine();
             sb.Append("来源会话：").AppendLine(sessionPointer);
         }
-        if (!string.IsNullOrEmpty(userNote))
-        {
-            sb.AppendLine();
-            sb.AppendLine("【拾页个人笔记】");
-            sb.AppendLine(userNote);
-        }
-        return sb.ToString().TrimEnd();
+        return sb.ToString().TrimEnd() + UserNoteSection(userNote);
     }
+
+    private static string UserNoteSection(string? userNote) => string.IsNullOrEmpty(userNote)
+        ? ""
+        : Environment.NewLine + Environment.NewLine + "【拾页个人笔记】" + Environment.NewLine + userNote;
 
     internal static bool ValidAppIdentity(string? value)
     {
@@ -1500,7 +1511,7 @@ internal sealed partial class ShiyeStore
         finally { gate.Release(); }
     }
 
-    private async Task<JsonElement> NoteAsync(string bookId, string noteId, int from, CancellationToken stop)
+    private async Task<JsonElement> NoteAsync(string bookId, string noteId, int from, string? part, CancellationToken stop)
     {
         if (!ValidId(bookId) || !ValidId(noteId)) throw new Refusal("bad_id");
         await gate.WaitAsync(stop).ConfigureAwait(false);
@@ -1517,9 +1528,33 @@ internal sealed partial class ShiyeStore
             var hlQuote = isHl && from == 0 ? ExtractEntryText(cap?.Entries, "quote") : null;
             var hlThought = isHl && from == 0 ? ExtractEntryText(cap?.Entries, "thought") : null;
             var hlUserNote = isHl && from == 0 ? (cap?.UserNote ?? "") : null;
+            if (part != null)
+            {
+                if (!isHl) throw new Refusal("not_highlight");
+                var whole = part switch
+                {
+                    "quote" => ExtractEntryText(cap?.Entries, "quote"),
+                    "thought" => ExtractEntryText(cap?.Entries, "thought"),
+                    "userNote" => cap?.UserNote,
+                    _ => throw new Refusal("bad_input", "part")
+                } ?? "";
+                var (piece, more) = Piece(whole, Math.Max(from, 0));
+                return Wire(new
+                {
+                    revision = index.Revision,
+                    note = new { id = note.Id, digest = NoteDigest(book.Id, note) },
+                    text = piece,
+                    next = more,
+                    totalLength = whole.Length
+                });
+            }
+            // One answer holds 64 KiB. Fields that do not fit are read on their own through `part`.
+            var separate = isHl && from == 0 && Utf8WireBytes(new { hlQuote, hlThought, hlUserNote }) > 40 * 1024;
+            if (separate) hlQuote = hlThought = hlUserNote = null;
             var noteObj = new
             {
                 id = note.Id,
+                partsSeparate = separate ? (bool?)true : null,
                 kind = isHl ? "highlight" : "note",
                 title = note.Title,
                 createdAt = note.CreatedAt,
@@ -1539,9 +1574,7 @@ internal sealed partial class ShiyeStore
                 userNote = hlUserNote,
                 userNoteUpdatedAt = isHl ? cap?.UserNoteUpdatedAt : null
             };
-            var textBudget = isHl && from == 0
-                ? Math.Max(1024, Math.Min(TextRoom, 52 * 1024 - Utf8WireBytes(noteObj)))
-                : TextRoom;
+            var textBudget = Math.Max(1024, Math.Min(TextRoom, 60 * 1024 - Utf8WireBytes(noteObj)));
             var (text, next) = Piece(note.Body, Math.Max(from, 0), textBudget);
             return Wire(new
             {
@@ -1771,7 +1804,8 @@ internal sealed partial class ShiyeStore
     {
         if (!ValidId(bookId) || !ValidId(noteId)) throw new Refusal("bad_id");
         if (rawUserNote.Contains('\0')) throw new Refusal("bad_input", "userNote");
-        if (Encoding.UTF8.GetByteCount(rawUserNote) > 40 * 1024)
+        // Measured as sent: the answer carries it back.
+        if (Utf8WireBytes(rawUserNote) > 40 * 1024)
             throw new Refusal("too_large", "个人补充不能超过 40 KiB。");
 
         await gate.WaitAsync(stop).ConfigureAwait(false);
@@ -1785,11 +1819,12 @@ internal sealed partial class ShiyeStore
 
             var cap = note.Capture!;
             var normalized = string.IsNullOrWhiteSpace(rawUserNote) ? null : rawUserNote.TrimEnd();
-            var effEntries = cap.Entries?.ToList() ?? [];
-            var effPointers = cap.SourcePointers?.ToList() ?? [];
-            var nextBody = FormatCapturedBody(effEntries, effPointers, new Dictionary<string, string>(StringComparer.Ordinal), cap.SessionPointer, cap.Deleted, normalized);
-            if (Encoding.UTF8.GetByteCount(nextBody) > CaptureMaxBytes)
-                throw new Refusal("too_large", "加上个人补充后单条内容超过 64 KiB 上限。");
+            // Replace only the personal section, so pointer labels and a directly edited body stay.
+            var previous = UserNoteSection(cap.UserNote);
+            var captured = previous.Length > 0 && note.Body.EndsWith(previous, StringComparison.Ordinal)
+                ? note.Body[..^previous.Length]
+                : note.Body;
+            var nextBody = captured + UserNoteSection(normalized);
 
             var ts = NowIso();
             cap.Kind = "highlight";
