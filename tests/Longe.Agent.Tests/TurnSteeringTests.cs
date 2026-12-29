@@ -349,6 +349,9 @@ public sealed class TurnSteeringTests
             j.Append(s, new Note("accepted", "崩溃前任务", crashTaskId, JobState.Accepted, crashReqId, "fp-main", Model: "practice"));
             j.Append(s, new Note("running", "", crashTaskId, JobState.Running));
             j.Append(s, new Note("steerAccepted", "崩溃前排队的插话", crashTaskId, Request: crashSteerReqId, Fingerprint: "fp-steer", Step: "1"));
+            // D-109. Simulate a crash after the first disposition, before writing the draft.
+            j.Append(s, new Note("steerAccepted", "仍在排队", crashTaskId, Request: Wire.Id(), Fingerprint: "fp-second", Step: "2"));
+            j.Append(s, new Note("steerNotDelivered", "崩溃前排队的插话", crashTaskId, Request: crashSteerReqId, Code: "USER_STOP"));
         }
         await t3.Restart();
         t3.Id = crashSessionId;
@@ -356,10 +359,11 @@ public sealed class TurnSteeringTests
         t3.Call("reconcile", new { session = crashSessionId, expected = t3.Seq });
         var recovered = t3.Snapshot();
         Assert.Equal("interrupted", recovered.GetProperty("phase").GetString());
-        Assert.Equal("崩溃前排队的插话", recovered.GetProperty("draft").GetString());
-        var recoveredNd = Assert.Single(t3.Notes("steerNotDelivered"));
-        Assert.Equal("RESTART", recoveredNd.GetProperty("code").GetString());
-        Assert.Equal(crashSteerReqId, recoveredNd.GetProperty("request").GetString());
+        Assert.Equal("崩溃前排队的插话\n\n仍在排队", recovered.GetProperty("draft").GetString());
+        var recoveredNd = t3.Notes("steerNotDelivered").ToArray();
+        Assert.Equal(2, recoveredNd.Length);
+        Assert.Equal("RESTART", recoveredNd[1].GetProperty("code").GetString());
+        Assert.Equal(crashSteerReqId, recoveredNd[0].GetProperty("request").GetString());
     }
 
     [Fact]

@@ -439,7 +439,6 @@ public sealed partial class AgentDesk
         var s=job.Session;
         if (s.Task!=job.Id || s.Phase==null) throw new DeskError("STALE");
         var next=Decisions.Advance(s.Phase.Value,signal) ?? throw new DeskError("STALE");
-        QueuedSteer[]? returnedSteers=null;
         if (Conversation.IsTerminal(next) && job.SteerQueue.Count>0)
         {
             var reasonCode=signal switch
@@ -449,13 +448,13 @@ public sealed partial class AgentDesk
                 JobSignal.Finish => code ?? "TASK_COMPLETED",
                 _ => code ?? "INTERRUPTED"
             };
-            returnedSteers=SettleUndeliveredSteers(job,reasonCode);
+            // D-109. Keep the task recoverable until the draft write is durable.
+            var returnedSteers=SettleUndeliveredSteers(job,reasonCode);
+            RestoreReturnedSteersToDraft(s,returnedSteers);
         }
         log.Append(s,new Note(kind,text,job.Id,next,Code:code,Document:document,Step:job.Step,
             Generation:binding.Generation,Provenance:provenance,Liupei:liupei,
             ProjectPlanDraft:projectPlanDraft,ProjectPlan:projectPlan));
-        if (returnedSteers is {Length:>0})
-            RestoreReturnedSteersToDraft(s,returnedSteers);
     }
 
     private async Task DriveAsync(Job job)
