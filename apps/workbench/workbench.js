@@ -655,7 +655,7 @@ function renderAnnouncedContinue(){
 async function continueAnnounced(){
   // R-2, #277 Tier A. Clicking "继续" submits an ordinary user request; never auto-sends.
   if(!latestAnnouncedTurn()||sending||presenting||opening||starting||pending||conflict||spacePaused()||aborted||composing)return
-  if(input.value.trim()&&input.value.trim()!=='继续'){
+  if(draftFiles().length||(input.value.trim()&&input.value.trim()!=='继续')){
     alertBox('输入框里已有草稿，请先发送或清空后再点「继续」。')
     return
   }

@@ -6776,6 +6776,7 @@ test('R-3 / T-94 / #276 & #277 leaked tool call self-corrects and announced next
     for(const [w,h] of [[1024,768],[702,587]]){
       await checkGeometry(page,w,h)
       const overflow=await desk.locator('#reading').evaluate(el=>el.scrollWidth-el.clientWidth)
+      await shot(page,`announced-${w}-${dark?'dark':'light'}`)
       assert.ok(overflow<=2,`#277 overflow ${overflow}px at ${w}x${h} dark=${dark}`)
     }
   }
@@ -6787,6 +6788,21 @@ test('R-3 / T-94 / #276 & #277 leaked tool call self-corrects and announced next
   await continueBar.waitFor({state:'hidden'})
   await page.locator('#projects .sessionRow').filter({hasText:'排查一下 notice.md'}).locator('button').first().click()
   await continueBar.waitFor()
+
+  // A one-click follow-up must not silently send an attachment from an unfinished draft.
+  const chooser=page.waitForEvent('filechooser')
+  await desk.locator('#add').click()
+  await desk.getByRole('menuitem',{name:'添加图片或文件…'}).click()
+  await (await chooser).setFiles(file)
+  const attachment=desk.locator('#fileRail .fileRemove')
+  await attachment.waitFor()
+  await desk.locator('#continueBtn').click()
+  await desk.locator('#message').filter({hasText:'输入框里已有草稿'}).waitFor()
+  assert.equal(await desk.locator('#input').inputValue(),'')
+  assert.equal(model.bodies.length,requestsBeforeClick)
+  await desk.locator('#hideError').click()
+  await attachment.click()
+  await attachment.waitFor({state:'detached'})
 
   // Clicking "继续" submits an ordinary R-2 user request and hides the button.
   await desk.locator('#continueBtn').click()

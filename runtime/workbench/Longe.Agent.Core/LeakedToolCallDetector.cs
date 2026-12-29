@@ -4,7 +4,7 @@
 //   - https://github.com/yetone/alma/blob/5e3ffa4251efebffe32a1e52a1af7836df50fbcd/electron/dsml-tool-calls.ts
 //   - https://github.com/yetone/alma/blob/5e3ffa4251efebffe32a1e52a1af7836df50fbcd/electron/hermes-split-tool-calls.ts
 //
-// MIT License — Copyright (c) yetone/alma contributors.
+// MIT License — Copyright (c) 2025-2026 yetone. See apps/THIRD_PARTY_NOTICES.md.
 //
 // Longe adaptation (#276 Step 1, R-3):
 // Strictly detection-only. This file holds back suspected leaked tool-call markup during
