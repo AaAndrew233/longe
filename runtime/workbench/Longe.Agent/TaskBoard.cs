@@ -482,7 +482,8 @@ internal sealed class GitTaskBoardWorktreeAllocator : ITaskBoardWorktreeAllocato
 
     internal GitTaskBoardWorktreeAllocator(string storeDirectory, TimeProvider clock)
     {
-        this.baseDirectory = Path.Combine(Wire.Absolute(storeDirectory), "taskboard-worktrees");
+        // ProjectTools reserves the entire journal tree. Keep managed roots alongside it.
+        baseDirectory = Path.TrimEndingDirectorySeparator(Wire.Absolute(storeDirectory)) + "-taskboard-worktrees";
         this.clock = clock ?? TimeProvider.System;
     }
 

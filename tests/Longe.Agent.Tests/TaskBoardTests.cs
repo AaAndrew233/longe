@@ -361,6 +361,13 @@ public sealed class TaskBoardTests : IDisposable
         Assert.NotEqual(adapter.Worktrees[0].BranchName, adapter.Worktrees[1].BranchName);
         Assert.True(Directory.Exists(adapter.Worktrees[0].WorktreePath));
         Assert.True(Directory.Exists(adapter.Worktrees[1].WorktreePath));
+        foreach (var tree in adapter.Worktrees)
+        {
+            var tools = new ProjectTools(tree.WorktreePath, tree.WorkspaceId, AccessMode.AcceptEdits, [wtBase], []);
+            tools.Check();
+            var read = tools.Read(new ToolCall("read", ProjectTools.ReadFile, """{"path":"README.md"}"""), default);
+            Assert.False(read.Failed);
+        }
 
         // Non-Git directory write board automatically degrades to serial (effectiveParallel = 1).
         var nonGitDir = Path.Combine(dir, "non-git-board");
