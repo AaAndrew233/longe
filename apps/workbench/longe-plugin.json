@@ -24,7 +24,8 @@
         "listContainers",
         "listItems",
         "readContainer",
-        "readItem"
+        "readItem",
+        "search"
       ],
       "providers": "many"
     },

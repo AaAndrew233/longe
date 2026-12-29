@@ -299,8 +299,8 @@ def formal():
                                 ("developer-mode-vectors.json", "DeveloperModeFormalVectorTests", 158),
                                 ("local-agent-vectors.json", "LocalAgentFormalVectorTests", 376),
                                 ("memory-delivery-vectors.json", "MemoryDeliveryFormalVectorTests", 64),
-                                ("wiring-vectors.json", "WiringFormalVectorTests", 274),
-                                ("references-vectors.json", "ReferencesFormalVectorTests", 308),
+                                ("wiring-vectors.json", "WiringFormalVectorTests", 285),
+                                ("references-vectors.json", "ReferencesFormalVectorTests", 374),
                                 ("library-skill-vectors.json", "LibrarySkillFormalVectorTests", 40),
                                 ("app-worker-vectors.json", "AppWorkerFormalVectorTests", 1209),
                                 ("remote-access-vectors.json", "RemoteAccessFormalVectorTests", 333)):
@@ -324,11 +324,11 @@ def formal():
     cold_review_runs = [r.attrib["testName"] for r in cases if "ColdReviewFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(cold_review_cases) != 308 or len(cold_review_runs) != len(cold_review_cases) or len(set(cold_review_runs)) != len(cold_review_cases):
         raise ValueError("Incomplete or duplicate cold-review replay")
-    # M6 #136, D-105. External read-only resource grant & one-time receipt decision core.
+    # M6 #136, D-105, M15 #336. External read-only resource grant (including search & code-point range) decision core.
     resource_grant = (ROOT / "formal/vectors/resource-grant-vectors.json").read_bytes()
     resource_grant_cases = json.loads(resource_grant)["vectors"]
     resource_grant_runs = [r.attrib["testName"] for r in cases if "ResourceGrantFormalVectorTests.MatchesLean" in r.attrib["testName"]]
-    if len(resource_grant_cases) != 432 or len(resource_grant_runs) != len(resource_grant_cases) or len(set(resource_grant_runs)) != len(resource_grant_cases):
+    if len(resource_grant_cases) != 1240 or len(resource_grant_runs) != len(resource_grant_cases) or len(set(resource_grant_runs)) != len(resource_grant_cases):
         raise ValueError("Incomplete or duplicate resource-grant replay")
     # D-104 (#242). M13 Team Host isolation, materialization, revocation, zero reverse-RPC, invites & CAS.
     team_host = (ROOT / "formal/vectors/team-host-vectors.json").read_bytes()
@@ -361,13 +361,15 @@ def formal():
     meter_runs = [r.attrib["testName"] for r in cases if "ContextMeterFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(meter_cases) != 92 or len(meter_runs) != len(meter_cases) or len(set(meter_runs)) != len(meter_cases):
         raise ValueError("Incomplete or duplicate context-meter replay")
-    # #228 / R-56 / A-102: shared C#/JS reference parser parity vectors.
+    # #228 / #334 / R-56 / R-87 / R-88 / A-102 / A-142 / A-144: shared C#/JS reference parser + Lean parse/owner replay,
+    # fragment sanitizer whitelist parity, and local fake Dengxia server unit checks.
     run(["node", "--test", "--test-reporter=junit",
-         "--test-reporter-destination=" + str(OUT / "references-js.xml"), "tests/references.test.mjs"])
+         "--test-reporter-destination=" + str(OUT / "references-js.xml"),
+         "tests/references.test.mjs", "tests/fragment-sanitizer.test.mjs", "tests/dengxia-mock.test.mjs"])
     run(["python3", "-B", "build/check-results.py", "references-js.xml"])
     ref_js = len(list(ET.parse(output("references-js.xml")).iter("testcase")))
-    if ref_js < 5:
-        raise ValueError("Missing JS reference parser parity tests")
+    if ref_js < 9:
+        raise ValueError("Missing JS reference parser / fragment sanitizer / dengxia-mock parity tests")
     rearview = (ROOT / "formal/vectors/rearview-vectors.json").read_bytes()
     rearview_cases = json.loads(rearview)["vectors"]
     rearview_runs = [r.attrib["testName"] for r in cases if "RearviewFormalVectorTests.MatchesLean" in r.attrib["testName"]]
@@ -657,6 +659,15 @@ def browser():
     run(["python3","-B","build/check-results.py","app-accounts.xml"])
     if len(list(ET.parse(output("app-accounts.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing M15 #331 app-accounts browser checks")
+    # Host F-20 / S-82..S-84 / R-56 / R-87..R-89 (M15 #334). Fragment sanitizer DOMParser + Dengxia minimal reader,
+    # full install precheck, local mock service, pointer registry & owner binding, capacity refusal & offline UI.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "dengxia-app.xml"),
+         "tests/browser/fragment-sanitizer.test.mjs","tests/browser/dengxia-app.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","dengxia-app.xml"])
+    if len(list(ET.parse(output("dengxia-app.xml")).iter("testcase"))) < 2:
+        raise ValueError("Missing M15 #334 fragment sanitizer & dengxia-app browser checks")
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
                  "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
                  "agent-liupei-agent-1024","agent-liupei-agent-702",

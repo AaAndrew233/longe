@@ -578,6 +578,9 @@ export async function startDetachedWindow({
         catch (error) { reply({ error: error.code || 'OFFLINE' }) }
         return
       }
+      // R-87. Applications open in the main window; a window on its own has no place to show one.
+      if (operation === 'openReference')
+        return reply({ value: { ok: false, code: 'DETACHED_WINDOW', message: '请回到主窗口点击这个指针。' } })
       if (operation === 'noteCapture') {
         if (view.objectKind !== 'session' || phase !== 'active' || !captureNote) return reply({ error: 'DENIED' })
         const sId = data.text?.session, seq = data.text?.answerSeq

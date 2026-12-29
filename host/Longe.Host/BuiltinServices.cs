@@ -50,6 +50,8 @@ internal sealed class BuiltinServices : IApplicationServices
     // M6 #136, D-105. Host-trusted bridge for longe.resource.read@1 wired providers. Only bundled workbench gets it.
     internal Func<string,long,ILibrarySource>? LibrarySource { get; set; }
     internal Func<string,long,IExternalResourceBridge>? ResourceBridge { get; set; }
+    // M15 #334 (R-56, R-87). Live pointer kind registry bound to registered publisher fingerprints.
+    internal Func<ReferenceRegistry>? ReferenceRegistryProvider { get; set; }
     private readonly string effects;
     private readonly string providers;
     private readonly string applications;
@@ -448,6 +450,7 @@ internal sealed class BuiltinServices : IApplicationServices
                 ..binding.Earlier.Select(e=>new EarlierStore(e.Identity,e.Store))]) : null,
             bundled ? Accepted(binding.Owner.Identity,binding.Earlier.Select(e=>e.Identity)) : null)
             {Storage=storage==null ? null : new Gate(storage),
+             ReferenceRegistryProvider=currentWorkbench ? ReferenceRegistryProvider : null,
              ReferenceResolver=currentWorkbench && rearview!=null ? ReadPublicReference : null,
              Rearview=rearview==null ? null : new RearviewSinkAdapter(rearview),
              UserInstructionsDir=currentWorkbench ? userInstructionsDir : null,

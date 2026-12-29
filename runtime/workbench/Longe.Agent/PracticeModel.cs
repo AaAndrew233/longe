@@ -37,7 +37,8 @@ internal sealed class PracticeModel(bool alternate=false) : IModel
         if (t.Method!=null) return Kernel(t,outputs);
         if (t.ExternalResources?.FirstOrDefault(r=>r.ToolId==ResourceGrantPolicy.ToolName) is { } readRes &&
             (outputs.Length>0 || t.Tools.Contains(ResourceGrantPolicy.ToolName)) &&
-            !t.Question.Contains("longe://note/",StringComparison.Ordinal))
+            !t.Question.Contains("longe://note/",StringComparison.Ordinal) &&
+            !t.Question.Contains("longe://dengxia/",StringComparison.Ordinal))
             return SummarizeExternalResource(readRes,outputs);
         if (outputs.Length==0 && t.Messages.LastOrDefault(m=>m.Role=="user" && m.Content.Contains("<referenced_objects>",StringComparison.Ordinal)) is { } refsMsg)
         {
