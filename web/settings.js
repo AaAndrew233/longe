@@ -1152,10 +1152,10 @@ export function createSettingsPage(ctx) {
     const label = kind === 'models' ? '模型配置' : '用量与额度'
     const banner = node('div', null, 'spModuleBanner')
     const copy = node('div', null, 'spModuleBannerCopy')
-    const extra = kind === 'models' ? ' 如曾在会话里选定模型，请回到会话重新选择（R-10、R-21）。' : ''
+    const extra = kind === 'models' ? ' 请回到会话重新选择模型。' : ''
     copy.append(
       node('strong', '已自动回到工作台自带的「' + label + '」'),
-      node('p', '接替应用「' + mod.idle.name + '」当前未运行（已停用或需修复）。工作台原有设置与密钥完好保留，未交给接替应用（D-17）。' + extra)
+      node('p', '接替应用「' + mod.idle.name + '」已停用或需修复。原有设置与密钥仍保存在工作台。' + extra)
     )
     banner.append(copy, actionBtn('管理接线', () => selectTab('apps'), 'secondary'))
     return banner
@@ -1165,9 +1165,6 @@ export function createSettingsPage(ctx) {
     const tabId = kind === 'models' ? 'providers' : 'usage'
     const label = kind === 'models' ? '模型配置' : '用量与额度'
     const pageTitle = kind === 'models' ? '模型提供方' : '用量与额度'
-    const pageDesc = kind === 'models'
-      ? '管理模型来源、密钥连接与智能路由策略。'
-      : '查看 13 家平台的配额窗口、重置倒计时与余额告警。'
     const modKey = moduleKeyOf(mod)
     if (activeModuleView?.kind === kind && activeModuleView.modKey === modKey) return
     unmountHeavyTabs(null)
@@ -1179,7 +1176,7 @@ export function createSettingsPage(ctx) {
     const providerName = mod.provider?.name || '接替应用'
     copy.append(
       node('strong', '「' + label + '」当前由「' + providerName + '」接替'),
-      node('p', '接替的只是界面与配置；工作台自带的设置与密钥原样保留，绝不会交给接替应用（D-17）。停用或卸载后自动回到工作台自带。')
+      node('p', '原有设置与密钥仅保存在工作台。停用或卸载接替应用后，自动换回自带界面。')
     )
     const actions = node('div', null, 'spModuleBannerActions')
     if (mod.status === 'stopped' && mod.provider?.key) {
@@ -1188,7 +1185,7 @@ export function createSettingsPage(ctx) {
         ctx.openAppByKey?.(mod.provider.key)
       }, 'secondary'))
     }
-    actions.append(actionBtn('换回工作台自带', () => selectTab('apps'), 'secondary'))
+    actions.append(actionBtn('管理接线', () => selectTab('apps'), 'secondary'))
     banner.append(copy, actions)
 
     const slot = node('div', null, 'spModuleSlot')
@@ -1207,13 +1204,13 @@ export function createSettingsPage(ctx) {
           : '打开「' + providerName + '」页面即可显示其界面，也可随时在「应用管理」换回工作台自带。')
       )
       slot.replaceChildren(box)
-      contentEl.replaceChildren(pageHeader(pageTitle, pageDesc), banner, slot)
+      contentEl.replaceChildren(pageHeader(pageTitle), banner, slot)
       return
     }
 
     const loading = node('p', '正在加载接替应用视图…', 'spInfoValue muted')
     slot.replaceChildren(loading)
-    contentEl.replaceChildren(pageHeader(pageTitle, pageDesc), banner, slot)
+    contentEl.replaceChildren(pageHeader(pageTitle), banner, slot)
 
     const turn = ++moduleViewEpoch
     ctx.openModuleView({
