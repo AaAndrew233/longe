@@ -13,7 +13,7 @@ namespace Longe.Shiye.Worker;
 /// and a human-readable UTF-8 text copy <c>notes.txt</c> for R-43 export. Every write uses temp-file + fsync
 /// + atomic rename. Every page/interface round-trip stays strictly within 64 KiB UTF-8 JSON.
 /// </summary>
-internal sealed class ShiyeStore
+internal sealed partial class ShiyeStore
 {
     internal const string ResourceReadInterface = "longe.resource.read@1";
     internal const string NoteCaptureInterface = "longe.note.capture@1";
@@ -36,6 +36,10 @@ internal sealed class ShiyeStore
     private const int MaxNoteChars = 8 * 1024 * 1024;
     private const int MaxBookName = 48;
     private const int MaxNoteTitle = 120;
+    private const int MaxManuscriptTitle = 64;
+    private const int MaxManuscriptAuthor = 64;
+    private const int MaxManuscriptSummary = 1000;
+    private const int MaxParagraphWireBytes = 44 * 1024;
     private static readonly TimeSpan UploadTtl = TimeSpan.FromMinutes(10);
 
     private static readonly JsonSerializerOptions WireJson = new()
@@ -72,6 +76,7 @@ internal sealed class ShiyeStore
         public long Revision { get; set; }
         public bool MigrationDismissed { get; set; }
         public List<BookMeta> Books { get; set; } = [];
+        public List<ManuscriptMeta>? Manuscripts { get; set; }
         public Dictionary<string, CaptureIndexEntry>? Captures { get; set; }
         public List<string>? AppliedReceipts { get; set; }
     }
@@ -147,6 +152,7 @@ internal sealed class ShiyeStore
     private readonly string home;
     private readonly string indexPath;
     private readonly string booksDir;
+    private readonly string manuscriptsDir;
     private readonly string readablePath;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly Dictionary<string, PendingUpload> uploads = new(StringComparer.Ordinal);
@@ -156,9 +162,11 @@ internal sealed class ShiyeStore
         this.home = home;
         indexPath = Path.Combine(home, "index.json");
         booksDir = Path.Combine(home, "books");
+        manuscriptsDir = Path.Combine(home, "manuscripts");
         readablePath = Path.Combine(home, "notes.txt");
         CleanupTempFiles(home);
         CleanupTempFiles(booksDir);
+        CleanupTempFiles(manuscriptsDir);
     }
 
     internal async Task<JsonElement> AnswerAsync(WorkerRequest request, CancellationToken stop)
@@ -195,6 +203,17 @@ internal sealed class ShiyeStore
                 "dismissMigration" => await DismissMigrationAsync(OptionalBool(input, "dismissed", true), stop).ConfigureAwait(false),
                 "migrateBook" => await MigrateBookAsync(input, stop).ConfigureAwait(false),
                 "migrateNote" => await MigrateNoteAsync(input, stop).ConfigureAwait(false),
+                "manuscripts" => await ManuscriptsAsync(OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
+                "manuscript" => await ManuscriptAsync(RequiredText(input, "manuscriptId"), OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
+                "volume" => await VolumeAsync(RequiredText(input, "manuscriptId"), RequiredText(input, "volumeId"), OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
+                "createManuscript" => await CreateManuscriptAsync(input, stop).ConfigureAwait(false),
+                "copyBookToManuscript" => await CopyBookToManuscriptAsync(input, stop).ConfigureAwait(false),
+                "updateManuscript" => await UpdateManuscriptAsync(input, stop).ConfigureAwait(false),
+                "deleteManuscript" => await DeleteManuscriptAsync(RequiredText(input, "manuscriptId"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
+                "createVolume" => await CreateVolumeAsync(RequiredText(input, "manuscriptId"), OptionalText(input, "title"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
+                "saveVolume" => await SaveVolumeAsync(input, stop).ConfigureAwait(false),
+                "reorderVolume" => await ReorderVolumeAsync(RequiredText(input, "manuscriptId"), RequiredText(input, "volumeId"), OptionalInt(input, "toIndex", -1), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
+                "deleteVolume" => await DeleteVolumeAsync(RequiredText(input, "manuscriptId"), RequiredText(input, "volumeId"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
                 _ => throw new InvalidOperationException(request.Operation)
             };
         }
@@ -237,13 +256,26 @@ internal sealed class ShiyeStore
             room -= size;
             containers.Add(row);
         }
+        if (index.Manuscripts != null)
+        {
+            foreach (var m in index.Manuscripts)
+            {
+                var row = new { id = m.Id, name = m.Title, itemCount = m.VolumeCount, updatedAt = m.UpdatedAt };
+                var size = Utf8WireBytes(row) + 1;
+                if (room - size < 0 && containers.Count > 0) break;
+                room -= size;
+                containers.Add(row);
+            }
+        }
         return Wire(new { containers });
     }
 
     private JsonElement ListItems(IndexDoc index, string? containerId)
     {
-        if (!ValidId(containerId) || LoadBookOrNull(index, containerId!) is not { } book)
+        if (!ValidId(containerId))
             return Wire(new { container = (object?)null, items = Array.Empty<object>() });
+        if (LoadBookOrNull(index, containerId!) is not { } book)
+            return ListManuscriptItems(index, containerId!);
         var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
         var items = new List<object>();
         var room = ResourceRoom - Utf8WireBytes(container);
@@ -260,8 +292,10 @@ internal sealed class ShiyeStore
 
     private JsonElement ReadContainer(IndexDoc index, string? containerId)
     {
-        if (!ValidId(containerId) || LoadBookOrNull(index, containerId!) is not { } book)
+        if (!ValidId(containerId))
             return Wire(new { container = (object?)null, items = Array.Empty<object>(), digest = "" });
+        if (LoadBookOrNull(index, containerId!) is not { } book)
+            return ReadManuscriptContainer(index, containerId!);
         var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
         var digest = BookDigest(book);
         var items = new List<object>();
@@ -330,8 +364,10 @@ internal sealed class ShiyeStore
         if (end is { } endVal && endVal < startCp)
             throw new InvalidOperationException("bad_range");
 
-        if (!ValidId(containerId) || !ValidId(itemId) || LoadBookOrNull(index, containerId!) is not { } book)
+        if (!ValidId(containerId) || !ValidId(itemId))
             return Wire(new { container = (object?)null, item = (object?)null, digest = "" });
+        if (LoadBookOrNull(index, containerId!) is not { } book)
+            return ReadManuscriptItem(index, containerId!, itemId!, startCp, end);
         var note = book.Notes.FirstOrDefault(n => n.Id == itemId);
         if (note == null)
             return Wire(new { container = (object?)null, item = (object?)null, digest = "" });
@@ -405,8 +441,10 @@ internal sealed class ShiyeStore
                 throw new InvalidOperationException("bad_cursor");
         }
 
-        if (!ValidId(containerId) || LoadBookOrNull(index, containerId!) is not { } book)
+        if (!ValidId(containerId))
             return Wire(new { container = (object?)null, hits = Array.Empty<object>(), nextCursor = (string?)null });
+        if (LoadBookOrNull(index, containerId!) is not { } book)
+            return SearchManuscriptResource(index, containerId!, query, startNoteIdx, startCp);
 
         var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
         var hits = new List<object>();
@@ -965,7 +1003,7 @@ internal sealed class ShiyeStore
 
         var book = LoadBookOrNull(index, containerId!);
         if (book == null)
-            return Wire(new { ok = false, code = "NOT_FOUND", detail = "未找到目标笔记本。" });
+            return ProposeManuscriptWrite(index, containerId!, itemId!, mode, expectedDigest, title!, proposedDigest);
 
         var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
         if (mode == "create")
@@ -1029,7 +1067,7 @@ internal sealed class ShiyeStore
 
         var book = LoadBookOrNull(index, containerId!);
         if (book == null)
-            return Wire(new { ok = false, code = "NOT_FOUND", detail = "未找到目标笔记本。" });
+            return ApplyManuscriptWrite(index, containerId!, itemId!, mode, expectedDigest, proposedDigest, receiptId!, title!, body);
 
         var ts = NowIso();
         string previousDigest;
@@ -1732,6 +1770,7 @@ internal sealed class ShiyeStore
                 }
             }
         }
+        AppendReadableManuscripts(index, sb);
         WriteAtomic(readablePath, Encoding.UTF8.GetBytes(sb.ToString()));
     }
 

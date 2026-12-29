@@ -58,17 +58,17 @@ public sealed partial class AgentDesk
         internal required string ItemId { get; init; }
         internal required string Mode { get; init; }
         internal required string BeforeTitle { get; init; }
-        internal required string AfterTitle { get; init; }
+        internal required string AfterTitle { get; set; }
         internal required string BeforeBody { get; init; }
-        internal required string AfterBody { get; init; }
+        internal required string AfterBody { get; set; }
         internal required int BeforeChars { get; init; }
-        internal required int AfterChars { get; init; }
-        internal required int CharDelta { get; init; }
-        internal required double ChangeRatio { get; init; }
-        internal required bool MajorChange { get; init; }
-        internal required LineDiff.Change? Change { get; init; }
+        internal required int AfterChars { get; set; }
+        internal required int CharDelta { get; set; }
+        internal required double ChangeRatio { get; set; }
+        internal required bool MajorChange { get; set; }
+        internal required LineDiff.Change? Change { get; set; }
         internal required string BeforeDigest { get; init; }
-        internal required string ProposedDigest { get; init; }
+        internal required string ProposedDigest { get; set; }
         internal required string Executor { get; init; }
 
         internal ResourceWriteCardStatus Status { get; set; } = ResourceWriteCardStatus.Pending;
@@ -79,27 +79,28 @@ public sealed partial class AgentDesk
         internal string? ReconciledState { get; set; }
         internal string? Code { get; set; }
         internal string? Message { get; set; }
+        internal int MergedEdits { get; set; } = 1;
         internal bool Busy { get; set; }
 
         internal ResourceWriteCardMeta ToMeta() => new(
             CardId, TaskId, Step, Proposer, AppKey, AppIdentity, AppName, AppPublisher, AppGeneration,
             ContainerId, ContainerName, ItemId, Mode, BeforeTitle, AfterTitle,
             BeforeChars, AfterChars, CharDelta, MajorChange, BeforeDigest, ProposedDigest,
-            ResourceWriteTools.StatusName(Status), Decision, NewDigest, ReceiptId, ReconciledState, Code, Message);
+            ResourceWriteTools.StatusName(Status), Decision, NewDigest, ReceiptId, ReconciledState, Code, Message, MergedEdits);
 
         internal ResourceWriteCardSummaryView ToSummary() => new(
             CardId, TaskId, Proposer, AppName, AppIdentity, AppPublisher, AppGeneration,
             ContainerId, ContainerName, ItemId, Mode, BeforeTitle, AfterTitle,
             BeforeChars, AfterChars, CharDelta, MajorChange, BeforeDigest, ProposedDigest,
             NewDigest, ReceiptId, ResourceWriteTools.StatusName(Status), Decision,
-            ResourceWritePolicy.IsAppliedReceipt(Status, false), ReconciledState, Code, Message);
+            ResourceWritePolicy.IsAppliedReceipt(Status, false), ReconciledState, Code, Message, MergedEdits);
 
         internal ResourceWriteCardDetailView ToDetail() => new(
             CardId, TaskId, Proposer, AppKey, AppName, AppIdentity, AppPublisher, AppGeneration,
             ContainerId, ContainerName, ItemId, Mode, BeforeTitle, AfterTitle, BeforeBody, AfterBody,
             BeforeChars, AfterChars, CharDelta, ChangeRatio, MajorChange, Change, BeforeDigest, ProposedDigest,
             NewDigest, ReceiptId, ResourceWriteTools.StatusName(Status), Decision,
-            ResourceWritePolicy.IsAppliedReceipt(Status, false), ReconciledState, Code, Message);
+            ResourceWritePolicy.IsAppliedReceipt(Status, false), ReconciledState, Code, Message, MergedEdits);
     }
 
     private readonly Dictionary<string, List<LiveResourceWriteGrant>> resourceWriteGrants = new(StringComparer.Ordinal);
@@ -448,6 +449,20 @@ public sealed partial class AgentDesk
         }
     }
 
+    private LiveResourceWriteCard? FindPendingUpdateCardForItem(string sessionId, string taskId, string containerId, string itemId)
+    {
+        lock (resourceWriteSync)
+        {
+            if (!resourceWriteCards.TryGetValue(sessionId, out var list)) return null;
+            return list.FirstOrDefault(c =>
+                c.TaskId == taskId &&
+                c.Status == ResourceWriteCardStatus.Pending &&
+                c.Mode == "update" &&
+                c.ContainerId == containerId &&
+                c.ItemId == itemId);
+        }
+    }
+
     // What a recorded card means once its process is gone, card by card: a new card in the same session does not bring
     // the old ones back. One still waiting is void. One accepted without a recorded outcome may or may not have been
     // written, so it is unknown and can be reconciled; it is never called done.
@@ -473,7 +488,8 @@ public sealed partial class AgentDesk
                 m.CardId, m.TaskId, m.Proposer, m.AppName, m.AppIdentity, m.AppPublisher, m.AppGeneration,
                 m.ContainerId, m.ContainerName, m.ItemId, m.Mode, m.BeforeTitle, m.AfterTitle,
                 m.BeforeChars, m.AfterChars, m.CharDelta, m.MajorChange, m.BeforeDigest, m.ProposedDigest,
-                m.NewDigest, m.ReceiptId, m.Status, m.Decision, m.Status == "applied", m.ReconciledState, m.Code, m.Message);
+                m.NewDigest, m.ReceiptId, m.Status, m.Decision, m.Status == "applied", m.ReconciledState, m.Code, m.Message,
+                Math.Max(1, m.MergedEdits));
         }
         lock (resourceWriteSync)
         {
@@ -548,7 +564,7 @@ public sealed partial class AgentDesk
             meta.BeforeTitle, meta.AfterTitle, "", "", meta.BeforeChars, meta.AfterChars, meta.CharDelta,
             meta.MajorChange ? 1.0 : 0.0, meta.MajorChange, null, meta.BeforeDigest, meta.ProposedDigest,
             meta.NewDigest, meta.ReceiptId, meta.Status, meta.Decision, meta.Status == "applied",
-            meta.ReconciledState, meta.Code, meta.Message);
+            meta.ReconciledState, meta.Code, meta.Message, Math.Max(1, meta.MergedEdits));
     }
 
     // M15 #338, R-14 / R-15. Executes one Agent propose_resource_write tool call.
@@ -590,7 +606,9 @@ public sealed partial class AgentDesk
             var wiringUsable = provider != null && provider.Usable;
             var bindingsOk = ResourceWritePolicy.WriteBindingsMatch(
                 sameSession, sameIdentity, sameGen, sameContainer, sameExecutor, wiringUsable);
-            var underPending = CountPendingCards(job.Session.Id, job.Id) < ResourceWritePolicy.MaxPendingCardsPerTurn;
+            var canMergeSameItem = op == ResourceWriteOp.Update && !string.IsNullOrEmpty(args.ItemId) &&
+                FindPendingUpdateCardForItem(job.Session.Id, job.Id, args.ContainerId, args.ItemId!) != null;
+            var underPending = canMergeSameItem || CountPendingCards(job.Session.Id, job.Id) < ResourceWritePolicy.MaxPendingCardsPerTurn;
 
             var preVerdict = ResourceWritePolicy.EvaluatePropose(
                 grantKind, grantActive, op, sameContainer, sameExecutor, bindingsOk, withinSize, underPending, baseDigestOk: true);
@@ -686,13 +704,16 @@ public sealed partial class AgentDesk
                     return (Wire.Text(new ResourceWriteToolFailure(false, false, "NO_CHANGE", "改后内容与原文完全一致，无需生成差异卡。")), [], true);
             }
 
-            // Step 3: Re-verify grant, generation, and 10-card limit atomically under sync lock BEFORE staging card!
+            // Step 3: Re-verify grant, generation, same-volume merging (R-18), and 10-card limit atomically under sync lock BEFORE staging card!
             lock (sync)
             {
                 if (!StillAllowed())
                     return (Wire.Text(new ResourceWriteToolFailure(false, false, "REVOKED", "写入授权已撤回或代次已变化，迟到提议未生成差异卡。")), [], true);
                 Check(job, files: false);
-                var underPendingNow = CountPendingCards(job.Session.Id, job.Id) < ResourceWritePolicy.MaxPendingCardsPerTurn;
+                var existingPending = op == ResourceWriteOp.Update
+                    ? FindPendingUpdateCardForItem(job.Session.Id, job.Id, args.ContainerId, itemId)
+                    : null;
+                var underPendingNow = existingPending != null || CountPendingCards(job.Session.Id, job.Id) < ResourceWritePolicy.MaxPendingCardsPerTurn;
                 var finalVerdict = ResourceWritePolicy.EvaluatePropose(
                     ResourceGrantKind.WriteGrant, !candidate!.Revoked && Now < candidate.Meta.Until, op,
                     args.ContainerId == candidate.Meta.ResourceId,
@@ -703,6 +724,62 @@ public sealed partial class AgentDesk
                     return (Wire.Text(new ResourceWriteToolFailure(false, false,
                         ResourceWriteTools.DescribeProposeDenied(finalVerdict),
                         ResourceWriteTools.DescribeProposeChinese(finalVerdict))), [], true);
+                }
+
+                // M15 #339 Part 1, Shiye R-18: merge multiple same-turn edits to the same container/volume into ONE diff card.
+                if (existingPending != null && !existingPending.Busy)
+                {
+                    var mergedBody = ResourceWriteTools.MergeSameItemBody(existingPending.BeforeBody, existingPending.AfterBody, args.Body);
+                    var mergedTitle = !string.Equals(args.Title, beforeTitle, StringComparison.Ordinal) ? args.Title : existingPending.AfterTitle;
+                    var mergedBytes = Encoding.UTF8.GetByteCount(mergedBody);
+                    var mergeVerdict = ResourceWritePolicy.MergeVolumeDiffCard(
+                        sameTurn: existingPending.TaskId == job.Id,
+                        sameContainer: existingPending.ContainerId == args.ContainerId,
+                        sameItem: existingPending.ItemId == itemId,
+                        existingPending: existingPending.Status == ResourceWriteCardStatus.Pending,
+                        baseDigestMatches: string.Equals(existingPending.BeforeDigest, beforeDigest, StringComparison.Ordinal),
+                        mergedWithinSize: mergedBytes <= ResourceWritePolicy.MaxWriteBytes);
+                    if (mergeVerdict == ResourceWriteMergeCardVerdict.DenySizeLimit)
+                    {
+                        return (Wire.Text(new ResourceWriteToolFailure(false, false,
+                            ResourceWriteTools.DescribeProposeDenied(ResourceWriteProposeVerdict.DenySizeLimit),
+                            ResourceWriteTools.DescribeProposeChinese(ResourceWriteProposeVerdict.DenySizeLimit))), [], true);
+                    }
+                    if (mergeVerdict == ResourceWriteMergeCardVerdict.MergeIntoExistingCard)
+                    {
+                        if (beforeTitle == mergedTitle && beforeBody == mergedBody)
+                            return (Wire.Text(new ResourceWriteToolFailure(false, false, "NO_CHANGE", "合并后的内容与原文完全一致，无需更新差异卡。")), [], true);
+                        var mergedDigest = ResourceWriteTools.ContentDigest(mergedTitle, mergedBody);
+                        var mergedDiff = LineDiff.Compare(beforeBody, mergedBody);
+                        var (_, mAfterChars, mCharDelta, mChangeRatio, mMajorChange) =
+                            ResourceWriteTools.ComputeChangeMetrics(args.Mode, beforeBody, mergedBody, mergedDiff);
+                        lock (resourceWriteSync)
+                        {
+                            existingPending.AfterTitle = mergedTitle;
+                            existingPending.AfterBody = mergedBody;
+                            existingPending.AfterChars = mAfterChars;
+                            existingPending.CharDelta = mCharDelta;
+                            existingPending.ChangeRatio = mChangeRatio;
+                            existingPending.MajorChange = mMajorChange;
+                            existingPending.Change = mergedDiff;
+                            existingPending.ProposedDigest = mergedDigest;
+                            existingPending.MergedEdits++;
+                            existingPending.Message = $"已将本卷 {existingPending.MergedEdits} 次提议合并为一张差异卡，等待用户在受信差异卡中确认。";
+                        }
+                        log.Append(job.Session, new Note("resourceWriteProposed",
+                            $"已合并本卷第 {existingPending.MergedEdits} 次提议：{candidate.Meta.AppName} / {containerName} / {mergedTitle}（{itemId}），待用户确认",
+                            job.Id, Step: stepKey, Code: ResourceWritePolicy.ToolName,
+                            Generation: binding.Generation, ResourceWriteCard: existingPending.ToMeta()));
+                        var mergedStamp = new SourceStamp(
+                            Wire.Digest(new ResourceIdentityDigest(candidate.Meta.AppIdentity, $"{args.ContainerId}/{itemId}"))[..32],
+                            $"{candidate.Meta.AppName} · {containerName} / {mergedTitle} ({itemId})",
+                            mergedDigest, false, false);
+                        var mergedPayload = Wire.Text(new ResourceWriteToolSuccess(
+                            true, "pending_user_acceptance", false, existingPending.CardId, args.ContainerId, itemId,
+                            args.Mode, beforeDigest, mergedDigest,
+                            $"已将本卷修改合并进同一张待决差异卡（共合并 {existingPending.MergedEdits} 次提议），等待用户在宿主受信界面点击「接受并写入」。尚未落盘，不得声称已修改。"));
+                        return (mergedPayload, [mergedStamp], false);
+                    }
                 }
 
                 var diff = op == ResourceWriteOp.Update ? LineDiff.Compare(beforeBody, args.Body) : null;
@@ -1161,7 +1238,8 @@ public sealed partial class AgentDesk
                         nextMeta.ItemId, nextMeta.Mode, nextMeta.BeforeTitle, nextMeta.AfterTitle,
                         nextMeta.BeforeChars, nextMeta.AfterChars, nextMeta.CharDelta, nextMeta.MajorChange,
                         nextMeta.BeforeDigest, nextMeta.ProposedDigest, nextMeta.NewDigest, nextMeta.ReceiptId,
-                        stName, dec, nextStatus == ResourceWriteCardStatus.Applied, reconciledState, code, msg);
+                        stName, dec, nextStatus == ResourceWriteCardStatus.Applied, reconciledState, code, msg,
+                        Math.Max(1, nextMeta.MergedEdits));
                 }
 
                 if (binding.Space.AllowsChange && !s.ReadOnly)

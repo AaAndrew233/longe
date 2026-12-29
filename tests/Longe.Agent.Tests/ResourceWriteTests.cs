@@ -856,4 +856,113 @@ public sealed class ResourceWriteTests : IDisposable
         Assert.False(ResourceWritePolicy.IsAppliedReceipt(ResourceWriteCardStatus.Pending, true));
         Assert.False(ResourceWritePolicy.IsAppliedReceipt(ResourceWriteCardStatus.Rejected, true));
     }
+
+    [Fact]
+    public async Task SameTurnMultipleEditsOnSameVolumeMergeIntoSingleDiffCard_AndSeparateVolumesStaySeparate()
+    {
+        // Unit check on 3-way line-hunk merge helper (M15 #339 Part 1, Shiye R-18).
+        const string baseVol = "第一段原文。\n\n第二段原文。\n\n第三段原文。";
+        const string editSpot1 = "第一段已改。\n\n第二段原文。\n\n第三段原文。";
+        const string editSpot3 = "第一段原文。\n\n第二段原文。\n\n第三段已改。";
+        const string appendSpot = "第一段原文。\n\n第二段原文。\n\n第三段原文。\n\n第四段补写。";
+        var merged13 = ResourceWriteTools.MergeSameItemBody(baseVol, editSpot1, editSpot3);
+        Assert.Equal("第一段已改。\n\n第二段原文。\n\n第三段已改。", merged13);
+        var mergedAll = ResourceWriteTools.MergeSameItemBody(baseVol, merged13, appendSpot);
+        Assert.Equal("第一段已改。\n\n第二段原文。\n\n第三段已改。\n\n第四段补写。", mergedAll);
+
+        // End-to-end AgentDesk test: 3 edits to vol_1 + 1 edit to vol_2 in ONE turn => 2 cards (vol_1 merged into 1!).
+        var bridge = new MockWriteBridge();
+        bridge.Books["ms_book1"] = new(StringComparer.Ordinal)
+        {
+            ["vol_1"] = new MockNote { Id = "vol_1", Title = "第一卷", Body = baseVol, Digest = "d_vol1_0" },
+            ["vol_2"] = new MockNote { Id = "vol_2", Title = "第二卷", Body = "第二卷原文。", Digest = "d_vol2_0" }
+        };
+        var model = new ScriptedModel(turn =>
+        {
+            if (turn.Messages.Any(m => m.Role == "tool")) return Comp("已将同卷多处修改合为一张差异卡。");
+            return Comp("",
+                new ToolCall("e1", "propose_resource_write", JsonSerializer.Serialize(new
+                {
+                    containerId = "ms_book1", mode = "update", itemId = "vol_1", expectedDigest = "d_vol1_0",
+                    title = "第一卷", body = editSpot1
+                })),
+                new ToolCall("e2", "propose_resource_write", JsonSerializer.Serialize(new
+                {
+                    containerId = "ms_book1", mode = "update", itemId = "vol_1", expectedDigest = "d_vol1_0",
+                    title = "第一卷", body = editSpot3
+                })),
+                new ToolCall("e3", "propose_resource_write", JsonSerializer.Serialize(new
+                {
+                    containerId = "ms_book1", mode = "update", itemId = "vol_1", expectedDigest = "d_vol1_0",
+                    title = "第一卷", body = appendSpot
+                })),
+                new ToolCall("v2", "propose_resource_write", JsonSerializer.Serialize(new
+                {
+                    containerId = "ms_book1", mode = "update", itemId = "vol_2", expectedDigest = "d_vol2_0",
+                    title = "第二卷", body = "第二卷已改。"
+                })));
+        });
+        await using var desk = new AgentDesk(Binding(bridge), [model], workspaceTools: false);
+        var sid = NewSession(desk);
+        // Grant write on ms_book1 directly using custom list container mock:
+        bridge.Books["bk_alpha"]["vol_1"] = new MockNote { Id = "vol_1", Title = "第一卷", Body = baseVol, Digest = "d_vol1_0" };
+        bridge.Books["bk_alpha"]["vol_2"] = new MockNote { Id = "vol_2", Title = "第二卷", Body = "第二卷原文。", Digest = "d_vol2_0" };
+        // Use bk_alpha (already listed by MockWriteBridge) for the AgentDesk turn.
+        var model2 = new ScriptedModel(turn =>
+        {
+            if (turn.Messages.Any(m => m.Role == "tool")) return Comp("已合并同卷修改。");
+            return Comp("",
+                new ToolCall("e1", "propose_resource_write", JsonSerializer.Serialize(new
+                {
+                    containerId = "bk_alpha", mode = "update", itemId = "vol_1", expectedDigest = "d_vol1_0",
+                    title = "第一卷", body = editSpot1
+                })),
+                new ToolCall("e2", "propose_resource_write", JsonSerializer.Serialize(new
+                {
+                    containerId = "bk_alpha", mode = "update", itemId = "vol_1", expectedDigest = "d_vol1_0",
+                    title = "第一卷", body = editSpot3
+                })),
+                new ToolCall("e3", "propose_resource_write", JsonSerializer.Serialize(new
+                {
+                    containerId = "bk_alpha", mode = "update", itemId = "vol_1", expectedDigest = "d_vol1_0",
+                    title = "第一卷", body = appendSpot
+                })),
+                new ToolCall("v2", "propose_resource_write", JsonSerializer.Serialize(new
+                {
+                    containerId = "bk_alpha", mode = "update", itemId = "vol_2", expectedDigest = "d_vol2_0",
+                    title = "第二卷", body = "第二卷已改。"
+                })));
+        });
+        await using var desk2 = new AgentDesk(Binding(bridge), [model2], workspaceTools: false);
+        var sid2 = NewSession(desk2);
+        await GrantWriteAsync(desk2, bridge, sid2, "bk_alpha");
+        await SubmitAndWaitAsync(desk2, sid2, "把第一卷改三处，再改第二卷");
+
+        // Zero writes before acceptance!
+        Assert.Equal(0, bridge.ApplyCalls);
+        Assert.Equal(baseVol, bridge.Books["bk_alpha"]["vol_1"].Body);
+
+        // Exactly 2 pending cards total: 1 merged card for vol_1 (mergedEdits == 3) + 1 card for vol_2!
+        var rwState = Call(desk2, "resourceWriteState", new { session = sid2 });
+        Assert.Equal(2, rwState.GetProperty("pendingCount").GetInt32());
+        var cards = rwState.GetProperty("cards");
+        Assert.Equal(2, cards.GetArrayLength());
+        var vol1Card = cards.EnumerateArray().Single(c => c.GetProperty("itemId").GetString() == "vol_1");
+        var vol2Card = cards.EnumerateArray().Single(c => c.GetProperty("itemId").GetString() == "vol_2");
+        Assert.Equal(3, vol1Card.GetProperty("mergedEdits").GetInt32());
+        Assert.Equal(1, vol2Card.GetProperty("mergedEdits").GetInt32());
+
+        var vol1CardId = vol1Card.GetProperty("cardId").GetString()!;
+        var detail = Call(desk2, "resourceWriteCard", new { session = sid2, cardId = vol1CardId }, true);
+        Assert.Equal(mergedAll, detail.GetProperty("afterBody").GetString());
+        Assert.Equal(3, detail.GetProperty("mergedEdits").GetInt32());
+
+        // Accept single merged card -> applies ALL 3 edits in ONE atomic apply!
+        var accepted = Assert.IsType<JsonElement>(await desk2.ResourceWriteDecideHostAsync(
+            Elem(new { session = sid2, cardId = vol1CardId, accept = true }), default));
+        Assert.True(accepted.GetProperty("ok").GetBoolean());
+        Assert.Equal("applied", accepted.GetProperty("status").GetString());
+        Assert.Equal(1, bridge.ApplyCalls);
+        Assert.Equal(mergedAll, bridge.Books["bk_alpha"]["vol_1"].Body);
+    }
 }
