@@ -104,6 +104,7 @@
   "TYPESET_FILE_INVALID": "待试排临时文件未通过私有目录普通文件与链接安全校验，已拒绝且未发出网络请求。",
   "TYPESET_DIGEST_MISMATCH": "待试排临时文件摘要核对失败，已拒绝且未发出网络请求。",
   "TYPESET_PUBLISH_NOT_ALLOWED": "试排同意只用于书稿试排，绝不能替代发布或替用户发布。",
+  "TYPESET_TOO_MANY_VOLUMES": "这份书稿分卷太多，一次试排发不完，请先把较短的分卷并起来。",
   "TYPESET_EMPTY": "这份书稿还没有分卷，没有可试排的内容。",
   "TYPESET_UPSTREAM_FAILED": "灯下试排接口未返回有效结果，请稍后重试。"
 }

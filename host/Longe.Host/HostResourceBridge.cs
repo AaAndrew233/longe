@@ -250,7 +250,8 @@ internal sealed class HostResourceBridge(ApplicationCenter center, string userKe
                 CheckedAt: res.CheckedAt,
                 DestinationOrigin: res.DestinationOrigin,
                 Issues: res.Issues.Select(i => new ExternalManuscriptTypesetIssue(
-                    i.VolumeId, i.VolumeTitle, i.Volume, i.Line, i.Code, i.Message, i.Fix)).ToArray());
+                    i.VolumeId, i.VolumeTitle, i.Volume, i.Line, i.Code, i.Message, i.Fix)).ToArray(),
+                Stale: res.Stale);
         }
         catch (HostError err)
         {

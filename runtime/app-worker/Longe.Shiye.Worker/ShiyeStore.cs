@@ -550,7 +550,8 @@ internal sealed partial class ShiyeStore
             return Wire(new { status = "refused", refused = "denied", detail = "缺少有效的调用方应用身份。" });
         if (input.ValueKind != JsonValueKind.Object)
             return Wire(new { status = "refused", refused = "bad_input", detail = "输入必须为对象。" });
-        if (Encoding.UTF8.GetByteCount(input.GetRawText()) > CaptureMaxBytes)
+        // Longe passes the input on with \uXXXX for Chinese, so count the bytes the caller sent, not the escaped ones.
+        if (Utf8WireBytes(input) > CaptureMaxBytes)
             return Wire(new { status = "refused", refused = "too_large", detail = "单条内容超过 64 KiB 上限，已拒绝收进，未做截断。" });
 
         var dedupeKey = OptionalText(input, "dedupeKey")?.Trim();
@@ -741,6 +742,9 @@ internal sealed partial class ShiyeStore
                     var effEntries = (deleted && (entries.Count == 0 || entries.All(e => string.IsNullOrWhiteSpace(e.Text))) && existingMeta.Entries is { Length: > 0 })
                         ? existingMeta.Entries.ToList()
                         : entries;
+                    // An update that could not read the passage again says nothing about it: keep the passage we have.
+                    if (!effEntries.Any(e => e.Role == "quote") && existingMeta.Entries?.Where(e => e.Role == "quote").ToArray() is { Length: > 0 } keptQuotes)
+                        effEntries = [.. keptQuotes, .. effEntries];
                     var effPointers = sourcePointers.Count > 0
                         ? sourcePointers
                         : (existingMeta.SourcePointers?.ToList() ?? []);
@@ -856,6 +860,9 @@ internal sealed partial class ShiyeStore
                 return Wire(new { status = "updated", pointer });
             }
 
+            // Nothing was ever taken in under this key (or the user deleted it here): a deletion must not create a note.
+            if (deleted)
+                return Wire(new { status = "refused", refused = "not_found", detail = "拾页里没有这条，无需标注删除。" });
             if (entries.Count == 0 || entries.All(e => string.IsNullOrWhiteSpace(e.Text)))
                 return Wire(new { status = "refused", refused = "bad_input", detail = "首次收进的条目列表不能为空。" });
 

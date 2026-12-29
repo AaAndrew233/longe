@@ -726,13 +726,13 @@
 
 ### host/F-22　书稿按文件代发试排与同意门禁（#339）
 
-**验收通过**　M15、#339 第 2 部分：书稿按文件代发试排（不放宽工作进程 R-39/R-41 禁联网）、私有目录普通文件/防越界/防软硬链接/SHA-256 摘要校验与发完即删门禁，以及绑定 `(书稿, 目的地, 账户)` 且不等于发布同意的每份书稿一次试排同意；已通过 `ManuscriptTypeset.lean`（25 条定理零 `sorry`、公理审计与 328 条 C# 向量全量回放）、`ShiyeTypesetTests`（含目录外/软链接/硬链接/摘要不符零请求发出与发完即删校验）与 `manuscript-typeset.test.mjs` 真实 Chromium 验收（macOS arm64；真实 `dengxia.ai` 联调与 Linux/Windows 实机未验证）。
+**验收通过**　M15、#339 第 2 部分：书稿按文件代发试排（不放宽工作进程 R-39/R-41 禁联网）、私有目录普通文件/防越界/防软硬链接/SHA-256 摘要校验与发完即删门禁，以及绑定 `(书稿, 目的地, 账户)` 且不等于发布同意的每份书稿一次试排同意；已通过 `ManuscriptTypeset.lean`（25 条定理零 `sorry`、公理审计与 328 条 C# 向量全量回放）、`ShiyeTypesetTests`（含目录外/软链接/硬链接/摘要不符零请求发出与发完即删校验）与 `manuscript-typeset.test.mjs` 真实 Chromium 验收（macOS arm64；真实 `dengxia.ai` 联调与 Windows 实机未验证；Linux x86_64 已在本机通过同一批单测、回放与真实 Chromium 验收）。
 
 [场景](../semantics/host/02-scenarios.md) · [规则](../semantics/host/03-rules.md) · [进度原文](../semantics/host/progress.md)
 
 | 场景 | 状态 | 当前说明 |
 | --- | --- | --- |
-| S-90 工作进程按私有目录普通文件交由宿主核对摘要代发试排 | 完成 | #339 第 2 部分（A-156 至 A-158）：Host 按文件代发（私有目录普通文件/越界/软硬链接/摘要不符一律拒收且零请求发出、发完即删临时文件）、每份书稿一次试排同意绑定 `(书稿, 目的地, 账户)` 且与外发模型授权/发布同意严格隔离、拾页关窗后台照常代发，已在 macOS arm64 通过 Lean 25 条定理/328 向量回放、`ShiyeTypesetTests` 与 `manuscript-typeset.test.mjs` 验收；真实 `dengxia.ai` 联调与 Linux/Windows 实机未验证。 |
+| S-90 工作进程按私有目录普通文件交由宿主核对摘要代发试排 | 完成 | #339 第 2 部分（A-156 至 A-158）：Host 按文件代发（私有目录普通文件/越界/软硬链接/摘要不符一律拒收且零请求发出、发完即删临时文件）、每份书稿一次试排同意绑定 `(书稿, 目的地, 账户)` 且与外发模型授权/发布同意严格隔离、拾页关窗后台照常代发，已在 macOS arm64 通过 Lean 25 条定理/328 向量回放、`ShiyeTypesetTests` 与 `manuscript-typeset.test.mjs` 验收；真实 `dengxia.ai` 联调与 Windows 实机未验证；Linux x86_64 已在本机通过同一批单测、回放与真实 Chromium 验收。 |
 
 ### shiye/F-7　收进笔记与按来源书目归类（#333）
 
@@ -761,7 +761,7 @@
 
 ### shiye/F-10　书稿容器、补内容与来源标记（#339）
 
-**验收通过**　#339（M15 11）第 1 部分（书稿容器、独立副本、稳定段号与三态来源标记、同卷合单卡）与第 2 部分（试排、清洗预览、Host 按文件代发安全门禁、每份书稿一次试排同意、工作台试排工具与随附「灯下排版」技能）均已在 macOS arm64 通过 Lean 4 形式化门禁（`ManuscriptProvenance` 25 定理/128 向量 + `ManuscriptTypeset` 25 定理/328 向量）、Host/Agent/Skills 单测、假灯下服务对拍与真实 Chromium 浏览器验收；真实 `dengxia.ai` / `id.xnoetic.com` 联调（归 `#341` / `dengxia#96`）与 Linux/Windows 实机未验证。
+**验收通过**　#339（M15 11）第 1 部分（书稿容器、独立副本、稳定段号与三态来源标记、同卷合单卡）与第 2 部分（试排、清洗预览、Host 按文件代发安全门禁、每份书稿一次试排同意、工作台试排工具与随附「灯下排版」技能）均已在 macOS arm64 通过 Lean 4 形式化门禁（`ManuscriptProvenance` 25 定理/128 向量 + `ManuscriptTypeset` 25 定理/328 向量）、Host/Agent/Skills 单测、假灯下服务对拍与真实 Chromium 浏览器验收；真实 `dengxia.ai` / `id.xnoetic.com` 联调（归 `#341` / `dengxia#96`）与 Windows 实机未验证；Linux x86_64 已在本机通过同一批单测、回放与真实 Chromium 验收。
 
 [场景](../semantics/shiye/02-scenarios.md) · [规则](../semantics/shiye/03-rules.md) · [进度原文](../semantics/shiye/progress.md)
 
@@ -770,7 +770,7 @@
 | S-23 书稿容器、从笔记本生成独立副本与只留双稿占位 | 完成 | #339 第 1 部分：书稿容器、从笔记本生成独立副本（改书稿不影响原笔记本）、只留当前稿与上次发布稿占位及打开零自动模型任务零联网已通过单测与真实 Chromium 验收（`ShiyeManuscriptTests`、`manuscript.test.mjs`）。 |
 | S-24 每段稳定编号、三态来源演化与拆并单调性 | 完成 | #339 第 1 部分：每段稳定编号、三态来源标记（人写/模型写/模型写经人修改）、「按操作记」界面明示、拆并取最靠近模型绝不退回人写与防降级已通过 Lean 25 条定理/128 条向量 C#+JS 双端回放与真实 Chromium 验收。 |
 | S-25 一卷多处修改合单卡、未接受不入稿与读写接口互通 | 完成 | #339 第 1 部分：一卷多处修改合单张差异卡、未接受不改正文与来源、接受后精准更新段落来源标记及读写/搜索/码点分段接口互通已通过 Lean 向量回放、Host/Agent 单测与真实 Chromium 验收。 |
-| S-26 书稿试排、清洗预览、Host 按文件代发与灯下排版技能（#339 第 2 部分） | 完成 | #339 第 2 部分（A-54、A-63 至 A-68）：三卷三处格式问题书稿试排、白名单清洗只读预览（与假灯下阅读片段逐字对拍、恶意片段零脚本执行）、改任一字即标「不是这一稿的」、未登录可写不可试排且说明清楚、打开零网络请求零自动模型任务、每份书稿一次试排同意、拾页关窗照常试排、Agent 经「灯下排版」技能提 3 张差异卡并在用户接受后自动复试通过，以及撤回同意或撤回写入授权立刻拦截，均已在 macOS arm64 通过 `ManuscriptTypesetFormalVectorTests`（328 向量）、`ShiyeTypesetTests`、`ManuscriptTypesetAgentTests` 与 `manuscript-typeset.test.mjs` 真实 Chromium 验收；真实 `dengxia.ai` 联调与 Linux/Windows 实机未验证。 |
+| S-26 书稿试排、清洗预览、Host 按文件代发与灯下排版技能（#339 第 2 部分） | 完成 | #339 第 2 部分（A-54、A-63 至 A-68）：三卷三处格式问题书稿试排、白名单清洗只读预览（与假灯下阅读片段逐字对拍、恶意片段零脚本执行）、改任一字即标「不是这一稿的」、未登录可写不可试排且说明清楚、打开零网络请求零自动模型任务、每份书稿一次试排同意、拾页关窗照常试排、Agent 经「灯下排版」技能提 3 张差异卡并在用户接受后自动复试通过，以及撤回同意或撤回写入授权立刻拦截，均已在 macOS arm64 通过 `ManuscriptTypesetFormalVectorTests`（328 向量）、`ShiyeTypesetTests`、`ManuscriptTypesetAgentTests` 与 `manuscript-typeset.test.mjs` 真实 Chromium 验收；真实 `dengxia.ai` 联调与 Windows 实机未验证；Linux x86_64 已在本机通过同一批单测、回放与真实 Chromium 验收。 |
 
 ### shiye/F-11　划线与笔记自动进拾页（#337）
 
