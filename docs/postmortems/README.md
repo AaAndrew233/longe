@@ -41,6 +41,7 @@
 
 ### Workbench / Agent
 
+- [275-turn-guard-boundaries.md](275-turn-guard-boundaries.md) — 工具完成、流式超时与换源边界（PR #295）
 - [273-reasoning-loop-period.md](273-reasoning-loop-period.md) — 推理段落内部的重复尾缀掩盖整段复读（PR #295）
 - [003-turn-check-interrupted-exit-zero-and-redraw-error.md](003-turn-check-interrupted-exit-zero-and-redraw-error.md) — 宿主中断后未闭合工具误报「均退出 0」与「只读」，无答复回合重绘核对卡抛 `NotFoundError`（PR #162）
 
