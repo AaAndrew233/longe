@@ -569,6 +569,7 @@ async function runReader(t, ask) {
     assert.ok(await desk.locator('#send').isDisabled())
     assert.equal(packets.length,3)
     await page.reload()
+    await page.locator(`#list article[data-key="${wbKey}"]`).getByRole('button',{name:'打开',exact:true}).click()
     await desk.getByText('出处不可用 (MISSING)').first().waitFor()
     await page.close()
     for(const file of readdirSync(home,{recursive:true,withFileTypes:true})){
