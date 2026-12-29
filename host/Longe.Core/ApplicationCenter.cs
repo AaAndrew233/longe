@@ -742,7 +742,11 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
     public ViewSummary AttachView(string viewId)
     {
         if (unavailable) throw new HostError("READ_ONLY");
-        var (view, outcome) = views.Attach(viewId, LiveGeneration, ModuleViewStillAlive);
+        // R-93. Match ObserveWorkbenchModules: acquire wiring before the view registry.
+        ViewSummary view;
+        ViewOutcome outcome;
+        lock (crossApp)
+            (view, outcome) = views.Attach(viewId, LiveGeneration, ModuleViewStillAlive);
         return outcome switch
         {
             ViewOutcome.Accepted or ViewOutcome.AlreadyActive => view,
@@ -756,7 +760,11 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
     public ViewSummary VerifyView(string viewId)
     {
         if (unavailable) throw new HostError("READ_ONLY");
-        var (view, outcome) = views.Check(viewId, LiveGeneration, ModuleViewStillAlive);
+        // R-93. Match ObserveWorkbenchModules: acquire wiring before the view registry.
+        ViewSummary view;
+        ViewOutcome outcome;
+        lock (crossApp)
+            (view, outcome) = views.Check(viewId, LiveGeneration, ModuleViewStillAlive);
         return outcome switch
         {
             ViewOutcome.Accepted => view,
