@@ -97,9 +97,13 @@ public sealed partial class AgentDesk
         // Only refreshed within the same authorized GroupModel when smart routing switches sources (D-35).
         internal readonly string Selection=model.Selection;
         internal RuntimeCapabilitySnapshot Snapshot=snapshot;
-        internal readonly ExternalToolCapability? BoundResource=snapshot.ExternalTools?.SingleOrDefault();
+        internal readonly ExternalToolCapability? BoundResource=snapshot.ExternalTools?.FirstOrDefault(t=>t.ToolId==ResourceGrantPolicy.ToolName);
+        internal readonly ExternalToolCapability? BoundWriteResource=snapshot.ExternalTools?.FirstOrDefault(t=>t.ToolId==ResourceWritePolicy.ToolName);
+        internal readonly ExternalToolCapability[]? BoundResources=snapshot.ExternalTools is { Length:>0 } ext ? ext : null;
         internal bool ResourceConsumed;
-        internal ExternalToolCapability[]? OfferedResources=>ResourceConsumed ? null : Snapshot.ExternalTools;
+        internal ExternalToolCapability[]? OfferedResources=>ResourceConsumed
+            ? (BoundWriteResource != null ? [BoundWriteResource] : null)
+            : BoundResources;
         internal readonly string Question=question;
         internal readonly LineFile[]? Files=files is {Length:>0} ? files.Select(f=>new LineFile(f)).ToArray() : null;
         internal readonly IReadOnlyDictionary<string,(SourceStamp Stamp,string Text)>? GraphInputs=graphInputs;
@@ -194,7 +198,7 @@ public sealed partial class AgentDesk
                 ..AutoCompacted && overrideMessages==null ? new[]{new Line("system",Longe.Agent.Core.ActiveWorkCompactor.AutoContinuationHint)} : Array.Empty<Line>()],
             TurnSources,Stage==Stage.Propose ? Grant.TargetId : null,
             Contracts.Tools(Stage,Grant,Method,UsesDialogue,ActiveProject,ExtraGraphStamps.Length>0,Executor,ActivePlan!=null,MemoryToolsEnabled,OfferedResources,OffersWeb),
-            Skill==null ? null : Contracts.Use(Skill),Method,Executor,BoundResource is { } original ? [original] : null);
+            Skill==null ? null : Contracts.Use(Skill),Method,Executor,BoundResources);
 
         // R-40. Only the tools of the move the program allows this round.
         private Turn LoadingTurn(LiupeiCase c,Line[]? overrideMessages)
@@ -416,7 +420,7 @@ public sealed partial class AgentDesk
                     if (await WorkAsync(job,turn,reply).ConfigureAwait(false)) left=steps;
                     continue;
                 }
-                if (reply.Calls.Length>0 && reply.Calls.All(c=>c.Name is Contracts.Read or Contracts.Graph or Contracts.Harness or Dialogue.Todo or ResourceGrantPolicy.ToolName ||
+                if (reply.Calls.Length>0 && reply.Calls.All(c=>c.Name is Contracts.Read or Contracts.Graph or Contracts.Harness or Dialogue.Todo or ResourceGrantPolicy.ToolName or ResourceWritePolicy.ToolName ||
                     Longe.Agent.Memory.DesktopMemoryTools.Known(c.Name)))
                 {
                     await ReadAsync(job,turn,reply).ConfigureAwait(false);
@@ -1366,9 +1370,10 @@ public sealed partial class AgentDesk
         var all=reply.Calls.Select((c,i)=>(Call:c,Key:turn.Step+"/"+i+"/"+c.Id)).ToArray();
         var notes=all.Where(c=>c.Call.Name==Dialogue.Todo).Select(c=>(c.Call,c.Key,Items:Dialogue.Todos(c.Call))).ToArray();
         var externalCalls=all.Where(c=>c.Call.Name==ResourceGrantPolicy.ToolName).ToArray();
+        var externalWriteCalls=all.Where(c=>c.Call.Name==ResourceWritePolicy.ToolName).ToArray();
         var memCalls=all.Where(c=>Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).ToArray();
         // Project tools of the same step follow in WorkAsync, under the same assistant message.
-        var calls=all.Where(c=>c.Call.Name!=Dialogue.Todo && c.Call.Name!=ResourceGrantPolicy.ToolName && !ProjectTools.Known(c.Call.Name) && !Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).Select(c=>(c.Call,Id:Contracts.Parse<Contracts.ReadArgs>(c.Call).MaterialId,
+        var calls=all.Where(c=>c.Call.Name!=Dialogue.Todo && c.Call.Name!=ResourceGrantPolicy.ToolName && c.Call.Name!=ResourceWritePolicy.ToolName && !ProjectTools.Known(c.Call.Name) && !Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).Select(c=>(c.Call,Id:Contracts.Parse<Contracts.ReadArgs>(c.Call).MaterialId,
             c.Key,Graph:c.Call.Name==Contracts.Graph,Harness:c.Call.Name==Contracts.Harness)).ToArray();
         lock (sync)
         {
@@ -1381,6 +1386,14 @@ public sealed partial class AgentDesk
             }
             foreach (var ext in externalCalls)
                 log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:ext.Key,Generation:binding.Generation));
+            foreach (var extW in externalWriteCalls)
+            {
+                log.Append(job.Session,new Note("tool","提议修改外部资料",job.Id,
+                    Step:extW.Key,Code:ResourceWritePolicy.ToolName,Generation:binding.Generation));
+                job.PendingTools.Add(extW.Key);
+            }
+            foreach (var extW in externalWriteCalls)
+                log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:extW.Key,Generation:binding.Generation));
             foreach (var call in calls)
             {
                 var source=turn.Sources.Single(m=>m.Id==call.Id);
@@ -1410,7 +1423,7 @@ public sealed partial class AgentDesk
                 log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:mc.Key,Generation:binding.Generation));
             }
         }
-        if (externalCalls.Length>0 || calls.Length>0 || all.Any(c=>ProjectTools.Known(c.Call.Name))) job.TurnHadExternalOrToolOutput=true;
+        if (externalCalls.Length>0 || externalWriteCalls.Length>0 || calls.Length>0 || all.Any(c=>ProjectTools.Known(c.Call.Name))) job.TurnHadExternalOrToolOutput=true;
         // M6 #136. Execute single-resource read-only tool calls with strict pre- & post-await checks.
         foreach (var ext in externalCalls)
         {
@@ -1430,6 +1443,26 @@ public sealed partial class AgentDesk
                     job.PendingTools.Remove(ext.Key);
                     job.Messages.Add(new("tool",output,Correlation:ext.Call.Id));
                     if (!failed) job.ReceivedEvidence=true;
+                }
+            }
+        }
+        // M15 #338. Execute external resource write proposal calls (propose NEVER writes; stages diff card only).
+        foreach (var extW in externalWriteCalls)
+        {
+            var (output,stamps,failed)=await ExecuteResourceWriteProposeAsync(job,extW.Call,extW.Key,job.Cancel.Token).ConfigureAwait(false);
+            lock (sync)
+            {
+                var alive=!closed && job.Session.Task==job.Id && !job.Session.ReadOnly &&
+                    active.TryGetValue(job.Session.Id,out var cur) && ReferenceEquals(cur,job) &&
+                    job.Session.Phase==JobState.Running;
+                if (alive && job.PendingTools.Contains(extW.Key))
+                {
+                    log.Append(job.Session,new Note("toolResult",
+                        failed ? "外部资料写入提议未通过" : "已生成待决差异卡（等待用户确认）："+(stamps.Length>0 ? stamps[0].Name : "外部资料"),
+                        job.Id,Sources:stamps.Length>0 ? stamps : null,Step:extW.Key,
+                        Code:failed ? "TOOL_FAILED" : null,Generation:binding.Generation));
+                    job.PendingTools.Remove(extW.Key);
+                    job.Messages.Add(new("tool",output,Correlation:extW.Call.Id));
                 }
             }
         }

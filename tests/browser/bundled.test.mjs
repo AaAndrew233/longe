@@ -4,10 +4,10 @@ import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { act, app, begin, bench, fixture, manage, modal, press, row, shelf, shelved, ship, shots, take, until, visit } from './apps-harness.mjs'
 
-// F-13, S-46, S-47 / R-44. What this build of Longe brings (the workbench and the skill library) and, after them, an
+// F-13, S-46, S-47 / R-44. What this build of Longe brings (the workbench, the skill library and Shiye Notes) and, after them, an
 // application with a background program that came with the same Longe, as their owner meets them. What the Host decides
 // about them is in tests/Longe.Host.Tests/BundledScenarios.cs (A-91 to A-94).
-const desk = 'Agent 工作台', library = '技能库', name = shelved
+const desk = 'Agent 工作台', library = '技能库', shiye = '拾页笔记', name = shelved
 const offers = page => page.locator('#firstBundled:visible,#bundled:visible')
 const confirm = async page => {
   await modal(page).locator('#actions .primary').click()
@@ -32,9 +32,15 @@ test('S-46, A-91 / what else came with Longe follows the workbench once, without
   // From the Longe icon, in two windows at the same moment. Neither shows more than the workbench.
   const pages = await host.again('SIGTERM',{ home:true,windows:2 })
   await settled(own,'active')
-  const [first,second] = [desk,library].map(which => records(own)[which][1])
-  assert.deepEqual(records(own),{ [desk]:['active',first,1,1],[library]:['active',second,1,1],[name]:['active','1.0.0',1,1] })
-  assert.deepEqual(own.posts.filter(path => path === '/api/actions').length,3)
+  await settled(own,'active',shiye)
+  const [first,second,third] = [desk,library,shiye].map(which => records(own)[which][1])
+  assert.deepEqual(records(own),{
+    [desk]:['active',first,1,1],
+    [library]:['active',second,1,1],
+    [shiye]:['active',third,1,1],
+    [name]:['active','1.0.0',1,1]
+  })
+  assert.deepEqual(own.posts.filter(path => path === '/api/actions').length,4)
   for (page of pages) {
     // D-101. Bundled applications join the desk without navigating to management.
     await page.locator('#deskband .deskTile').filter({hasText:name}).waitFor({state:'attached'})
@@ -72,6 +78,7 @@ test('S-46, S-47, A-92, A-93 / one that did not come up, was uninstalled or has 
   await input.fill('先把周会的草稿写完')
   await bench(own.page).locator('#draft').filter({ hasText:'草稿已保存' }).waitFor()
   await settled(own,'active',library)
+  await settled(own,'active',shiye)
   const workbench = records(own)[desk]
 
   // Its background program says nothing, so the trial takes as long as Longe waits for one.
