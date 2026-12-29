@@ -857,9 +857,9 @@ export function createSettingsPage(ctx) {
     const advSumText = node('div', null, 'spRowText')
     advSumText.append(
       node('span', '高级设置', 'spRowTitle'),
-      node('span', '回合退化守卫（仅可调高、不可关闭）与流式静默看门狗', 'spRowHint')
+      node('span', '回合退化守卫与流式静默看门狗', 'spRowHint')
     )
-    advSummary.append(advSumText, svgUse('chevron-down'))
+    advSummary.append(advSumText)
 
     const advBody = node('div', null, 'spAdvancedBody')
     advBody.append(
@@ -867,7 +867,7 @@ export function createSettingsPage(ctx) {
       row({
         id: 'guard-repeated-call',
         title: '同调用同结果次数阈值',
-        hint: `默认 ${GUARD_DEFAULTS.repeatedCallThreshold} 次（下限 20，上限 200，不可关闭）。连续以相同参数调用同一工具并得到相同结果时停下。`,
+        hint: `默认 ${GUARD_DEFAULTS.repeatedCallThreshold} 次（20–200 次）。连续以相同参数调用同一工具并得到相同结果时停下。`,
         control: numField({
           id: 'guardRepeatedCallInput',
           label: '同调用同结果次数阈值',
@@ -883,7 +883,7 @@ export function createSettingsPage(ctx) {
       row({
         id: 'guard-reasoning-span',
         title: '推理逐字复读最小跨度',
-        hint: `默认 ${GUARD_DEFAULTS.reasoningLoopMinSpan} 字符（下限 4000，上限 32000，不可关闭）。仅认尾部逐字重复且至少 4 遍，换说法不误伤。`,
+        hint: `默认 ${GUARD_DEFAULTS.reasoningLoopMinSpan} 字符（4000–32000 字符）。仅认尾部逐字重复且至少 4 遍，换说法不误伤。`,
         control: numField({
           id: 'guardReasoningSpanInput',
           label: '推理逐字复读最小跨度',
@@ -899,7 +899,7 @@ export function createSettingsPage(ctx) {
       row({
         id: 'guard-runaway-args',
         title: '工具参数失控尾部窗口',
-        hint: `默认 ${GUARD_DEFAULTS.runawayArgsWindow} 字符（16 KiB，下限 16384，上限 131072，不可关闭）。尾部完全由长度 ≤256 字符单元重复构成时取消流。`,
+        hint: `默认 ${GUARD_DEFAULTS.runawayArgsWindow} 字符（16384–131072 字符）。尾部完全由长度 ≤256 字符单元重复构成时取消流。`,
         control: numField({
           id: 'guardRunawayArgsInput',
           label: '工具参数失控尾部窗口',
@@ -952,12 +952,12 @@ export function createSettingsPage(ctx) {
     }
     const advFoot = node('div', null, 'spAdvFoot')
     advFoot.append(
-      node('span', '以上守卫不可关闭，改动自下一轮请求立即生效。', 'spRowHint'),
+      node('span', '修改将在下一轮请求生效。', 'spRowHint'),
       resetAdvBtn
     )
     advBody.append(advFoot)
     advFold.append(advSummary, advBody)
-    const advSection = section('高级设置', card(advFold))
+    const advSection = section('', card(advFold))
 
     contentEl.replaceChildren(
       pageHeader('通用', '调整消息输入、会话列表、会话标签、用户级指令与高级护栏偏好。所有改动立即保存到本机配置。'),
