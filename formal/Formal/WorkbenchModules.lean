@@ -1,5 +1,5 @@
 /-
-Longe Host · M5 可替换的工作台模块：R-90～R-93（D-71、D-68 第二点、工作台 R-62）。先于实现写成，照语义包写。
+Longe Host · M5 可替换的工作台模块：R-90～R-93（D-71、D-68 第二点、工作台 R-64）。先于实现写成，照语义包写。
 
 实现到模型的映射表（实现在 `host/Longe.Core/WorkbenchModules.cs`、`Admission.cs`、`Wiring.cs`、`ViewRegistry.cs`）：
   ModuleKind            → WorkbenchModule（models / usage / terminal）
