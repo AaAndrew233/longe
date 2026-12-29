@@ -2493,7 +2493,7 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
         // M15 #332. Asks the trusted Host window to open the explicit cross-identity Shiye migration dialog.
         openShiyeMigration:()=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ openShiyeMigration:true }) }) },
         // M15 #333. User-triggered one-click capture of one Workbench Q&A answer into Shiye Notes via trusted Host flow.
-        replayMaterial:(session,uri,acceptedSeq)=>call('replayMaterial',{session,uri,acceptedSeq}),
+        replayMaterial:(session,uri,acceptedSeq,open)=>call('replayMaterial',{session,uri,acceptedSeq,open}),
         captureNote:(session,answerSeq)=>call('noteCapture',{session,answerSeq}),
         // M15 #334 (S-82, R-87). Open a registered longe:// pointer via the Host kind registry (never spoofed apps).
         openReference:uri=>call('openReference',uri),
@@ -3138,11 +3138,19 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
       }
       if (operation==='replayMaterial') {
         if (target!==homePage() || target.expired) return reply({error:'DENIED'})
-        const {session,uri,acceptedSeq}=data.text||{}
+        const {session,uri,acceptedSeq,open}=data.text||{}
+        const visible=()=>target===active||target===companion
+        if (open && (!visible() || !userActed())) return reply({error:'DENIED'})
         if (!Number.isSafeInteger(acceptedSeq)) return reply({error:'BAD_INPUT'})
         try {
           const res=await api('references/resolve',{key:target.key,generation:target.generation,token:payload.token,session,uri,acceptedSeq})
-          reply({value:res.status==='card'})
+          if (res.status!=='card' || target.expired) return reply({value:false})
+          if (open) {
+            if (!visible()) return reply({value:false})
+            const result=await handleOpenReference(uri,target)
+            return reply({value:result.ok})
+          }
+          reply({value:true})
         } catch { reply({value:false}) }
         return
       }
