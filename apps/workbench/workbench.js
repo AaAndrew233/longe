@@ -102,7 +102,7 @@ const call=(operation,value)=>Longe.service(operation,value)
 let session,state,through=0,version=0,edits=0,dirty=false,conflict=false,composing=false,aborted=false
 // #226: Single monotonic ledger unifying #record rows, #live stream, and SendKey (pending.request).
 const ledger=createThreadStateLedger()
-let pending,presenting,applying=false,sending=false,opening=false,saving,refreshing,saveTimer,timer,pinned=true,pinForced=false,historyGrew=false
+let pending,presenting,applying=false,sending=false,opening=false,saving,refreshing,saveTimer,timer,pinned=true,pinForced=false,snapshotChangedLayout=false
 let continuePlanSeq=null
 function setContinuePlan(seq){
   continuePlanSeq=seq!=null?Number(seq):null
@@ -294,8 +294,8 @@ function updatePlaceholder(){
   else input.placeholder=first?'描述你想要完成的任务，/ 调用技能或指令，@ 文件或对话':'发消息，/ 调用技能或指令，@ 文件或对话'
 }
 function render(){
-  if(!historyGrew)syncScrollPin()
-  historyGrew=false
+  if(!snapshotChangedLayout)syncScrollPin()
+  snapshotChangedLayout=false
   const s=state
   const has=!!s.hasTurns
   const first=!has
@@ -509,7 +509,7 @@ function sync(initial){
         const known=new Set(ordered.filter(r=>r.status==='accepted'&&r.seq!=null).map(r=>r.seq))
         for(const entry of data.history){
           if(entry.seq<=through||!known.has(entry.seq))continue
-          historyGrew=true
+          snapshotChangedLayout=true
           events.push(entry)
           renderEvent(entry,replay)
         }
@@ -522,7 +522,13 @@ function sync(initial){
       data=null
     }
     if(!dirty&&!sending&&!conflict&&!saving&&readVersion===version){
-      if(input.value!==state.draft){ input.value=state.draft;resize() }
+      if(input.value!==state.draft){
+        // S-17. Measure before a remote draft shrinks the transcript, just as for new history.
+        if(!snapshotChangedLayout)syncScrollPin()
+        input.value=state.draft
+        resize()
+        snapshotChangedLayout=true
+      }
       version=state.draftVersion
     }
     render()

@@ -334,6 +334,18 @@ test('S-9 S-17 / keep the reading position, cancel a long stream and send the re
   assert.equal(await desk.locator('[data-kind=receipt]').count(),0)
   const final=logSize()
   assert.ok(initial>0&&streaming>initial&&final>streaming)
+  // S-17. A draft-only snapshot can shrink the reading area without adding any history.
+  await checkGeometry(page,1024,768)
+  const peer=await openApp(await launch('应用管理'))
+  await practice(peer,true)
+  const height=await reader.evaluate(el=>el.clientHeight)
+  const multiline='另一窗口的草稿\n'.repeat(9)
+  await peer.locator('#input').fill(multiline)
+  await peer.locator('#draft').filter({hasText:'草稿已保存'}).waitFor()
+  await desk.locator('#draft').filter({hasText:'草稿已保存'}).waitFor()
+  assert.equal(await input.inputValue(),multiline)
+  assert.ok(await reader.evaluate((el,h)=>h-el.clientHeight>=36,height))
+  assert.ok(await reader.evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight<36),'draft resize lost bottom pin')
   assert.deepEqual(errors,[])
   assert.deepEqual(outside,[])
   writeFileSync(join(output,'workbench-stream.json'),JSON.stringify({pass:true,tests:1,firstFrameMs,stopMs,
