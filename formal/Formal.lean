@@ -4,6 +4,8 @@ import Formal.Host
 import Formal.HostVectors
 import Formal.Workbench
 import Formal.WorkbenchVectors
+import Formal.ContextMeter
+import Formal.ContextMeterVectors
 import Formal.Harness
 import Formal.HarnessVectors
 import Formal.Views

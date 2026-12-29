@@ -341,7 +341,7 @@ public sealed partial class AgentDesk
             try
             {
                 var condensed=ContextView.Compact(s,rows,effectiveMaxInputTokens:RetainWindowTokensOf(trialSnapshot));
-                SetHistory(trial,[new(s.Seq+1,"summary",condensed.Text),..rows[^condensed.RetainedCount..]]);
+                SetHistory(trial,[new(s.Seq+1,"summary",condensed.Text),..rows[^condensed.RetainedCount..]],compacted:true);
             }
             catch (DeskError) { throw new DeskError("CAPACITY"); }
             if (!Fits(trial,trial.NextTurn())) throw new DeskError("CAPACITY");
@@ -599,11 +599,11 @@ public sealed partial class AgentDesk
                 var activeProject=dialogue ? execProject : null;
                 var instruction=Contracts.Instruction(Stage.Answer,job.Grant,null,null,dialogue,activeProject,null,"longe",acceptedPlanRecord);
                 if (execPinned is { PinnedBlock.Length:>0 }) instruction+="\n\n"+execPinned.PinnedBlock;
-                var estimated=EstimateAdmissionTokens(instruction,
+                var estimate=AdmissionMeter(s,group,instruction,
                     Contracts.Tools(Stage.Answer,job.Grant,null,dialogue,activeProject,false,"longe",hasActivePlan:true),
                     History(s,view),execText);
                 execModel=providers!.Start(group,s.OwnEvents.LastOrDefault(e=>e.Item.Kind=="modelIntent")?.Item.Model,
-                    estimated,s.Effort);
+                    0,s.Effort,estimate:estimate);
                 execSnapshot=ResolveSnapshot(execModel,job.Grant,write:false,editor,project:execProject,executor:"longe",hasActivePlan:true);
                 ValidateModel(execModel,execSnapshot,job.Grant,write:false,s.Id);
                 var resolvedMaxIn=EffectiveMaxInputOf(execSnapshot);
@@ -697,7 +697,7 @@ public sealed partial class AgentDesk
                     var accepted=log.Append(s,new Note("accepted",execText!,execJob!.Id,JobState.Accepted,execReqId,execFingerprint,
                         Model:s.Model,Sources:job.Grant.Materials.Select(m=>m.Source).ToArray(),
                         Generation:binding.Generation,Capability:execJob.Snapshot.ToStamp(),
-                        ProjectPlan:acceptedPlanRecord));
+                        ProjectPlan:acceptedPlanRecord,RuntimeContext:execJob.Clock));
                     execJob.AcceptedUserSeq=accepted.Seq;
                     if (execJob.PinnedInstructions!=null) lockedInstructions[s.Id]=execJob.PinnedInstructions;
                     else lockedInstructions.Remove(s.Id);
