@@ -36,6 +36,10 @@ internal sealed record LlmCompat
 {
     public bool? SupportsDeveloperRole { get; init; }
     public bool? SupportsReasoningEffort { get; init; }
+
+    // DeepSeek can still try effort when the thinking switch alone was refused.
+    // Keep that protocol default distinct from an explicit user requirement.
+    internal bool EffortWithoutThinking(ProviderKind kind)=>SupportsReasoningEffort ?? (kind==ProviderKind.DeepSeek);
     public bool? SupportsUsageInStreaming { get; init; }
     public bool? SupportsToolChoiceAuto { get; init; }
     public bool? SupportsCacheControl { get; init; }
@@ -299,7 +303,7 @@ internal static class ModelCatalog
             var compat=profile.ResolveCompat(model.Id);
             var effortDisabled=profile.Api==Protocols.Chat && compat.SupportsReasoningEffort==false &&
                 compat.ThinkingFormat is null or "" or "none" or "openai";
-            var thinkingDisabled=compat.ThinkingFormat=="none" && compat.SupportsReasoningEffort!=true;
+            var thinkingDisabled=compat.ThinkingFormat=="none" && !compat.EffortWithoutThinking(profile.Kind);
             return effortDisabled || thinkingDisabled
                 ? model with { ReasoningEfforts=[],DefaultReasoningEffort=null } : model;
         }).ToArray();

@@ -188,7 +188,7 @@ internal static class ChatCompletionsWire
         switch (call.Compat.ThinkingFormat)
         {
             case "none":
-                if (call.Compat.SupportsReasoningEffort==true) Effort();
+                if (call.Compat.EffortWithoutThinking(call.Route.Kind)) Effort();
                 break;
             case "deepseek":
                 if (!Dropped(RefusedFieldKind.Thinking))

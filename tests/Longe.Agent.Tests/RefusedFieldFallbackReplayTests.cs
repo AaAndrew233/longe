@@ -628,6 +628,41 @@ public sealed class RefusedFieldFallbackReplayTests
         }
     }
 
+    [Theory]
+    [InlineData(Protocols.Messages, "output_config")]
+    [InlineData(Protocols.Chat, "reasoning_effort")]
+    public async Task SavingThinkingWhileOff_StillAllowsFirstEffortRefusal(string api, string effortField)
+    {
+        await using var gw = new StrictGateway((path, root) =>
+        {
+            if (root.TryGetProperty("thinking", out _))
+                return (400, "application/json", "Unknown field: thinking");
+            if (root.TryGetProperty(effortField, out _))
+                return (400, "application/json", $"Unknown field: {effortField}");
+            return (200, "text/event-stream", api == Protocols.Messages ? AnthropicOkStream() : ChatOkStream("ok"));
+        });
+        await using var t = new TestSession();
+        await t.Desk.DisposeAsync();
+        var hub = new ProviderHub(t.App, _ => new FixtureSecret());
+        t.Desk = new AgentDesk(t.App, [new PracticeModel()], directory: hub);
+        t.Call("provider", new
+        {
+            action = "save", route = "ds-gw",
+            profile = new
+            {
+                kind = "deepseek", api, baseURL = gw.Base + "v1",
+                models = new[] { new { id = "ds", reasoningEfforts = new[] { "off", "high" } } }
+            }
+        }, true);
+        await ((RouteModel)hub.Find("ds-gw/ds", "off")!).BeginAsync(SampleTurn(), _ => { }, default);
+        t.Call("provider", new { action = "applyCompat", route = "ds-gw", model = "ds" }, true);
+        await ((RouteModel)hub.Find("ds-gw/ds", "high")!).BeginAsync(SampleTurn(), _ => { }, default);
+        var sent = gw.Seen.ToArray();
+        Assert.Equal(4, sent.Length);
+        Assert.Contains(effortField, sent[2].Body);
+        Assert.DoesNotContain(effortField, sent[3].Body);
+    }
+
     [Fact]
     public async Task ApplyCompat_PersistsModelCompatClearsMemoryAndSurvivesHubReload()
     {

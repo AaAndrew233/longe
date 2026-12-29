@@ -126,7 +126,7 @@ internal static class AnthropicMessagesWire
             }).ToArray());
         }
         var sendThinking=call.Compat.ThinkingFormat!="none";
-        if (call.Model.ReasoningEfforts.Count>0 && (sendThinking || DeepSeekThinking(call) && call.Compat.SupportsReasoningEffort==true))
+        if (call.Model.ReasoningEfforts.Count>0 && (sendThinking || DeepSeekThinking(call) && call.Compat.EffortWithoutThinking(call.Route.Kind)))
         {
             if (DeepSeekThinking(call))
             {
