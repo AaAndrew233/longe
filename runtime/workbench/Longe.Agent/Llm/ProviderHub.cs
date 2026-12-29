@@ -778,8 +778,10 @@ internal sealed class ProviderHub : IAsyncDisposable
                         if (string.IsNullOrWhiteSpace(request.Model)) throw new DeskError("BAD_INPUT");
                         var modelId=request.Model;
                         var wireModel=ModelCatalog.WireId(profile,modelId);
-                        var dropped=refusedFields.GetDropped(profile.Fingerprint,wireModel);
-                        if (dropped.Count==0)
+                        var locks=BuildExplicitLocks(profile.ExplicitCompat(modelId));
+                        var dropped=refusedFields.GetDropped(profile.Fingerprint,wireModel)
+                            .Where(field=>!locks.IsLocked(field)).ToArray();
+                        if (dropped.Length==0)
                         {
                             if (ModelCatalog.Resolve(profile,modelId)==null) throw new DeskError("BAD_INPUT");
                             break;
@@ -954,8 +956,11 @@ internal sealed class ProviderHub : IAsyncDisposable
                            catalog.FirstOrDefault(m=>ModelCatalog.WireId(p,m.Id)==rec.WireModel);
             var modelId=descriptor?.Id ?? rec.ModelId;
             var modelName=descriptor?.Name ?? modelId;
-            var fieldNames=rec.Fields.Select(RefusedFieldFallback.WireName).ToArray();
-            var patch=RefusedFieldFallback.BuildCompatPatch(rec.Fields);
+            var locks=BuildExplicitLocks(p.ExplicitCompat(modelId));
+            var fields=rec.Fields.Where(field=>!locks.IsLocked(field)).ToArray();
+            if (fields.Length==0) return null;
+            var fieldNames=fields.Select(RefusedFieldFallback.WireName).ToArray();
+            var patch=RefusedFieldFallback.BuildCompatPatch(fields);
             var patchNode=new JsonObject();
             if (patch.SupportsUsageInStreaming!=null) patchNode["supportsUsageInStreaming"]=patch.SupportsUsageInStreaming.Value;
             if (patch.SupportsToolChoiceAuto!=null) patchNode["supportsToolChoiceAuto"]=patch.SupportsToolChoiceAuto.Value;
@@ -966,7 +971,7 @@ internal sealed class ProviderHub : IAsyncDisposable
                        (patch.UsageUnreported ? "（该来源不提供用量）" : "");
             return new RefusedFallbackView(p.Route,modelId,modelName,rec.WireModel,
                 fieldNames,patchNode,patch.UsageUnreported,notice);
-        }).ToArray();
+        }).OfType<RefusedFallbackView>().ToArray();
     }
 
     private static RefusedFieldExplicitLocks BuildExplicitLocks(LlmCompat explicitCompat)=>new(
@@ -1180,6 +1185,8 @@ internal sealed class ProviderHub : IAsyncDisposable
 
         var dropped=new HashSet<RefusedFieldKind>(refusedFields.GetDropped(call.Route.Fingerprint,call.WireModel));
         var locks=BuildExplicitLocks(call.Route.ExplicitCompat(call.Model.Id));
+        // #282. Aliases can share a wire model while requiring different compat settings.
+        dropped.RemoveWhere(locks.IsLocked);
         var baseUrl=call.Route.EffectiveBaseUrl();
         var messages=call.Route.Api==Protocols.Messages;
 

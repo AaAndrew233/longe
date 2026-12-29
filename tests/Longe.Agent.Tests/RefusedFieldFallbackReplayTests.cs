@@ -333,7 +333,9 @@ public sealed class RefusedFieldFallbackReplayTests
             {
                 kind = "openai-compatible",
                 baseURL = gw.Base + "v1",
-                models = new object[] { new { id = "m1" }, new { id = "m2" } }
+                models = new object[] { new { id = "m1" }, new { id = "m2" }, new { id = "locked" } },
+                modelMap = new { locked = "m1" },
+                modelCompat = new { locked = new { supportsUsageInStreaming = true } }
             }
         }, true);
 
@@ -360,7 +362,15 @@ public sealed class RefusedFieldFallbackReplayTests
         Assert.Equal("ok-m1", (await m1.BeginAsync(SampleTurn(), _ => { }, default)).Text);
         Assert.Equal(6, gw.Seen.Count);
 
+        // #282: aliases share a wire model, but each explicit modelCompat still wins.
         refuseM1 = false;
+        var locked = (RouteModel)hub.Find("acme/locked")!;
+        Assert.Equal("ok-m1", (await locked.BeginAsync(SampleTurn(), _ => { }, default)).Text);
+        Assert.Contains("\"stream_options\"", gw.Seen.Last().Body);
+        var unchanged = t.Call("provider", new { action = "applyCompat", route = "acme", model = "locked" }, true);
+        var profile = unchanged.GetProperty("providers")[0].GetProperty("profile");
+        Assert.True(profile.GetProperty("modelCompat").GetProperty("locked").GetProperty("supportsUsageInStreaming").GetBoolean());
+
         t.Call("provider", new
         {
             action = "save",
@@ -375,8 +385,8 @@ public sealed class RefusedFieldFallbackReplayTests
         }, true);
         var m1AfterSave = (RouteModel)hub.Find("acme/m1")!;
         Assert.Equal("ok-m1", (await m1AfterSave.BeginAsync(SampleTurn(), _ => { }, default)).Text);
-        Assert.Equal(7, gw.Seen.Count);
-        Assert.Contains("\"stream_options\"", gw.Seen.ToArray()[6].Body);
+        Assert.Equal(8, gw.Seen.Count);
+        Assert.Contains("\"stream_options\"", gw.Seen.ToArray()[7].Body);
     }
 
     [Fact]
