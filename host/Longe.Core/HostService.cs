@@ -213,6 +213,14 @@ public sealed partial class HostService(string home, PackageSource source, IStar
                 offer.Operations.Where(o => o.Effect == "write").Select(o => o.Name).ToArray() : null;
     }
 
+    // M15 #336. Full declared structure of one provided interface from the active package (zero side effects,
+    // works whether or not a page or worker is currently open).
+    internal ProvidedInterface? Provided(string name)
+    {
+        lock (gate)
+            return Snapshot() is { } r ? Installed(r)?.Application?.Provides?.FirstOrDefault(p => p.Interface == name) : null;
+    }
+
     // R-2, R-37. The programs this record refers to: the package in use and the recovery copy.
     internal string[] Programs()
     {
@@ -258,6 +266,27 @@ public sealed partial class HostService(string home, PackageSource source, IStar
     internal VerifiedPackage Active()
     {
         lock (gate) return RequireActive(Required());
+    }
+
+    // R-78. Declared network destinations of the currently installed active/disabled package.
+    internal IReadOnlyList<NetworkDestination> ActiveNetwork()
+    {
+        lock (gate)
+        {
+            var r = Snapshot();
+            return r == null ? [] : Installed(r)?.Application?.Network ?? [];
+        }
+    }
+
+    // R-82. Declared normalized account slots of the currently installed active/disabled package.
+    internal IReadOnlyList<NormalizedAccountSlot> ActiveAccounts()
+    {
+        lock (gate)
+        {
+            var r = Snapshot();
+            var app = r == null ? null : Installed(r)?.Application;
+            return app == null ? [] : AppAccountPolicy.NormalizeAll(app.Network, app.Accounts);
+        }
     }
 
     // R-48. The verified package on record, enabled or not, with developer mode on or closed. Reading it runs nothing.

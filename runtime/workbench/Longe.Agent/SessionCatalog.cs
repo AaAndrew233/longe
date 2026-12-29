@@ -79,6 +79,15 @@ public sealed partial class AgentDesk
                 foreach (var g in grants)
                     if (!g.Revoked) g.MarkRevoked(0, Now);
         }
+        ForgetWriteChoices(id);
+        lock (resourceWriteSync)
+        {
+            if (resourceWriteGrants.TryGetValue(id, out var wGrants))
+                foreach (var g in wGrants)
+                    if (!g.Revoked) g.MarkRevoked(0);
+        }
+        VoidPendingWriteCards(id, null, revoked: true, generationChanged: false, wiringBroken: false,
+            "REVOKED", "会话已归档或恢复，原有写入授权与待决差异卡已作废。");
         access.Remove(id);
         ClearUploadsForSession(id);
     }

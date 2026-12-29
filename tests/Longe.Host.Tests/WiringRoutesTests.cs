@@ -118,7 +118,10 @@ public sealed partial class CenterScenarios
         Assert.Equal(HttpStatusCode.OK,(await Send("/api/wiring/confirm",change,session,"ui")).Status);
         await one.Send(Call(2));
         var request = (await two.Next())!.Value;
-        Assert.Equal(["id","input","interface","kind","operation","page"],request.EnumerateObject().Select(p => p.Name).Order());
+        // R-36 (#333): Host injects verified callerIdentity on every wiring request frame; caller cannot forge it.
+        Assert.Equal(["callerIdentity","id","input","interface","kind","operation","page"],request.EnumerateObject().Select(p => p.Name).Order());
+        var userParty = center.WiringState().Rows.Single(r => r.User.Key == tasks).User;
+        Assert.Equal($"{userParty.PackageId}@{userParty.Publisher}",request.GetProperty("callerIdentity").GetString());
         var id = request.GetProperty("id").GetInt64();
         // Someone else's page, then text that is not JSON for one call, then the real answer to the other.
         await one.Send(new { op="answer",page="t",id,output="{\"items\":[\"冒充\"]}" });

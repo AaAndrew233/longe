@@ -89,7 +89,10 @@ internal static class Contracts
     {
         string[] raw=[
             ..grant.Materials.Length>0 ? new[]{Read} : Array.Empty<string>(),
-            ..executor=="longe" && externalResources is { Length:>0 } ? new[]{ResourceGrantPolicy.ToolName} : Array.Empty<string>(),
+            ..executor=="longe" && externalResources is { Length:>0 } && externalResources.Any(r=>r.ToolId==ResourceGrantPolicy.ToolName) ? new[]{ResourceGrantPolicy.ToolName} : Array.Empty<string>(),
+            ..executor=="longe" && externalResources is { Length:>0 } && externalResources.Any(r=>r.ToolId==ResourceGrantPolicy.SearchToolName) ? new[]{ResourceGrantPolicy.SearchToolName} : Array.Empty<string>(),
+            ..executor=="longe" && externalResources is { Length:>0 } && externalResources.Any(r=>r.ToolId==ResourceGrantPolicy.ReadItemToolName) ? new[]{ResourceGrantPolicy.ReadItemToolName} : Array.Empty<string>(),
+            ..executor=="longe" && externalResources is { Length:>0 } && externalResources.Any(r=>r.ToolId==ResourceWritePolicy.ToolName) ? new[]{ResourceWritePolicy.ToolName} : Array.Empty<string>(),
             ..executor=="liupei" && (extraGraph || grant.Materials.Any(m=>!m.Source.Instruction)) ? new[]{Harness} : Array.Empty<string>(),
             ..executor=="longe" && method!=null && (extraGraph || grant.Materials.Any(m=>!m.Source.Instruction)) ? new[]{Graph} : Array.Empty<string>(),
             ..stage==Stage.Propose && grant.Target!=null ? new[]{Propose} : Array.Empty<string>(),
@@ -145,9 +148,42 @@ internal static class Contracts
             (activeDialogue && activeProject!=null && !activeProject.ProbesOnly && activeProject.Mode==AccessMode.Plan ? "\n"+ProjectPlan.Guide : "")+
             (activeProject!=null && activePlan!=null ? "\n"+ProjectPlan.ActiveContractPrompt(activePlan)+"\n"+ProjectPlan.AmendGuide : "")+
             (executor=="longe" && externalResources is { Length:>0 }
-                ? "\n当前会话仅授权只读一个外部资源容器："+Wire.Text(externalResources.Select(r=>new ResourceToolContext(
-                    r.ToolId,r.AppName,r.AppIdentity,r.AppGeneration,r.ResourceId,r.ResourceLabel,r.Action)).ToArray())+"。请使用 "+ResourceGrantPolicy.ToolName+" 只读读取该编号，回答时注明来源（展示名、稳定编号与摘要），禁止猜测或请求其他编号，禁止声称已修改原内容。"
+                ? BuildExternalResourcesInstruction(externalResources)
                 : "");
+    }
+
+    private static string BuildExternalResourcesInstruction(ExternalToolCapability[] externalResources)
+    {
+        var sb=new System.Text.StringBuilder();
+        var reads=externalResources.Where(r=>ResourceGrantPolicy.IsReadTool(r.ToolId)).ToArray();
+        var writes=externalResources.Where(r=>r.ToolId==ResourceWritePolicy.ToolName).ToArray();
+        if (reads.Length>0)
+        {
+            var hasSearch=reads.Any(r=>r.ToolId==ResourceGrantPolicy.SearchToolName);
+            var hasRange=reads.Any(r=>r.ToolId==ResourceGrantPolicy.ReadItemToolName);
+            var readTools=reads.Select(r=>r.ToolId).Distinct(StringComparer.Ordinal).ToArray();
+            var primary=reads[0];
+            sb.Append("\n当前会话仅授权只读一个外部资源容器：")
+                .Append(Wire.Text(new[]{new ResourceToolContext(
+                    string.Join(",",readTools),primary.AppName,primary.AppIdentity,primary.AppGeneration,
+                    primary.ResourceId,primary.ResourceLabel,primary.Action)}))
+                .Append("。可用只读工具：").Append(string.Join("、",readTools))
+                .Append("。回答时注明来源（展示名、稳定编号、条目/卷名、位置指针与摘要），直接引用工具返回的 pointer，禁止猜测、自造指针或请求其他编号，禁止声称已修改原内容。");
+            if (hasSearch)
+                sb.Append("需要查找关键词时用 ").Append(ResourceGrantPolicy.SearchToolName).Append("（每次最多 20 条，可用 cursor 续取）。");
+            if (hasRange)
+                sb.Append("需要阅读长条目时用 ").Append(ResourceGrantPolicy.ReadItemToolName)
+                  .Append(" 按 Unicode 码点 [start, end) 分段读取并传入上一段的 expectedDigest；若返回 DIGEST_CHANGED 说明原文已变动，必须放弃旧段从 start=0 重头读，绝不拼接两版内容。");
+        }
+        if (writes.Length>0)
+        {
+            sb.Append("\n当前会话已单独授权向以下外部资源容器提议修改或新增条目：")
+                .Append(Wire.Text(writes.Select(r=>new ResourceToolContext(
+                    r.ToolId,r.AppName,r.AppIdentity,r.AppGeneration,r.ResourceId,r.ResourceLabel,r.Action)).ToArray()))
+                .Append("。请使用 ").Append(ResourceWritePolicy.ToolName)
+                .Append(" 提交修改（须带读到时的 expectedDigest）或新增提议（单条不超过 64 KiB、单轮最多 10 张待决差异卡、禁止删除）。该工具只生成宿主受信差异卡、绝不直接落盘，用户点击接受前严禁声称「已经改好了」或「已写入」。");
+        }
+        return sb.ToString();
     }
 
     // R-18, R-19, D-40. The model may only relay the kernel's result in plain words. It cannot add or
@@ -298,7 +334,9 @@ internal static class Contracts
         {
             if (!Longe.Agent.Core.TurnToolGate.IsAllowed(turn.Tools,call.Name))
             {
-                errors[call.Id]=$"错误：工具 {PlainName(call.Name)} 当前不可用。当前可用工具：{string.Join("、",turn.Tools)}。";
+                errors[call.Id]=call.Name==ResourceWritePolicy.ToolName
+                    ? "已拒绝（DENIED:NO_WRITE_GRANT）：当前会话没有该容器的外部资源写入授权（只读授权不能换取写入授权），不能调用 propose_resource_write。"
+                    : $"错误：工具 {PlainName(call.Name)} 当前不可用。当前可用工具：{string.Join("、",turn.Tools)}。";
                 continue;
             }
             if (call.Arguments is not {Length:>0 and <=256*1024})
@@ -344,6 +382,21 @@ internal static class Contracts
             {
                 if (turn.Executor!="longe") errors[call.Id]="错误：当前执行者无权调用外部只读资源工具。";
                 else if (!ResourceGrantTools.TryParse(call,out _,out var err)) errors[call.Id]="错误："+err;
+            }
+            else if (call.Name==ResourceGrantPolicy.SearchToolName)
+            {
+                if (turn.Executor!="longe") errors[call.Id]="错误：当前执行者无权调用外部只读资源搜索工具。";
+                else if (!ResourceGrantTools.TryParseSearch(call,out _,out var err)) errors[call.Id]="错误："+err;
+            }
+            else if (call.Name==ResourceGrantPolicy.ReadItemToolName)
+            {
+                if (turn.Executor!="longe") errors[call.Id]="错误：当前执行者无权调用外部只读资源分段读取工具。";
+                else if (!ResourceGrantTools.TryParseReadItem(call,out _,out var err)) errors[call.Id]="错误："+err;
+            }
+            else if (call.Name==ResourceWritePolicy.ToolName)
+            {
+                if (turn.Executor!="longe") errors[call.Id]="错误：当前执行者无权调用外部资源写入提议工具。";
+                else if (!ResourceWriteTools.TryParse(call,out _,out var err)) errors[call.Id]="错误："+err;
             }
             else if (Longe.Agent.Memory.DesktopMemoryTools.Known(call.Name))
             {
@@ -425,6 +478,21 @@ internal static class Contracts
             else if (call.Name==ResourceGrantPolicy.ToolName)
             {
                 if (turn.Executor!="longe" || !ResourceGrantTools.TryParse(call,out _,out _))
+                    throw new ModelError(turn.Executor!="longe" ? "DENIED" : "INVALID_TOOL_ARGUMENTS",true);
+            }
+            else if (call.Name==ResourceGrantPolicy.SearchToolName)
+            {
+                if (turn.Executor!="longe" || !ResourceGrantTools.TryParseSearch(call,out _,out _))
+                    throw new ModelError(turn.Executor!="longe" ? "DENIED" : "INVALID_TOOL_ARGUMENTS",true);
+            }
+            else if (call.Name==ResourceGrantPolicy.ReadItemToolName)
+            {
+                if (turn.Executor!="longe" || !ResourceGrantTools.TryParseReadItem(call,out _,out _))
+                    throw new ModelError(turn.Executor!="longe" ? "DENIED" : "INVALID_TOOL_ARGUMENTS",true);
+            }
+            else if (call.Name==ResourceWritePolicy.ToolName)
+            {
+                if (turn.Executor!="longe" || !ResourceWriteTools.TryParse(call,out _,out _))
                     throw new ModelError(turn.Executor!="longe" ? "DENIED" : "INVALID_TOOL_ARGUMENTS",true);
             }
             else if (Longe.Agent.Memory.DesktopMemoryTools.Known(call.Name))

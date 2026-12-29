@@ -52,10 +52,10 @@ internal sealed record LiupeiNext(LiupeiMove Move,string Text,string? Relation=n
 internal sealed record LiupeiRelationView(string Id,string From,string To,string Effect,string Claim,string Status,
     string? Route=null,bool ColdReadUsed=false,string? Text=null);
 // R-41 §2. A quote enters the fact zone with its place and the digest of the file it was read from.
-internal sealed record LiupeiQuoteView(string Id,string Path,int From,int To,string? Digest,string? Origin,bool Stale);
+internal sealed record LiupeiQuoteView(string Id,string Path,int From,int To,bool Stale,string? Digest=null,string? Origin=null);
 internal sealed record LiupeiExplanationView(string Id,string Name,bool Live);
-internal sealed record LiupeiCovenantView(int Version,string Goal,string? Target,string[] Scope,string[] Acceptance,
-    string[] Protect,int Budget,LiupeiRelationView[] Readings);
+internal sealed record LiupeiCovenantView(int Version,string Goal,string[] Scope,string[] Acceptance,
+    string[] Protect,int Budget,LiupeiRelationView[] Readings,string? Target=null);
 internal sealed record LiupeiBudgetView(int Cap,int Reserve,int UsedExplore,int UsedVerify,bool Converged,int ReserveTriggers);
 // Check says what a measured fact was measured with, so the reader can judge whether it bears on the claim.
 internal sealed record LiupeiBasisItem(string Kind,string Text,string? Path=null,int From=0,int To=0,string? Route=null,
@@ -677,9 +677,9 @@ internal sealed class LiupeiCase
     internal LiupeiCovenantView CardView()
     {
         var c=Draft ?? Locked ?? throw new DeskError("STALE");
-        return new(CovenantVersion+(CovenantLocked ? 0 : 1),c.Goal,c.Target,c.Scope ?? [],c.Acceptance ?? [],
+        return new(CovenantVersion+(CovenantLocked ? 0 : 1),c.Goal,c.Scope ?? [],c.Acceptance ?? [],
             c.Protect ?? [],c.Budget,(c.Readings ?? []).Distinct(StringComparer.Ordinal)
-                .Select(id=>View(relations[id]) with {Text=Claim(relations[id].Staged)}).ToArray());
+                .Select(id=>View(relations[id]) with {Text=Claim(relations[id].Staged)}).ToArray(),c.Target);
     }
 
     // The user accepted the card: the covenant locks, two verifications are set aside, and every key
@@ -851,7 +851,7 @@ internal sealed class LiupeiCase
         r.Status is LiupeiRelation.HypothesisColdReadUsed or LiupeiRelation.FactColdRead or LiupeiRelation.Refuted);
 
     internal LiupeiRelationView[] Relations=>relations.Values.OrderBy(r=>r.Order).Select(View).ToArray();
-    internal LiupeiQuoteView[] Quotes=>quotes.Values.Select(q=>new LiupeiQuoteView(q.Id,q.Path,q.From,q.To,q.Digest,q.Origin,q.Stale))
+    internal LiupeiQuoteView[] Quotes=>quotes.Values.Select(q=>new LiupeiQuoteView(q.Id,q.Path,q.From,q.To,q.Stale,q.Digest,q.Origin))
         .ToArray();
     internal LiupeiExplanationView[] Explanations=>explanations.OrderBy(e=>e.Value.Order)
         .Select(e=>new LiupeiExplanationView(e.Key,e.Value.Name,!e.Value.Out)).ToArray();

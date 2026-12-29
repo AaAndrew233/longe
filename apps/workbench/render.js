@@ -298,11 +298,29 @@ function markdown(source){
   const lines=source.replaceAll('\r','').split('\n')
   if(lines.length>900)return node('pre',source,'prose')
   const tick=String.fromCharCode(96),fence=tick.repeat(3)
+  const refButton=(label,uri)=>{
+    const btn=node('button',label,'refLink')
+    btn.type='button'
+    btn.dataset.refUri=uri
+    btn.title='打开指针 '+uri
+    btn.onclick=guard(async()=>{
+      if(!window.Longe?.openReference)return
+      // The main window names a missing or stopped application itself; saying it again here would only repeat it.
+      const res=await window.Longe.openReference(uri)
+      if(res?.code==='DETACHED_WINDOW')toast(res.message)
+    })
+    return btn
+  }
   const inline=(target,text)=>{
     let start=0,n=0
-    for(const m of text.matchAll(/\x60([^\x60\r\n]+)\x60|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~/g)){
+    for(const m of text.matchAll(/\x60([^\x60\r\n]+)\x60|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|@\[([^\]\r\n]{1,200})\]\((longe:\/\/[a-z][a-z0-9-]{0,31}\/[A-Za-z0-9._:/-]+)\)|(longe:\/\/(?:dengxia|note)\/[A-Za-z0-9._:/-]*[A-Za-z0-9_])/g)){
       if(++n>90)break
-      target.append(text.slice(start,m.index),node(m[1]?'code':m[2]?'strong':'s',m[1]||m[2]||m[3]))
+      target.append(text.slice(start,m.index))
+      if(m[1])target.append(node('code',m[1]))
+      else if(m[2])target.append(node('strong',m[2]))
+      else if(m[3])target.append(node('s',m[3]))
+      else if(m[4]&&m[5])target.append(refButton(m[4],m[5]))
+      else if(m[6])target.append(refButton(m[6],m[6]))
       start=m.index+m[0].length
     }
     target.append(text.slice(start))
