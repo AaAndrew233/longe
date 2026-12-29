@@ -177,6 +177,7 @@ internal static class HostRoutes
             Results.Json(new TextPayload(center.PreviousContent().Text), HostJsonContext.Strict.TextPayload));
         MapShiyeMigration(app, center);
         MapShiyeCapture(app, center, borrowDesk);
+        MapShiyeTypeset(app, center);
 
         // S-10 / R-15. Host-tracked system views. Registering metadata leaves the view pending until
         // the detached window redeems its one-time ticket and attaches; closing revokes unused tickets.
@@ -344,5 +345,51 @@ internal static class HostRoutes
             Entries: prepared.Entries.Select(e => new NoteCaptureEntryPayload(e.Role, e.Text)).ToArray(),
             SessionPointer: prepared.SessionPointer,
             DedupeKey: prepared.DedupeKey);
+    }
+
+    // M15-11 (#339 Part 2), Host R-94, Shiye R-21 / R-22. Trusted owner-only manuscript typeset consent & file-based relay.
+    internal static void MapShiyeTypeset(WebApplication app, ApplicationCenter center)
+    {
+        static void Trusted(HttpRequest request)
+        {
+            if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED", 403);
+        }
+
+        app.MapPost("/api/shiye/typeset/status", (ManuscriptTypesetStatusInput input, HttpRequest request) =>
+        {
+            Trusted(request);
+            if (input == null) throw new HostError("BAD_INPUT", 400);
+            return Results.Json(center.ManuscriptTypesetStatus(input.ManuscriptId),
+                HostJsonContext.Strict.ManuscriptTypesetStatusView);
+        });
+        app.MapPost("/api/shiye/typeset/consent", (ManuscriptTypesetConsentInput input, HttpRequest request) =>
+        {
+            Trusted(request);
+            if (input == null) throw new HostError("BAD_INPUT", 400);
+            return Results.Json(center.GrantManuscriptTypesetConsent(input),
+                HostJsonContext.Strict.ManuscriptTypesetStatusView);
+        });
+        app.MapPost("/api/shiye/typeset/revoke", (ManuscriptTypesetConsentInput input, HttpRequest request) =>
+        {
+            Trusted(request);
+            if (input == null) throw new HostError("BAD_INPUT", 400);
+            return Results.Json(center.RevokeManuscriptTypesetConsent(input),
+                HostJsonContext.Strict.ManuscriptTypesetStatusView);
+        });
+        app.MapPost("/api/shiye/typeset", async (ManuscriptTypesetRunInput input, HttpRequest request, CancellationToken token) =>
+        {
+            Trusted(request);
+            if (input == null) throw new HostError("BAD_INPUT", 400);
+            var result = await center.TypesetManuscriptAsync(
+                input.ManuscriptId,
+                TypesetInitiator.User,
+                agentHasWriteGrant: false,
+                agentTurnCount: 0,
+                confirmConsentFromTrustedUi: input.ConfirmConsent,
+                destinationId: input.DestinationId,
+                accountSlotId: input.AccountSlotId,
+                cancellationToken: token).ConfigureAwait(false);
+            return Results.Json(result, HostJsonContext.Strict.ManuscriptTypesetResult);
+        });
     }
 }

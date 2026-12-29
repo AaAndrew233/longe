@@ -182,7 +182,9 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     TurnMaterialSource[]? MaterialSources=null, SegmentStamp[]? Segments=null,
     // #232, #233 (CR-30..CR-39). Structured Lead coordinator and Legion squad events on the single Journal.
     LeadJournalEvent? LeadEvent=null,
-    LegionJournalEvent? LegionEvent=null);
+    LegionJournalEvent? LegionEvent=null,
+    // M15-11 (#339 Part 2), Workbench R-65. Manuscript typeset evidence (format version, digest, issue count, in-place action hint; never body prose).
+    TypesetEvidenceRecord? Typeset=null);
 internal sealed record MemoryNoticeRecord(
     string Kind,
     string? MemoryId=null,

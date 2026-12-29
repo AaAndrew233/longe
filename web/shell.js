@@ -2561,6 +2561,11 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false,
         openProvider:key=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ openProvider:key }) }) },
         // M15 #332. Asks the trusted Host window to open the explicit cross-identity Shiye migration dialog.
         openShiyeMigration:()=>{ available.then(port => { if (!lifetime.signal.aborted) port.postMessage({ openShiyeMigration:true }) }) },
+        // M15 #339 Part 2. Host-trusted manuscript typeset status, consent, revoke & file-based relay.
+        typesetStatus:manuscriptId=>call('typesetStatus',{manuscriptId}),
+        typesetManuscript:manuscriptId=>call('typesetManuscript',{manuscriptId}),
+        revokeTypesetConsent:manuscriptId=>call('revokeTypesetConsent',{manuscriptId}),
+        openTypesetSetup:(manuscriptId,mode='all')=>call('typesetSetup',{manuscriptId,mode}),
         // M15 #333. User-triggered one-click capture of one Workbench Q&A answer into Shiye Notes via trusted Host flow.
         replayMaterial:(session,uri,acceptedSeq,open)=>call('replayMaterial',{session,uri,acceptedSeq,open}),
         captureNote:(session,answerSeq)=>call('noteCapture',{session,answerSeq}),
@@ -3295,6 +3300,33 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
         catch (e) { reply({error:e.code || 'UNAVAILABLE', ...(typeof e.detail === 'string' && e.detail ? {detail:e.detail} : {})}) }
         return
       }
+      if (operation==='typesetStatus' || operation==='typesetManuscript' || operation==='revokeTypesetConsent' || operation==='typesetSetup') {
+        const isBundledShiye = app.id === 'ai.longe.shiye' && snapshot?.bundled?.some(item => item.key === target.key)
+        const isWorkbench = target === homePage()
+        if (target.expired || (!isBundledShiye && !isWorkbench)) return reply({error:'DENIED'})
+        const manuscriptId = data.text?.manuscriptId
+        if (typeof manuscriptId !== 'string' || !/^ms_[A-Za-z0-9_-]{1,76}$/.test(manuscriptId))
+          return reply({error:'BAD_INPUT'})
+        if (operation === 'typesetStatus') {
+          try { reply({value:await api('shiye/typeset/status', { manuscriptId })}) }
+          catch (e) { reply({error:e.code || 'UNAVAILABLE', detail:message(e.code || 'UNAVAILABLE')}) }
+          return
+        }
+        if ((target !== active && target !== companion) || !userActed()) return reply({error:'DENIED'})
+        try {
+          if (operation === 'typesetSetup') {
+            reply({value:await handleTypesetSetup(manuscriptId, data.text?.mode || 'all')})
+          } else if (operation === 'revokeTypesetConsent') {
+            reply({value:await handleRevokeTypesetConsent(manuscriptId)})
+          } else {
+            if (!isBundledShiye) return reply({error:'DENIED'})
+            reply({value:await handleTypesetManuscript(manuscriptId)})
+          }
+        } catch (e) {
+          reply({error:e.code || 'UNAVAILABLE', detail:message(e.code || 'UNAVAILABLE')})
+        }
+        return
+      }
       if (operation==='openReference') {
         if (target.expired || typeof data.text !== 'string' || !data.text) return reply({error:'BAD_INPUT'})
         // R-87. Navigation follows a user's click on a page they can see; a page alone can neither steal the view nor probe installed applications.
@@ -3714,6 +3746,154 @@ async function openShiyeMigrationModal(callerPage = null) {
   }
   content.push(outcomeBox)
   modal('搬运旧拾页笔记', content, [button('关闭', close, 'secondary')])
+}
+
+function notifyPagesTypesetChanged(manuscriptId) {
+  for (const p of pages) {
+    if (!p.expired) p.port?.postMessage({ typesetChanged: { manuscriptId } })
+  }
+}
+
+// M15-11 (#339 Part 2), Shiye R-21, Workbench R-65. Trusted Host dialogs for Dengxia account login
+// and per-manuscript typeset consent (strictly independent of model egress, never authorizes publish).
+function promptAccountConnectModal(status) {
+  return new Promise(resolve => {
+    let settled = false
+    let pollTimer = null
+    let activeLoginId = null
+    const finish = result => {
+      if (settled) return
+      settled = true
+      el('modal').removeEventListener('close', dismissed)
+      if (pollTimer) clearInterval(pollTimer)
+      close()
+      resolve(result)
+    }
+    // Escape and the close button end the request too. A close event left over from the dialog before
+    // this one arrives while this one is open.
+    const dismissed = () => {
+      if (el('modal').open) return
+      if (activeLoginId) void cancelAccountLogin(activeLoginId).catch(() => {})
+      finish({ ok: false, cancelled: true, status })
+    }
+    const statusLine = node('p', status.blockingMessage || '请先登录并连接灯下账户，才能进行书稿试排。', 'note')
+    const detail = rows([
+      ['身份提供方', status.issuer || 'https://id.xnoetic.com'],
+      ['试排目的地', status.destinationOrigin || 'https://dengxia.ai'],
+      ['申请范围', 'dengxia:works（仅用于书稿试排，不替你发布）']
+    ])
+    const startBtn = button(status.accountSignedIn ? '确认连接灯下账户' : '登录并连接灯下账户', async () => {
+      startBtn.disabled = true
+      statusLine.textContent = status.accountSignedIn ? '正在确认账户连接…' : '已打开系统浏览器登录，请在浏览器完成登录…'
+      try {
+        const started = await connectAccount(status.shiyeKey, status.accountSlotId)
+        if (started.phase === 'completed') {
+          const next = await api('shiye/typeset/status', { manuscriptId: status.manuscriptId })
+          finish({ ok: true, status: next })
+          return
+        }
+        activeLoginId = started.loginId
+        pollTimer = setInterval(async () => {
+          if (!activeLoginId || settled) return
+          try {
+            const poll = await pollAccountLogin(activeLoginId)
+            if (poll.phase === 'completed') {
+              await readAccounts()
+              notifyPagesAccountChanged()
+              const next = await api('shiye/typeset/status', { manuscriptId: status.manuscriptId })
+              finish({ ok: true, status: next })
+            } else if (poll.phase === 'failed' || poll.phase === 'cancelled' || poll.phase === 'timeout') {
+              clearInterval(pollTimer); pollTimer = null
+              activeLoginId = null
+              statusLine.textContent = poll.phase === 'cancelled' ? '已取消登录。' : '登录未完成，请重试。'
+              startBtn.disabled = false
+            }
+          } catch { /* wait next tick */ }
+        }, 250)
+      } catch (err) {
+        statusLine.textContent = message(err.code) || '无法启动登录，请重试。'
+        startBtn.disabled = false
+      }
+    }, 'primary')
+    const cancelBtn = button('取消', async () => {
+      if (activeLoginId) {
+        try { await cancelAccountLogin(activeLoginId) } catch {}
+      }
+      finish({ ok: false, cancelled: true, status })
+    }, 'secondary')
+    modal('连接灯下账户', [detail, statusLine], [cancelBtn, startBtn])
+    el('modal').addEventListener('close', dismissed)
+  })
+}
+
+function promptManuscriptTypesetConsentModal(status) {
+  return new Promise(resolve => {
+    let settled = false
+    const finish = result => {
+      if (settled) return
+      settled = true
+      el('modal').removeEventListener('close', dismissed)
+      close()
+      resolve(result)
+    }
+    const dismissed = () => { if (!el('modal').open) finish({ ok: false, cancelled: true, status }) }
+    const detail = rows([
+      ['书稿编号', status.manuscriptId],
+      ['试排目的地', `${status.destinationOrigin || 'https://dengxia.ai'}（格式说明与试排检查）`],
+      ['登录账户', status.accountDisplayName || status.accountSubject || status.issuer || '灯下账户']
+    ])
+    const warn = node('p', '确认后，本机拾页只把这份书稿经 Longe 宿主发往灯下试排；绝不替你发布，也与发往模型的外发授权互相独立。换账户、换目的地或收回同意后会重新询问。', 'note')
+    const okBtn = button('同意试排', async () => {
+      okBtn.disabled = true
+      try {
+        const next = await api('shiye/typeset/consent', { manuscriptId: status.manuscriptId })
+        notifyPagesTypesetChanged(status.manuscriptId)
+        finish({ ok: true, status: next })
+      } catch (err) {
+        warn.textContent = message(err.code) || '保存试排同意失败。'
+        okBtn.disabled = false
+      }
+    }, 'primary')
+    const cancelBtn = button('取消', () => finish({ ok: false, cancelled: true, status }), 'secondary')
+    modal('把这份书稿发到灯下试排', [detail, warn], [cancelBtn, okBtn])
+    el('modal').addEventListener('close', dismissed)
+  })
+}
+
+async function handleTypesetSetup(manuscriptId, mode = 'all') {
+  let status = await api('shiye/typeset/status', { manuscriptId })
+  if (status.shiyeState !== 'active') return { ok: false, status }
+  if ((!status.accountSignedIn || !status.accountSlotConsented) && mode !== 'consent') {
+    const loginRes = await promptAccountConnectModal(status)
+    if (!loginRes.ok) return { ok: false, cancelled: true, status: loginRes.status || status }
+    status = loginRes.status
+  }
+  if (mode === 'login') return { ok: status.accountSignedIn && status.accountSlotConsented, status }
+  if (status.accountSignedIn && status.accountSlotConsented && !status.manuscriptConsented) {
+    const consentRes = await promptManuscriptTypesetConsentModal(status)
+    if (!consentRes.ok) return { ok: false, cancelled: true, status: consentRes.status || status }
+    status = consentRes.status
+  }
+  return { ok: !!status.ready, status }
+}
+
+async function handleTypesetManuscript(manuscriptId) {
+  let status = await api('shiye/typeset/status', { manuscriptId })
+  if (!status.ready) {
+    const setup = await handleTypesetSetup(manuscriptId, 'all')
+    if (!setup.ok) return { ok: false, cancelled: !!setup.cancelled, status: setup.status }
+    status = setup.status
+  }
+  const result = await api('shiye/typeset', { manuscriptId })
+  const nextStatus = await api('shiye/typeset/status', { manuscriptId })
+  notifyPagesTypesetChanged(manuscriptId)
+  return { ok: true, result, status: nextStatus }
+}
+
+async function handleRevokeTypesetConsent(manuscriptId) {
+  const nextStatus = await api('shiye/typeset/revoke', { manuscriptId })
+  notifyPagesTypesetChanged(manuscriptId)
+  return { ok: true, status: nextStatus }
 }
 
 // The decision to install a bundled copy, from its preview. Null when that is no longer a first install.

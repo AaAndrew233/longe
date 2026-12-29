@@ -355,7 +355,7 @@ public sealed partial class ApplicationCenter
         // Execute outbound single-hop request outside slot.Gate so app management stays responsive.
         try
         {
-            var client = new AppNetworkClient(NetworkEgressPolicy, NetworkEgressNetwork);
+            var client = new AppNetworkClient(NetworkEgressPolicy, NetworkEgressNetwork, ResolveDevTransportOrigin);
             AppNetworkSendResult sent;
 
             if (authTriple is { } triple && authConsent is { } consent)

@@ -398,6 +398,12 @@ def formal():
     ms_prov_runs = [r.attrib["testName"] for r in cases if "ManuscriptProvenanceFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(ms_prov_cases) != 128 or len(ms_prov_runs) != len(ms_prov_cases) or len(set(ms_prov_runs)) != len(ms_prov_cases):
         raise ValueError("Incomplete or duplicate manuscript-provenance replay")
+    # M15 #339 Part 2 / Host R-94 / Shiye R-21..R-22 / Workbench R-65. Manuscript typeset consent, file-based relay & publish separation formal replay.
+    ms_typeset = (ROOT / "formal/vectors/manuscript-typeset-vectors.json").read_bytes()
+    ms_typeset_cases = json.loads(ms_typeset)["vectors"]
+    ms_typeset_runs = [r.attrib["testName"] for r in cases if "ManuscriptTypesetFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    if len(ms_typeset_cases) != 328 or len(ms_typeset_runs) != len(ms_typeset_cases) or len(set(ms_typeset_runs)) != len(ms_typeset_cases):
+        raise ValueError("Incomplete or duplicate manuscript-typeset replay")
     rearview = (ROOT / "formal/vectors/rearview-vectors.json").read_bytes()
     rearview_cases = json.loads(rearview)["vectors"]
     rearview_runs = [r.attrib["testName"] for r in cases if "RearviewFormalVectorTests.MatchesLean" in r.attrib["testName"]]
@@ -435,10 +441,11 @@ def formal():
         raise ValueError("Incomplete or duplicate taskboard replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)
-                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(command_cases) + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + len(ms_prov_cases) + len(meter_cases) + len(taskboard_cases) + 3),
+                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(command_cases) + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + len(ms_prov_cases) + len(ms_typeset_cases) + len(meter_cases) + len(taskboard_cases) + 3),
             "collaboration":collab_vectors,
             "taskboardVectors":len(taskboard_cases), "taskboardSha256":sha256(taskboard).hexdigest(),
             "manuscriptProvenanceVectors":len(ms_prov_cases), "manuscriptProvenanceSha256":sha256(ms_prov).hexdigest(),
+            "manuscriptTypesetVectors":len(ms_typeset_cases), "manuscriptTypesetSha256":sha256(ms_typeset).hexdigest(),
             "resourceGrantVectors":len(resource_grant_cases), "resourceGrantSha256":sha256(resource_grant).hexdigest(),
             "referencesJsParity": ref_js,
             "webPermissionVectors":len(web_rows), "webPermissionSha256":sha256(web_bytes).hexdigest(),
@@ -696,6 +703,13 @@ def browser():
     run(["python3","-B","build/check-results.py","manuscript.xml"])
     if len(list(ET.parse(output("manuscript.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing M15 #339 Part 1 Shiye manuscript browser check")
+    # M15 #339 Part 2, Host R-94, Shiye S-26 / R-21..R-22, Workbench S-98 / R-65, Skills S-6 / R-8. Manuscript typeset, sanitized preview, bundled 灯下排版 skill & auto re-typeset E2E.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "manuscript-typeset.xml"),"tests/browser/manuscript-typeset.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","manuscript-typeset.xml"])
+    if len(list(ET.parse(output("manuscript-typeset.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing M15 #339 Part 2 manuscript typeset browser check")
     # D-106 / F-14 / S-91..S-94 (#261). Session groups, custom tags, preferred target, top bar, @ cross-quoting,
     # pending intent, detached window, two-window STALE and broken catalog degradation on the prebuilt Host.
     run(["node","--test","--test-reporter=junit",

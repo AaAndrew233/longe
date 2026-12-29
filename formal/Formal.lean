@@ -91,3 +91,5 @@ import Formal.ManuscriptProvenanceVectors
 import Formal.WorkbenchModules
 import Formal.WorkbenchModulesVectors
 import Formal.MaterialCard
+import Formal.ManuscriptTypeset
+import Formal.ManuscriptTypesetVectors

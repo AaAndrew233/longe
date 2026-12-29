@@ -169,6 +169,7 @@ internal sealed partial class ShiyeStore
     private readonly string indexPath;
     private readonly string booksDir;
     private readonly string manuscriptsDir;
+    private readonly string typesetStagingDir;
     private readonly string readablePath;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly Dictionary<string, PendingUpload> uploads = new(StringComparer.Ordinal);
@@ -179,10 +180,12 @@ internal sealed partial class ShiyeStore
         indexPath = Path.Combine(home, "index.json");
         booksDir = Path.Combine(home, "books");
         manuscriptsDir = Path.Combine(home, "manuscripts");
+        typesetStagingDir = Path.Combine(home, "typeset-staging");
         readablePath = Path.Combine(home, "notes.txt");
         CleanupTempFiles(home);
         CleanupTempFiles(booksDir);
         CleanupTempFiles(manuscriptsDir);
+        CleanupTypesetStaging(typesetStagingDir);
     }
 
     internal async Task<JsonElement> AnswerAsync(WorkerRequest request, CancellationToken stop)
@@ -236,6 +239,9 @@ internal sealed partial class ShiyeStore
                 "saveVolume" => await SaveVolumeAsync(input, stop).ConfigureAwait(false),
                 "reorderVolume" => await ReorderVolumeAsync(RequiredText(input, "manuscriptId"), RequiredText(input, "volumeId"), OptionalInt(input, "toIndex", -1), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
                 "deleteVolume" => await DeleteVolumeAsync(RequiredText(input, "manuscriptId"), RequiredText(input, "volumeId"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
+                "stageManuscriptTypeset" => await StageManuscriptTypesetAsync(RequiredText(input, "manuscriptId"), stop).ConfigureAwait(false),
+                "saveTypesetResult" => await SaveTypesetResultAsync(input, stop).ConfigureAwait(false),
+                "typesetResult" => await TypesetResultAsync(RequiredText(input, "manuscriptId"), OptionalText(input, "volumeId"), OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
                 _ => throw new InvalidOperationException(request.Operation)
             };
         }

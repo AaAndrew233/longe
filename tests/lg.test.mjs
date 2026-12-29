@@ -352,15 +352,21 @@ test('data seed shiye previews without writing and seed data isolates two same-n
     const uncat = skData.books.find(b => b.isUncategorized === true)
     assert.equal(uncat?.name, '未归类')
     assert.equal(uncat?.sourceKey, null)
-    // M15 #339 Part 1: synthetic manuscript container with 3 volumes, 3 provenance states & lastPublished placeholder.
+    // M15 #339 Part 1 & Part 2: synthetic manuscript containers (3-volume provenance sample + 3-volume 3-issue typeset sample).
     const msData = shiyeManuscriptSeedData()
-    assert.equal(msData.manuscripts.length, 1)
+    assert.equal(msData.manuscripts.length, 2)
     const ms = msData.manuscripts[0]
     assert.ok(ms.id.startsWith('ms_'))
     assert.equal(ms.volumes.length, 3)
     assert.equal(ms.lastPublished, null)
     const provs = new Set(ms.volumes.flatMap(v => v.paragraphs.map(p => p.provenance)))
     assert.deepEqual([...provs].sort(), ['human', 'model', 'model_edited'])
+    const msTypeset = msData.manuscripts[1]
+    assert.equal(msTypeset.id, 'ms_typeset_demo_02')
+    assert.equal(msTypeset.volumes.length, 3)
+    assert.ok(msTypeset.volumes[0].paragraphs.some(p => p.text.includes('**')))
+    assert.ok(msTypeset.volumes[1].paragraphs.some(p => p.text.startsWith('#### ')))
+    assert.ok(msTypeset.volumes[2].paragraphs.some(p => p.text.includes('（') && !p.text.includes('）')))
   } finally {
     rmSync(dir,{ recursive:true,force:true })
   }

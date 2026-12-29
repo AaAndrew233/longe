@@ -175,10 +175,57 @@ function renderResourceWriteCards(){
     fillResourceWriteCard(el,latest)
   }
 }
+function renderTypesetEvent(entry){
+  const e=entry.item,ts=e.typeset
+  if(!ts||$('event-'+entry.seq))return
+  const block=node('article',null,'rwCard typesetCard')
+  block.id='event-'+entry.seq
+  block.dataset.kind=e.kind
+  block.dataset.manuscriptId=ts.manuscriptId||''
+  if(e.task)block.dataset.task=e.task
+  block.tabIndex=-1
+  const head=node('div',null,'row rwHead')
+  const title=ts.blockingCode
+    ?'书稿试排需要确认'
+    :`书稿试排（第 ${ts.attemptNumber||1} 次）`
+  const badge=node('span',ts.blockingCode?'待补齐':(ts.ok?'试排通过':`发现 ${ts.issueCount||0} 处问题`),
+    'rwBadge '+(ts.blockingCode?'rwPending':ts.ok?'rwApplied':'rwPending'))
+  head.append(node('strong',title),badge)
+  if(ts.formatVersion)head.append(node('span',`格式版本 ${ts.formatVersion}`,'secondary'))
+  block.append(head)
+  block.append(node('p',e.text||ts.blockingMessage||'','rwMsg'))
+  if(ts.blockingAction==='login'||ts.blockingAction==='consent'){
+    const actRow=node('div',null,'row rwActions')
+    const statusHint=node('span','','secondary')
+    const label=ts.blockingAction==='login'?'登录并连接灯下账户…':'同意把这份书稿发到灯下试排…'
+    const btn=button(label,async()=>{
+      if(typeof window.Longe?.openTypesetSetup!=='function')return
+      btn.disabled=true
+      try{
+        const res=await window.Longe.openTypesetSetup(ts.manuscriptId,ts.blockingAction)
+        if(res?.ok){
+          statusHint.textContent='已补齐，可继续让 Agent 试排。'
+          badge.textContent='已就绪'
+          badge.className='rwBadge rwApplied'
+        }else{
+          btn.disabled=false
+          if(res?.cancelled)statusHint.textContent='已取消。'
+        }
+      }catch{
+        btn.disabled=false
+        statusHint.textContent='操作未完成，请重试。'
+      }
+    },'primary typesetSetupBtn')
+    actRow.append(btn,statusHint)
+    block.append(actRow)
+  }
+  $('record').append(block)
+}
 function renderEvent(entry,replay=false){
   const e=entry.item,doc=e.document
   if(e.kind==='steerDelivered'||e.kind==='steerNotDelivered')return updateSteerStatus(e)
   if(e.kind==='toolResult'&&e.finding)return renderFinding(entry,replay)
+  if(e.kind==='toolResult'&&e.typeset)return renderTypesetEvent(entry)
   if(e.kind==='memorySaved'||e.kind==='memoryProposed'||e.kind==='memoryNotice')return renderMemoryInlineEvent(entry)
   if(e.kind==='resourceWriteProposed'&&e.resourceWriteCard){
     if($('event-'+entry.seq))return

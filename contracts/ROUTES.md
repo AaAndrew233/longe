@@ -6,8 +6,8 @@
 
 | 指标 | 数量 |
 | --- | ---: |
-| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 185 |
-| 已配 `// route:` 契约注解 | 185 |
+| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 189 |
+| 已配 `// route:` 契约注解 | 189 |
 | 未覆盖实时路由 | 0 |
 | 过期注解（代码已移除） | 0 |
 | `/api/wiring/follow` WebSocket 帧协议条目 | 12 |
@@ -105,6 +105,10 @@
 | `POST` | `/api/shiye/capture/prepare` | Host & Apps | `covered` |
 | `POST` | `/api/shiye/migrate` | Host & Apps | `covered` |
 | `GET` | `/api/shiye/migration` | Host & Apps | `covered` |
+| `POST` | `/api/shiye/typeset` | Host & Apps | `covered` |
+| `POST` | `/api/shiye/typeset/consent` | Host & Apps | `covered` |
+| `POST` | `/api/shiye/typeset/revoke` | Host & Apps | `covered` |
+| `POST` | `/api/shiye/typeset/status` | Host & Apps | `covered` |
 | `GET` | `/api/source/{key}` | Desk (D-101) | `covered` |
 | `POST` | `/api/source/{key}` | Desk (D-101) | `covered` |
 | `GET` | `/api/state` | Host & Apps | `covered` |

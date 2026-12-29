@@ -155,3 +155,82 @@ test('dengxia-mock provides >70 KiB volume with extension CJK surrogate pairs, c
     await srv.close()
   }
 })
+
+// M15 #339 Part 2. Format spec, works/check scope/auth/rate-limit, 3-issue detection, verbatim reading/preview parity & malicious preview injection.
+test('dengxia-mock serves /open/v1/format and /open/v1/works/check aligned with Dengxia OpenWorks.cs', async () => {
+  const srv = await startMockDengxiaServer({ checkRateLimit: 5 })
+  try {
+    // 1. GET /open/v1/format needs no auth and returns version, markdown, palettes, subjects, limits, notice.
+    const fmtRes = await fetch(srv.origin + '/open/v1/format')
+    assert.equal(fmtRes.status, 200)
+    const fmt = await fmtRes.json()
+    assert.match(fmt.version, /^[a-f0-9]{12}$/)
+    assert.ok(fmt.markdown.includes('# 读者书稿文本格式说明'))
+    assert.equal(fmt.palettes.length, 6)
+    assert.equal(fmt.limits.maxRequestBytes, 1024 * 1024)
+    assert.equal(fmt.notice.statements.length, 2)
+
+    const postCheck = async (body, headers = {}) => {
+      const res = await fetch(srv.origin + '/open/v1/works/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(body)
+      })
+      return { status: res.status, data: await res.json() }
+    }
+
+    // 2. Auth & dengxia:works scope enforcement.
+    assert.equal((await postCheck({ volume: '01', title: '测试', markdown: '# 测试 卷一\n\n正文。' })).status, 401)
+    const ro = await postCheck(
+      { volume: '01', title: '测试', markdown: '# 测试 卷一\n\n正文。' },
+      { Authorization: `Bearer ${srv.readOnlyToken}` }
+    )
+    assert.equal(ro.status, 403)
+    assert.equal(ro.data.error, 'insufficient_scope')
+
+    const auth = { Authorization: `Bearer ${srv.validToken}` }
+
+    // 3. Three representative Dengxia format issues detected with exact lines & codes.
+    const bad1 = await postCheck({ volume: '01', title: '松风札记', markdown: '# 松风札记 卷一\n\n这里用了**加粗**标记。' }, auth)
+    assert.equal(bad1.status, 200)
+    assert.equal(bad1.data.ok, false)
+    assert.equal(bad1.data.issues.length, 1)
+    assert.equal(bad1.data.issues[0].code, 'unsupported_syntax')
+
+    const bad2 = await postCheck({ volume: '02', title: '松风札记', markdown: '# 松风札记 卷二\n\n#### 四级标题\n\n正文。' }, auth)
+    assert.equal(bad2.data.ok, false)
+    assert.equal(bad2.data.issues[0].code, 'heading_too_deep')
+
+    const bad3 = await postCheck({ volume: '03', title: '松风札记', markdown: '# 松风札记 卷三\n\n夹注（少了右括号。' }, auth)
+    assert.equal(bad3.data.ok, false)
+    assert.equal(bad3.data.issues[0].code, 'unmatched_paren')
+
+    // 4. Clean check passes and preview paragraph matches reading fragment verbatim (A-67 against mock service).
+    const readFrag = await (await fetch(srv.origin + '/open/v1/books/shanlin-jia/v1')).json()
+    const clean = await postCheck({
+      volume: '01',
+      title: '山林考略',
+      markdown: '# 山林考略 卷一\n\n> 晨雾起于松岗，清泉落于石涧，行者记其草木时序。\n\n原注：甲本独有哨兵标记 SHANLIN-JIA-V1，用于区分同名乙本。'
+    }, auth)
+    assert.equal(clean.status, 200)
+    assert.equal(clean.data.ok, true)
+    assert.equal(clean.data.issues.length, 0)
+    assert.equal(clean.data.formatVersion, fmt.version)
+    assert.ok(readFrag.html.includes('原注：</b>甲本独有哨兵标记 SHANLIN-JIA-V1，用于区分同名乙本。'))
+    assert.ok(clean.data.preview.html.includes('原注：</b>甲本独有哨兵标记 SHANLIN-JIA-V1，用于区分同名乙本。'))
+
+    // 5. Malicious mode injects script/event payloads into preview.html for sanitizer testing.
+    srv.setMode('malicious')
+    const mal = await postCheck({ volume: '01', title: '山林考略', markdown: '# 山林考略 卷一\n\n清风入竹林。' }, auth)
+    assert.equal(mal.status, 200)
+    assert.ok(mal.data.preview.html.includes('<script>'))
+
+    // 6. Rate limit enforces 429 on the 6th call within 1 minute (limit = 5).
+    srv.setMode('normal')
+    const limited = await postCheck({ volume: '01', title: '山林考略', markdown: '# 山林考略 卷一\n\n超频测试。' }, auth)
+    assert.equal(limited.status, 429)
+    assert.equal(limited.data.error, 'rate_limited')
+  } finally {
+    await srv.close()
+  }
+})

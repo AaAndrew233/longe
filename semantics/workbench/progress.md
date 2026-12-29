@@ -21,6 +21,7 @@
 | F-14 | 已实现 | D-106，M2，#261。会话组与自定义会话标签、每组独立首选标签直达、对话顶栏同组切换条、单项目不变量（允许并入未绑定「对话」）及同组跨未绑定/项目 `@` 摘录双向例外已全部实现。Lean 状态机（7 项不变量、140 条穷举向量回放与公理审计）、C# 核心引擎与宿主测试、左栏/顶栏/设置/独立窗 UI 及 `session-groups.test.mjs` 浏览器验收（含 1024×768 日夜双主题、702×587 紧凑窗、双窗并发 `STALE`、跨文件对账与损坏降级）均在 `darwin-arm64` 通过；真实在线模型与外部 Agent 账号未实连。设计见 docs/session-groups.md。 |
 | F-15 | 验收通过 | M15-8、M15-9、#333。工作台回答上的「收进笔记」按钮、原处补装/补接受信确认、跨应用未授权材料确认与无痕会话保护已通过单测与真实 Chromium 浏览器验收（darwin-arm64）。 |
 | F-16 | 验收通过 | #335 问 Agent。macOS arm64 上通过灯下浏览器验收与临时集成全量门禁。 |
+| F-17 | 验收通过 | M15、#339 第 2 部分：工作台 `typeset_manuscript` 工具（复用 Host 按文件代发链）、双重授权门禁（书稿写入授权 + 每份书稿试排同意）、一轮 20 次上限与频率限制尊重、轨迹逐次可见且可随时停止、待决差异卡接受后自动唤醒复试、缺登录/缺同意原处受信按钮与依据仅记格式版本号不写正文；已通过 Lean 328 向量回放、`ManuscriptTypesetAgentTests` 与 `manuscript-typeset.test.mjs` 真实 Chromium 验收（macOS arm64；真实 `dengxia.ai` 与真实在线模型未验证）。 |
 
 ## 场景
 
@@ -112,3 +113,4 @@
 | S-94 | 完成 | D-106 / F-14　跨项目 `CROSS_PROJECT` 拒收、异项目绑定自动离组与故障注入重启对账、忙会话归档拦截与部分失败精确撤销、双窗并发 `STALE`、`STORAGE_PAUSED`、Layer 4 清理保护与损坏只读降级。已通过 Lean 回放、单测与浏览器验收。 |
 | S-96 | 完成 | #333 / F-15　回答上的「收进笔记」按钮（Agent 零工具）、原处补装补接、未授权材料跨应用确认与无痕会话零指针/零痕迹保护，已通过 `NoteCaptureAgentTests`、`NoteCaptureTests` 与 `note-capture.test.mjs` 浏览器验收。 |
 | S-97 | 完成 | #335 / F-16　问 Agent。选段核对、关页重开、密级拦截、无痕和出处回查。 |
+| S-98 | 完成 | #339 第 2 部分 / F-17　工作台 `typeset_manuscript` 工具、书稿写入授权 + 试排同意双重门禁、一轮 20 次上限与停止响应、差异卡接受后自动复试、缺条件原处补齐按钮与格式版本依据记录均已通过 `ManuscriptTypesetAgentTests` 与 `manuscript-typeset.test.mjs` 真实 Chromium 验收；真实 `dengxia.ai` 与真实在线模型未验证。 |

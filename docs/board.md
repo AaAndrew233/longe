@@ -26,7 +26,7 @@
 | M12 | 原生桌面外壳、二期 NativeAOT 与性能基线 | 进行中 | 9 / 11 |
 | M13 | 团队主机与端到端远程接入 | 进行中 | 17 / 17 |
 | M14 | 选择性对齐 DeepSeek Harness v0.4 | 进行中 | 待拆分 |
-| M15 | 灯下联动：读书、笔记与书稿发布 | 进行中 | 26 / 27 |
+| M15 | 灯下联动：读书、笔记与书稿发布 | 进行中 | 30 / 30 |
 
 ## 主线
 
@@ -724,6 +724,16 @@
 | S-83 远端片段白名单清洗、最小阅读应用与本机假灯下服务 | 完成 | #334　A-144、A-145、A-146。`web/fragment-sanitizer.js` 按 #329 白名单重建 DOM（恶意片段零脚本执行、零桥调用、零样式篡改）；本机假灯下服务（3 部合成书：2 同名、1 仅分组可见，含动态隐书/回显/超时/恶意模式与差异 README）、最小阅读应用（两卷阅读、搜索、仅存坐标/颜色/想法/版本、满 24,000 字符拒写不丢旧划线、交给 Agent 占位、断网提示不白屏）与幂等 `./lg data seed dengxia` 已在 macOS arm64 真实 Chromium 验收通过；正式包与真实服务联调（A-148）未验证。 |
 | S-84 安装预检全量展示发布者指纹、联网、账户与接口 | 完成 | #334　A-147。安装预检同屏直出发布者名称与公钥指纹、声明联网目的地、账户槽位、开放接口（`provides`）与使用接口（`consumes`），已在 macOS arm64 真实浏览器验收通过；灯下仓库正式签名包预检（A-148）未验证。 |
 
+### host/F-22　书稿按文件代发试排与同意门禁（#339）
+
+**验收通过**　M15、#339 第 2 部分：书稿按文件代发试排（不放宽工作进程 R-39/R-41 禁联网）、私有目录普通文件/防越界/防软硬链接/SHA-256 摘要校验与发完即删门禁，以及绑定 `(书稿, 目的地, 账户)` 且不等于发布同意的每份书稿一次试排同意；已通过 `ManuscriptTypeset.lean`（25 条定理零 `sorry`、公理审计与 328 条 C# 向量全量回放）、`ShiyeTypesetTests`（含目录外/软链接/硬链接/摘要不符零请求发出与发完即删校验）与 `manuscript-typeset.test.mjs` 真实 Chromium 验收（macOS arm64；真实 `dengxia.ai` 联调与 Linux/Windows 实机未验证）。
+
+[场景](../semantics/host/02-scenarios.md) · [规则](../semantics/host/03-rules.md) · [进度原文](../semantics/host/progress.md)
+
+| 场景 | 状态 | 当前说明 |
+| --- | --- | --- |
+| S-90 工作进程按私有目录普通文件交由宿主核对摘要代发试排 | 完成 | #339 第 2 部分（A-156 至 A-158）：Host 按文件代发（私有目录普通文件/越界/软硬链接/摘要不符一律拒收且零请求发出、发完即删临时文件）、每份书稿一次试排同意绑定 `(书稿, 目的地, 账户)` 且与外发模型授权/发布同意严格隔离、拾页关窗后台照常代发，已在 macOS arm64 通过 Lean 25 条定理/328 向量回放、`ShiyeTypesetTests` 与 `manuscript-typeset.test.mjs` 验收；真实 `dengxia.ai` 联调与 Linux/Windows 实机未验证。 |
+
 ### shiye/F-7　收进笔记与按来源书目归类（#333）
 
 **验收通过**　#333（M15 05）收进笔记接口 `longe.note.capture@1`、宿主调用方身份注入（`Wiring.lean` 7 条定理零 `sorry` 与 285 条向量回放）、按来源书目归类、工作台入口、原处补装/补接与无痕保护已在本机 darwin-arm64 通过单测、形式化门禁与真实 Chromium 浏览器验收。
@@ -751,7 +761,7 @@
 
 ### shiye/F-10　书稿容器、补内容与来源标记（#339）
 
-**已实现**　#339（M15 11）第 1 部分（书稿容器、从笔记本生成独立副本、每段稳定编号与三态来源标记、一卷多处合单卡及读写接口互通）已通过 Lean 25 条定理零 `sorry` 与 128 条向量双端回放、Host/Agent 单测及真实 Chromium 浏览器验收；第 2 部分（试排、预览、Host 按文件代发与灯下排版技能）留待第 2 个 PR。
+**验收通过**　#339（M15 11）第 1 部分（书稿容器、独立副本、稳定段号与三态来源标记、同卷合单卡）与第 2 部分（试排、清洗预览、Host 按文件代发安全门禁、每份书稿一次试排同意、工作台试排工具与随附「灯下排版」技能）均已在 macOS arm64 通过 Lean 4 形式化门禁（`ManuscriptProvenance` 25 定理/128 向量 + `ManuscriptTypeset` 25 定理/328 向量）、Host/Agent/Skills 单测、假灯下服务对拍与真实 Chromium 浏览器验收；真实 `dengxia.ai` / `id.xnoetic.com` 联调（归 `#341` / `dengxia#96`）与 Linux/Windows 实机未验证。
 
 [场景](../semantics/shiye/02-scenarios.md) · [规则](../semantics/shiye/03-rules.md) · [进度原文](../semantics/shiye/progress.md)
 
@@ -760,7 +770,7 @@
 | S-23 书稿容器、从笔记本生成独立副本与只留双稿占位 | 完成 | #339 第 1 部分：书稿容器、从笔记本生成独立副本（改书稿不影响原笔记本）、只留当前稿与上次发布稿占位及打开零自动模型任务零联网已通过单测与真实 Chromium 验收（`ShiyeManuscriptTests`、`manuscript.test.mjs`）。 |
 | S-24 每段稳定编号、三态来源演化与拆并单调性 | 完成 | #339 第 1 部分：每段稳定编号、三态来源标记（人写/模型写/模型写经人修改）、「按操作记」界面明示、拆并取最靠近模型绝不退回人写与防降级已通过 Lean 25 条定理/128 条向量 C#+JS 双端回放与真实 Chromium 验收。 |
 | S-25 一卷多处修改合单卡、未接受不入稿与读写接口互通 | 完成 | #339 第 1 部分：一卷多处修改合单张差异卡、未接受不改正文与来源、接受后精准更新段落来源标记及读写/搜索/码点分段接口互通已通过 Lean 向量回放、Host/Agent 单测与真实 Chromium 验收。 |
-| S-26 书稿试排、清洗预览、Host 按文件代发与灯下排版技能（#339 第 2 部分） | 进行中 | #339 第 2 部分（试排、清洗预览、Host 按文件代发与随附灯下排版技能）待第 2 个 PR 完成。 |
+| S-26 书稿试排、清洗预览、Host 按文件代发与灯下排版技能（#339 第 2 部分） | 完成 | #339 第 2 部分（A-54、A-63 至 A-68）：三卷三处格式问题书稿试排、白名单清洗只读预览（与假灯下阅读片段逐字对拍、恶意片段零脚本执行）、改任一字即标「不是这一稿的」、未登录可写不可试排且说明清楚、打开零网络请求零自动模型任务、每份书稿一次试排同意、拾页关窗照常试排、Agent 经「灯下排版」技能提 3 张差异卡并在用户接受后自动复试通过，以及撤回同意或撤回写入授权立刻拦截，均已在 macOS arm64 通过 `ManuscriptTypesetFormalVectorTests`（328 向量）、`ShiyeTypesetTests`、`ManuscriptTypesetAgentTests` 与 `manuscript-typeset.test.mjs` 真实 Chromium 验收；真实 `dengxia.ai` 联调与 Linux/Windows 实机未验证。 |
 
 ### shiye/F-11　划线与笔记自动进拾页（#337）
 
@@ -774,6 +784,16 @@
 | S-28 撤回接线作废在途调用与接线后主动询问补收 | 完成 | #337 撤回接线立即作废在途 `capture` 调用（`WIRING_ENDED`）且不再写入拾页，接线前已有旧划线与撤回重接后均在灯下主动询问一次要不要补收（确认前零静默写入）已通过 `NoteCaptureTests` 与 `highlights-capture.test.mjs` 验收。 |
 | S-29 拾页停用期间离线队列补送、满 200 条明示、身份隔离与自动化红线 | 完成 | #337 拾页停用期间三条划线留本地待送队列（不落正文）、恢复后按原次序补送无重复，满 200 条明示且保留全部旧条不丢弃，冒写他人来源书目键被拒、读不到拾页内容且零自动发模型/零自动写记忆已通过 `NoteCaptureTests` 与 `highlights-capture.test.mjs` 验收；网站/手机同步属 `xnoetic/dengxia#95`，真实线上灯下联调与 Linux/Windows 实机未验证。 |
 
+### skills/F-4　随附库内技能（#339）
+
+**验收通过**　#339 随附库内技能「灯下排版」（`dengxia-typeset`），默认启用、零私有目录预写、不硬编码灯下格式规则、可开关、重名保留并已在工作台 `/` 与真实浏览器流程中通过验收（macOS arm64）。
+
+[场景](../semantics/skills/02-scenarios.md) · [规则](../semantics/skills/03-rules.md) · [进度原文](../semantics/skills/progress.md)
+
+| 场景 | 状态 | 当前说明 |
+| --- | --- | --- |
+| S-6 开箱选用随附技能「灯下排版」按格式说明与问题清单排版 | 完成 | #339　A-23、A-24。随附「灯下排版」内嵌于 `Longe.Skill.Worker`，默认启用、不向私有目录预写文件、可在技能库独立停用/启用且重名保留；工作台 `/` 选入后指导 Agent 按 `GET /open/v1/format` 与问题清单出差异卡、用指针标出处且永不代替发布，已通过 `SkillLibraryTests`（13/13）、`skills.test.mjs` 与 `manuscript-typeset.test.mjs` 验收。 |
+
 ### workbench/F-15　回答一键收进拾页笔记（#333）
 
 **验收通过**　M15-8、M15-9、#333。工作台回答上的「收进笔记」按钮、原处补装/补接受信确认、跨应用未授权材料确认与无痕会话保护已通过单测与真实 Chromium 浏览器验收（darwin-arm64）。
@@ -783,6 +803,16 @@
 | 场景 | 状态 | 当前说明 |
 | --- | --- | --- |
 | S-96 回答上的「收进笔记」、原处补接与无痕会话提醒 | 完成 | #333 / F-15　回答上的「收进笔记」按钮（Agent 零工具）、原处补装补接、未授权材料跨应用确认与无痕会话零指针/零痕迹保护，已通过 `NoteCaptureAgentTests`、`NoteCaptureTests` 与 `note-capture.test.mjs` 浏览器验收。 |
+
+### workbench/F-17　书稿试排工具与缺条件原处补齐（#339）
+
+**验收通过**　M15、#339 第 2 部分：工作台 `typeset_manuscript` 工具（复用 Host 按文件代发链）、双重授权门禁（书稿写入授权 + 每份书稿试排同意）、一轮 20 次上限与频率限制尊重、轨迹逐次可见且可随时停止、待决差异卡接受后自动唤醒复试、缺登录/缺同意原处受信按钮与依据仅记格式版本号不写正文；已通过 Lean 328 向量回放、`ManuscriptTypesetAgentTests` 与 `manuscript-typeset.test.mjs` 真实 Chromium 验收（macOS arm64；真实 `dengxia.ai` 与真实在线模型未验证）。
+
+[场景](../semantics/workbench/02-scenarios.md) · [规则](../semantics/workbench/03-rules.md) · [进度原文](../semantics/workbench/progress.md)
+
+| 场景 | 状态 | 当前说明 |
+| --- | --- | --- |
+| S-98 Agent 使用灯下排版技能试排书稿、原处补齐同意与登录并在依据中留痕格式版本 | 完成 | #339 第 2 部分 / F-17　工作台 `typeset_manuscript` 工具、书稿写入授权 + 试排同意双重门禁、一轮 20 次上限与停止响应、差异卡接受后自动复试、缺条件原处补齐按钮与格式版本依据记录均已通过 `ManuscriptTypesetAgentTests` 与 `manuscript-typeset.test.mjs` 真实 Chromium 验收；真实 `dengxia.ai` 与真实在线模型未验证。 |
 
 ## M1 的 GitHub 任务
 

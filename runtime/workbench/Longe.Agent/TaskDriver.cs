@@ -105,10 +105,13 @@ public sealed partial class AgentDesk
         internal readonly ExternalToolCapability? BoundSearchResource=snapshot.ExternalTools?.FirstOrDefault(t=>t.ToolId==ResourceGrantPolicy.SearchToolName);
         internal readonly ExternalToolCapability? BoundRangeResource=snapshot.ExternalTools?.FirstOrDefault(t=>t.ToolId==ResourceGrantPolicy.ReadItemToolName);
         internal readonly ExternalToolCapability? BoundWriteResource=snapshot.ExternalTools?.FirstOrDefault(t=>t.ToolId==ResourceWritePolicy.ToolName);
+        internal readonly ExternalToolCapability? BoundTypesetResource=snapshot.ExternalTools?.FirstOrDefault(t=>t.ToolId==ManuscriptTypesetTool.ToolName);
         internal readonly ExternalToolCapability[]? BoundResources=snapshot.ExternalTools is { Length:>0 } ext ? ext : null;
         internal bool ResourceConsumed;
         internal bool ResourceStoppedNotified;
         internal string? ActiveResourceTurnGrantId;
+        internal int TurnTypesetCount;
+        internal bool TurnTypesetFormatSeen;
         internal readonly Dictionary<(string AppIdentity, string ContainerId, string ItemId), string> ItemReadDigests = new();
         internal ExternalToolCapability[]? OfferedResources
         {
@@ -120,7 +123,10 @@ public sealed partial class AgentDesk
                     var keep = BoundResources?.Where(r => r.ToolId != ResourceGrantPolicy.ToolName).ToArray();
                     return keep is { Length: > 0 } ? keep : null;
                 }
-                return BoundWriteResource != null ? [BoundWriteResource] : null;
+                var writeKeep = new List<ExternalToolCapability>(2);
+                if (BoundWriteResource != null) writeKeep.Add(BoundWriteResource);
+                if (BoundTypesetResource != null) writeKeep.Add(BoundTypesetResource);
+                return writeKeep.Count > 0 ? writeKeep.ToArray() : null;
             }
         }
         internal readonly string Question=question;
@@ -519,7 +525,7 @@ public sealed partial class AgentDesk
             // R-9. Eight steps without the user, and a hard limit however often they answer.
             // #336. Ranged reading of 300k-char notes / multi-page search may take 20+ chunks in one turn.
             var (steps,rounds)=job.Project!=null ? (ProjectSteps,ProjectRounds)
-                : (job.BoundSearchResource!=null || job.BoundRangeResource!=null) ? (64,128)
+                : (job.BoundSearchResource!=null || job.BoundRangeResource!=null || job.BoundTypesetResource!=null) ? (64,128)
                 : (MaxSteps,MaxRounds);
             int left=steps;
             for (var round=1;round<=rounds && left-->0;round++)
@@ -582,7 +588,7 @@ public sealed partial class AgentDesk
                     if (await WorkAsync(job,turn,reply).ConfigureAwait(false)) left=steps;
                     continue;
                 }
-                if (reply.Calls.Length>0 && reply.Calls.All(c=>c.Name is Contracts.Read or Contracts.Graph or Contracts.Harness or Dialogue.Todo or ResourceWritePolicy.ToolName ||
+                if (reply.Calls.Length>0 && reply.Calls.All(c=>c.Name is Contracts.Read or Contracts.Graph or Contracts.Harness or Dialogue.Todo or ResourceWritePolicy.ToolName or ManuscriptTypesetTool.ToolName ||
                     ResourceGrantPolicy.IsReadTool(c.Name) ||
                     Longe.Agent.Memory.DesktopMemoryTools.Known(c.Name)))
                 {
@@ -1674,9 +1680,10 @@ public sealed partial class AgentDesk
         var notes=all.Where(c=>c.Call.Name==Dialogue.Todo).Select(c=>(c.Call,c.Key,Items:Dialogue.Todos(c.Call))).ToArray();
         var externalCalls=all.Where(c=>ResourceGrantPolicy.IsReadTool(c.Call.Name)).ToArray();
         var externalWriteCalls=all.Where(c=>c.Call.Name==ResourceWritePolicy.ToolName).ToArray();
+        var typesetCalls=all.Where(c=>c.Call.Name==ManuscriptTypesetTool.ToolName).ToArray();
         var memCalls=all.Where(c=>Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).ToArray();
         // Project tools of the same step follow in WorkAsync, under the same assistant message.
-        var calls=all.Where(c=>c.Call.Name!=Dialogue.Todo && !ResourceGrantPolicy.IsReadTool(c.Call.Name) && c.Call.Name!=ResourceWritePolicy.ToolName && !ProjectTools.Known(c.Call.Name) && !Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).Select(c=>(c.Call,Id:Contracts.Parse<Contracts.ReadArgs>(c.Call).MaterialId,
+        var calls=all.Where(c=>c.Call.Name!=Dialogue.Todo && !ResourceGrantPolicy.IsReadTool(c.Call.Name) && c.Call.Name!=ResourceWritePolicy.ToolName && c.Call.Name!=ManuscriptTypesetTool.ToolName && !ProjectTools.Known(c.Call.Name) && !Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).Select(c=>(c.Call,Id:Contracts.Parse<Contracts.ReadArgs>(c.Call).MaterialId,
             c.Key,Graph:c.Call.Name==Contracts.Graph,Harness:c.Call.Name==Contracts.Harness)).ToArray();
         Longe.Agent.Core.RepeatedCallHit? repeatedHit=null;
         lock (sync)
@@ -1699,6 +1706,12 @@ public sealed partial class AgentDesk
                 log.Append(job.Session,new Note("tool","提议修改外部资料",job.Id,
                     Step:extW.Key,Code:ResourceWritePolicy.ToolName,Generation:binding.Generation));
                 job.PendingTools.Add(extW.Key);
+            }
+            foreach (var ts in typesetCalls)
+            {
+                log.Append(job.Session,new Note("tool","书稿试排",job.Id,
+                    Step:ts.Key,Code:ManuscriptTypesetTool.ToolName,Generation:binding.Generation));
+                job.PendingTools.Add(ts.Key);
             }
             foreach (var call in calls)
             {
@@ -1738,7 +1751,7 @@ public sealed partial class AgentDesk
                 log.Append(job.Session,new Note("toolStarted",Task:job.Id,Step:key,Generation:binding.Generation));
             }
         }
-        if (externalCalls.Length>0 || externalWriteCalls.Length>0 || calls.Length>0 || all.Any(c=>ProjectTools.Known(c.Call.Name))) job.TurnHadExternalOrToolOutput=true;
+        if (externalCalls.Length>0 || externalWriteCalls.Length>0 || typesetCalls.Length>0 || calls.Length>0 || all.Any(c=>ProjectTools.Known(c.Call.Name))) job.TurnHadExternalOrToolOutput=true;
         // M6 #136, M15 #336. Execute single-resource read/search/ranged-read tool calls with strict pre- & post-await checks.
         foreach (var ext in externalCalls)
         {
@@ -1792,6 +1805,28 @@ public sealed partial class AgentDesk
                     job.PendingTools.Remove(extW.Key);
                     job.Messages.Add(new("tool",output,Correlation:extW.Call.Id));
                     repeatedHit??=job.RepeatedCalls.Observe(extW.Key,extW.Call.Name,extW.Call.Arguments,!failed,null,output);
+                }
+            }
+        }
+        // M15-11 (#339 Part 2), Workbench R-65. Execute manuscript typeset tool calls sequentially via Host file-based relay.
+        foreach (var ts in typesetCalls)
+        {
+            StartSequential(ts.Key);
+            var (output,evidence,summary,failed)=await ExecuteManuscriptTypesetAsync(job,ts.Call,ts.Key,job.Cancel.Token).ConfigureAwait(false);
+            lock (sync)
+            {
+                var alive=!closed && job.Session.Task==job.Id && !job.Session.ReadOnly &&
+                    active.TryGetValue(job.Session.Id,out var cur) && ReferenceEquals(cur,job) &&
+                    job.Session.Phase==JobState.Running;
+                if (alive && job.PendingTools.Contains(ts.Key))
+                {
+                    log.Append(job.Session,new Note("toolResult",summary,job.Id,
+                        Step:ts.Key,Code:failed ? (evidence?.BlockingCode ?? "TOOL_FAILED") : null,
+                        Generation:binding.Generation,Typeset:evidence));
+                    job.PendingTools.Remove(ts.Key);
+                    job.Messages.Add(new("tool",output,Correlation:ts.Call.Id));
+                    repeatedHit??=job.RepeatedCalls.Observe(ts.Key,ts.Call.Name,ts.Call.Arguments,!failed,null,output);
+                    if (!failed) job.ReceivedEvidence=true;
                 }
             }
         }

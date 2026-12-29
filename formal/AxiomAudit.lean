@@ -1019,3 +1019,30 @@ import Formal
 #print axioms Formal.Workbench.MaterialCard.exact_segment
 #print axioms Formal.Workbench.MaterialCard.no_click
 #print axioms Formal.Workbench.MaterialCard.invalid
+
+-- M15-11 (#339 Part 2) Manuscript Typeset Consent, File-Based Relay Gate, Agent Write-Grant & Publish Separation (Host R-94, Shiye R-21, Workbench R-65)
+#print axioms Formal.ManuscriptTypeset.validateStagedFile_eq_admit_iff
+#print axioms Formal.ManuscriptTypeset.outbound_false_of_ne_allow
+#print axioms Formal.ManuscriptTypeset.typeset_consent_never_authorizes_publish
+#print axioms Formal.ManuscriptTypeset.no_request_without_matching_consent
+#print axioms Formal.ManuscriptTypeset.none_consent_never_sends
+#print axioms Formal.ManuscriptTypeset.revoked_consent_immediately_blocks
+#print axioms Formal.ManuscriptTypeset.changed_manuscript_invalidates_consent
+#print axioms Formal.ManuscriptTypeset.changed_destination_invalidates_consent
+#print axioms Formal.ManuscriptTypeset.changed_account_invalidates_consent
+#print axioms Formal.ManuscriptTypeset.agent_without_write_grant_never_sends
+#print axioms Formal.ManuscriptTypeset.agent_exceeding_turn_limit_denied
+#print axioms Formal.ManuscriptTypeset.user_not_blocked_by_agent_write_grant
+#print axioms Formal.ManuscriptTypeset.outside_dir_zero_requests
+#print axioms Formal.ManuscriptTypeset.traversal_zero_requests
+#print axioms Formal.ManuscriptTypeset.symlink_zero_requests
+#print axioms Formal.ManuscriptTypeset.hardlink_zero_requests
+#print axioms Formal.ManuscriptTypeset.special_or_missing_zero_requests
+#print axioms Formal.ManuscriptTypeset.non_regular_file_always_zero_requests
+#print axioms Formal.ManuscriptTypeset.digest_mismatch_zero_requests
+#print axioms Formal.ManuscriptTypeset.oversized_file_zero_requests
+#print axioms Formal.ManuscriptTypeset.unauthenticated_never_sends
+#print axioms Formal.ManuscriptTypeset.rate_limited_never_sends
+#print axioms Formal.ManuscriptTypeset.inactive_app_never_sends
+#print axioms Formal.ManuscriptTypeset.allow_iff_all_guards_hold
+#print axioms Formal.ManuscriptTypeset.edit_marks_old_result_stale
