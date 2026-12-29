@@ -177,11 +177,23 @@ test('M5 S-85..S-89 / replaceable workbench modules takeover, fallback, zero-sec
   await row(page, '测试模型面板甲').getByText('运行中').waitFor()
   assert.equal(byKind(await trusted(page, '/api/workbench/modules'), 'models').provider.packageId, 'dev.longe.m5.models.b')
 
+  // R-93. Keep the settings slot mounted over the workbench in a second window.
+  own.run('./desktop/Longe.command')
+  const observer = await own.context.newPage()
+  await observer.goto(readFileSync(own.env.LONGE_TEST_FILE, 'utf8'))
+  await observer.locator('#surface iframe[title="Agent 工作台"]').waitFor({ timeout: 60000 })
+  const observed = await openSettingsTab(observer, '模型提供方')
+  await observed.locator('iframe.spModuleFrame').waitFor()
+  await observed.locator('.spModuleBanner').getByText(/测试模型面板乙/).waitFor()
+
   // S-87 / A-152: disable B -> automatic fallback to built-in; uninstall B -> consent voided, stays built-in.
   await row(page, '测试模型面板乙').getByRole('button', { name: '管理测试模型面板乙' }).click()
   await act(page, '停用')
   await act(page, '确认停用')
   const fb = byKind(await trusted(page, '/api/workbench/modules'), 'models')
+  await observed.locator('iframe.spModuleFrame').waitFor({ state: 'detached' })
+  await observed.locator('.spModuleBanner').getByText('已自动回到工作台自带的「模型配置」').waitFor()
+  await observer.close()
   assert.equal(fb.own, true)
   assert.equal(fb.status, 'fallback')
   assert.equal(fb.idle.packageId, 'dev.longe.m5.models.b')

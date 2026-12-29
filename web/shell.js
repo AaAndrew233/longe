@@ -1267,7 +1267,7 @@ async function refreshWorkbenchModules() {
   }
   try {
     const next = await api('workbench/modules')
-    if (next && Array.isArray(next.modules)) workbenchModules = next
+    if (homeApp() && next?.moduleEpoch >= workbenchModules.moduleEpoch && Array.isArray(next.modules)) workbenchModules = next
   } catch (error) {
     if (error.code === 'UNAUTHORIZED') throw error
   }
@@ -3453,7 +3453,9 @@ function acceptState(data) {
   }
   expirePages()
   wirings.outdated()
-  // S-6, R-6. Only the visible accounts tab needs a new projection on each state refresh.
+  // R-93. Another window can revoke a module while Settings covers the workbench.
+  if (settingsPage?.openState && ['providers', 'usage'].includes(settingsPage.activeTab))
+    refreshWorkbenchModules().catch(() => {})
   if (settingsPage?.openState && settingsPage.activeTab === 'accounts') readAccounts().catch(() => {})
   draw()
 }
