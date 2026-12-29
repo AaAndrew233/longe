@@ -323,7 +323,7 @@ public sealed partial class AgentDesk
                         log.Append(s,new Note("hostVerifyResult",brief,taskId,Step:stepKey,
                             Code:outcome.Failed ? "TOOL_FAILED" : null,Generation:binding.Generation,
                             Artifacts:noteArtifacts,
-                            HostVerify:new HostVerifyRecord(cmd,exitCode,timedOut,outcome.Failed,duration)));
+                            HostVerify:new HostVerifyRecord(cmd,timedOut,outcome.Failed,duration,exitCode)));
                     }
                     catch { }
                 }
