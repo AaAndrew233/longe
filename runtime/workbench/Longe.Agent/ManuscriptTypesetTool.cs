@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 
 namespace Longe.Agent;
 
-// M15-11 (#339 Part 2), Workbench R-65, Shiye R-21 / R-22, Host R-90.
+// M15-11 (#339 Part 2), Workbench R-65, Shiye R-21 / R-22, Host R-94.
 // Workbench Agent tool `typeset_manuscript`:
 // - Exposed ONLY to Longe Agent when the session holds an active write grant for a Shiye manuscript (`ms_...`).
 // - Calls the EXACT same Host file-based relay (`ApplicationCenter.TypesetManuscriptAsync`) used by Shiye UI.
@@ -179,6 +179,8 @@ public sealed partial class AgentDesk
 {
     private readonly List<(string SessionId, string ContainerId, TaskCompletionSource<bool> Signal)> pendingWriteWaiters = [];
 
+    private static readonly TimeSpan PendingWriteRecheck = TimeSpan.FromSeconds(2);
+
     private void NotifyPendingWriteWaiters(string sessionId, string? containerId = null)
     {
         List<TaskCompletionSource<bool>> toWake = [];
@@ -234,7 +236,9 @@ public sealed partial class AgentDesk
                 pendingWriteWaiters.Add((job.Session.Id, manuscriptId, tcs));
             }
             using var reg = token.Register(() => tcs.TrySetCanceled(token));
-            await tcs.Task.ConfigureAwait(false);
+            // Nobody signals an expired grant or a stopped provider, so look again now and then.
+            await Task.WhenAny(tcs.Task, Task.Delay(PendingWriteRecheck, token)).ConfigureAwait(false);
+            lock (resourceWriteSync) pendingWriteWaiters.RemoveAll(w => ReferenceEquals(w.Signal, tcs));
         }
     }
 
@@ -335,6 +339,7 @@ public sealed partial class AgentDesk
                 args.ManuscriptId,
                 agentHasWriteGrant: HasLiveWriteGrant(),
                 agentTurnCount: attemptIndex,
+                HasLiveWriteGrant,
                 token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -410,6 +415,7 @@ public sealed partial class AgentDesk
         "TYPESET_CONSENT_REQUIRED" => detail ?? "这份书稿尚未同意发到灯下试排，请点击原处按钮确认一次试排同意后继续。",
         "TYPESET_WRITE_GRANT_REQUIRED" => "当前会话没有这份书稿的写入授权，不能发起试排。",
         "TYPESET_TURN_LIMIT_EXCEEDED" => "本轮试排次数已达上限（20 次）。",
+        "TYPESET_EMPTY" => "这份书稿还没有分卷，没有可试排的内容。",
         "NETWORK_RATE_LIMITED" => "灯下试排频率达到上限，请稍后再试。",
         "TYPESET_FILE_INVALID" or "TYPESET_DIGEST_MISMATCH" => "待试排临时文件未通过宿主安全核对，未发出任何网络请求。",
         "TYPESET_PUBLISH_NOT_ALLOWED" => "试排同意绝不能用于发布。",

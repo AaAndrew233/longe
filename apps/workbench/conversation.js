@@ -17,7 +17,7 @@ function goMessage(seq,focus=true){
 function foldRetry(block,e){
   const host=$('record'),last=host.lastElementChild
   const failed=e.kind==='attemptFailed'
-  if(failed?e.text:e.kind!=='retry'||e.code==='SOURCE_SWITCH')return false
+  if(failed?(e.text&&e.code!=='LEAKED_TOOL_CALL'):e.kind!=='retry'||e.code==='SOURCE_SWITCH')return false
   let fold=last?.dataset.retries===e.task?last:null
   const cut=!failed&&last?.dataset.kind==='attemptFailed'?last:null
   if(!fold){
@@ -64,6 +64,21 @@ function receiptRows(questions,text){
     text=text.slice(end+1)
   }
   return rows.length?rows:null
+}
+// D-109, #278. Update an accepted steering message's inline status badge in-place.
+function updateSteerStatus(e){
+  let target=e.references?.[0]?$('event-'+e.references[0]):null
+  if(!target&&e.request)target=document.querySelector('#record article[data-steer-request="'+CSS.escape(e.request)+'"]')
+  const badge=target?.querySelector('.steerStatus')
+  if(!badge)return
+  if(e.kind==='steerDelivered'){
+    const round=e.step?e.step.split('/')[0]:''
+    badge.dataset.steerState='delivered'
+    badge.textContent=round?'已送达 · 第 '+round+' 步':'已送达'
+  }else if(e.kind==='steerNotDelivered'){
+    badge.dataset.steerState='returned'
+    badge.textContent='未送达，已退回草稿'
+  }
 }
 function renderPendingSend(sendKey,text,files){
   const host=$('record')
@@ -208,6 +223,7 @@ function renderTypesetEvent(entry){
 }
 function renderEvent(entry,replay=false){
   const e=entry.item,doc=e.document
+  if(e.kind==='steerDelivered'||e.kind==='steerNotDelivered')return updateSteerStatus(e)
   if(e.kind==='toolResult'&&e.finding)return renderFinding(entry,replay)
   if(e.kind==='toolResult'&&e.typeset)return renderTypesetEvent(entry)
   if(e.kind==='memorySaved'||e.kind==='memoryProposed'||e.kind==='memoryNotice')return renderMemoryInlineEvent(entry)
@@ -235,11 +251,15 @@ function renderEvent(entry,replay=false){
     return
   }
   if(!noteLabels[e.kind]||e.kind==='published'||e.kind==='review')return
-  const type=e.kind==='accepted'?'user':e.kind==='plan'||e.kind==='projectPlanReview'||e.kind==='projectPlanAmendReview'?'plan':['failed','attemptFailed','interrupt'].includes(e.kind)?'issue':
+  const type=e.kind==='accepted'||e.kind==='steerAccepted'?'user':e.kind==='plan'||e.kind==='projectPlanReview'||e.kind==='projectPlanAmendReview'?'plan':['failed','attemptFailed','interrupt'].includes(e.kind)?'issue':
     e.kind==='receipt'?'done':e.kind==='answer'?'answer':'note'
   const block=node('article',null,type)
   block.dataset.kind=e.kind
   if(e.task)block.dataset.task=e.task
+  if(e.kind==='steerAccepted'){
+    block.classList.add('steerMessage')
+    if(e.request)block.dataset.steerRequest=e.request
+  }
   block.id='event-'+entry.seq
   block.tabIndex=-1
   if(['plan','issue','done'].includes(type)&&(e.kind!=='attemptFailed'||e.text))block.append(node('h3',noteLabels[e.kind]))
@@ -339,15 +359,43 @@ function renderEvent(entry,replay=false){
       }
       block.append(list)
     } else block.append(node('p',e.text,'receiptSkip'))
-  } else if(e.kind==='failed')block.append(node('pre',msg(e.code)))
+  } else if(e.kind==='failed'){
+    const text=e.text&&e.text!=='执行中断。'?e.text:(e.detail||msg(e.code))
+    block.append(node('pre',text))
+    if(e.code==='UNREACHABLE'){
+      const act=node('div',null,'row original')
+      act.append(button('打开模型提供方',()=>present('models'),'outline'))
+      block.append(act)
+    }else if(e.code==='QUOTA'){
+      const act=node('div',null,'row original')
+      act.append(button('查看用量与额度',()=>present('usage'),'outline'))
+      block.append(act)
+    }
+  }
   else if(e.kind==='attemptFailed'){
     if(!e.text&&e.code==='CANCELLED')return
-    block.append(node('pre',e.text||msg(e.code)))
+    block.append(node('pre',e.text||e.detail||msg(e.code)))
   }
   else if(type==='answer'||type==='plan')block.append(markdown(e.text))
+  else if(e.kind==='accepted'&&e.text&&e.text.includes('\n\n[Board context]\n')){
+    const splitAt=e.text.indexOf('\n\n[Board context]\n')
+    const mainText=e.text.slice(0,splitAt)
+    const metaText=e.text.slice(splitAt+2)
+    if(mainText)block.append(node('pre',mainText))
+    const fold=node('details',null,'boardCtxFold')
+    fold.append(node('summary','看板上下文'),node('pre',metaText))
+    block.append(fold)
+  }
   else if(e.text)block.append(node('pre',e.text))
   else if(!e.attachments)return
   if(e.attachments)block.append(fileList(e.attachments,true))
+  if(e.kind==='steerAccepted'){
+    const statusRow=node('div',null,'steerStatusRow')
+    const badge=node('span','已排队，下一步生效','steerStatus')
+    badge.dataset.steerState='queued'
+    statusRow.append(badge)
+    block.append(statusRow)
+  }
   if(e.kind==='accepted'&&e.skill)block.append(skillNote(e.skill))
   if(e.kind==='accepted'&&(e.method||e.executor==='liupei'))block.append(methodNote(e.method,e.executor,e.methodOptions))
   if(type==='answer'){
@@ -431,10 +479,14 @@ function renderEvent(entry,replay=false){
   if(type==='user'){
     const actions=node('div',null,'row messageButtons userMeta')
     actions.append(node('time',localTime(entry.time)),button('复制',()=>copyValue(e.text),null,'copy'))
-    const group=node('details',null,'turnActions')
-    group.id='tools-'+entry.seq
-    group.hidden=true
-    host.append(actions,group)
+    if(e.kind==='accepted'){
+      const group=node('details',null,'turnActions')
+      group.id='tools-'+entry.seq
+      group.hidden=true
+      host.append(actions,group)
+    }else{
+      host.append(actions)
+    }
   }
   if(['plan','answer','done'].includes(type)){
     const actions=node('div',null,'row messageButtons')
@@ -702,10 +754,15 @@ function locateCheckItem(seq,turn){
   goMessage(seq)
 }
 const attrLabels={justified:'正当补充',plan_omission:'计划写漏',unintended:'不应改动'}
+function announcedNotDoneText(action){
+  const clean=(action||'').trim()
+  return clean?'模型说接下来要做「'+clean+'」，但这一步没有动手。':'模型说接下来要继续处理，但这一步没有动手。'
+}
 function buildTurnCheckCard(check,turn){
   const card=node('section',null,'turnCheck')
   card.dataset.task=check.task
   card.dataset.status=check.statusKind
+  if(check.announcedNotDone)card.dataset.announcedNotDone='true'
   card.setAttribute('aria-label','第 '+check.turnNumber+' 轮回合核对')
   const key=(session||'')+'|'+check.task
   const fold=node('details',null,'turnCheckFold')
@@ -729,6 +786,7 @@ function buildTurnCheckCard(check,turn){
   if(check.missingVerifyCommands?.length)pills.append(node('span','计划验证未完成 '+check.missingVerifyCommands.length,'tcPill tcWarning'))
   if(check.failedVerifyCommands?.length)pills.append(node('span','计划验证失败 '+check.failedVerifyCommands.length,'tcPill tcDanger'))
   if(check.variantVerifyCommands?.length)pills.append(node('span','命令变体 '+check.variantVerifyCommands.length,'tcPill tcWarning'))
+  if(check.announcedNotDone)pills.append(node('span','宣告未动手','tcPill tcWarning'))
   head.append(pills)
 
   const controls=node('span',null,'turnCheckControls')
@@ -914,7 +972,10 @@ function buildTurnCheckCard(check,turn){
 
   if(!body.childElementCount){
     const sec=node('div',null,'tcSection')
-    sec.append(node('p',check.skillFactNote||('本轮仅执行了只读查找或阅读（共 '+check.readCount+' 次），未修改文件，未运行命令。'),'tcNote'))
+    const emptyNote=check.skillFactNote||(check.announcedNotDone&&!check.readCount
+      ?'本轮未调用工具，未修改文件，未运行命令。'
+      :'本轮仅执行了只读查找或阅读（共 '+check.readCount+' 次），未修改文件，未运行命令。')
+    sec.append(node('p',emptyNote,'tcNote'))
     body.append(sec)
   }else if(check.skillFactNote){
     const sec=node('div',null,'tcSection')
@@ -928,6 +989,7 @@ function buildTurnCheckCard(check,turn){
     toggleLabel.textContent=fold.open?'收起 ▴':'展开 ▾'
   }
   card.append(fold)
+  if(check.announcedNotDone)card.append(node('p',announcedNotDoneText(check.announcedAction),'tcAnnouncedLine'))
   return card
 }
 function renderTurnChecks(byId){

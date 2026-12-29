@@ -550,8 +550,10 @@ public sealed partial class ApplicationCenter
 
         var triple = TripleFor(input.Issuer, input.ClientId);
         RemoveMasterFromLedger(input.Issuer, input.ClientId);
-        InvalidateManuscriptTypesetConsentsByAccount(input.Issuer, input.ClientId);
-        var result = await TokenExchange().RevokeAndClearTripleAsync(triple, cancellationToken).ConfigureAwait(false);
+        AccountSignOutResult result;
+        // Credentials go first: a typeset consent file that cannot be saved must not keep them on this device.
+        try { result = await TokenExchange().RevokeAndClearTripleAsync(triple, cancellationToken).ConfigureAwait(false); }
+        finally { InvalidateManuscriptTypesetConsentsByAccount(input.Issuer, input.ClientId); }
         OnAccountStateChanged?.Invoke(input.Issuer, input.ClientId);
         return result;
     }

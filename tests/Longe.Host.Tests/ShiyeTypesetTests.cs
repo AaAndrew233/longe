@@ -12,7 +12,7 @@ using Xunit;
 
 namespace Longe.Host.Tests;
 
-/// <summary>M15-11 (#339 Part 2), Host R-90, Shiye S-26 / R-21 / R-22, Workbench S-98 / R-65.
+/// <summary>M15-11 (#339 Part 2), Host R-94, Shiye S-26 / R-21 / R-22, Workbench S-98 / R-65.
 /// End-to-end tests with real <see cref="ApplicationCenter"/>, real bundled <c>Longe.Shiye.Worker</c>,
 /// real <see cref="AgentDesk"/>, real OAuth2+PKCE login, and an in-process loopback Dengxia mock server.</summary>
 public sealed class ShiyeTypesetTests : IDisposable
@@ -42,6 +42,8 @@ public sealed class ShiyeTypesetTests : IDisposable
         public string ActiveDisplayName { get; set; } = "甲作者";
         public string FormatVersion { get; set; } = "2026-12-29-test-v1";
         public int RateLimit { get; set; } = 60;
+        public Action<int>? OnCheck { get; set; }
+        public string? CheckReply { get; set; }
         private readonly Dictionary<string, (string ClientId, string RedirectUri, string Challenge)> codes = new(StringComparer.Ordinal);
         private readonly HashSet<string> validTokens = new(StringComparer.Ordinal);
 
@@ -150,6 +152,8 @@ public sealed class ShiyeTypesetTests : IDisposable
                     return Results.Unauthorized();
                 if (CheckRequests > RateLimit)
                     return Results.StatusCode(429);
+                OnCheck?.Invoke(CheckRequests);
+                if (CheckReply != null) return Results.Text(CheckReply, "application/json");
 
                 using var doc = await JsonDocument.ParseAsync(req.Body);
                 var root = doc.RootElement;
@@ -369,7 +373,7 @@ public sealed class ShiyeTypesetTests : IDisposable
         Assert.Equal(1, mock.FormatRequests);
         Assert.Equal(3, mock.CheckRequests);
 
-        // Staging temp file MUST be deleted immediately after relay (Host R-90).
+        // Staging temp file MUST be deleted immediately after relay (Host R-94).
         var stagingDir = Path.Combine(home, "bundled-ai.longe.shiye-v1", "private", "typeset-staging");
         if (Directory.Exists(stagingDir))
             Assert.Empty(Directory.GetFiles(stagingDir));
@@ -401,7 +405,7 @@ public sealed class ShiyeTypesetTests : IDisposable
     }
 
     [Fact]
-    public async Task A149_A150_R90_MaliciousWorkerPaths_Outside_Traversal_Symlink_Hardlink_TamperedDigest_ZeroRequests()
+    public async Task A156_A157_R94_MaliciousWorkerPaths_Outside_Traversal_Symlink_Hardlink_TamperedDigest_ZeroRequests()
     {
         await using var mock = await MockDengxiaServer.StartAsync();
         var vault = new InMemoryAccountSecretVault();
@@ -537,6 +541,96 @@ public sealed class ShiyeTypesetTests : IDisposable
             fileKind: TypesetStagedFileKind.RegularInPrivateDir, fileDigestMatches: true, fileWithinSize: true);
         Assert.Equal(TypesetVerdict.DenyPublishNotAllowed, pubVerdict);
         Assert.False(ManuscriptTypesetPolicy.OutboundRequestsSent(pubVerdict));
+    }
+
+    [Fact]
+    public async Task A158_R94_WithdrawalBetweenVolumes_StopsTheRemainingVolumes_AndKeepsNoResult()
+    {
+        await using var mock = await MockDengxiaServer.StartAsync();
+        var vault = new InMemoryAccountSecretVault();
+        var services = new BuiltinServices(home);
+        await using var center = await StartCenterAsync(services, mock, vault);
+        var (_, shiyeKey) = await InstallBundledAsync(center, services);
+        var (msId, _, _) = await SeedThreeIssueManuscriptAsync(center, shiyeKey);
+        await CompleteAccountLoginAsync(center, shiyeKey);
+
+        async Task<bool> HasResultAsync()
+        {
+            var open = await center.OpenAsync(shiyeKey);
+            var page = center.AttendWiring(shiyeKey, open.Generation, open.Token, _ => { });
+            try { return (await center.CallWorkerAsync(page, "typesetResult", Elem(new { manuscriptId = msId, from = 0 }))).GetProperty("hasResult").GetBoolean(); }
+            finally { center.LeaveWiring(page); }
+        }
+
+        // The user withdraws the consent while volume one is on its way.
+        center.GrantManuscriptTypesetConsent(new ManuscriptTypesetConsentInput(msId));
+        mock.OnCheck = _ => center.RevokeManuscriptTypesetConsent(new ManuscriptTypesetConsentInput(msId));
+        var consent = await Assert.ThrowsAsync<HostError>(() =>
+            center.TypesetManuscriptAsync(msId, TypesetInitiator.User, false, 0));
+        Assert.Equal("TYPESET_CONSENT_REQUIRED", consent.Code);
+        Assert.Equal(1, mock.CheckRequests);
+        Assert.False(await HasResultAsync());
+
+        // The user withdraws the agent's write grant while volume one is on its way.
+        center.GrantManuscriptTypesetConsent(new ManuscriptTypesetConsentInput(msId));
+        var granted = true;
+        mock.OnCheck = _ => granted = false;
+        var grant = await Assert.ThrowsAsync<HostError>(() =>
+            center.TypesetManuscriptAsync(msId, TypesetInitiator.Agent, true, 0, agentStillGranted: () => granted));
+        Assert.Equal("TYPESET_WRITE_GRANT_REQUIRED", grant.Code);
+        Assert.Equal(2, mock.CheckRequests);
+        Assert.False(await HasResultAsync());
+
+        // Withdrawn during the last volume: nothing left to send, and the result is still not kept.
+        granted = true;
+        mock.OnCheck = n => granted = n < 5;
+        await Assert.ThrowsAsync<HostError>(() =>
+            center.TypesetManuscriptAsync(msId, TypesetInitiator.Agent, true, 0, agentStillGranted: () => granted));
+        Assert.Equal(5, mock.CheckRequests);
+        Assert.False(await HasResultAsync());
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("[]")]
+    [InlineData("{\"ok\":false,\"issues\":[]}")]
+    public async Task R94_ReplyWithoutUsableVerdict_IsNotReportedAsPassed(string reply)
+    {
+        await using var mock = await MockDengxiaServer.StartAsync();
+        mock.CheckReply = reply;
+        var vault = new InMemoryAccountSecretVault();
+        var services = new BuiltinServices(home);
+        await using var center = await StartCenterAsync(services, mock, vault);
+        var (_, shiyeKey) = await InstallBundledAsync(center, services);
+        var (msId, _, _) = await SeedThreeIssueManuscriptAsync(center, shiyeKey);
+        await CompleteAccountLoginAsync(center, shiyeKey);
+        center.GrantManuscriptTypesetConsent(new ManuscriptTypesetConsentInput(msId));
+        var err = await Assert.ThrowsAsync<HostError>(() =>
+            center.TypesetManuscriptAsync(msId, TypesetInitiator.User, false, 0));
+        Assert.Equal("TYPESET_UPSTREAM_FAILED", err.Code);
+    }
+
+    [Fact]
+    public async Task R94_ManuscriptWithoutVolumes_IsRefusedWithoutRequests()
+    {
+        await using var mock = await MockDengxiaServer.StartAsync();
+        var vault = new InMemoryAccountSecretVault();
+        var services = new BuiltinServices(home);
+        await using var center = await StartCenterAsync(services, mock, vault);
+        var (_, shiyeKey) = await InstallBundledAsync(center, services);
+        var (msId, volumes, rev) = await SeedThreeIssueManuscriptAsync(center, shiyeKey);
+        var open = await center.OpenAsync(shiyeKey);
+        var page = center.AttendWiring(shiyeKey, open.Generation, open.Token, _ => { });
+        foreach (var volumeId in volumes)
+            rev = (await center.CallWorkerAsync(page, "deleteVolume", Elem(new { manuscriptId = msId, volumeId, revision = rev })))
+                .GetProperty("revision").GetInt64();
+        center.LeaveWiring(page);
+        await CompleteAccountLoginAsync(center, shiyeKey);
+        center.GrantManuscriptTypesetConsent(new ManuscriptTypesetConsentInput(msId));
+        var err = await Assert.ThrowsAsync<HostError>(() =>
+            center.TypesetManuscriptAsync(msId, TypesetInitiator.User, false, 0));
+        Assert.Equal("TYPESET_EMPTY", err.Code);
+        Assert.Equal(0, mock.FormatRequests + mock.CheckRequests);
     }
 
     [Fact]

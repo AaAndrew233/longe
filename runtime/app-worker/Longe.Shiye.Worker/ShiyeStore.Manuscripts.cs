@@ -1214,7 +1214,7 @@ internal sealed partial class ShiyeStore
         }
     }
 
-    // ---- M15-11 (#339 Part 2), Host R-90, Shiye R-21 / R-22: file-based typeset staging & result storage ----
+    // ---- M15-11 (#339 Part 2), Host R-94, Shiye R-21 / R-22: file-based typeset staging & result storage ----
 
     private static void CleanupTypesetStaging(string dir)
     {
@@ -1233,7 +1233,7 @@ internal sealed partial class ShiyeStore
         catch { }
     }
 
-    /// <summary>Host R-90, Shiye R-21. Writes the manuscript snapshot to a regular owner-only file strictly
+    /// <summary>Host R-94, Shiye R-21. Writes the manuscript snapshot to a regular owner-only file strictly
     /// inside this worker's private directory and returns its relative path and SHA-256 digest for Host relay.
     /// The worker itself performs ZERO network requests.</summary>
     private async Task<JsonElement> StageManuscriptTypesetAsync(string manuscriptId, CancellationToken stop)

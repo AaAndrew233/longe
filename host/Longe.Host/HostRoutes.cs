@@ -347,7 +347,7 @@ internal static class HostRoutes
             DedupeKey: prepared.DedupeKey);
     }
 
-    // M15-11 (#339 Part 2), Host R-90, Shiye R-21 / R-22. Trusted owner-only manuscript typeset consent & file-based relay.
+    // M15-11 (#339 Part 2), Host R-94, Shiye R-21 / R-22. Trusted owner-only manuscript typeset consent & file-based relay.
     internal static void MapShiyeTypeset(WebApplication app, ApplicationCenter center)
     {
         static void Trusted(HttpRequest request)

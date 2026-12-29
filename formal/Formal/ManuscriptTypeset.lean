@@ -1,16 +1,16 @@
 /-
 Manuscript typesetting consent binding, Host file-based relay gate, Agent write-grant & turn-limit gate,
-and publish separation (M15 #339 Part 2, D-116, D-117, Host R-90, Shiye R-21, Workbench R-65).
+and publish separation (M15 #339 Part 2, D-116, D-117, Host R-94, Shiye R-21, Workbench R-65).
 
 实现到模型的映射表
 
 | 实现（`host/Longe.Core/ManuscriptTypesetPolicy.cs`） | 模型（`Formal.ManuscriptTypeset`） | 规则 / 议题 |
 | --- | --- | --- |
-| `ManuscriptTypesetPolicy.ConsentMatches` | `consentMatches` | 拾页 R-21 / 宿主 R-90 每份书稿一次同意严格绑定 `(书稿, 目的地, 账户)` |
-| `ManuscriptTypesetPolicy.RevokeConsent` | `revokeConsent` | 拾页 R-21 / 宿主 R-90 收回同意立即失效 |
-| `ManuscriptTypesetPolicy.ValidateStagedFile` | `validateStagedFile` | 宿主 R-90 私有目录普通文件、拒目录外/穿越/软硬链接/摘要不符/超限 |
-| `ManuscriptTypesetPolicy.AdmitAction` | `admitAction` | 宿主 R-90 / 拾页 R-21 / 工作台 R-65 统一代发门禁与绝不替代发布 |
-| `ManuscriptTypesetPolicy.OutboundRequestsSent` | `outboundRequestsSent` | 宿主 R-90 任意拒绝均零出站请求 |
+| `ManuscriptTypesetPolicy.ConsentMatches` | `consentMatches` | 拾页 R-21 / 宿主 R-94 每份书稿一次同意严格绑定 `(书稿, 目的地, 账户)` |
+| `ManuscriptTypesetPolicy.RevokeConsent` | `revokeConsent` | 拾页 R-21 / 宿主 R-94 收回同意立即失效 |
+| `ManuscriptTypesetPolicy.ValidateStagedFile` | `validateStagedFile` | 宿主 R-94 私有目录普通文件、拒目录外/穿越/软硬链接/摘要不符/超限 |
+| `ManuscriptTypesetPolicy.AdmitAction` | `admitAction` | 宿主 R-94 / 拾页 R-21 / 工作台 R-65 统一代发门禁与绝不替代发布 |
+| `ManuscriptTypesetPolicy.OutboundRequestsSent` | `outboundRequestsSent` | 宿主 R-94 任意拒绝均零出站请求 |
 | `ManuscriptTypesetPolicy.ResultFreshness` | `resultFreshness` | 拾页 R-22 改字后旧试排结果标「不是这一稿的」 |
 
 方向前提
@@ -91,7 +91,7 @@ inductive StaleStatus where
 /-- Workbench R-65 / #339. Maximum Agent typeset calls within one turn. -/
 def maxAgentTypesetsPerTurn : Nat := 20
 
-/-- Shiye R-21 / Host R-90. Valid typeset consent must exist, remain unrevoked, be scoped strictly
+/-- Shiye R-21 / Host R-94. Valid typeset consent must exist, remain unrevoked, be scoped strictly
 to `typesetOnly`, and match the exact `(manuscriptId, destinationId, accountId)` triple. -/
 def consentMatches (consent : Option ConsentRecord) (target : ConsentBinding) : Bool :=
   match consent with
@@ -102,7 +102,7 @@ def consentMatches (consent : Option ConsentRecord) (target : ConsentBinding) : 
 def revokeConsent (c : ConsentRecord) : ConsentRecord :=
   { c with revoked := true }
 
-/-- Host R-90. Worker-staged file must be a single-link regular file inside the worker's private directory,
+/-- Host R-94. Worker-staged file must be a single-link regular file inside the worker's private directory,
 within size ceiling, and match the worker-declared SHA-256 digest byte-for-byte. -/
 def validateStagedFile (kind : StagedFileKind) (digestMatches withinSize : Bool) : StagedFileVerdict :=
   match kind with
@@ -116,7 +116,7 @@ def validateStagedFile (kind : StagedFileKind) (digestMatches withinSize : Bool)
       else if !digestMatches then .rejectDigestMismatch
       else .admitFile
 
-/-- Host R-90 / Shiye R-21 / Workbench R-65. Unified admission gate shared by the Shiye UI button
+/-- Host R-94 / Shiye R-21 / Workbench R-65. Unified admission gate shared by the Shiye UI button
 and the Workbench Agent `typeset_manuscript` tool. Typeset consent can NEVER authorize `publish`. -/
 def admitAction
     (action : ActionKind)
@@ -146,7 +146,7 @@ def admitAction
     | .rejectSizeLimit => .denySizeLimit
     | _ => .denyFileInvalid
 
-/-- Host R-90. Outbound HTTP requests are sent if and only if every gate returns `allow`. -/
+/-- Host R-94. Outbound HTTP requests are sent if and only if every gate returns `allow`. -/
 def outboundRequestsSent (v : TypesetVerdict) : Bool :=
   v == .allow
 

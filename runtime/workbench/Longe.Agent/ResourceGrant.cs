@@ -114,7 +114,7 @@ public interface IExternalResourceBridge
         Func<bool>? stillAllowed, CancellationToken token) =>
         throw new DeskError("WIRING_MISSING");
     Task<ExternalManuscriptTypesetResult> TypesetManuscriptAsync(
-        string manuscriptId, bool agentHasWriteGrant, int agentTurnCount, CancellationToken token) =>
+        string manuscriptId, bool agentHasWriteGrant, int agentTurnCount, Func<bool>? stillAllowed, CancellationToken token) =>
         throw new DeskError("WIRING_MISSING");
 }
 

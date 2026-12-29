@@ -5,7 +5,7 @@ using Longe.LocalStorage;
 
 namespace Longe.Core;
 
-// M15-11 (#339 Part 2), Host R-90, Shiye R-21 / R-22, Workbench R-65.
+// M15-11 (#339 Part 2), Host R-94, Shiye R-21 / R-22, Workbench R-65.
 // Executable C# decision core mirroring `formal/Formal/ManuscriptTypeset.lean` 1:1,
 // plus strict OS-level staged-file validation (no-follow regular file strictly inside
 // the worker's private directory, st_nlink == 1, OwnerOnlyPath identity check,
@@ -87,7 +87,7 @@ public static class ManuscriptTypesetPolicy
     /// <summary>Workbench R-65. Maximum number of Agent-initiated typeset calls in a single turn.</summary>
     public const int MaxAgentTypesetsPerTurn = 20;
 
-    /// <summary>Host R-90. Maximum allowed staged manuscript file size (1 MiB, aligned with R-79 &amp; Dengxia).</summary>
+    /// <summary>Host R-94. Maximum allowed staged manuscript file size (1 MiB, aligned with R-79 &amp; Dengxia).</summary>
     public const int MaxStagedFileBytes = AppNetworkPolicy.DefaultMaxRequestBytes;
 
     /// <summary>Shiye R-21. Exact (manuscript, destination, account) consent match, never matching revoked records.</summary>
@@ -98,7 +98,7 @@ public static class ManuscriptTypesetPolicy
         && string.Equals(consent.Binding.DestinationId, target.DestinationId, StringComparison.Ordinal)
         && string.Equals(consent.Binding.AccountKey, target.AccountKey, StringComparison.Ordinal);
 
-    /// <summary>Host R-90. Staged-file gate mirroring <c>Formal.ManuscriptTypeset.validateStagedFile</c>.</summary>
+    /// <summary>Host R-94. Staged-file gate mirroring <c>Formal.ManuscriptTypeset.validateStagedFile</c>.</summary>
     public static TypesetStagedFileVerdict ValidateStagedFile(
         TypesetStagedFileKind kind,
         bool digestMatches,
@@ -116,7 +116,7 @@ public static class ManuscriptTypesetPolicy
         _ => TypesetStagedFileVerdict.RejectMissing
     };
 
-    /// <summary>Host R-90, Shiye R-21, Workbench R-65. Top-level admission gate mirroring
+    /// <summary>Host R-94, Shiye R-21, Workbench R-65. Top-level admission gate mirroring
     /// <c>Formal.ManuscriptTypeset.admitAction</c>. Typeset consent NEVER authorizes publish.</summary>
     public static TypesetVerdict AdmitAction(
         TypesetActionKind action,
@@ -150,14 +150,14 @@ public static class ManuscriptTypesetPolicy
         };
     }
 
-    /// <summary>Host R-90. Outbound HTTP requests are permitted if and only if verdict is <see cref="TypesetVerdict.Allow"/>.</summary>
+    /// <summary>Host R-94. Outbound HTTP requests are permitted if and only if verdict is <see cref="TypesetVerdict.Allow"/>.</summary>
     public static bool OutboundRequestsSent(TypesetVerdict verdict) => verdict == TypesetVerdict.Allow;
 
     /// <summary>Shiye R-22. Any edit changes the manuscript digest, immediately marking prior typeset output stale.</summary>
     public static TypesetStaleStatus ResultFreshness(bool recordedDigestMatchesCurrent) =>
         recordedDigestMatchesCurrent ? TypesetStaleStatus.Fresh : TypesetStaleStatus.Stale;
 
-    /// <summary>Host R-90. Validates that <paramref name="relativePath"/> names a real regular file strictly
+    /// <summary>Host R-94. Validates that <paramref name="relativePath"/> names a real regular file strictly
     /// inside <paramref name="workerPrivateDir"/> (no traversal, no absolute path, no symlink component,
     /// <c>st_nlink == 1</c>, bounded size, constant-time SHA-256 match). Reads the exact bytes and deletes
     /// the validated regular file inside <paramref name="workerPrivateDir"/> immediately; NEVER deletes or

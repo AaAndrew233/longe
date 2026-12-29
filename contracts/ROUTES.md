@@ -6,8 +6,8 @@
 
 | 指标 | 数量 |
 | --- | ---: |
-| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 187 |
-| 已配 `// route:` 契约注解 | 187 |
+| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 189 |
+| 已配 `// route:` 契约注解 | 189 |
 | 未覆盖实时路由 | 0 |
 | 过期注解（代码已移除） | 0 |
 | `/api/wiring/follow` WebSocket 帧协议条目 | 12 |
@@ -53,6 +53,7 @@
 | `POST` | `/api/authority` | Host & Apps | `covered` |
 | `POST` | `/api/call` | Host & Apps | `covered` |
 | `GET` | `/api/catalogue` | Host & Apps | `covered` |
+| `GET` | `/api/command-environment` | Desk (D-101) | `covered` |
 | `GET` | `/api/developer` | Developer Mode (R-22..R-24) | `covered` |
 | `POST` | `/api/developer` | Developer Mode (R-22..R-24) | `covered` |
 | `POST` | `/api/developer/folder` | Developer Mode (R-22..R-24) | `covered` |
@@ -139,6 +140,7 @@
 | `POST` | `/api/views/{viewId}/attach` | System Views (S-10) | `covered` |
 | `POST` | `/api/views/{viewId}/close` | System Views (S-10) | `covered` |
 | `POST` | `/api/void` | Host & Apps | `covered` |
+| `GET` | `/api/workbench/modules` | Workbench Modules (R-90..R-93) | `covered` |
 | `POST` | `/api/worker/retry` | Host & Apps | `covered` |
 | `GET` | `/apps` | Static Asset | `covered` |
 | `GET` | `/appworker.js` | Static Asset | `covered` |

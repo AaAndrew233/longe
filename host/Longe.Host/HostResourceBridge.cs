@@ -229,7 +229,7 @@ internal sealed class HostResourceBridge(ApplicationCenter center, string userKe
     }
 
     public async Task<ExternalManuscriptTypesetResult> TypesetManuscriptAsync(
-        string manuscriptId, bool agentHasWriteGrant, int agentTurnCount, CancellationToken token)
+        string manuscriptId, bool agentHasWriteGrant, int agentTurnCount, Func<bool>? stillAllowed, CancellationToken token)
     {
         try
         {
@@ -239,6 +239,7 @@ internal sealed class HostResourceBridge(ApplicationCenter center, string userKe
                 agentHasWriteGrant: agentHasWriteGrant,
                 agentTurnCount: agentTurnCount,
                 confirmConsentFromTrustedUi: false,
+                agentStillGranted: stillAllowed,
                 cancellationToken: token).ConfigureAwait(false);
             return new ExternalManuscriptTypesetResult(
                 Ok: res.Ok,

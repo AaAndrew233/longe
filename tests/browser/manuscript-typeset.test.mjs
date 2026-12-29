@@ -10,7 +10,7 @@ import { root } from '../../tools/lg/client.mjs'
 import { startMockDengxiaServer } from '../applications/dengxia-mock/server.mjs'
 import { launchShiyeHost, report, variant } from './shiye-host.mjs'
 
-// M15-11 (#339 Part 2), Host R-90, Shiye S-26 / R-21 / R-22, Workbench S-98 / R-65, Skills S-6 / R-8.
+// M15-11 (#339 Part 2), Host R-94, Shiye S-26 / R-21 / R-22, Workbench S-98 / R-65, Skills S-6 / R-8.
 // Real Chromium E2E covering ALL #339 Part 2 acceptance items (against local dengxia-mock):
 // 1) Opening & editing manuscripts makes ZERO network requests and ZERO automatic model turns.
 // 2) Unauthenticated user can write/edit/save freely, sees clear explanation why typeset requires login.
@@ -184,6 +184,13 @@ test('M15-11 (#339 Part 2) / Manuscript typeset, sanitized preview, bundled 灯�
     return route.abort()
   })
 
+  // Application calls travel over a WebSocket. A step may hold some of them back for a while.
+  let socketGate = null
+  await ctx.routeWebSocket(/.*/, ws => {
+    const server = ws.connectToServer()
+    ws.onMessage(message => socketGate ? socketGate(message, () => server.send(message)) : server.send(message))
+  })
+
   const page = await ctx.newPage()
   await page.goto(readFileSync(env.LONGE_TEST_FILE, 'utf8'))
   await page.locator('#developerBadge').waitFor()
@@ -273,6 +280,11 @@ test('M15-11 (#339 Part 2) / Manuscript typeset, sanitized preview, bundled 灯�
   // 2. Click 「试排」 -> complete real OAuth2+PKCE login -> confirm per-manuscript consent -> verify 3 issues & preview!
   await press(page, shFrame.locator('#typesetBtn'))
   await modal(page).getByRole('heading', { name: '连接灯下账户' }).waitFor()
+  // Escape is a cancellation: the page stops waiting and can ask again.
+  await page.keyboard.press('Escape')
+  await shFrame.locator('#status').getByText('已取消试排').waitFor()
+  await press(page, shFrame.locator('#typesetBtn'))
+  await modal(page).getByRole('heading', { name: '连接灯下账户' }).waitFor()
   await modal(page).getByRole('button', { name: '登录并连接灯下账户', exact: true }).click()
   const launched = await waitForNewBrowserUrl(browserLog, seenBrowserUrls)
   seenBrowserUrls = launched.count
@@ -280,6 +292,11 @@ test('M15-11 (#339 Part 2) / Manuscript typeset, sanitized preview, bundled 灯�
   assert.equal(authResp.status, 200)
 
   // Trusted consent modal opens automatically next!
+  await modal(page).getByRole('heading', { name: '把这份书稿发到灯下试排' }).waitFor()
+  await page.keyboard.press('Escape')
+  await shFrame.locator('#status').getByText('已取消试排').waitFor()
+  assert.equal((await (await fetch(`${mock.origin}/__mock/state`)).json()).checkRequestCount, 0)
+  await press(page, shFrame.locator('#typesetBtn'))
   await modal(page).getByRole('heading', { name: '把这份书稿发到灯下试排' }).waitFor()
   await modal(page).getByRole('button', { name: '同意试排', exact: true }).click()
   await modal(page).waitFor({ state: 'hidden' })
@@ -339,6 +356,27 @@ test('M15-11 (#339 Part 2) / Manuscript typeset, sanitized preview, bundled 灯�
   await press(page, shFrame.locator('#saveBtn'))
   await shFrame.locator('#status').getByText('已保存').waitFor()
   await shFrame.locator('#typesetStaleBadge').filter({ hasText: '不是这一稿的' }).waitFor({ state: 'visible' })
+
+  // Words typed while a save looks up the old check result stay on screen and stay unsaved.
+  const lookedUp = Promise.withResolvers(), held = []
+  socketGate = (message, send) => {
+    if (!String(message).includes('"typesetResult"')) return send()
+    held.push(send)
+    lookedUp.resolve()
+  }
+  const kept = '春山多胜事，赏玩夜忘归！（夹注未闭合。'
+  await shFrame.locator('.paraInput').first().fill(kept + '临时')
+  await press(page, shFrame.locator('#saveBtn'))
+  await Promise.race([lookedUp.promise, new Promise((_, no) =>
+    setTimeout(no, 20000, new Error('Saving never looked up the old check result')).unref())])
+  await shFrame.locator('.paraInput').first().fill(kept)
+  socketGate = null
+  for (const send of held) send()
+  await shFrame.locator('#status').getByText('有修改未保存').waitFor()
+  await shFrame.locator('#saveBtn:enabled').waitFor()
+  assert.equal(await shFrame.locator('.paraInput').first().inputValue(), kept)
+  await press(page, shFrame.locator('#saveBtn'))
+  await shFrame.locator('#status').getByText('已保存').waitFor()
 
   await page.screenshot({ path: join(report, 'manuscript-typeset-shiye.png') })
 

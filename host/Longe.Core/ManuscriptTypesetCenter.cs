@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 
 namespace Longe.Core;
 
-// M15-11 (#339 Part 2), Host R-90, Shiye R-21 / R-22, Workbench R-65.
+// M15-11 (#339 Part 2), Host R-94, Shiye R-21 / R-22, Workbench R-65.
 // Host-trusted per-manuscript typeset consent ledger & file-based relay orchestration:
 // - Shiye worker stays strictly offline (R-39/R-41 never loosened); it writes staged manuscript JSON into its
 //   own private directory and returns `(file, digest, bytes, manuscriptDigest)`.
@@ -431,7 +431,7 @@ public sealed partial class ApplicationCenter
         return (rec, binding);
     }
 
-    /// <summary>Shiye R-21, Host R-90. Read-only status of account login and per-manuscript typeset consent.
+    /// <summary>Shiye R-21, Host R-94. Read-only status of account login and per-manuscript typeset consent.
     /// Sends ZERO network requests.</summary>
     public ManuscriptTypesetStatusView ManuscriptTypesetStatus(
         string manuscriptId,
@@ -574,7 +574,7 @@ public sealed partial class ApplicationCenter
         return ManuscriptTypesetStatus(input.ManuscriptId, input.DestinationId, input.AccountSlotId);
     }
 
-    /// <summary>Host R-90, Shiye R-21 / R-22, Workbench R-65. Executes one file-based manuscript typeset relay.
+    /// <summary>Host R-94, Shiye R-21 / R-22, Workbench R-65. Executes one file-based manuscript typeset relay.
     /// Shared by both Shiye UI (<see cref="TypesetInitiator.User"/>) and Workbench Agent tool
     /// (<see cref="TypesetInitiator.Agent"/>). Works even when Shiye's window is closed.</summary>
     public async Task<ManuscriptTypesetResult> TypesetManuscriptAsync(
@@ -585,6 +585,7 @@ public sealed partial class ApplicationCenter
         bool confirmConsentFromTrustedUi = false,
         string? destinationId = null,
         string? accountSlotId = null,
+        Func<bool>? agentStillGranted = null,
         CancellationToken cancellationToken = default)
     {
         if (unavailable) throw new HostError("READ_ONLY");
@@ -706,11 +707,43 @@ public sealed partial class ApplicationCenter
 
         if (!string.Equals(stagedDoc.ManuscriptId, manuscriptId, StringComparison.Ordinal))
             throw new HostError("TYPESET_FILE_INVALID", 400);
+        // Nothing would be checked, so nothing may be reported as passed.
+        if (stagedDoc.Volumes is not { Length: > 0 })
+            throw new HostError("TYPESET_EMPTY", 409);
+
+        // R-94. Consent, account and write grant may be withdrawn at any await below. Checked again before
+        // every request and before the result is kept.
+        void RequireStillAllowed()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var now = TryResolveShiyeTypesetTarget(manuscriptId, destinationId, accountSlotId, out _, out _);
+            if (now == null || now.Generation != target.Generation || now.AppKey != target.AppKey)
+                throw new HostError("NETWORK_CANCELLED", 409);
+            var (nowConsent, nowBinding) = BuildPolicyConsentPair(now, manuscriptId);
+            if (nowBinding != binding)
+                throw new HostError("TYPESET_CONSENT_REQUIRED", 403);
+            var verdict = ManuscriptTypesetPolicy.AdmitAction(
+                TypesetActionKind.Typeset,
+                initiator,
+                appActive: true,
+                accountSignedIn: now.AccountSignedIn,
+                accountSlotConsented: now.AccountSlotConsented,
+                consent: nowConsent,
+                target: nowBinding,
+                agentHasWriteGrant: agentHasWriteGrant && (agentStillGranted?.Invoke() ?? true),
+                turnTypesetCount: agentTurnCount,
+                withinRateLimit: true,
+                fileKind: inspection.Kind,
+                fileDigestMatches: fileDigestOk,
+                fileWithinSize: fileSizeOk);
+            if (!ManuscriptTypesetPolicy.OutboundRequestsSent(verdict))
+                throw MapTypesetVerdictToError(verdict);
+        }
 
         // Step 3: Execute GET /open/v1/format + per-volume POST /open/v1/works/check via Host egress + account slot.
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, target.Lease.Stopping);
         var flight = new NetworkFlight(target.Generation, target.Destination.Origin, linkedCts);
-        var reqCount = 1 + Math.Max(1, stagedDoc.Volumes.Length);
+        var reqCount = 1 + stagedDoc.Volumes.Length;
         ReserveTypesetRateSlots(target.AppKey, target.AppIdentity.Split('@')[0], target.AppName,
             target.Destination, reqCount, flight);
 
@@ -719,6 +752,7 @@ public sealed partial class ApplicationCenter
             var client = new AppNetworkClient(NetworkEgressPolicy, NetworkEgressNetwork, ResolveDevTransportOrigin);
 
             // 3a. Fetch authoritative format specification (GET /open/v1/format, unauthenticated).
+            RequireStillAllowed();
             var formatSent = await client.SendAsync(
                 target.Destination, TypesetFormatPath, "", "GET", null, null,
                 NetworkCaps, NetworkTimeout, linkedCts.Token).ConfigureAwait(false);
@@ -776,6 +810,7 @@ public sealed partial class ApplicationCenter
                 if (reqBodyBytes.Length > NetworkCaps.MaxRequestBytes)
                     throw new HostError("NETWORK_REQUEST_TOO_LARGE", 413);
 
+                RequireStillAllowed();
                 var sent = await client.SendAsync(
                     target.Destination, TypesetCheckPath, "", "POST", reqBodyBytes, "application/json",
                     NetworkCaps, NetworkTimeout, linkedCts.Token,
@@ -795,6 +830,7 @@ public sealed partial class ApplicationCenter
                         throw new HostError(errCode, StatusForNetworkError(errCode));
                     }
                     currentToken = refreshed.AccessToken;
+                    RequireStillAllowed();
                     sent = await client.SendAsync(
                         target.Destination, TypesetCheckPath, "", "POST", reqBodyBytes, "application/json",
                         NetworkCaps, NetworkTimeout, linkedCts.Token,
@@ -815,12 +851,13 @@ public sealed partial class ApplicationCenter
                 ParseVolumeCheckResponse(sent.Response.Body, vol, allIssues, allPreviews, ref allOk);
             }
 
-            // Re-verify Shiye generation is still active & consent wasn't revoked mid-flight.
+            // A result obtained under a withdrawn consent or an old generation is not kept.
             if (IsUnavailable || linkedCts.IsCancellationRequested ||
                 !StillLiveForDelivery(target.AppKey, target.Slot, target.Generation, target.Destination.Origin))
             {
                 throw new HostError("NETWORK_CANCELLED", 409);
             }
+            RequireStillAllowed();
 
             var checkedAt = NetworkClock.GetUtcNow().ToString("O");
             var effectiveDigest = string.IsNullOrEmpty(stagedDoc.ManuscriptDigest)
@@ -858,6 +895,11 @@ public sealed partial class ApplicationCenter
                 AccountDisplayName: target.AccountDisplayName,
                 Issues: allIssues.ToArray(),
                 Previews: allPreviews.ToArray());
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // The application stopped, not the caller.
+            throw new HostError("NETWORK_CANCELLED", 409);
         }
         catch (AppNetworkTransportException err)
         {
@@ -931,8 +973,11 @@ public sealed partial class ApplicationCenter
         {
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
-            if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.False)
-                allOk = false;
+            // A reply without a verdict proves nothing and must not read as passed.
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("ok", out var okEl) || okEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new HostError("TYPESET_UPSTREAM_FAILED", 502);
+            var before = allIssues.Count;
 
             if (root.TryGetProperty("issues", out var issuesEl) && issuesEl.ValueKind == JsonValueKind.Array)
             {
@@ -946,6 +991,13 @@ public sealed partial class ApplicationCenter
                     var fix = item.TryGetProperty("fix", out var fxEl) && fxEl.ValueKind == JsonValueKind.String ? fxEl.GetString() ?? "" : "";
                     allIssues.Add(new ManuscriptTypesetIssue(vol.Id, vol.Title, volume, line, code, msg, fix));
                 }
+            }
+
+            if (okEl.ValueKind == JsonValueKind.False)
+            {
+                // "Not ok" with nothing to fix cannot be shown to the user as either outcome.
+                if (allIssues.Count == before) throw new HostError("TYPESET_UPSTREAM_FAILED", 502);
+                allOk = false;
             }
 
             if (root.TryGetProperty("preview", out var prevEl) && prevEl.ValueKind == JsonValueKind.Object)

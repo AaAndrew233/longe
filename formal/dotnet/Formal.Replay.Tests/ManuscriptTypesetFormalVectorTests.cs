@@ -5,7 +5,7 @@ using Xunit;
 
 namespace Formal.Replay.Tests;
 
-/// <summary>M15-11 (#339 Part 2), Host R-90, Shiye R-21 / R-22, Workbench R-65.
+/// <summary>M15-11 (#339 Part 2), Host R-94, Shiye R-21 / R-22, Workbench R-65.
 /// Exhaustive replay of <c>Formal.ManuscriptTypeset</c> (328 vectors) against the real C#
 /// decision core <see cref="ManuscriptTypesetPolicy"/>.</summary>
 public sealed class ManuscriptTypesetFormalVectorTests
