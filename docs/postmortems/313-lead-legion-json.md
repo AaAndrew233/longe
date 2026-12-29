@@ -38,3 +38,9 @@
 复验回执原来没有记录目标。选择另一工作树又沿用原行动标识时，结算会沿用旧目标的采纳结果。现在宿主记录目标身份，执行前拒绝跨目标复用，旧回执缺少目标时也要求另用行动标识。
 
 - `tests/Longe.Agent.Tests/LegionSquadTests.cs` 的 CA41 覆盖同目标复验、换小队或行动、跨目标和旧回执。
+
+## 复核补充：旧工作台会话导出
+
+重签时自动登记的旧身份取决于签名前所用的开发包。本分支历次开发包有八个身份未登记，导致这些安装缺少导出入口。按历史清单的包名及公钥指纹补齐，并核对当前身份仍有效。
+
+- `tests/Longe.Host.Tests/LaunchTests.cs` 的 D27_PreviousMainIsRetiredButTheCurrentWorkbenchIsLive 检查这八个旧身份和当前工作台。
