@@ -18,6 +18,10 @@
 
 - [001-terminal-dispose-lock-deadlock.md](001-terminal-dispose-lock-deadlock.md) — `TerminalHub` 与核心宿主组件在持锁状态下同步进入异步释放并等待 `ContinueWith` 自旋死锁（PR #193）
 
+### Host / Lifecycle
+
+- [291-lifecycle-route.md](291-lifecycle-route.md) — 生命周期查询遗漏路由对拍与所有者鉴权（#280 / PR #291）
+
 ### Host / Storage
 
 - [002-storage-cleanup-corrupt-session-and-settings-conflict.md](002-storage-cleanup-corrupt-session-and-settings-conflict.md) — 会话日志受损时清理误删附件与在用练习副本，且后台回收推进偏好修订号打断设置保存（#160 / PR #170）
