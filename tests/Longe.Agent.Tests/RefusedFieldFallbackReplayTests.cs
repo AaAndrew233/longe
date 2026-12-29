@@ -618,7 +618,7 @@ public sealed class RefusedFieldFallbackReplayTests
         t.Call("provider", new { action = "applyCompat", route = "ds-gw", model = "ds" }, true);
 
         await using var reloaded = new ProviderHub(t.App, _ => new FixtureSecret());
-        var model = (RouteModel)reloaded.Find("ds-gw/ds")!;
+        var model = (RouteModel)reloaded.Find("ds-gw/ds", "low")!;
         if (refused == "output_config")
             Assert.Equal(["off", "high"], model.Descriptor.ReasoningEfforts.ToArray());
         else
@@ -628,7 +628,9 @@ public sealed class RefusedFieldFallbackReplayTests
         foreach (var request in gw.Seen.Skip(1))
         {
             using var body = JsonDocument.Parse(request.Body);
-            Assert.True(body.RootElement.TryGetProperty(accepted, out _));
+            Assert.True(body.RootElement.TryGetProperty(accepted, out var kept));
+            if (accepted == "thinking")
+                Assert.Equal("enabled", kept.GetProperty("type").GetString());
             Assert.False(body.RootElement.TryGetProperty(refused, out _));
         }
     }

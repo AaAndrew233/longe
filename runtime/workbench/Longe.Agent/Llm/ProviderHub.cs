@@ -1366,7 +1366,7 @@ internal sealed class RouteModel(ProviderHub hub,ProviderProfile route,ModelDesc
     {
         null=>hub.EffortFor(Id,model),
         ""=>model.DefaultReasoningEffort,
-        _=>ModelGroup.Nearest(effort,model.ReasoningEfforts) ?? model.DefaultReasoningEffort
+        _=>ModelCatalog.EffectiveEffort(route,model,effort) ?? model.DefaultReasoningEffort
     };
 
     public ModelProfile Profile=>new(Id,model.Name+" · "+route.Label,route.Label+" · "+route.EffectiveBaseUrl().AbsoluteUri,

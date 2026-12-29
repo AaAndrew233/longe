@@ -296,14 +296,28 @@ internal static class ModelCatalog
             CatalogFor(profile.Kind) ?? [];
     }
 
+    private static bool SwitchOnly(ProviderKind kind,LlmCompat compat)=>
+        kind==ProviderKind.DeepSeek && compat.SupportsReasoningEffort==false &&
+        compat.ThinkingFormat is null or "deepseek";
+
+    // An existing positive effort means enabled, even if its numeric nearest neighbour is off.
+    public static string? EffectiveEffort(ProviderProfile profile,ModelDescriptor model,string wanted)
+    {
+        if (SwitchOnly(profile.Kind,profile.ResolveCompat(model.Id)))
+        {
+            var disabled=wanted is "off" or "none";
+            return model.ReasoningEfforts.FirstOrDefault(level=>(level is "off" or "none")==disabled);
+        }
+        return ModelGroup.Nearest(wanted,model.ReasoningEfforts);
+    }
+
     // Capability overrides affect routing and presentation only. Persist the original descriptors.
     public static IReadOnlyList<ModelDescriptor> CatalogFor(ProviderProfile profile)
     {
         return ConfiguredCatalog(profile).Select(model=>{
             var compat=profile.ResolveCompat(model.Id);
             // With only a binary switch left, expose at most one configured level for each state.
-            if (profile.Kind==ProviderKind.DeepSeek && compat.SupportsReasoningEffort==false &&
-                compat.ThinkingFormat is null or "deepseek")
+            if (SwitchOnly(profile.Kind,compat))
             {
                 var levels=model.ReasoningEfforts;
                 var off=levels.FirstOrDefault(level=>level is "off" or "none");
