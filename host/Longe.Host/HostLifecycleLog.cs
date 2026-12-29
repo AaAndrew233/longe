@@ -561,7 +561,10 @@ internal sealed class HostLifecycleLog
     private void CompactAndAppend(string path, byte[] lineBytes)
     {
         var existing = ReadTailBytes(path, Math.Max((long)maxBytes * 2, (long)retainedTargetBytes * 2));
-        var budget = Math.Max(0, retainedTargetBytes - lineBytes.Length);
+        // Removing a torn suffix alone must not evict complete records.
+        var budget = existing.Length <= maxBytes - lineBytes.Length
+            ? existing.Length
+            : Math.Max(0, retainedTargetBytes - lineBytes.Length);
         var tail = SliceLineAlignedTail(existing, budget);
         var tempPath = Path.Combine(home, TempPrefix + Guid.NewGuid().ToString("N"));
         try

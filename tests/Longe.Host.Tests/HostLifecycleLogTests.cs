@@ -343,6 +343,20 @@ public sealed class HostLifecycleLogTests : IDisposable
     }
 
     [Fact]
+    public void TornTail_PreservesCompleteHistoryBelowCap()
+    {
+        var dir = NewProfileDir("torn-history");
+        var path = Path.Combine(dir, HostLifecycleLog.FileName);
+        const string line = "timestamp=2026-12-26T00:00:00.000Z pid=42 version=0.1.0 event=exit reason=normal exit_code=0 in_flight_count=0\n";
+        var history = string.Concat(Enumerable.Repeat(line, 7000));
+        File.WriteAllText(path, history + "torn");
+
+        var log = new HostLifecycleLog(dir, pid: 43, version: "0.1.0");
+        Assert.True(log.RecordLaunch("user-open"));
+        Assert.StartsWith(history + "timestamp=", File.ReadAllText(path), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void VolumeCap_Exceeding1MiB_CompactsToLatestHalfOnLineBoundaries()
     {
         var dir = NewProfileDir("cap-1mib");
