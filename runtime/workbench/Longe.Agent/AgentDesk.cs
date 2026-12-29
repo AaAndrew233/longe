@@ -402,6 +402,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
             foreach (var job in active.Values.ToArray())
                 Cancel(job,"MODULE_CHANGED");
             CancelAllColdReviews();
+            CancelAllHostVerifies();
             foreach (var id in log.List())
             {
                 try
