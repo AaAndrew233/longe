@@ -204,6 +204,10 @@ internal static class AnthropicMessagesWire
             {
                 if (++frames>131_072) throw new ModelError("BAD_STREAM");
                 var root=Sse.Parse(data);
+                if (frames==1 && !root.TryGetProperty("type",out _) &&
+                    root.TryGetProperty("error",out var firstError) && firstError.ValueKind==JsonValueKind.Object &&
+                    detectRefusedSseError?.Invoke(kind,data) is { Count:>0 } untypedFields)
+                    throw new RefusedFieldSignal(untypedFields);
                 var type=root.GetProperty("type").GetString();
                 if (kind!=null && kind!=type) throw new ModelError("BAD_STREAM");
                 switch (type)

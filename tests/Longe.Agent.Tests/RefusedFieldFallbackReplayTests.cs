@@ -513,13 +513,17 @@ public sealed class RefusedFieldFallbackReplayTests
         Assert.Empty(p.GetProperty("refusedFallbacks").EnumerateArray());
     }
 
-    [Fact]
-    public async Task AnthropicWire_DropsNativeCacheControlAndThinkingWhenRefused_AndSolidifiesCompat()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnthropicWire_DropsNativeCacheControlAndThinkingWhenRefused_AndSolidifiesCompat(bool untypedSse)
     {
         await using var gw = new StrictGateway((path, root) =>
         {
             if (root.GetRawText().Contains("\"cache_control\"", StringComparison.Ordinal))
-                return (422, "application/json", """{"detail":[{"type":"extra_forbidden","loc":["body","system",0,"cache_control"],"msg":"Extra inputs are not permitted"}]}""");
+                return untypedSse
+                    ? (200, "text/event-stream", SseData(new { error = new { message = "Unknown parameter: cache_control" } }))
+                    : (422, "application/json", """{"detail":[{"type":"extra_forbidden","loc":["body","system",0,"cache_control"],"msg":"Extra inputs are not permitted"}]}""");
             if (root.TryGetProperty("thinking", out _))
                 return (400, "application/json", "Unknown parameter: 'thinking'");
             return (200, "text/event-stream", AnthropicOkStream("Anthropic降级成功"));
