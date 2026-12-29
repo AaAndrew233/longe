@@ -30,13 +30,11 @@ internal sealed class ShellPipe : IAsyncDisposable
     internal const int MaxFrameBytes = 64 * 1024;
     internal const int MaxIdLength = 64;
 
-    private static readonly JsonSerializerOptions WireJson = new(JsonSerializerDefaults.Web)
-    {
-        PropertyNameCaseInsensitive = false,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        AllowDuplicateProperties = false,
-        NumberHandling = JsonNumberHandling.Strict
-    };
+    internal static IEnumerable<string> InboundMethods => AllowedInboundMethods.Order(StringComparer.Ordinal);
+
+    private static JsonElement Encode(object value) =>
+        JsonSerializer.SerializeToElement(value, HostJsonContext.Pipe.GetTypeInfo(value.GetType())
+            ?? throw new InvalidOperationException("Unsupported pipe payload."));
 
     private static readonly HashSet<string> AllowedInboundMethods = new(StringComparer.Ordinal)
     {
@@ -69,7 +67,7 @@ internal sealed class ShellPipe : IAsyncDisposable
 
     internal async Task SendHandoffAsync(int port, string instance, string version, string ticket)
     {
-        var payload = JsonSerializer.SerializeToUtf8Bytes(new { port, instance, version, ticket }, WireJson);
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new PipeHandoff(port, instance, version, ticket), HostJsonContext.Pipe.PipeHandoff);
         await WriteLineRawAsync(payload, stop.Token);
     }
 
@@ -91,7 +89,7 @@ internal sealed class ShellPipe : IAsyncDisposable
         {
             var paramEl = parameters is null
                 ? (JsonElement?)null
-                : JsonSerializer.SerializeToElement(parameters, WireJson);
+                : Encode(parameters);
             var frame = new PipeFrame(Id: id, Kind: "request", Method: method, Params: paramEl);
             await WriteFrameAsync(frame, token);
             using var reg = token.Register(() => tcs.TrySetCanceled(token));
@@ -110,13 +108,13 @@ internal sealed class ShellPipe : IAsyncDisposable
 
     internal Task SendEventAsync(string eventName, object? payload, CancellationToken token = default)
     {
-        var el = payload is null ? (JsonElement?)null : JsonSerializer.SerializeToElement(payload, WireJson);
+        var el = payload is null ? (JsonElement?)null : Encode(payload);
         return WriteFrameAsync(new PipeFrame(Id: "evt-" + Guid.NewGuid().ToString("N")[..12], Kind: "event", Event: eventName, Payload: el), token);
     }
 
     private async Task WriteFrameAsync(PipeFrame frame, CancellationToken token)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(frame, WireJson);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(frame, HostJsonContext.Pipe.PipeFrame);
         if (bytes.Length > MaxFrameBytes)
             throw new HostError("BAD_INPUT", 400);
         await WriteLineRawAsync(bytes, token);
@@ -202,7 +200,7 @@ internal sealed class ShellPipe : IAsyncDisposable
         PipeFrame? frame;
         try
         {
-            frame = JsonSerializer.Deserialize<PipeFrame>(raw, WireJson);
+            frame = JsonSerializer.Deserialize<PipeFrame>(raw, HostJsonContext.Pipe.PipeFrame);
         }
         catch (JsonException)
         {
@@ -273,12 +271,12 @@ internal sealed class ShellPipe : IAsyncDisposable
         if (Volatile.Read(ref closed) != 0) return;
         try
         {
-            var resultEl = result is null ? (JsonElement?)null : JsonSerializer.SerializeToElement(result, WireJson);
+            var resultEl = result is null ? (JsonElement?)null : Encode(result);
             var reply = new PipeFrame(Id: id, Kind: "response", Ok: ok, Result: resultEl, Error: error);
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(reply, WireJson);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(reply, HostJsonContext.Pipe.PipeFrame);
             if (bytes.Length > MaxFrameBytes)
                 bytes = JsonSerializer.SerializeToUtf8Bytes(
-                    new PipeFrame(id, "response", Ok: false, Error: "FRAME_TOO_LARGE"), WireJson);
+                    new PipeFrame(id, "response", Ok: false, Error: "FRAME_TOO_LARGE"), HostJsonContext.Pipe.PipeFrame);
             await WriteLineRawAsync(bytes, stop.Token);
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
@@ -294,7 +292,7 @@ internal sealed class ShellPipe : IAsyncDisposable
         {
             try
             {
-                await SendEventAsync("protocol.error", new { code }, stop.Token);
+                await SendEventAsync("protocol.error", new ErrorPayload(code), stop.Token);
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or HostError) { }
         });

@@ -108,7 +108,7 @@ public sealed partial class AgentDesk
         var s=log.Read(Wire.RequireId(input.Session));
         if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
         var wt=NeedsWorktreeChoice(s) ?? throw new DeskError("STALE");
-        return new {s.Seq,parentWorkspace=wt.ParentWorkspaceId,parentRoot=wt.ParentRootPath,branch=wt.BranchName};
+        return new WorktreeResumeView(s.Seq, wt.ParentWorkspaceId, wt.ParentRootPath, wt.BranchName);
     }
 
     private object ChooseWorktreeResume(WorktreeChoiceInput input)
@@ -126,11 +126,11 @@ public sealed partial class AgentDesk
                     throw new DeskError("WORKTREE_REBUILD_FAILED");
                 var rebuilt=managedWorktrees.FindByWorkspace(s.Workspace)!;
                 Remember(rebuilt.EffectiveWorkspaceId ?? rebuilt.WorkspaceId,WorktreeAutoCleanup.Normalize(rebuilt.WorktreePath));
-                return new {ok=true,choice="rebuild",branch=rebuilt.BranchName,path=rebuilt.WorktreePath};
+                return new WorktreeChoiceView(true, "rebuild", rebuilt.BranchName, rebuilt.WorktreePath);
             case "parent":
                 var consent=new Dictionary<string,long>(wt.ParentConsentSessions ?? [],StringComparer.Ordinal) {[s.Id]=s.Seq};
                 managedWorktrees.Upsert(wt with {ParentConsentSessions=consent});
-                return new {ok=true,choice="parent",parentWorkspace=wt.ParentWorkspaceId};
+                return new WorktreeChoiceView(true, "parent", ParentWorkspace: wt.ParentWorkspaceId);
             default:
                 throw new DeskError("BAD_INPUT");
         }
@@ -624,6 +624,14 @@ public sealed partial class AgentDesk
             if (resourceGrants.Remove(sessionId,out var grants))
                 foreach (var g in grants)
                     if (!g.Revoked) g.MarkRevoked(0,Now);
+        }
+        ForgetWriteChoices(sessionId);
+        lock (resourceWriteSync)
+        {
+            if (resourceWriteGrants.Remove(sessionId,out var wGrants))
+                foreach (var g in wGrants)
+                    if (!g.Revoked) g.MarkRevoked(0);
+            resourceWriteCards.Remove(sessionId);
         }
     }
 

@@ -38,7 +38,7 @@ public sealed record Registry(
             Receipts.LastOrDefault(x => x is { Action:"uninstall",Phase:"applied" })?.Revision ?? 0);
 
     internal static string HashCopy(SignedBundle? bundle) =>
-        VerifiedPackage.Hash(JsonSerializer.SerializeToUtf8Bytes(bundle, DevelopmentProfile.Json));
+        VerifiedPackage.Hash(JsonSerializer.SerializeToUtf8Bytes(bundle, CoreJsonContext.Strict.SignedBundle));
 
     internal bool Valid(string identity)
     {

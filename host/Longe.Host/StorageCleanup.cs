@@ -160,6 +160,7 @@ internal sealed class StorageCleaner : IAsyncDisposable
     private enum CleanerPhase { Active, Disposing, Disposed }
 
     private readonly string home;
+    internal string Home => home;
     private readonly StorageHealth health;
     private readonly ShellSettings settings;
     private readonly Func<string> getStore;
@@ -397,7 +398,7 @@ internal sealed class StorageCleaner : IAsyncDisposable
         app.MapPost("/api/storage/sessions/delete", (StorageDeleteSessionInput input,HttpRequest request) =>
         {
             if (request.Headers["X-Longe-Client"]!="ui") throw new HostError("DENIED",403);
-            return Results.Json(cleaner.DeleteArchivedSession(input));
+            return Results.Json(cleaner.DeleteArchivedSession(input), HostJsonContext.Strict.StorageDeleteSessionResult);
         });
     }
 

@@ -55,7 +55,7 @@ public sealed partial class AgentDesk
         };
         if (change.Kind=="archive") AppendArchive(s);
         else log.Append(s,change);
-        return new {s.Seq};
+        return new SeqView(s.Seq);
     }
 
     private void AppendArchive(Conversation s)
@@ -79,6 +79,15 @@ public sealed partial class AgentDesk
                 foreach (var g in grants)
                     if (!g.Revoked) g.MarkRevoked(0, Now);
         }
+        ForgetWriteChoices(id);
+        lock (resourceWriteSync)
+        {
+            if (resourceWriteGrants.TryGetValue(id, out var wGrants))
+                foreach (var g in wGrants)
+                    if (!g.Revoked) g.MarkRevoked(0);
+        }
+        VoidPendingWriteCards(id, null, revoked: true, generationChanged: false, wiringBroken: false,
+            "REVOKED", "会话已归档或恢复，原有写入授权与待决差异卡已作废。");
         access.Remove(id);
         ClearUploadsForSession(id);
     }
@@ -109,10 +118,10 @@ public sealed partial class AgentDesk
         {
             "createTag"=>FromTag(org.CreateTag(input.ExpectedOrgRevision,input.Name ?? "",facts)),
             "renameTag"=>FromTag(org.RenameTag(input.ExpectedOrgRevision,input.TagId ?? "",input.Name ?? "",facts)),
-            "reorderTags"=>new { orgRevision=org.ReorderTags(input.ExpectedOrgRevision,input.TagIds ?? throw new DeskError("BAD_INPUT"),facts) },
+            "reorderTags"=>new OrgRevisionReply(org.ReorderTags(input.ExpectedOrgRevision,input.TagIds ?? throw new DeskError("BAD_INPUT"),facts)),
             "deleteTag"=>FromDeleteTag(org.DeleteTag(input.ExpectedOrgRevision,input.TagId ?? "",facts)),
-            "setSessionTags"=>new { orgRevision=org.SetSessionTags(input.ExpectedOrgRevision,input.Session ?? "",input.TagIds ?? [],facts) },
-            "setPendingIntent"=>new { orgRevision=org.SetPendingIntent(input.ExpectedOrgRevision,input.Session ?? "",input.GroupId,input.TagIds,facts) },
+            "setSessionTags"=>new OrgRevisionReply(org.SetSessionTags(input.ExpectedOrgRevision,input.Session ?? "",input.TagIds ?? [],facts)),
+            "setPendingIntent"=>new OrgRevisionReply(org.SetPendingIntent(input.ExpectedOrgRevision,input.Session ?? "",input.GroupId,input.TagIds,facts)),
             "createGroup"=>FromGroup(org.CreateGroup(input.ExpectedOrgRevision,input.Name ?? "",input.Sessions ?? [],input.PreferredTagId,facts)),
             "renameGroup"=>FromGroup(org.RenameGroup(input.ExpectedOrgRevision,input.GroupId ?? "",input.Name ?? "",facts)),
             "pinGroup"=>FromGroup(org.PinGroup(input.ExpectedOrgRevision,input.GroupId ?? "",input.Pinned ?? throw new DeskError("BAD_INPUT"),facts)),
@@ -125,11 +134,11 @@ public sealed partial class AgentDesk
         };
     }
 
-    private static object FromTag((SessionTagRecord Tag,long OrgRevision) r)=>new { tag=r.Tag,orgRevision=r.OrgRevision };
-    private static object FromDeleteTag((long OrgRevision,int AffectedSessions) r)=>new { orgRevision=r.OrgRevision,affectedSessions=r.AffectedSessions };
-    private static object FromGroup((SessionGroupRecord Group,long OrgRevision) r)=>new { group=r.Group,orgRevision=r.OrgRevision };
-    private static object FromRemove((long OrgRevision,bool Disbanded,string GroupId) r)=>new { orgRevision=r.OrgRevision,disbanded=r.Disbanded,groupId=r.GroupId };
-    private static object FromDisband((long OrgRevision,GroupDisbandSnapshot Snapshot) r)=>new { orgRevision=r.OrgRevision,snapshot=r.Snapshot };
+    private static object FromTag((SessionTagRecord Tag,long OrgRevision) r)=>new OrgTagReply(r.Tag,r.OrgRevision);
+    private static object FromDeleteTag((long OrgRevision,int AffectedSessions) r)=>new OrgDeleteReply(r.OrgRevision,r.AffectedSessions);
+    private static object FromGroup((SessionGroupRecord Group,long OrgRevision) r)=>new OrgGroupReply(r.Group,r.OrgRevision);
+    private static object FromRemove((long OrgRevision,bool Disbanded,string GroupId) r)=>new OrgRemoveReply(r.OrgRevision,r.Disbanded,r.GroupId);
+    private static object FromDisband((long OrgRevision,GroupDisbandSnapshot Snapshot) r)=>new OrgDisbandReply(r.OrgRevision,r.Snapshot);
 
     private object ArchiveGroup(OrganizationInput input)
     {
@@ -143,7 +152,7 @@ public sealed partial class AgentDesk
         if (!check.Ok) throw new DeskError(check.ErrorCode ?? "STALE");
 
         var archived=new List<string>();
-        var failed=new List<object>();
+        var failed=new List<OrgFailure>();
         var remaining=new List<string>();
         string? stopped=null;
         for (var i=0;i<check.TargetSessions.Length;i++)
@@ -168,19 +177,19 @@ public sealed partial class AgentDesk
             }
             catch (DeskError e)
             {
-                failed.Add(new { session=sid, code=e.Code });
+                failed.Add(new OrgFailure(sid,e.Code));
                 for (var j=i+1;j<check.TargetSessions.Length;j++) remaining.Add(check.TargetSessions[j]);
                 break;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
                 var code=binding.Space.Report(ex,"sessions") ? StorageRules.Code : "STORAGE";
-                failed.Add(new { session=sid, code });
+                failed.Add(new OrgFailure(sid,code));
                 for (var j=i+1;j<check.TargetSessions.Length;j++) remaining.Add(check.TargetSessions[j]);
                 break;
             }
         }
-        return new { archived, failed, remaining, stopped, orgRevision=input.ExpectedOrgRevision };
+        return new OrgArchiveReply(archived, failed, remaining, stopped, input.ExpectedOrgRevision);
     }
 
     private object Fork(ForkInput input)
@@ -203,21 +212,14 @@ public sealed partial class AgentDesk
         {
             sync=new ForkOrgSyncResult(false,null,"STORAGE",0);
         }
-        return new
-        {
-            session=child.Id,
-            child.Seq,
-            groupId=sync.GroupId,
-            groupAttachSkipped=sync.GroupAttachSkipped,
-            orgRevision=sync.OrgRevision
-        };
+        return new OrgForkReply(child.Id, child.Seq, sync.GroupId, sync.GroupAttachSkipped, sync.OrgRevision);
     }
 
     // Search visible local history only. A previous unsent edit must not return as a result.
     private object Search(SearchInput input)
     {
         var term=Wire.Plain(input.Query,160).Trim();
-        var matches=new List<object>();
+        var matches=new List<SearchMatchView>();
         bool Match(string? text)=>text?.Contains(term,StringComparison.OrdinalIgnoreCase)==true;
         var loaded=new List<(string Id,Conversation Conv)>();
         var facts=new Dictionary<string,OrganizationSessionFact>(StringComparer.Ordinal);
@@ -253,9 +255,9 @@ public sealed partial class AgentDesk
                 orgSnap.SessionTags.TryGetValue(id,out var tids) &&
                 tids.Any(tid=>tagNames.TryGetValue(tid,out var tname) && Match(tname));
             if (hit==null && !Match(s.ListTitle) && !Match(s.Draft) && !Match(s.Project) && !groupMatch && !tagMatch) continue;
-            matches.Add(new {session=id,at=hit?.Seq});
+            matches.Add(new SearchMatchView(id,hit?.Seq));
         }
-        return new {matches,input.Tag};
+        return new SearchResultsView(matches.ToArray(),input.Tag);
     }
 
     // S-12, D-106 / R-56 §5. Only the user's deliberate, local insertion into a draft can cross
@@ -270,8 +272,8 @@ public sealed partial class AgentDesk
         var currentFact=facts.TryGetValue(current.Id,out var cf) ? cf : FactFrom(current.Id,current);
         if (!org.CanReference(facts,sourceFact,currentFact))
             throw new DeskError("DENIED");
-        return new {source.Title,items=ContextView.Candidates(source)
-            .Where(r=>r.Kind is "answer" or "accepted" or "plan").TakeLast(24)};
+        return new ReferenceView(source.Title,ContextView.Candidates(source)
+            .Where(r=>r.Kind is "answer" or "accepted" or "plan").TakeLast(24).ToArray());
     }
 
     // S-1. The owner can bind a folder without previewing or sending any contents.
@@ -287,7 +289,7 @@ public sealed partial class AgentDesk
         if (s.Workspace.Length!=0)
         {
             Remember(s.Workspace,root.Root);
-            return new {s.Seq};
+            return new SeqView(s.Seq);
         }
         log.Append(s,new Note("project",Workspace:root.Workspace,Project:Path.GetFileName(root.Root),
             Links:ProjectLinks(root)));
@@ -300,16 +302,8 @@ public sealed partial class AgentDesk
         {
             sync=new LinkProjectOrgSyncResult(false,null,null,false,true,0);
         }
-        return new
-        {
-            s.Seq,
-            detached=sync.Detached,
-            detachedFromGroupId=sync.DetachedFromGroupId,
-            detachedFromGroupName=sync.DetachedFromGroupName,
-            groupDisbanded=sync.GroupDisbanded,
-            organizationSyncPending=sync.OrganizationSyncPending,
-            orgRevision=sync.OrgRevision
-        };
+        return new OrgLinkReply(s.Seq, sync.Detached, sync.DetachedFromGroupId, sync.DetachedFromGroupName,
+            sync.GroupDisbanded, sync.OrganizationSyncPending, sync.OrgRevision);
     }
 
     // D-87, R-22. Persisted owner-only mapping (workspace -> canonical root) so bound projects stay
@@ -364,7 +358,7 @@ public sealed partial class AgentDesk
         try
         {
             if (LocalPathProbe.InspectKind(ProjectRootsFile)==null) return;
-            var saved=JsonSerializer.Deserialize<Dictionary<string,string>>(Wire.Read(ProjectRootsFile,256*1024),Wire.Json);
+            var saved=JsonSerializer.Deserialize(Wire.Read(ProjectRootsFile,256*1024),AgentJsonContext.Strict.DictionaryStringString);
             if (saved==null) return;
             foreach (var (workspace,rawRoot) in saved)
             {
@@ -401,7 +395,7 @@ public sealed partial class AgentDesk
             var persisted=workspaces.Where(kv=>!kv.Key.Tutorial)
                 .ToDictionary(kv=>kv.Key.Id,kv=>kv.Value.Root,StringComparer.Ordinal);
             OwnerOnlyPath.EnsureDirectory(Path.GetDirectoryName(ProjectRootsFile)!);
-            Wire.Write(ProjectRootsFile,JsonSerializer.SerializeToUtf8Bytes(persisted,Wire.Json));
+            Wire.Write(ProjectRootsFile,JsonSerializer.SerializeToUtf8Bytes(persisted,AgentJsonContext.Strict.DictionaryStringString));
             rootsUnsaved=false;
             return true;
         }
@@ -443,15 +437,15 @@ public sealed partial class AgentDesk
     {
         var s=log.Read(input.Session);
         if (!s.Archived && NeedsWorktreeChoice(s)==null &&
-            TryResolveManagedWorktree(s,out var resolved,out _)) return new {root=resolved};
-        if (!TryGetPresentWorkspace(s.Workspace,s.Tutorial,out var root)) return new {};
+            TryResolveManagedWorktree(s,out var resolved,out _)) return new CurrentFolderView(resolved);
+        if (!TryGetPresentWorkspace(s.Workspace,s.Tutorial,out var root)) return new CurrentFolderView();
         try
         {
             ProjectSelection.Prepare(new(s.Id,root,[]),s.Model,s.Workspace,Now);
-            return new {root};
+            return new CurrentFolderView(root);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DeskError)
-        { MarkWorkspaceMoved(s.Workspace,s.Tutorial,root);return new {}; }
+        { MarkWorkspaceMoved(s.Workspace,s.Tutorial,root);return new CurrentFolderView(); }
     }
 
     // R-5. Reading from a preview is not a grant. Only return the explicitly selected
@@ -462,6 +456,6 @@ public sealed partial class AgentDesk
         var grant=View(s).Grant;
         if (grant.Revision!=input.Revision || s.Archived) throw new DeskError("STALE");
         var material=grant.Read(Wire.RequireId(input.Id));
-        return new {material.Source,material.Text};
+        return new MaterialView(material.Source,material.Text);
     }
 }

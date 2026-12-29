@@ -91,17 +91,17 @@ public sealed class ImageDimensionLimitTests
                         if (path.EndsWith("/messages",StringComparison.Ordinal))
                         {
                             output=
-                                "event: message_start\ndata: "+Wire.Text(new {type="message_start",message=new {usage=new {input_tokens=20,output_tokens=1}}})+"\n\n"+
-                                "event: content_block_start\ndata: "+Wire.Text(new {type="content_block_start",index=0,content_block=new {type="text",text=ReplyText}})+"\n\n"+
-                                "event: content_block_stop\ndata: "+Wire.Text(new {type="content_block_stop",index=0})+"\n\n"+
-                                "event: message_delta\ndata: "+Wire.Text(new {type="message_delta",delta=new {stop_reason="end_turn"},usage=new {output_tokens=5}})+"\n\n"+
-                                "event: message_stop\ndata: "+Wire.Text(new {type="message_stop"})+"\n\n";
+                                "event: message_start\ndata: "+TestWire.Text(new {type="message_start",message=new {usage=new {input_tokens=20,output_tokens=1}}})+"\n\n"+
+                                "event: content_block_start\ndata: "+TestWire.Text(new {type="content_block_start",index=0,content_block=new {type="text",text=ReplyText}})+"\n\n"+
+                                "event: content_block_stop\ndata: "+TestWire.Text(new {type="content_block_stop",index=0})+"\n\n"+
+                                "event: message_delta\ndata: "+TestWire.Text(new {type="message_delta",delta=new {stop_reason="end_turn"},usage=new {output_tokens=5}})+"\n\n"+
+                                "event: message_stop\ndata: "+TestWire.Text(new {type="message_stop"})+"\n\n";
                         }
                         else
                         {
                             output=
-                                "data: "+Wire.Text(new {choices=new[]{new {index=0,delta=new {content=ReplyText},finish_reason="stop"}}})+"\n\n"+
-                                "data: "+Wire.Text(new {choices=Array.Empty<object>(),usage=new {prompt_tokens=20,completion_tokens=5}})+"\n\n"+
+                                "data: "+TestWire.Text(new {choices=new[]{new {index=0,delta=new {content=ReplyText},finish_reason="stop"}}})+"\n\n"+
+                                "data: "+TestWire.Text(new {choices=Array.Empty<object>(),usage=new {prompt_tokens=20,completion_tokens=5}})+"\n\n"+
                                 "data: [DONE]\n\n";
                         }
                         var bytes=Wire.Utf8.GetBytes(output);
