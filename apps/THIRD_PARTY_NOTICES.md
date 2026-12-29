@@ -7,9 +7,7 @@
 | `YamlDotNet.dll` | [YamlDotNet](https://www.nuget.org/packages/YamlDotNet/18.1.2) 18.1.2 | Copyright (c) Antoine Aubry and contributors | MIT | 读 `SKILL.md` 开头的声明 |
 | `Microsoft.Extensions.AI.Abstractions.dll` | [Microsoft.Extensions.AI.Abstractions](https://www.nuget.org/packages/Microsoft.Extensions.AI.Abstractions/10.9.0) 10.9.0 | © Microsoft Corporation. All rights reserved. | MIT | 只因 `Longe.Core.Contracts` 引用它而带上，技能库不调用模型 |
 
-工作台正文工具调用识别、下一步动作识别与测试向量参考 [yetone/alma](https://github.com/yetone/alma/blob/5e3ffa4251efebffe32a1e52a1af7836df50fbcd/LICENSE)（MIT，Copyright (c) 2025-2026 yetone）。
-
-以上三者的许可正文相同：
+两者的许可原文相同：
 
 ```
 Permission is hereby granted, free of charge, to any person obtaining a copy

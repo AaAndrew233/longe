@@ -3,7 +3,7 @@
 // at commit 5e3ffa4251efebffe32a1e52a1af7836df50fbcd (MIT License):
 //   - https://github.com/yetone/alma/blob/5e3ffa4251efebffe32a1e52a1af7836df50fbcd/electron/announced-next-step.ts
 //
-// MIT License — Copyright (c) 2025-2026 yetone. See apps/THIRD_PARTY_NOTICES.md.
+// MIT License — Copyright (c) 2025-2026 yetone. See THIRD-PARTY-NOTICES.md.
 //
 // Longe adaptation (#277 Tier A, R-3, T-94):
 // Pure text-only classifier used to flag turns that completed normally without tool calls
