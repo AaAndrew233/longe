@@ -182,4 +182,22 @@ public sealed class ProviderErrorClassTests
         Assert.Equal(("QUOTA", false), (quotaGuarded.Code, quotaGuarded.Retryable));
         Assert.NotEqual("QUOTA", quotaBypassed.Code);
     }
+
+    // R-8, D-108 (#275). The numbers come from upstream; one too large for a date only loses the recovery time.
+    [Theory]
+    [InlineData("usage limit reached, resets in 99999999999999999999 hours", null)]
+    [InlineData("usage limit reached, resets in 9999999999999 hours", null)]
+    [InlineData("usage limit reached, retry after: 99999999999999999999999 hours", null)]
+    [InlineData("用量已达上限，99999999999999999999 小时后恢复", null)]
+    [InlineData("usage limit reached until 0001-01-01 00:00 UTC+8", null)]
+    [InlineData("usage limit reached", "9223372036854775807")]
+    [InlineData("usage limit reached", "99999999999999999999h")]
+    public void ResetTime_OutOfRangeNumbersKeepQuotaWithoutARecoveryTime(string body, string? header)
+    {
+        var now = new DateTimeOffset(2026, 12, 29, 0, 0, 0, TimeSpan.Zero);
+        var headers = header == null ? null : new Dictionary<string, string> { ["x-quota-reset"] = header };
+        var result = ProviderErrorClass.Classify(429, headers, body, now: now);
+        Assert.Equal("QUOTA", result.Code);
+        Assert.Null(result.ResetAt);
+    }
 }

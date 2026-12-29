@@ -247,7 +247,19 @@ public static class ProviderErrorClass
         return TryParseResetFromText(text, now);
     }
 
-    public static DateTimeOffset? TryParseResetFromText(string text, DateTimeOffset now)
+    // Upstream controls every digit here. A number that no date can hold means "no recovery time",
+    // never a failure of the classifier itself.
+    public static DateTimeOffset? TryParseResetFromText(string text, DateTimeOffset now) =>
+        OrNullWhenOutOfRange(ParseResetText, text, now);
+
+    private static DateTimeOffset? OrNullWhenOutOfRange(
+        Func<string, DateTimeOffset, DateTimeOffset?> parse, string text, DateTimeOffset now)
+    {
+        try { return parse(text, now); }
+        catch (Exception ex) when (ex is OverflowException or ArgumentOutOfRangeException) { return null; }
+    }
+
+    private static DateTimeOffset? ParseResetText(string text, DateTimeOffset now)
     {
         if (string.IsNullOrWhiteSpace(text))
             return null;
@@ -362,7 +374,10 @@ public static class ProviderErrorClass
         return null;
     }
 
-    private static DateTimeOffset? TryParseResetHeaderValue(string raw, DateTimeOffset now)
+    private static DateTimeOffset? TryParseResetHeaderValue(string raw, DateTimeOffset now) =>
+        OrNullWhenOutOfRange(ParseResetHeader, raw, now);
+
+    private static DateTimeOffset? ParseResetHeader(string raw, DateTimeOffset now)
     {
         var trimmed = raw.Trim();
         if (trimmed.Length == 0)

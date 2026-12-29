@@ -164,6 +164,8 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     // #228, Host R-58. Ordered URI pointers ONLY (never 600-char card summaries) + monotonic sensitivity watermark.
     string[]? ReferencedUris=null,
     SensitivityLevel? ReferenceWatermark=null,
+    // R-3, T-94 (#277 Tier A). Short summary of an announced-but-unexecuted next step on terminal answer.
+    string? AnnouncedAction=null,
     // D-108 (#273, #274, #275). Closed-set Longe-formatted summary & optional quota recovery time (NEVER upstream raw text, R-8).
     string? Detail=null,
     DateTimeOffset? ResetAt=null,

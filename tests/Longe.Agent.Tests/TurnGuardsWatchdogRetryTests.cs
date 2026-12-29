@@ -835,6 +835,31 @@ public sealed class TurnGuardsWatchdogRetryTests
         Assert.False(srcAfter.TryGetProperty("until", out var untilProp), untilProp.ToString());
     }
 
+    // D-108 (#275). A weekly quota can rest for days. A request sent afterwards and answered shows a top-up worked.
+    [Fact]
+    public async Task Issue275_SuccessSentAfterQuotaLiftsTheCooldown()
+    {
+        var handler = new ScriptedHttpHandler((_, n, _) => Task.FromResult(n switch
+        {
+            1 => new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                { Content = new StringContent("{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"resets in 120 hours\"}}") },
+            2 => new HttpResponseMessage(HttpStatusCode.TooManyRequests) { Content = new StringContent("{}") },
+            _ => SseTextResponse(ChatChunk(new { choices = new[] { new { index = 0, delta = new { content = "ok" }, finish_reason = "stop" } } }) + "data: [DONE]\n\n")
+        }));
+        var (t, hub, _) = await CreateProviderSessionAsync(handler, new ManualClock());
+        await using var session = t;
+        hub.Update(J(new { action = "save", route = "q1", profile = new { kind = "openai-compatible", api = Protocols.Chat,
+            baseURL = "http://127.0.0.1:9201/v1", models = new object[] { new { id = "m" } } } }));
+        var model = Assert.IsType<RouteModel>(hub.Find("q1/m"));
+        var turn = new Turn("s","j","1/1/x",Stage.Answer,"q",[new("user","q")],[],null,[]);
+        Assert.Equal("QUOTA", (await Assert.ThrowsAsync<ModelError>(() => model.BeginAsync(turn, _ => {}, default))).Code);
+        // A short rate limit does not prove that the quota is back.
+        Assert.Equal("RATE_LIMIT", (await Assert.ThrowsAsync<ModelError>(() => model.BeginAsync(turn, _ => {}, default))).Code);
+        Assert.Equal("quota", hub.BlockOf(model));
+        await model.BeginAsync(turn, _ => {}, default);
+        Assert.Null(hub.BlockOf(model));
+    }
+
     [Fact]
     public async Task Issue275_LateSuccessCannotClearConcurrentQuota()
     {

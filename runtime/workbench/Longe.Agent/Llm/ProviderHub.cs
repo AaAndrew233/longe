@@ -50,10 +50,9 @@ internal sealed class ProviderHub : IAsyncDisposable
     private readonly HashSet<Task> probes=[];
     private readonly HashSet<Task> inFlight=[];
     private readonly Dictionary<string,Health> health=new(StringComparer.Ordinal);
+    private long sends;
     private readonly Dictionary<string,GroupMemory> memories=new(StringComparer.Ordinal);
-    // #227: Endpoint+model cache_control rejection memory keyed by (profile.Fingerprint, wireModel).
-    private readonly CacheControlRejectionCache cacheControlRejections=new();
-    private readonly Dictionary<string,HashSet<string>> routeFingerprints=new(StringComparer.Ordinal);
+    private readonly RefusedFieldMemory refusedFields=new();
     private readonly TimeProvider clock;
     private readonly LocalStallMonitor stallMonitor;
     private ProviderSettings settings=ProviderSettings.Empty;
@@ -207,7 +206,24 @@ internal sealed class ProviderHub : IAsyncDisposable
         Wire.Write(KeysFile,JsonSerializer.SerializeToUtf8Bytes(keys.Order(StringComparer.Ordinal).ToArray(),AgentJsonContext.Strict.StringArray));
     }
 
+    // New conversations persist the configured preference so removing compat restores it.
     internal ModelSelection? Default { get { lock (gate) return settings.Default; } }
+
+    private ModelSelection? EffectiveDefault
+    {
+        get
+        {
+            lock (gate)
+            {
+                var selected=settings.Default;
+                if (selected?.ReasoningEffort is not { } wanted ||
+                    !settings.Profiles.TryGetValue(selected.Provider,out var profile) ||
+                    ModelCatalog.Resolve(profile,selected.Model) is not { } model)
+                    return selected;
+                return selected with { ReasoningEffort=ModelCatalog.EffectiveEffort(profile,model,wanted) };
+            }
+        }
+    }
     internal bool HasProviders { get { lock (gate) return settings.Profiles.Count>0; } }
     // D-43 / R-33. Raised outside gate with the affected route (or null for order) so UsageService drops stale readings.
     internal event Action<string?>? Changed;
@@ -386,6 +402,7 @@ internal sealed class ProviderHub : IAsyncDisposable
     private sealed class Health
     {
         internal int Running,Failures;
+        internal long QuotaAt;
         internal string? Code;
         internal DateTimeOffset? Until;
     }
@@ -464,7 +481,7 @@ internal sealed class ProviderHub : IAsyncDisposable
 
     private Health HealthOf(string id)=>health.TryGetValue(id,out var h) ? h : health[id]=new();
 
-    private void Settle(string route,string id,string fingerprint,long keyRevision,ModelError? error)
+    private void Settle(string route,string id,string fingerprint,long keyRevision,long sent,ModelError? error)
     {
         lock (gate)
         {
@@ -478,9 +495,10 @@ internal sealed class ProviderHub : IAsyncDisposable
             h.Running=Math.Max(0,h.Running-1);
             if (!liveMatches) return;
             var now=clock.GetUtcNow();
-            // D-108. A concurrent completion cannot lift an active quota cooldown.
+            // D-108. A request sent before the quota ran out cannot lift its cooldown. One sent later and answered
+            // proves the source works again, for example after a top-up; a later short failure proves nothing.
             var quotaActive=h.Code=="QUOTA" && h.Until>now;
-            if (quotaActive && error?.Code!="QUOTA") return;
+            if (quotaActive && (error==null ? sent<=h.QuotaAt : error.Code!="QUOTA")) return;
             if (error==null) { h.Failures=0; h.Code=null; h.Until=null; return; }
             // D-108 (#274): Local threadpool/event-loop stall never increments provider Health.Failures or cools down healthy sources.
             if (error.LocalStall) return;
@@ -497,17 +515,24 @@ internal sealed class ProviderHub : IAsyncDisposable
             if (rest==null) return;
             h.Failures++;
             h.Code=error.Code;
+            if (error.Code=="QUOTA") h.QuotaAt=sends;
             if (!quotaActive || now+rest>h.Until) h.Until=now+rest;
         }
     }
 
-    private void Forget(string route,bool remove=false)
+    internal int FailureCount(string id)
     {
-        if (routeFingerprints.Remove(route,out var fps))
-        {
-            foreach (var fp in fps)
-                cacheControlRejections.InvalidateScope(fp);
-        }
+        lock (gate) return health.TryGetValue(id,out var h) ? h.Failures : 0;
+    }
+
+    internal void Forget(string route,bool remove=false)
+    {
+        lock (gate) ForgetLocked(route,remove);
+    }
+
+    private void ForgetLocked(string route,bool remove=false)
+    {
+        refusedFields.ForgetRoute(route);
         if (remove)
         {
             foreach (var id in health.Keys.Where(k=>k.StartsWith(route+"/",StringComparison.Ordinal)).ToArray())
@@ -579,7 +604,7 @@ internal sealed class ProviderHub : IAsyncDisposable
 
     internal string? EffortFor(string id,ModelDescriptor model)
     {
-        var selected=Default;
+        var selected=EffectiveDefault;
         var effort=selected?.Id==id ? selected.ReasoningEffort ?? model.DefaultReasoningEffort : model.DefaultReasoningEffort;
         return effort!=null && model.ReasoningEfforts.Contains(effort) ? effort : null;
     }
@@ -588,10 +613,11 @@ internal sealed class ProviderHub : IAsyncDisposable
     {
         lock (gate)
         {
+            var selected=EffectiveDefault;
             return new ProviderDirectoryView(
                 vaultAvailable,issue,rejected,
-                settings.Default==null ? null : new ProviderDefaultView(settings.Default.Provider,settings.Default.Model,
-                    settings.Default.ReasoningEffort,settings.Default.Id),
+                selected==null ? null : new ProviderDefaultView(selected.Provider,selected.Model,
+                    selected.ReasoningEffort,selected.Id),
                 settings.Groups.Select(DescribeGroup).ToArray(),
                 settings.Profiles.Values.Select(p=>
                 {
@@ -608,7 +634,7 @@ internal sealed class ProviderHub : IAsyncDisposable
                         p.DisabledModels.Count,
                         p.ModelVisibility.Count,
                         keys.Contains(p.Route) ? "saved" : Keyless(p) ? "none" : "missing",
-                        settings.Providers[p.Route]?.DeepClone(),
+                        settings.Providers[p.Route]?.DeepClone(),DescribeRefusedFallbacks(p),
                         discovered.TryGetValue(p.Route,out var d) ? new ProviderDiscoveryView(d.StateName,d.Models,d.Issue) : null,
                         ModelCatalog.CatalogFor(p).Select(m=>new ProviderModelView(
                             p.Route+"/"+m.Id,m.Id,m.Name,m.Description,m.ContextTokens,
@@ -784,7 +810,7 @@ internal sealed class ProviderHub : IAsyncDisposable
                     case "models":
                     {
                         var profile=Known(route);
-                        var current=ModelCatalog.CatalogFor(profile);
+                        var current=ModelCatalog.ConfiguredCatalog(profile);
                         var known=current.Concat(ProviderTemplates.Find(profile.Template)?.Models ?? [])
                             .Concat(ModelCatalog.CatalogFor(profile.Kind) ?? []).GroupBy(m=>m.Id).ToDictionary(g=>g.Key,g=>g.First());
                         var wanted=(request.Models ?? throw new DeskError("BAD_INPUT")).Distinct().ToArray();
@@ -815,6 +841,44 @@ internal sealed class ProviderHub : IAsyncDisposable
                         discovered.Remove(route!);
                         break;
                     }
+                    case "applyCompat":
+                    {
+                        var profile=Known(route);
+                        if (string.IsNullOrWhiteSpace(request.Model)) throw new DeskError("BAD_INPUT");
+                        var modelId=request.Model;
+                        var wireModel=ModelCatalog.WireId(profile,modelId);
+                        var locks=BuildExplicitLocks(profile.ExplicitCompat(modelId));
+                        var dropped=refusedFields.GetDropped(profile.Route,profile.Fingerprint,wireModel)
+                            .Where(field=>!locks.IsLocked(field)).ToArray();
+                        if (dropped.Length==0)
+                        {
+                            if (ModelCatalog.Resolve(profile,modelId)==null) throw new DeskError("BAD_INPUT");
+                            break;
+                        }
+                        var patch=RefusedFieldFallback.BuildCompatPatch(dropped);
+                        var node=(JsonObject)settings.Providers[route!]!.DeepClone();
+                        var mc=node["modelCompat"] as JsonObject ?? new JsonObject();
+                        JsonObject entry;
+                        if (mc[modelId] is JsonObject existing)
+                            entry=(JsonObject)existing.DeepClone();
+                        else if (profile.Template!=null &&
+                                 ProviderTemplates.Find(profile.Template)?.ModelCompat.TryGetValue(modelId,out var tmplCompat)==true)
+                            entry=tmplCompat.ToJsonObject();
+                        else
+                            entry=new JsonObject();
+                        if (patch.SupportsUsageInStreaming!=null) entry["supportsUsageInStreaming"]=patch.SupportsUsageInStreaming.Value;
+                        if (patch.SupportsToolChoiceAuto!=null) entry["supportsToolChoiceAuto"]=patch.SupportsToolChoiceAuto.Value;
+                        if (patch.SupportsReasoningEffort!=null) entry["supportsReasoningEffort"]=patch.SupportsReasoningEffort.Value;
+                        if (patch.ThinkingFormat!=null) entry["thinkingFormat"]=patch.ThinkingFormat;
+                        if (patch.SupportsCacheControl!=null) entry["supportsCacheControl"]=patch.SupportsCacheControl.Value;
+                        mc[modelId]=entry;
+                        node["modelCompat"]=mc;
+                        var oldFingerprint=profile.Fingerprint;
+                        Persist(settings.With(route!,node));
+                        var newFingerprint=settings.Profiles[route!].Fingerprint;
+                        refusedFields.RebindRouteAfterSolidify(route!,oldFingerprint,newFingerprint,wireModel);
+                        break;
+                    }
                     case "dismissDiscovery":
                         Known(route);
                         discovered.Remove(route!);
@@ -842,8 +906,8 @@ internal sealed class ProviderHub : IAsyncDisposable
             }
             rejected=null;
             if (request.Route!=null && request.Action is not ("visibility" or "disable" or "resetVisibility" or
-                "enableAll" or "discover" or "dismissDiscovery"))
-                Forget(request.Route,request.Action=="remove");
+                "enableAll" or "discover" or "dismissDiscovery" or "applyCompat"))
+                ForgetLocked(request.Route,request.Action=="remove");
             described=Describe();
         }
         if (notify) Changed?.Invoke(request.Action=="order" ? null : request.Route);
@@ -870,12 +934,14 @@ internal sealed class ProviderHub : IAsyncDisposable
         throw new DeskError("BAD_INPUT");
 
     /// <summary>DSH selectModel: a confirmed choice also becomes the default for the next session.</summary>
-    internal void Remember(string? provider,string? model,string? effort)
+    internal void Remember(string? provider,string? model,string? effort,bool restoreEffort=false)
     {
         lock (gate)
         {
             if (provider==null || model==null) { Persist(settings.WithDefault(null)); return; }
-            var descriptor=ModelCatalog.Resolve(Known(provider),model) ?? throw new DeskError("MODEL");
+            var profile=Known(provider);
+            var descriptor=(restoreEffort ? ModelCatalog.ConfiguredCatalog(profile).FirstOrDefault(m=>m.Id==model)
+                : ModelCatalog.Resolve(profile,model)) ?? throw new DeskError("MODEL");
             if (effort!=null && !descriptor.ReasoningEfforts.Contains(effort)) throw new DeskError("UNSUPPORTED");
             var next=new ModelSelection(provider,model,effort);
             if (next!=settings.Default) Persist(settings.WithDefault(next));
@@ -885,10 +951,14 @@ internal sealed class ProviderHub : IAsyncDisposable
     internal void Remember(string id)
     {
         if (id.IndexOf('/')<=0 && !id.StartsWith(ModelGroup.Prefix,StringComparison.Ordinal)) return;
-        Remember(id,Default is { } d && d.Id==id ? d.ReasoningEffort : null);
+        lock (gate)
+        {
+            // Re-selecting the same model without an effort change preserves its stored preference.
+            if (settings.Default?.Id!=id) Remember(id,null);
+        }
     }
 
-    internal void Remember(string id,string? effort)
+    internal void Remember(string id,string? effort,bool restoreEffort=false)
     {
         if (id.StartsWith(ModelGroup.Prefix,StringComparison.Ordinal))
             lock (gate)
@@ -901,7 +971,7 @@ internal sealed class ProviderHub : IAsyncDisposable
             }
         var slash=id.IndexOf('/');
         if (slash<=0) throw new DeskError("MODEL");
-        Remember(id[..slash],id[(slash+1)..],effort);
+        Remember(id[..slash],id[(slash+1)..],effort,restoreEffort);
     }
 
     // Require and request construction run inside the async adapter. Their
@@ -950,13 +1020,51 @@ internal sealed class ProviderHub : IAsyncDisposable
         return message;
     }
 
-    private async Task<bool> CheckResponseAsync(HttpResponseMessage response,CancellationToken token,bool allowCacheFallback=false,
-        ProviderIds ids=default)
+    private RefusedFallbackView[] DescribeRefusedFallbacks(ProviderProfile p)
     {
-        if (response.StatusCode==HttpStatusCode.OK) return false;
+        var records=refusedFields.SnapshotForRoute(p.Route,p.Fingerprint);
+        if (records.Count==0) return [];
+        var catalog=ModelCatalog.CatalogFor(p);
+        return records.Select(rec=>
+        {
+            var descriptor=catalog.FirstOrDefault(m=>m.Id==rec.ModelId) ??
+                           catalog.FirstOrDefault(m=>ModelCatalog.WireId(p,m.Id)==rec.WireModel);
+            var modelId=descriptor?.Id ?? rec.ModelId;
+            var modelName=descriptor?.Name ?? modelId;
+            var locks=BuildExplicitLocks(p.ExplicitCompat(modelId));
+            var fields=rec.Fields.Where(field=>!locks.IsLocked(field)).ToArray();
+            if (fields.Length==0) return null;
+            var fieldNames=fields.Select(RefusedFieldFallback.WireName).ToArray();
+            var patch=RefusedFieldFallback.BuildCompatPatch(fields);
+            var patchNode=new JsonObject();
+            if (patch.SupportsUsageInStreaming!=null) patchNode["supportsUsageInStreaming"]=patch.SupportsUsageInStreaming.Value;
+            if (patch.SupportsToolChoiceAuto!=null) patchNode["supportsToolChoiceAuto"]=patch.SupportsToolChoiceAuto.Value;
+            if (patch.SupportsReasoningEffort!=null) patchNode["supportsReasoningEffort"]=patch.SupportsReasoningEffort.Value;
+            if (patch.ThinkingFormat!=null) patchNode["thinkingFormat"]=patch.ThinkingFormat;
+            if (patch.SupportsCacheControl!=null) patchNode["supportsCacheControl"]=patch.SupportsCacheControl.Value;
+            var notice=$"此来源的 {modelName} 模型已自动不发送 {string.Join("、",fieldNames)}"+
+                       (patch.UsageUnreported ? "（该来源不提供用量）" : "");
+            return new RefusedFallbackView(p.Route,modelId,modelName,rec.WireModel,
+                fieldNames,patchNode,patch.UsageUnreported,notice);
+        }).OfType<RefusedFallbackView>().ToArray();
+    }
+
+    private static RefusedFieldExplicitLocks BuildExplicitLocks(LlmCompat explicitCompat)=>new(
+        StreamOptionsLocked:explicitCompat.SupportsUsageInStreaming==true,
+        ToolChoiceAutoLocked:explicitCompat.SupportsToolChoiceAuto==true,
+        ReasoningEffortLocked:explicitCompat.SupportsReasoningEffort==true ||
+                              string.Equals(explicitCompat.ThinkingFormat,"openai",StringComparison.OrdinalIgnoreCase),
+        ThinkingFormatLocked:!string.IsNullOrEmpty(explicitCompat.ThinkingFormat) &&
+                             !string.Equals(explicitCompat.ThinkingFormat,"none",StringComparison.OrdinalIgnoreCase),
+        CacheControlLocked:explicitCompat.SupportsCacheControl==true);
+
+    private async Task<IReadOnlyList<RefusedFieldKind>?> CheckResponseAsync(HttpResponseMessage response,
+        CancellationToken token,RefusedFieldContext? refusedContext=null,ProviderIds ids=default)
+    {
+        if (response.StatusCode==HttpStatusCode.OK) return null;
         var status=(int)response.StatusCode;
         string? bodyPrefix=null;
-        // R-8, R-9, #227, D-108 (#275): read at most 4 KiB on 400/402/403/422/429 strictly for cache_control
+        // R-8, R-9, #227, D-108 (#275): read at most 4 KiB on 400/402/403/422/429 strictly for the refused-field
         // fallback check, closed classification and optional recovery timestamp extraction.
         // Upstream body text is NEVER written to errors, logs, traces or UI.
         if (status is 400 or 402 or 403 or 422 or 429)
@@ -964,14 +1072,18 @@ internal sealed class ProviderHub : IAsyncDisposable
             try
             {
                 await using var stream=await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-                var buf=new byte[Math.Max(ProviderErrorClass.MaxBodyPrefixBytes,CacheControlFallback.MaxErrorBodyBytes)];
+                var buf=new byte[Math.Max(ProviderErrorClass.MaxBodyPrefixBytes,RefusedFieldFallback.MaxErrorBodyBytes)];
                 var read=await stream.ReadAtLeastAsync(buf,buf.Length,false,token).ConfigureAwait(false);
                 if (read>0)
                 {
                     bodyPrefix=System.Text.Encoding.UTF8.GetString(buf,0,read);
-                    if (allowCacheFallback && status is 400 or 422 &&
-                        CacheControlFallback.IsCacheControlRejection(status,bodyPrefix))
-                        return true;
+                    // An oversized context is reported as CAPACITY; dropping a request field cannot fix it.
+                    if (refusedContext!=null && status is 400 or 422 &&
+                        !(status==400 && ProviderErrorClass.MatchesCapacity(bodyPrefix)))
+                    {
+                        var decision=RefusedFieldFallback.DetectHttpRefusal(status,bodyPrefix,refusedContext);
+                        if (decision.ShouldFallback) return decision.Fields;
+                    }
                 }
             }
             // The status alone still says the request was refused.
@@ -1050,7 +1162,7 @@ internal sealed class ProviderHub : IAsyncDisposable
     /// <summary>D-66: discovery is additions-only; new custom entries start hidden without touching existing overrides.</summary>
     private void MergeDiscovered(ProviderProfile profile,DiscoveredModel[] items)
     {
-        var current=ModelCatalog.CatalogFor(profile);
+        var current=ModelCatalog.ConfiguredCatalog(profile);
         var known=current.Select(m=>m.Id).ToHashSet(StringComparer.Ordinal);
         var additions=items.Where(item=>!known.Contains(item.Id)).Select(item=>
         {
@@ -1117,17 +1229,19 @@ internal sealed class ProviderHub : IAsyncDisposable
         var id=route+"/"+call.Model.Id;
         var fingerprint=call.Route.Fingerprint;
         var tracker=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        long sent;
         lock (gate)
         {
             if (IsClosed) throw new DeskError("DENIED");
+            sent=++sends;
             HealthOf(id).Running++;
             inFlight.Add(tracker.Task);
         }
-        return SendCoreAsync(call,route,id,fingerprint,keyRevision,turn,display,token,tracker);
+        return SendCoreAsync(call,route,id,fingerprint,keyRevision,sent,turn,display,token,tracker);
     }
 
     private async Task<Completion> SendCoreAsync(WireCall call,string route,string id,string fingerprint,
-        long keyRevision,Turn turn,Action<string> display,CancellationToken token,TaskCompletionSource tracker)
+        long keyRevision,long sent,Turn turn,Action<string> display,CancellationToken token,TaskCompletionSource tracker)
     {
         ModelError? failure=new("INTERRUPTED");
         try
@@ -1139,7 +1253,7 @@ internal sealed class ProviderHub : IAsyncDisposable
         catch (ModelError e) { failure=e; throw; }
         finally
         {
-            Settle(route,id,fingerprint,keyRevision,failure);
+            Settle(route,id,fingerprint,keyRevision,sent,failure);
             lock (gate) inFlight.Remove(tracker.Task);
             tracker.TrySetResult();
         }
@@ -1147,18 +1261,7 @@ internal sealed class ProviderHub : IAsyncDisposable
 
     private async Task<Completion> DeliverAsync(WireCall call,long keyRevision,Turn turn,Action<string> display,CancellationToken token)
     {
-        lock (gate)
-        {
-            Require(call.Route,keyRevision);
-            if (!routeFingerprints.TryGetValue(call.Route.Route,out var fps))
-                routeFingerprints[call.Route.Route]=fps=new(StringComparer.Ordinal);
-            fps.Add(call.Route.Fingerprint);
-        }
-        var baseUrl=call.Route.EffectiveBaseUrl();
-        var messages=call.Route.Api==Protocols.Messages;
-        var includeCache=call.IncludeCacheControl && !cacheControlRejections.IsRejected(call.Route.Fingerprint,call.WireModel);
-
-        void RequireCacheRetry()
+        void RequireFallbackRetry()
         {
             Require(call.Route,keyRevision);
             token.ThrowIfCancellationRequested();
@@ -1168,32 +1271,42 @@ internal sealed class ProviderHub : IAsyncDisposable
                 throw new DeskError("WATERMARK_EXCEEDED");
         }
 
-        // Never start a request already known to violate its bound transport ceiling.
-        if (turn.CacheRetryWatermark.HasValue) RequireCacheRetry();
+        // Never start a request already known to violate its bound transport ceiling (#227).
+        if (turn.CacheRetryWatermark.HasValue) RequireFallbackRetry();
 
-        void RememberRejection()
+        var dropped=new HashSet<RefusedFieldKind>(refusedFields.GetDropped(call.Route.Route,call.Route.Fingerprint,call.WireModel));
+        var locks=BuildExplicitLocks(call.Route.ExplicitCompat(call.Model.Id));
+        // #282. Aliases can share a wire model while requiring different compat settings.
+        dropped.RemoveWhere(locks.IsLocked);
+        var baseUrl=call.Route.EffectiveBaseUrl();
+        var messages=call.Route.Api==Protocols.Messages;
+
+        void RememberRefused(IReadOnlyCollection<RefusedFieldKind> newlyDropped)
         {
             lock (gate)
             {
-                RequireCacheRetry();
-                cacheControlRejections.MarkRejected(call.Route.Fingerprint,call.WireModel);
+                RequireFallbackRetry();
+                if (!IsClosed && settings.Profiles.TryGetValue(call.Route.Route,out var live) &&
+                    live.Fingerprint==call.Route.Fingerprint)
+                    refusedFields.Record(call.Route.Route,call.Route.Fingerprint,call.Model.Id,call.WireModel,newlyDropped);
             }
-            includeCache=false;
         }
 
-        // #227: Compatible fallback retries at most once inside DeliverAsync so it neither increments
-        // Health.Failures nor emits attemptFailed; SSE fallback strictly requires !emitted (R-9).
-        for (int pass=0;pass<2;pass++)
+        // #282 / #227: Compatible fallback retries up to 4 rounds inside DeliverAsync so it neither increments
+        // Health.Failures nor emits attemptFailed; SSE first-event fallback strictly requires !emitted (R-9).
+        for (var retry=0;;retry++)
         {
-            var effectiveCall=call with { IncludeCacheControl=includeCache };
-            var payload=messages ? AnthropicMessagesWire.Serialize(effectiveCall,turn) : ChatCompletionsWire.Serialize(effectiveCall,turn);
-            var allowFallback=includeCache && pass==0 && payload.AsSpan().IndexOf("\"cache_control\":"u8)>=0;
-            // A fallback is a second physical send. Recheck route and key
-            // before resolving credentials and again at actual dispatch.
-            Require(call.Route,keyRevision);
+            // A fallback is a new physical send. Recheck route and key before resolving credentials and again at dispatch.
+            if (retry>0) RequireFallbackRetry();
+            else Require(call.Route,keyRevision);
+            var payload=messages
+                ? AnthropicMessagesWire.SerializeWithInfo(call,turn,dropped)
+                : ChatCompletionsWire.SerializeWithInfo(call,turn,dropped);
+            var canFallback=retry<RefusedFieldFallback.MaxRetries;
+            var context=new RefusedFieldContext(payload.SentFields,locks);
             using var request=Request(HttpMethod.Post,call.Route,messages ? AnthropicMessagesWire.Path(baseUrl) : ChatCompletionsWire.Path(baseUrl),turn.Session);
             request.Headers.Accept.ParseAdd("text/event-stream");
-            request.Content=new ByteArrayContent(payload);
+            request.Content=new ByteArrayContent(payload.Bytes);
             request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
             using var headerCts=CancellationTokenSource.CreateLinkedTokenSource(token,stop.Token);
             // D-108. Drain queued callbacks before disposing their cancellation source.
@@ -1205,7 +1318,7 @@ internal sealed class ProviderHub : IAsyncDisposable
                 Task<HttpResponseMessage> dispatch;
                 lock (gate)
                 {
-                    if (pass>0) RequireCacheRetry();
+                    if (retry>0) RequireFallbackRetry();
                     else Require(call.Route,keyRevision);
                     headerCts.Token.ThrowIfCancellationRequested();
                     dispatch=http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,headerCts.Token);
@@ -1231,12 +1344,19 @@ internal sealed class ProviderHub : IAsyncDisposable
                 // status validation or body streaming so errors, disconnects, and cancellations preserve them.
                 var ids=ProviderResponseIds.Extract(call.Route,response);
                 turn.OnResponseIds?.Invoke(ids.RequestId,ids.TraceId);
-                var cacheRejected=await CheckResponseAsync(response,headerCts.Token,allowFallback,ids).ConfigureAwait(false);
-                if (cacheRejected)
+                var refused=await CheckResponseAsync(response,headerCts.Token,canFallback ? context : null,ids).ConfigureAwait(false);
+                if (refused is { Count:>0 })
                 {
-                    RememberRejection();
-                    turn.OnResponseIds?.Invoke(null,null);
-                    continue;
+                    var newlyDropped=new List<RefusedFieldKind>();
+                    foreach (var field in refused)
+                        if (dropped.Add(field)) newlyDropped.Add(field);
+                    if (newlyDropped.Count>0 && canFallback)
+                    {
+                        RememberRefused(newlyDropped);
+                        turn.OnResponseIds?.Invoke(null,null);
+                        continue;
+                    }
+                    throw new ModelError("MODEL_ERROR",false);
                 }
                 if (!string.Equals(response.Content.Headers.ContentType?.MediaType,"text/event-stream",StringComparison.OrdinalIgnoreCase))
                     throw new ModelError("BAD_STREAM",providerRequestId:ids.RequestId,providerTraceId:ids.TraceId);
@@ -1255,32 +1375,39 @@ internal sealed class ProviderHub : IAsyncDisposable
                 // Once any of it arrived the outcome is unknown, so nothing is sent again by itself.
                 var emitted=false;
                 void Generated()=>emitted=true;
+                Func<string?,string,IReadOnlyList<RefusedFieldKind>?>? sseDetector=canFallback
+                    ? (eventType,data)=>emitted ? null : RefusedFieldFallback.DetectSseErrorRefusal(eventType,data,context).Fields
+                    : null;
                 try
                 {
-                    await using var rawBody=await response.Content.ReadAsStreamAsync(watchdog.Token).ConfigureAwait(false);
-                    Stream streamToRead=rawBody;
-                    if (allowFallback)
-                    {
-                        var (sseCacheRejected,replay)=await PeekFirstSseAsync(rawBody,watchdog.Token).ConfigureAwait(false);
-                        if (sseCacheRejected && !emitted)
-                        {
-                            RememberRejection();
-                            turn.OnResponseIds?.Invoke(null,null);
-                            continue;
-                        }
-                        streamToRead=replay;
-                    }
-                    var result=messages
-                        ? await AnthropicMessagesWire.ReadAsync(streamToRead,display,watchdog.Token,Generated,
+                    await using var body=await response.Content.ReadAsStreamAsync(watchdog.Token).ConfigureAwait(false);
+                    var reply=messages
+                        ? await AnthropicMessagesWire.ReadAsync(body,display,watchdog.Token,Generated,sseDetector,
                             watchdog.OnDataFrame,watchdog.OnKeepalive,guards,clock).ConfigureAwait(false)
-                        : await ChatCompletionsWire.ReadAsync(streamToRead,display,watchdog.Token,Generated,
+                        : await ChatCompletionsWire.ReadAsync(body,display,watchdog.Token,Generated,sseDetector,turn.Tools,
                             watchdog.OnDataFrame,watchdog.OnKeepalive,guards,clock).ConfigureAwait(false);
                     var stallMs=watchdog.TotalLocalStallMs;
-                    return result with {
+                    return reply with {
                         LocalStallMs=stallMs>0 ? stallMs : null,
                         ProviderRequestId=ids.RequestId,
                         ProviderTraceId=ids.TraceId
                     };
+                }
+                catch (RefusedFieldSignal signal) when (!emitted && canFallback)
+                {
+                    var newlyDropped=new List<RefusedFieldKind>();
+                    foreach (var field in signal.Fields)
+                        if (dropped.Add(field)) newlyDropped.Add(field);
+                    if (newlyDropped.Count==0) throw new ModelError("MODEL_ERROR",false);
+                    RememberRefused(newlyDropped);
+                    turn.OnResponseIds?.Invoke(null,null);
+                    continue;
+                }
+                catch (ModelError err) when (emitted && err.Settled &&
+                    err.Code is "SERVER" or "RATE_LIMIT" or "AUTH" or "FORBIDDEN" or "MODEL_ERROR")
+                {
+                    // R-9 covers SSE error events. A completed max_tokens stop remains settled for #300.
+                    throw err.WithProviderIds(ids.RequestId,ids.TraceId,settled:false);
                 }
                 catch (ModelError err) when (ids.Any && (err.ProviderRequestId==null || err.ProviderTraceId==null))
                 {
@@ -1317,86 +1444,6 @@ internal sealed class ProviderHub : IAsyncDisposable
                 }
             }
         }
-        throw new ModelError("MODEL_ERROR");
-    }
-
-    // #227: Peeks the first SSE event frame (<= 4 KiB) without losing a single byte on normal streams.
-    private static async Task<(bool CacheControlRejected,Stream ReplayStream)> PeekFirstSseAsync(Stream body,CancellationToken token)
-    {
-        using var buffered=new MemoryStream();
-        var one=new byte[1];
-        var tail=new List<byte>(4);
-        while (buffered.Length<CacheControlFallback.MaxErrorBodyBytes)
-        {
-            var n=await body.ReadAsync(one.AsMemory(0,1),token).ConfigureAwait(false);
-            if (n==0) break;
-            buffered.WriteByte(one[0]);
-            tail.Add(one[0]);
-            if (tail.Count>4) tail.RemoveAt(0);
-            if ((tail.Count>=2 && tail[^2]==(byte)'\n' && tail[^1]==(byte)'\n') ||
-                (tail.Count==4 && tail[0]==(byte)'\r' && tail[1]==(byte)'\n' && tail[2]==(byte)'\r' && tail[3]==(byte)'\n'))
-                break;
-        }
-        var prefix=buffered.ToArray();
-        // Never decode a truncated UTF-8 sequence or treat a 4 KiB prefix as
-        // a complete refusal. The stream reader owns incomplete frames.
-        if (!prefix.AsSpan().EndsWith("\n\n"u8) && !prefix.AsSpan().EndsWith("\r\n\r\n"u8))
-            return (false,new PrefixStream(prefix,body));
-        var text=Wire.Utf8.GetString(prefix);
-        string? eventType=null;
-        var data=new System.Text.StringBuilder();
-        foreach (var rawLine in text.Split('\n'))
-        {
-            var line=rawLine.TrimEnd('\r');
-            if (line.StartsWith("event:",StringComparison.Ordinal))
-                eventType=line[6..].Trim();
-            else if (line.StartsWith("data:",StringComparison.Ordinal))
-            {
-                if (data.Length>0) data.Append('\n');
-                data.Append(line[5..].TrimStart());
-            }
-        }
-        if (data.Length>0 && CacheControlFallback.IsCacheControlSseErrorEvent(eventType,data.ToString()))
-            return (true,Stream.Null);
-        return (false,new PrefixStream(prefix,body));
-    }
-
-    private sealed class PrefixStream(byte[] prefix,Stream inner) : Stream
-    {
-        private int offset;
-        public override bool CanRead=>true;
-        public override bool CanSeek=>false;
-        public override bool CanWrite=>false;
-        public override long Length=>throw new NotSupportedException();
-        public override long Position { get=>throw new NotSupportedException(); set=>throw new NotSupportedException(); }
-        public override void Flush() { }
-        public override int Read(byte[] buffer,int index,int count)
-        {
-            if (offset<prefix.Length)
-            {
-                var copy=Math.Min(count,prefix.Length-offset);
-                Buffer.BlockCopy(prefix,offset,buffer,index,copy);
-                offset+=copy;
-                return copy;
-            }
-            return inner.Read(buffer,index,count);
-        }
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer,CancellationToken cancellationToken=default)
-        {
-            if (offset<prefix.Length)
-            {
-                var copy=Math.Min(buffer.Length,prefix.Length-offset);
-                prefix.AsMemory(offset,copy).CopyTo(buffer);
-                offset+=copy;
-                return ValueTask.FromResult(copy);
-            }
-            return inner.ReadAsync(buffer,cancellationToken);
-        }
-        public override Task<int> ReadAsync(byte[] buffer,int index,int count,CancellationToken cancellationToken)=>
-            ReadAsync(buffer.AsMemory(index,count),cancellationToken).AsTask();
-        public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();
-        public override void SetLength(long value)=>throw new NotSupportedException();
-        public override void Write(byte[] buffer,int index,int count)=>throw new NotSupportedException();
     }
 
     public ValueTask DisposeAsync()
@@ -1454,13 +1501,15 @@ internal sealed class RouteModel(ProviderHub hub,ProviderProfile route,ModelDesc
     internal bool Disabled=>hub.IsDisabled(this);
     internal bool Suspended=>hub.IsSuspended(this);
     internal bool Visible=>hub.IsVisible(this);
+    internal bool ConfiguredEffort(string level)=>ModelCatalog.ConfiguredCatalog(route)
+        .Any(m=>m.Id==model.Id && m.ReasoningEfforts.Contains(level));
     internal bool SupportsEffort(string level)=>model.ReasoningEfforts.Contains(level);
     /// <summary>The conversation's level, then the saved default for this model, then the model's own.</summary>
     internal string? Effort=>effort switch
     {
         null=>hub.EffortFor(Id,model),
         ""=>model.DefaultReasoningEffort,
-        _=>ModelGroup.Nearest(effort,model.ReasoningEfforts) ?? model.DefaultReasoningEffort
+        _=>ModelCatalog.EffectiveEffort(route,model,effort) ?? model.DefaultReasoningEffort
     };
 
     public ModelProfile Profile=>new(Id,model.Name+" · "+route.Label,route.Label+" · "+route.EffectiveBaseUrl().AbsoluteUri,

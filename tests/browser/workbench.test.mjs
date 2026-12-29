@@ -175,6 +175,10 @@ async function loopbackModel(t){
     req.on('data',d=>{body+=d})
     req.on('end',()=>{
       bodies.push(JSON.parse(body||'{}'))
+      if(tools.refuseUsage && bodies.at(-1).stream_options){
+        res.writeHead(400,{'content-type':'application/json'})
+        return res.end(JSON.stringify({error:{message:"Unsupported parameter: 'stream_options'"}}))
+      }
       const part=value=>res.write('data: '+JSON.stringify(value)+'\n\n')
       const last=JSON.parse(body||'{}').messages?.at(-1)?.content||''
       res.writeHead(200,{'content-type':'text/event-stream'})
@@ -4185,6 +4189,36 @@ test('S-14 / retries stay on one closed line that updates in place and replays t
   assert.deepEqual(outside,[])
 })
 
+test('S-37 #282 / save a learned streaming fallback from provider settings',async t=>{
+  const {launch,errors,outside}=await entry(t)
+  const page=await launch(),desk=await openApp(page),view=centre(page)
+  const model=await loopbackModel(t)
+  model.tools.refuseUsage=true
+  await model.connect(page)
+  await say(page,'记录用量')
+  assert.ok(model.bodies[0].stream_options)
+  assert.equal(model.bodies[1].stream_options,undefined)
+  await desk.locator('#model').click()
+  await button(models(page),'管理模型提供方').click()
+  const notice=view.locator('.mcFallbackItem')
+  assert.match(await notice.innerText(),/stream_options/)
+  assert.match(await notice.innerText(),/该来源不提供用量/)
+  assert.equal(await notice.locator('.mcFallbackJson').textContent(),
+    '{"modelCompat":{"echo":{"supportsUsageInStreaming":false}}}')
+  await shot(page,'fallback')
+  await page.setViewportSize({width:390,height:844})
+  assert.ok(await notice.evaluate(el=>el.scrollWidth<=el.clientWidth))
+  await shot(page,'fallback-390')
+  await button(notice,'写入 compat 配置').click()
+  await notice.waitFor({state:'detached'})
+  await button(view,'编辑连接').click()
+  await button(sheet(page),'高级设置（JSON）').click()
+  const saved=JSON.parse(await sheet(page).getByLabel('高级设置').inputValue())
+  assert.equal(saved.modelCompat.echo.supportsUsageInStreaming,false)
+  assert.deepEqual(errors,[])
+  assert.deepEqual(outside,[])
+})
+
 test('D-35 S-37 / configure providers, build a route, choose beside the composer and switch on failure',
   {timeout:90000},async t=>{
   const asked=[]
@@ -6832,6 +6866,108 @@ test('S-90 / retained branch, ignored files and per-session recovery after pause
   assert.equal(await desk.locator('#input').inputValue(),next)
   await desk.locator('#send:enabled').click()
   await desk.locator('#record [data-kind=accepted]').filter({hasText:next}).waitFor()
+  assert.deepEqual([errors,outside],[[],[]])
+})
+
+// R-2, R-3, T-94 (#276 Step 1 & #277 Tier A).
+// Verifies: (1) Chat Completions leaked DSML is never shown in UI and self-corrects via correction prompt;
+// (2) normal announced-next-step turns render the Turn Check Card line + lightweight "继续" button above
+// the composer, fire ZERO automatic requests, hide on session switch, and submit an ordinary R-2 request on click.
+test('R-3 / T-94 / #276 & #277 leaked tool call self-corrects and announced next step offers one-click continue',
+  {timeout:150000},async t=>{
+  const {launch,errors,outside,temp}=await entry(t)
+  const folder=join(temp,'输出守卫项目'),file=join(folder,'notice.md')
+  mkdirSync(folder)
+  writeFileSync(file,'上午九点集合。\n')
+  const page=await launch(),desk=await openApp(page)
+  const model=await loopbackModel(t)
+  await checkGeometry(page,1024,768)
+  await model.connect(page)
+  await addFolder(page,folder)
+
+  // Switch to full access so project tools are offered in turn.Tools.
+  await desk.locator('#permissions').click()
+  await access(page).locator('.apRow[data-mode="full"]').click()
+  await access(page).waitFor({state:'hidden'})
+  await desk.locator('#mode').filter({hasText:'完全访问'}).waitFor()
+
+  // Part 1 (#277 Tier A): Announced next step without tool call -> Turn Check Card + "继续" button, zero auto-continue.
+  model.tools.steps=[]
+  model.tools.reply=messages=>{
+    const lastUser=String(messages.findLast(m=>m.role==='user')?.content||'')
+    if(lastUser.includes('请用工具调用接口重发'))return '已改用正常通道完成回复。'
+    if(lastUser.includes('测试泄漏'))return '<｜DSML｜ invoke name="read_file"><｜DSML｜ parameter name="path">notice.md</｜DSML｜ parameter></｜DSML｜ invoke>'
+    if(lastUser.trimEnd().endsWith('继续'))return '已经核对完毕，没有发现异常。'
+    return '好的，我来看一下 notice.md：'
+  }
+  await say(page,'排查一下 notice.md')
+  const card=desk.locator('#record .turnCheck').last()
+  await card.waitFor()
+  assert.match(await card.locator('.turnCheckBar').innerText(),/未调用工具/)
+  assert.match(await card.locator('.turnCheckBar').innerText(),/宣告未动手/)
+  const cardNotice=card.locator('.tcAnnouncedLine')
+  await cardNotice.waitFor()
+  assert.equal(await cardNotice.innerText(),'模型说接下来要做「看一下 notice.md」，但这一步没有动手。')
+
+  const continueBar=desk.locator('#announcedContinue')
+  await continueBar.waitFor()
+  assert.equal(await desk.locator('#announcedContinueText').innerText(),'模型说接下来要做「看一下 notice.md」，但这一步没有动手。')
+  const requestsBeforeClick=model.bodies.length
+  await page.waitForTimeout(400)
+  assert.equal(model.bodies.length,requestsBeforeClick,'#277 Tier A must never auto-continue without user click')
+
+  // Day/night + 1024x768 & 702x587 overflow check for Turn Check Card & continue bar.
+  for(const dark of [false,true]){
+    await setTheme(page,dark)
+    for(const [w,h] of [[1024,768],[702,587]]){
+      await checkGeometry(page,w,h)
+      const overflow=await desk.locator('#reading').evaluate(el=>el.scrollWidth-el.clientWidth)
+      await shot(page,`announced-${w}-${dark?'dark':'light'}`)
+      assert.ok(overflow<=2,`#277 overflow ${overflow}px at ${w}x${h} dark=${dark}`)
+    }
+  }
+  await setTheme(page,false)
+  await checkGeometry(page,1024,768)
+
+  // Switching to a fresh session immediately hides the continue bar; switching back restores it.
+  await page.locator('#newSession').click()
+  await continueBar.waitFor({state:'hidden'})
+  await page.locator('#projects .sessionRow').filter({hasText:'排查一下 notice.md'}).locator('button').first().click()
+  await continueBar.waitFor()
+
+  // A one-click follow-up must not silently send an attachment from an unfinished draft.
+  const chooser=page.waitForEvent('filechooser')
+  await desk.locator('#add').click()
+  await desk.getByRole('menuitem',{name:'添加图片或文件…'}).click()
+  await (await chooser).setFiles(file)
+  const attachment=desk.locator('#fileRail .fileRemove')
+  await attachment.waitFor()
+  await desk.locator('#continueBtn').click()
+  await desk.locator('#message').filter({hasText:'输入框里已有草稿'}).waitFor()
+  assert.equal(await desk.locator('#input').inputValue(),'')
+  assert.equal(model.bodies.length,requestsBeforeClick)
+  await desk.locator('#hideError').click()
+  await attachment.click()
+  await attachment.waitFor({state:'detached'})
+
+  // Clicking "继续" submits an ordinary R-2 user request and hides the button.
+  await desk.locator('#continueBtn').click()
+  await continueBar.waitFor({state:'hidden'})
+  await desk.locator('#record [data-kind=accepted]').filter({hasText:'继续'}).waitFor()
+  await desk.locator('#record [data-kind=answer]').filter({hasText:'已经核对完毕，没有发现异常。'}).waitFor()
+  assert.equal(model.bodies.length,requestsBeforeClick+1)
+  assert.equal(await continueBar.isVisible(),false)
+
+  // Part 2 (#276 Step 1): Leaked DSML in Chat Completions is never displayed in chat and self-corrects.
+  const countBeforeLeak=model.bodies.length
+  await say(page,'测试泄漏场景')
+  await desk.locator('#record [data-kind=answer]').filter({hasText:'已改用正常通道完成回复。'}).waitFor()
+  assert.equal(model.bodies.length,countBeforeLeak+2)
+  const correctionTurn=model.bodies.at(-1)
+  assert.equal(correctionTurn.messages.at(-1).content,'上一步的工具调用以正文形式输出，没有被执行，请用工具调用接口重发')
+  const recordText=await desk.locator('#record').innerText()
+  assert.doesNotMatch(recordText,/DSML/)
+  assert.doesNotMatch(recordText,/invoke name=/)
   assert.deepEqual([errors,outside],[[],[]])
 })
 
