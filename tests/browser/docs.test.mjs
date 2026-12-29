@@ -48,7 +48,7 @@ test('Handbook: follow the real links, load Host and workbench diagrams and glos
     const diagrams = page.locator('figure[data-dg-diagram]')
     await diagrams.first().waitFor()
     const count = await diagrams.count()
-    assert.ok(count >= (path === 'workbench' ? 2 : 1))
+    assert.ok(count >= (path === 'workbench' ? 3 : 1))
     for (let i = 0; i < count; i++) {
       await diagrams.nth(i).scrollIntoViewIfNeeded()
       await page.waitForFunction(index => {
@@ -57,6 +57,8 @@ test('Handbook: follow the real links, load Host and workbench diagrams and glos
       }, i)
     }
     if (path === 'workbench') {
+      await page.getByRole('heading',{name:'搜索和取页前核对外发'}).evaluate(el=>el.scrollIntoView({block:'start'}))
+      await page.screenshot({path:join(root,'artifacts/verification/handbook-web-authorization.png'),animations:'disabled'})
       await page.getByRole('heading',{name:'续聊时用了多少空间'}).evaluate(el=>el.scrollIntoView({block:'start'}))
       await page.screenshot({path:join(root,'artifacts/verification/handbook-input.png'),animations:'disabled'})
     }

@@ -164,6 +164,7 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     SensitivityLevel? ReferenceWatermark=null,
     // R-3, T-94 (#277 Tier A). Short summary of an announced-but-unexecuted next step on terminal answer.
     string? AnnouncedAction=null,
+    bool? ProjectInput=null,
     long? MemoryAnchorSeq=null,
     SensitivityLevel? PendingMemoryLevel=null,
     MemoryDelivery? Delivery=null,

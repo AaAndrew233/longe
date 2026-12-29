@@ -54,6 +54,8 @@ import Formal.CharterGate
 import Formal.CharterGateVectors
 import Formal.Rearview
 import Formal.RearviewVectors
+import Formal.WebPermission
+import Formal.WebPermissionVectors
 import Formal.ResourceGrant
 import Formal.ResourceGrantVectors
 import Formal.ResourceWrite

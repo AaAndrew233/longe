@@ -130,6 +130,51 @@ public sealed class ContextMeterTests(ITestOutputHelper output)
         Assert.True(last.GetProperty("meterBoundary").GetProperty("localInput").GetInt32()>limit);
     }
 
+    // S-11/S-12/S-13. A group must budget the real Web catalog and carry its admission clock through dispatch.
+    [Fact]
+    public async Task S13_GroupSelectionAndDispatchUseTheSameWebCatalogAndClock()
+    {
+        var clock=new Clock();
+        await using var first=new Source {Next=_=>Reply(1200)};
+        await using var fallback=new Source();
+        await using var t=new TestSession(time:clock);
+        await t.Desk.DisposeAsync();
+        var key=new FixtureSecret();
+        var web=new WebService(t.App,_=>key,new WebReader((_,_)=>throw new InvalidOperationException("unexpected DNS")));
+        t.Desk=new AgentDesk(t.App,[new PracticeModel()],clock,directory:new ProviderHub(t.App,_=>new FixtureSecret()),webService:web);
+        foreach (var pair in new[]{(id:"small",source:first,window:8192),(id:"large",source:fallback,window:65536)})
+            t.Call("provider",new {action="save",route=pair.id,profile=new {kind="openai-compatible",baseURL=pair.source.Address+"v1",
+                models=new[]{new {id="m",contextWindow=pair.window,maxTokens=2048}}}},true);
+        t.Call("provider",new {action="group",group=new {id="g1",name="日常",strategy="order",
+            sources=new[]{new {provider="small",model="m"},new {provider="large",model="m"}}}},true);
+        t.Id=Wire.Id();
+        t.Call("create",new {session=t.Id});
+        t.Route("group:g1",[],true);
+        t.Call("webSettingsChange",new {action="save",revision=web.Config.Revision,endpoint="https://search.example.test/query",secret="synthetic-only"},true);
+        // Reserve room for the two additional schemas and their guide on the first uncalibrated admission.
+        await Ask(t,new string('甲',1200));
+        clock.Advance(TimeSpan.FromMinutes(65));
+        await Ask(t,new string('乙',2200));
+        Assert.Empty(fallback.Seen);
+        Assert.Equal(2,first.Seen.Count);
+        var last=t.Notes("modelIntent").Last().Deserialize<Note>(Wire.Json)!;
+        var measured=last.Options!;
+        Assert.True(measured.Context!.Value.Anchored);
+        Assert.True(measured.EstimatedInput<measured.EffectiveMaxInput);
+        Assert.True(last.MeterBoundary!.LocalInput>measured.EffectiveMaxInput);
+        var stamp=t.Notes("accepted").Last().Deserialize<Note>(Wire.Json)!.RuntimeContext!;
+        var sent=JsonDocument.Parse(first.Seen.Last()).RootElement;
+        var names=sent.GetProperty("tools").EnumerateArray().Select(tool=>tool.GetProperty("function").GetProperty("name").GetString()).ToArray();
+        Assert.Equal(measured.Tools,names);
+        Assert.Contains(WebTools.Search,names);
+        Assert.Contains(WebTools.Fetch,names);
+        Assert.Contains(WebTools.Guide,measured.Instruction);
+        var contents=sent.GetProperty("messages").EnumerateArray().Select(m=>m.GetProperty("content"));
+        Assert.Contains(contents,content=>content.ValueKind==JsonValueKind.String ? content.GetString()!.Contains(stamp.Describe(false)) :
+            content.EnumerateArray().Any(part=>part.TryGetProperty("text",out var text) && text.GetString()!.Contains(stamp.Describe(false))));
+        Assert.Null(stamp.Platform);
+    }
+
     [Fact]
     public async Task S11_ChineseHistoryAndRingUseTheSameCalibratedEstimateAcrossMidnight()
     {
