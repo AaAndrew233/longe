@@ -361,7 +361,7 @@ internal sealed class HostLifecycleLog
                     ev = value;
                     break;
                 case "reason":
-                    if (reason != null || !IsValidClosedReasonToken(value)) return false;
+                    if (reason != null) return false;
                     reason = value;
                     break;
                 case "exit_code":
@@ -385,12 +385,15 @@ internal sealed class HostLifecycleLog
                         return false;
                     previousPid = parsedPrev;
                     break;
+                default:
+                    return false;
             }
         }
 
         if (timestamp is null || pid is null || version is null || ev is null || reason is null)
             return false;
 
+        if (!IsValidReason(ev, reason)) return false;
         entry = new HostLifecycleEntry(
             timestamp,
             pid.Value,
@@ -677,16 +680,14 @@ internal sealed class HostLifecycleLog
         return true;
     }
 
-    private static bool IsValidClosedReasonToken(string value)
+    private static bool IsValidReason(string ev, string reason) => ev switch
     {
-        if (value.Length is 0 or > 48) return false;
-        foreach (var ch in value)
-        {
-            if (!(char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' or ':' or '.'))
-                return false;
-        }
-        return true;
-    }
+        EventLaunch => LaunchReasons.Contains(reason),
+        EventQuitRequested => QuitReasons.Contains(reason),
+        EventExit => ExitReasons.Contains(reason),
+        EventPreviousExitMissing => MissingExitReasons.Contains(reason),
+        _ => false
+    };
 
     internal static bool IsOpaqueTaskId(string? value)
     {
@@ -789,14 +790,16 @@ internal sealed class HostLifecycleSignals : IDisposable
         {
             if (disposed) return;
             disposed = true;
-            stoppingRegistration.Dispose();
-            foreach (var reg in registrations)
-            {
-                try { reg.Dispose(); } catch { }
-            }
-            registrations.Clear();
-            Console.CancelKeyPress -= cancelHandler;
-            AppDomain.CurrentDomain.ProcessExit -= processExitHandler;
+            boundLifetime = null;
         }
+        // A signal callback may itself be waiting for gate while Dispose waits for it.
+        stoppingRegistration.Dispose();
+        foreach (var reg in registrations)
+        {
+            try { reg.Dispose(); } catch { }
+        }
+        registrations.Clear();
+        Console.CancelKeyPress -= cancelHandler;
+        AppDomain.CurrentDomain.ProcessExit -= processExitHandler;
     }
 }

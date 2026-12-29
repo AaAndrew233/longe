@@ -517,6 +517,17 @@ public sealed class HostLifecycleLogTests : IDisposable
                 Assert.Equal("launch", doc.RootElement.GetProperty("entries")[0].GetProperty("event").GetString());
             }
 
+            using (var ui = new HttpRequestMessage(HttpMethod.Get, "/api/lifecycle"))
+            {
+                ui.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access.Exchange(access.Issue()));
+                ui.Headers.Add("X-Longe-Client", "ui");
+                using var resp = await client.SendAsync(ui);
+                Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
+            }
+            var line = lifecycle.ReadRecent().Entries.Single().Raw;
+            Assert.False(HostLifecycleLog.TryParseLine(line + " path=/private/example", out _));
+            Assert.False(HostLifecycleLog.TryParseLine(line.Replace("user-open", "menu"), out _));
+
             using (var badReq = new HttpRequestMessage(HttpMethod.Get, "/api/lifecycle?limit=0"))
             {
                 badReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", owner);

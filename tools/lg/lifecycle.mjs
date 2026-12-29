@@ -7,7 +7,13 @@ export const MAX_LIFECYCLE_LIMIT = 1000
 const MAX_READ_BYTES = 2 * 1024 * 1024
 const EVENTS = new Set(['launch', 'quit-requested', 'exit', 'previous-exit-missing'])
 const VERSION_RE = /^[A-Za-z0-9._+-]{1,32}$/
-const TOKEN_RE = /^[A-Za-z0-9:._-]{1,48}$/
+const quitReasons = ['menu', 'last-window-closed', 'update', 'signal:TERM', 'signal:INT', 'os-shutdown', 'api', 'unknown']
+const reasons = {
+  launch: new Set(['user-open', 'update-restart', 'crash-restart', 'local-debug', 'unknown']),
+  'quit-requested': new Set(quitReasons),
+  exit: new Set([...quitReasons, 'normal', 'startup-failed', 'error']),
+  'previous-exit-missing': new Set(['missing-exit', 'unknown']),
+}
 const TASK_ID_RE = /^[A-Za-z0-9:._-]{1,64}$/
 const POSITIVE_INT_RE = /^[1-9][0-9]{0,9}$/
 const NON_NEG_INT_RE = /^(0|[1-9][0-9]{0,9})$/
@@ -90,7 +96,6 @@ export function parseLifecycleLine(rawLine) {
         event = value
         break
       case 'reason':
-        if (!TOKEN_RE.test(value)) return null
         reason = value
         break
       case 'exit_code':
@@ -112,11 +117,11 @@ export function parseLifecycleLine(rawLine) {
         previousPid = Number(value)
         break
       default:
-        break
+        return null
     }
   }
 
-  if (!timestamp || pid === null || !version || !event || !reason) return null
+  if (!timestamp || pid === null || !version || !event || !reasons[event].has(reason)) return null
   const entry = { timestamp, pid, version, event, reason }
   if (exitCode !== null) entry.exitCode = exitCode
   if (inFlightCount !== null) entry.inFlightCount = inFlightCount

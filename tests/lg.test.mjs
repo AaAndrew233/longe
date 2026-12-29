@@ -462,6 +462,8 @@ test('Issue #280. lifecycle subcommand reads recent lines read-only, validates f
   assert.deepEqual(limited.result.entries.map(e => e.event), ['launch', 'quit-requested', 'exit'])
 
   // Online API path succeeds when Host responds, and rejects non-OFFLINE security errors without fallback.
+  assert.equal(parseLifecycleLine(lines[0] + ' path=/private/example'), null)
+  assert.equal(parseLifecycleLine(lines[0].replace('user-open', 'menu')), null)
   const apiEntry = parseLifecycleLine(lines[0])
   const online = await readLifecycle({
     limit: 5,

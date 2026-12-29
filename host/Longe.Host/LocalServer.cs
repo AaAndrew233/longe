@@ -181,12 +181,13 @@ internal static class LocalServer
             });
             return Results.Json(new OkPayload(true), HostJsonContext.Strict.OkPayload);
         });
-        if (lifecycle != null)
+        if (lifecycle != null && !access.IsProduction)
         {
-            app.MapGet("/api/lifecycle", (int? limit) =>
+            app.MapGet("/api/lifecycle", (int? limit, HttpContext context) =>
             {
+                if (!access.Authorize(context.Request, ownerOnly: true)) return Error("UNAUTHORIZED", 403);
                 if (limit is <= 0 or > HostLifecycleLog.MaxTailLimit) throw new HostError("BAD_INPUT", 400);
-                return Results.Json(lifecycle.ReadRecent(limit ?? HostLifecycleLog.DefaultTailLimit));
+                return Results.Json(lifecycle.ReadRecent(limit ?? HostLifecycleLog.DefaultTailLimit), HostJsonContext.Strict.HostLifecycleSnapshot);
             });
         }
 
