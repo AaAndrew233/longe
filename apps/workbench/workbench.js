@@ -655,6 +655,8 @@ function drawMaterials(){
     row.append(node('blockquote',card.text))
     if(card.guide)row.append(node('p','读书指引 · '+card.guide))
     if(card.changed){
+      const before=row.querySelector('blockquote')
+      before.before(node('strong','交来的原文'))
       row.append(node('strong','灯下当前原文'),node('blockquote',card.changed),button('使用当前原文',()=>{
         if(sending||pending)return
         card.text=card.changed
@@ -702,7 +704,7 @@ async function offerMaterial(offer,meta){
     card.status=await materialStatus(card)
     if(selected!==session||sending||pending||opening||materialCards.length>=5)return refuse('BUSY')
     materialCards.push(card)
-    if(!input.value&&!dirty&&offer.question){
+    if(!input.value&&!dirty&&!conflict&&!pending&&!state.readOnly&&offer.question){
       input.value=offer.question
       queueSave()
     }

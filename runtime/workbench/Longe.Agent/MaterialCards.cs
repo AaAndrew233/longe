@@ -63,12 +63,11 @@ public sealed partial class AgentDesk
         catch (DeskError) { return false; }
     }
 
-    private async Task<VerifiedSegment> FetchSegmentAsync(string session, SegmentStamp stamp, CancellationToken token)
+    private async Task<VerifiedSegment> FetchSegmentAsync(string session, SegmentStamp stamp, SegmentReceipt receipt, CancellationToken token)
     {
         var (p, reference, current) = SegmentProvider(stamp.Caller, stamp.Pointer);
         var span = reference.Span!;
         if (stamp.Binding != current || !p.Usable) throw new DeskError("REVOKED");
-        var receipt = new SegmentReceipt(session, stamp);
         if (!receipt.Consume(session, stamp)) throw new DeskError("REVOKED");
         var result = await binding.ExternalResources!.ReadItemAsync(p.AppKey, p.AppGeneration, reference.Id,
             reference.ItemId!, span.Start, span.End, () => SegmentLive(stamp), token).ConfigureAwait(false);
@@ -81,7 +80,7 @@ public sealed partial class AgentDesk
             source, body, null);
     }
 
-    private async Task<ReferenceResolveResponse?> ReplaySegmentAsync(ResolveReferenceInput req, CancellationToken token)
+    private async Task<ReferenceResolveResponse> ReplaySegmentAsync(ResolveReferenceInput req, CancellationToken token)
     {
         var missing = new ReferenceResolveResponse("missing", ReferencePolicy.MissingPlaceholder);
         try
@@ -94,17 +93,18 @@ public sealed partial class AgentDesk
                 var s = log.Read(req.Session);
                 seq = s.Seq;
                 var cutoff = Math.Max(s.Origin?.Through ?? 0, s.Events.LastOrDefault(e => e.Item.Kind == "revoke")?.Seq ?? 0);
-                stamp = s.Events.Where(e => e.Seq > cutoff && e.Item.Kind == "accepted")
+                stamp = s.Events.Where(e => e.Seq == req.AcceptedSeq && e.Seq > cutoff && e.Item.Kind == "accepted")
                     .SelectMany(e => e.Item.Segments ?? []).LastOrDefault(x => x.Pointer == req.Uri);
-                if (stamp == null) return null;
+                if (stamp == null || s.Archived || s.ReadOnly) return missing;
                 if (stamp.Level > ReferenceLimit(Resolve(s))) return missing;
             }
-            var live = await FetchSegmentAsync(req.Session, stamp, token).ConfigureAwait(false);
+            var receipt = new SegmentReceipt(req.Session, stamp);
+            var live = await FetchSegmentAsync(req.Session, stamp, receipt, token).ConfigureAwait(false);
             lock (sync)
             {
                 if (closed || log.Read(req.Session).Seq != seq || !SegmentLive(stamp) ||
                     live.Stamp.Level > stamp.Level || SegmentDigest(live.Text) != stamp.Digest) return missing;
-                return new("card", "OK", "dengxia", live.Source.BookTitle, req.Full ? live.Text : null);
+                return new("card", "OK", "dengxia", live.Source.BookTitle);
             }
         }
         catch (DeskError) { return missing; }
@@ -127,7 +127,8 @@ public sealed partial class AgentDesk
             if (card == null || string.IsNullOrWhiteSpace(card.Text) || card.Text.EnumerateRunes().Count() > 1500 ||
                 card.Guide?.EnumerateRunes().Count() > 500) throw new DeskError("BAD_INPUT");
             var stamp = new SegmentStamp(card.Caller, card.Pointer, card.Binding, SegmentDigest(card.Text), SegmentLevel(card.Sensitivity));
-            var live = await FetchSegmentAsync(req.Session, stamp, token).ConfigureAwait(false);
+            var receipt = new SegmentReceipt(req.Session, stamp);
+            var live = await FetchSegmentAsync(req.Session, stamp, receipt, token).ConfigureAwait(false);
             if (live.Text != card.Text) throw new DeskError("MATERIAL_CHANGED", $"{verified.Count}:{live.Text}");
             verified.Add(live with { Guide = card.Guide });
         }

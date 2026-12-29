@@ -294,10 +294,10 @@ public sealed partial class AgentDesk
         var missing = new ReferenceResolveResponse("missing", ReferencePolicy.MissingPlaceholder);
         // S-97. History reopens the recorded segment only. A stale stamp never falls
         // through to a broader book grant, and cannot authorize another model turn.
-        if (reference.Span != null && Wire.ValidId(req.Session))
+        if (req.AcceptedSeq != null)
         {
-            var replay = await ReplaySegmentAsync(req, token).ConfigureAwait(false);
-            if (replay != null) return replay;
+            if (reference.Span == null || !Wire.ValidId(req.Session) || req.Full) return missing;
+            return await ReplaySegmentAsync(req, token).ConfigureAwait(false);
         }
         Conversation s;
         SensitivityLevel modelMax;

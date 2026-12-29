@@ -311,7 +311,7 @@ function renderEvent(entry,replay=false){
       link.title=stamp.pointer
       link.dataset.refUri=stamp.pointer
       block.append(link)
-      if(replay)Longe.replayMaterial(session,stamp.pointer).then(ok=>{
+      if(replay)Longe.replayMaterial(session,stamp.pointer,accepted.seq).then(ok=>{
         if(!ok){link.disabled=true;link.textContent='出处不可用 (MISSING)'}
       }).catch(()=>{link.disabled=true;link.textContent='出处不可用 (MISSING)'})
     }
