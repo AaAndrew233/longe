@@ -407,10 +407,17 @@ def formal():
     memory_policy_runs = [r.attrib["testName"] for r in cases if "MemoryPolicyFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(memory_policy_cases) != 1111 or len(memory_policy_runs) != len(memory_policy_cases) or len(set(memory_policy_runs)) != len(memory_policy_cases):
         raise ValueError("Incomplete or duplicate memory-policy replay")
+    # Collaboration CR-24..CR-28 (#234). TaskBoard four-column single-writer formal replay.
+    taskboard = (ROOT / "formal/vectors/taskboard-vectors.json").read_bytes()
+    taskboard_cases = json.loads(taskboard)["vectors"]
+    taskboard_runs = [r.attrib["testName"] for r in cases if "TaskBoardFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    if len(taskboard_cases) != 99 or len(taskboard_runs) != len(taskboard_cases) or len(set(taskboard_runs)) != len(taskboard_cases):
+        raise ValueError("Incomplete or duplicate taskboard replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)
-                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + len(ms_prov_cases) + len(meter_cases) + 3),
+                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + len(ms_prov_cases) + len(meter_cases) + len(taskboard_cases) + 3),
             "collaboration":collab_vectors,
+            "taskboardVectors":len(taskboard_cases), "taskboardSha256":sha256(taskboard).hexdigest(),
             "manuscriptProvenanceVectors":len(ms_prov_cases), "manuscriptProvenanceSha256":sha256(ms_prov).hexdigest(),
             "resourceGrantVectors":len(resource_grant_cases), "resourceGrantSha256":sha256(resource_grant).hexdigest(),
             "referencesJsParity": ref_js,
@@ -676,6 +683,13 @@ def browser():
     run(["python3","-B","build/check-results.py","session-groups.xml"])
     if len(list(ET.parse(output("session-groups.xml")).iter("testcase"))) < 2:
         raise ValueError("Missing D-106 session groups browser checks")
+    # Collaboration CR-24..CR-29 (#234). TaskBoard four-column E2E browser check.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "taskboard.xml"),"tests/browser/taskboard.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","taskboard.xml"])
+    if len(list(ET.parse(output("taskboard.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing #234 TaskBoard browser check")
     # Host S-70 to S-72 / R-73 to R-76 (D-104, #247). Personal remote access UI in light/dark themes.
     run(["node","--test","--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "remote-access.xml"),"tests/browser/remote-access.test.mjs"],
@@ -709,6 +723,7 @@ def browser():
         raise ValueError("Missing M15 #334/#336 fragment sanitizer, dengxia-app & dengxia-read-search browser checks")
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
                  "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
+                 "taskboard-1024-light","taskboard-1024-dark","taskboard-702-light","taskboard-702-dark","taskboard-390-light",
                  "agent-liupei-agent-1024","agent-liupei-agent-702",
                  "agent-season-day","agent-season-preview",
                  "agent-rightbar-empty","agent-terminal-start","agent-terminal-sticky","agent-terminal-1360","agent-terminal-702","agent-terminal-suggestion",

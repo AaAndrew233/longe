@@ -360,6 +360,10 @@ function render(){
   renderSkill()
   renderGroupBar()
   renderPendingOrgChip()
+  if(typeof syncTaskBoardHeader==='function'){
+    syncTaskBoardHeader()
+    if($('taskBoardDialog')?.open)tbRefresh(true)
+  }
   renderResourceChip()
   renderResourceWriteChip()
   if(first&&!s.tutorial&&!s.readOnly&&!catalog)loadSkills().then(()=>{if(!aborted)renderSkillSuggestions()}).catch(()=>{})
@@ -497,6 +501,10 @@ async function list() {
   }
   renderGroupBar()
   renderPendingOrgChip()
+  if(typeof syncTaskBoardHeader==='function'){
+    syncTaskBoardHeader()
+    tbRefresh(true) // The header badge must also move while the board is closed.
+  }
   // A task left running in another conversation still reports its progress to the rail.
   clearTimeout(watching)
   if(!aborted&&sessions.some(r=>r.busy&&r.session!==session))watching=setTimeout(()=>list().catch(()=>{}),2000)
@@ -1191,6 +1199,7 @@ Longe.signal.addEventListener('abort',()=>{
   clearTimeout(timer)
   clearTimeout(watching)
   clearTimeout(saveTimer)
+  if(typeof tbPollTimer!=='undefined')clearInterval(tbPollTimer)
   if(posRaf){cancelAnimationFrame(posRaf);posRaf=0}
   hideToast()
   cancelFocusWait()
@@ -1226,6 +1235,7 @@ async function boot(){
 }
 syncSendHint()
 initControls()
+bindTaskBoard()
 if(!Longe.checking)Longe.provide({'ai.longe.workbench.ask@1':{offer:offerMaterial}})
 Longe.ready()
 if(!Longe.checking)guard(boot)()

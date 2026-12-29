@@ -710,6 +710,14 @@ internal sealed record WorktreeChoiceView(bool Ok, string Choice, string? Branch
 [JsonSerializable(typeof(NoteReferencesInput))]
 [JsonSerializable(typeof(ResolveReferenceInput))]
 [JsonSerializable(typeof(Longe.Agent.Core.References.ReferenceResolveResponse))]
+// #234. TaskBoard four-column single-writer contracts.
+[JsonSerializable(typeof(TaskBoardInput))]
+[JsonSerializable(typeof(TaskBoardAuthInput))]
+[JsonSerializable(typeof(TaskBoardEngine.PersistedBoard))]
+[JsonSerializable(typeof(TaskBoardView))]
+[JsonSerializable(typeof(TaskBoardAuthView))]
+[JsonSerializable(typeof(TaskBoardModelChoiceView))]
+[JsonSerializable(typeof(TaskBoardCardView))]
 internal sealed partial class AgentJsonContext : JsonSerializerContext
 {
     private static AgentJsonContext? strictInstance;
