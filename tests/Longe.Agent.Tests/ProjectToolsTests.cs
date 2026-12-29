@@ -317,6 +317,39 @@ public sealed class ProjectToolsTests
         Assert.DoesNotContain("delta",snapshot.GetRawText());
     }
 
+    // R-22, S-9, S-41. The owner and job_output must see the same qualified hint as the receipt.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task S9_BackgroundFailureDistinguishesPossibleWriteDenial(bool outsideWrite)
+    {
+        var outside = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "outside-" + Wire.Id()));
+        try
+        {
+            var marker = Path.Combine(outside.FullName, "marker");
+            var command = outsideWrite ? "echo one > '" + marker.Replace("'", "'\\''") + "'" : "exit 1";
+            string? id = null;
+            var model = new Scripted(Use((ProjectTools.Run, new { command, runInBackground = true })),
+                turn => { id = StartedId(turn); return Use(Run("echo next"))(turn); },
+                turn => Use((ProjectTools.JobOutput, new { resourceId = id }))(turn), Say("结束"));
+            await using var p = new Project(model);
+            p.T.Send("后台");
+            p.T.Decide(await p.T.Wait("action"), true);
+            var next = await p.T.Wait("action");
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            while (!p.T.Notes("commandEnd").Any()) await Task.Delay(50, deadline.Token);
+            var list = p.T.Call("background", new { session = p.T.Id, task = p.T.Current }, true);
+            var entry = Assert.Single(list.GetProperty("commands").EnumerateArray());
+            var expected = outsideWrite ? "失败 · 写入可能被范围挡住" : "失败";
+            Assert.Equal(expected, entry.GetProperty("status").GetString());
+            Assert.False(File.Exists(marker));
+            p.T.Decide(next, false);
+            await p.T.Wait();
+            Assert.Contains(expected + " · cursor=", model.Last(3));
+        }
+        finally { outside.Delete(true); }
+    }
+
     [Fact]
     public async Task S9_ModelCanReadOnlyItsTurnAndStopOneJobWithoutReplayingOutput()
     {

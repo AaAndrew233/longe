@@ -161,7 +161,8 @@ public sealed partial class AgentDesk
         lock (sync)
         {
             var run=entry.Run;
-            entry.Status=run.Unknown ? "结果未知" : run.Stopped ? "已停止" : result.Failed ? "失败" : "已完成";
+            entry.Status=run.Unknown ? "结果未知" : run.Stopped ? "已停止" :
+                result.Failed ? "失败" + run.DenialNotice : "已完成";
             if (job.Session.ReadOnly) return;
             ArtifactRef[]? refs=null;
             var brief=result.Brief;

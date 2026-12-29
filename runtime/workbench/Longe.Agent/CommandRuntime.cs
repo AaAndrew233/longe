@@ -150,6 +150,7 @@ internal sealed class CommandRun
     internal CommandScope Scope { get; }
     internal Task<ToolOutcome> Result { get; }
     internal bool PossibleDenial { get; private set; }
+    internal string DenialNotice => PossibleDenial ? " · 写入可能被范围挡住" : "";
     internal bool Unknown { get; private set; }
     internal bool Stopped { get; private set; }
     internal int Cursor => output.Length;
@@ -230,7 +231,7 @@ internal sealed class CommandRun
         PossibleDenial = Scope == CommandScope.Workspace && !Stopped && !Unknown && CommandSandbox.MayBeWriteDenied(exit,text);
         var state = Unknown ? "命令结果未知，请核对" : Stopped ? (timeout ? $"超过 {Spec.Seconds} 秒，已结束" : "命令已停止") :
             "退出码 " + exit.ToString(CultureInfo.InvariantCulture);
-        var brief = state + (PossibleDenial ? " · 写入可能被范围挡住" : "") +
+        var brief = state + DenialNotice +
             $" · {watch.Elapsed.TotalSeconds.ToString("0.#",CultureInfo.InvariantCulture)} 秒";
         var notice = PossibleDenial ? "\n仅允许写入项目和系统临时目录。必要时可带相同参数和 escalationReason 申请一次放宽。" : "";
         return new(brief + notice + "\n" + (text.Length == 0 ? "（没有输出）" : text), brief, text,
