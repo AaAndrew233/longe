@@ -654,7 +654,8 @@ public sealed class RefusedFieldFallbackReplayTests
         hub.Remember("ds-gw/ds");
         await using (var reloaded = new ProviderHub(t.App, _ => new FixtureSecret()))
         {
-            Assert.Equal("low", reloaded.Default?.ReasoningEffort);
+            Assert.Equal("high", reloaded.Default?.ReasoningEffort);
+            Assert.Equal("low", ((RouteModel)reloaded.Find("ds-gw/ds", reloaded.Default.ReasoningEffort)!).Effort);
             Assert.Equal("low", ((RouteModel)reloaded.Find("ds-gw/ds")!).Effort);
         }
         t.Call("provider", new { action = "save", route = "ds-gw", profile }, true);

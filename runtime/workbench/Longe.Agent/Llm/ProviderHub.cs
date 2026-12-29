@@ -178,7 +178,10 @@ internal sealed class ProviderHub : IAsyncDisposable
         Wire.Write(KeysFile,JsonSerializer.SerializeToUtf8Bytes(keys.Order(StringComparer.Ordinal).ToArray(),AgentJsonContext.Strict.StringArray));
     }
 
-    internal ModelSelection? Default
+    // New conversations persist the configured preference so removing compat restores it.
+    internal ModelSelection? Default { get { lock (gate) return settings.Default; } }
+
+    private ModelSelection? EffectiveDefault
     {
         get
         {
@@ -551,7 +554,7 @@ internal sealed class ProviderHub : IAsyncDisposable
 
     internal string? EffortFor(string id,ModelDescriptor model)
     {
-        var selected=Default;
+        var selected=EffectiveDefault;
         var effort=selected?.Id==id ? selected.ReasoningEffort ?? model.DefaultReasoningEffort : model.DefaultReasoningEffort;
         return effort!=null && model.ReasoningEfforts.Contains(effort) ? effort : null;
     }
@@ -560,7 +563,7 @@ internal sealed class ProviderHub : IAsyncDisposable
     {
         lock (gate)
         {
-            var selected=Default;
+            var selected=EffectiveDefault;
             return new ProviderDirectoryView(
                 vaultAvailable,issue,rejected,
                 selected==null ? null : new ProviderDefaultView(selected.Provider,selected.Model,
