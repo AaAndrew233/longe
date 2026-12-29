@@ -34,6 +34,8 @@ SOFTWARE.
 /* @files.css */
 /* @attachments.css */
 /* @memory.css */
+/* @taskboard.css */
+/* @collaboration.css */
 </style>
 </head>
 <body>
@@ -41,6 +43,8 @@ SOFTWARE.
   <h1><b id="title">新会话</b><span id="project"></span></h1>
   <span id="incognitoBadge" hidden>无痕会话 · 零记忆</span>
   <button id="backToWork" hidden>返回工作</button>
+  <button id="openTaskBoard" aria-label="任务看板" title="四列任务看板" aria-haspopup="dialog"><i data-icon="plan"></i><span>看板</span><span id="tbHeaderBadge" class="tbHeaderBadge" hidden></span></button>
+  <button id="openCollab" type="button" aria-label="多 Agent 协作" title="Lead 协调者与 Legion 常备小队" aria-haspopup="dialog" hidden><i data-icon="agent"></i><span>协作</span></button>
   <button id="openMemory" aria-label="个人记忆" title="个人记忆与待确认建议" aria-haspopup="dialog"><i data-icon="book"></i><span>记忆</span><span id="memoryPendingBadge" class="memBadge" hidden></span></button>
   <button id="more" aria-label="更多操作" title="更多操作" aria-haspopup="menu"><i data-icon="more"></i></button>
 </header>
@@ -180,6 +184,51 @@ SOFTWARE.
   </nav>
   <div id="memDialogBody" class="memDlgBody"></div>
 </dialog>
+<dialog id="taskBoardDialog" aria-labelledby="taskBoardTitle">
+  <div class="tbHead">
+    <div class="tbTitleGroup">
+      <h2 id="taskBoardTitle">任务看板</h2>
+      <span id="tbMetaPill" class="tbMetaPill">加载中…</span>
+    </div>
+    <div class="tbHeadActions">
+      <button id="tbAuthBtn" type="button" class="outline">设置授权</button>
+      <button id="tbRefreshBtn" type="button" class="outline">刷新</button>
+      <button id="closeTaskBoard" type="button" aria-label="关闭任务看板" title="关闭"><i data-icon="close"></i></button>
+    </div>
+  </div>
+  <div class="tbBody">
+    <div id="tbBanner" class="tbBanner" hidden></div>
+    <p id="tbStatus" class="tbStatus" role="status"></p>
+    <details id="tbAddFold" class="tbAddFold">
+      <summary>+ 新建任务卡片</summary>
+      <div id="tbAddForm" class="tbAddForm" role="group" aria-label="新建任务卡片">
+        <input id="tbNewTitle" type="text" maxlength="160" placeholder="卡片标题（简明描述任务）" aria-label="卡片标题" autocomplete="off">
+        <textarea id="tbNewBody" maxlength="8000" placeholder="任务说明（选填，留空时使用标题）" aria-label="任务说明"></textarea>
+        <div class="tbAddFoot">
+          <small>有空位时，待办卡片可能自动开始。</small>
+          <button id="tbAddSubmit" type="button" class="primary">添加卡片</button>
+        </div>
+      </div>
+    </details>
+    <div id="tbColumns" class="tbColumns"></div>
+  </div>
+</dialog>
+<dialog id="collabDialog" aria-labelledby="collabDialogTitle">
+  <div class="clbHead">
+    <div class="clbTitleGroup">
+      <h2 id="collabDialogTitle">协作编排</h2>
+      <span class="clbChip">M9 · Lead / Legion</span>
+    </div>
+    <div class="clbHeadActions">
+      <button id="closeCollabDialog" type="button" aria-label="关闭协作编排" title="关闭"><i data-icon="close"></i></button>
+    </div>
+  </div>
+  <nav role="tablist" class="clbTabs row" aria-label="协作视图">
+    <button role="tab" type="button" id="collabTab-lead" aria-selected="true">Lead 协调者</button>
+    <button role="tab" type="button" id="collabTab-legion" aria-selected="false" tabindex="-1">Legion 常备小队</button>
+  </nav>
+  <div id="collabDialogBody" class="clbBody"></div>
+</dialog>
 <script>
 'use strict'
 /* @thread-state-ledger.js */
@@ -196,6 +245,8 @@ SOFTWARE.
 /* @skills.js */
 /* @liupei.js */
 /* @memory.js */
+/* @taskboard.js */
+/* @collaboration.js */
 /* @workbench.js */
 </script>
 </body>

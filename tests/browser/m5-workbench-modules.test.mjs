@@ -162,6 +162,14 @@ test('M5 S-85..S-89 / replaceable workbench modules takeover, fallback, zero-sec
   const frame = page.frameLocator('iframe.spModuleFrame')
   await frame.getByText('未接收任何密钥或工作台自带设置。').waitFor()
   await frame.getByText('沙箱来源：null').waitFor()
+  // The page is held to an application's own policy: this Host's own files are out of its reach too.
+  assert.equal(await frame.locator('body').evaluate((body, url) => new Promise(done => {
+    document.addEventListener('securitypolicyviolation', e => done(e.effectiveDirective), { once: true })
+    const script = document.createElement('script')
+    script.onload = () => done('loaded')
+    script.src = url
+    body.append(script)
+  }), new URL('/shell.js', page.url()).href), 'script-src-elem')
 
   // Verify light & dark screenshots at 1120px and 390px without horizontal overflow.
   await shots(page, 'm5-models-replaced', '#settingsPage .spMain', [1120, 390])

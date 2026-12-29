@@ -487,6 +487,10 @@ public sealed partial class AgentDesk
             Generation:binding.Generation,Provenance:provenance,Liupei:liupei,
             ProjectPlanDraft:projectPlanDraft,ProjectPlan:projectPlan,AnnouncedAction:announcedAction,
             Detail:detail,ResetAt:resetAt));
+        // CR-26 (#234). Drive TaskBoard single-writer transitions strictly from authoritative journal phases.
+        // A completed job may still append workspaceDiff before releasing its slot.
+        if (next != JobState.Completed)
+            NotifyTaskBoardPhase(s.Id,next,code,s.Seq);
     }
 
     private async Task DriveAsync(Job job)
@@ -628,6 +632,7 @@ public sealed partial class AgentDesk
                         log.Append(job.Session,new Note("question",decision.Text,job.Id,
                             Decisions.Advance(job.Session.Phase!.Value,JobSignal.Prompt) ?? throw new DeskError("STALE"),
                             Step:job.Step,Questions:questions,Lead:lead,Generation:binding.Generation));
+                        NotifyTaskBoardPhase(job.Session.Id,JobState.Waiting,null,job.Session.Seq);
                     }
                     else if (reply.Calls is [{Name:ProjectPlan.Tool} planCall])
                     {
@@ -888,7 +893,16 @@ public sealed partial class AgentDesk
                 {
                     binding.Trace.Finish(job.RearviewId);
                     job.RearviewId=null;
-                    if (active.TryGetValue(s.Id,out var current) && ReferenceEquals(current,job)) active.Remove(s.Id);
+                    if (active.TryGetValue(s.Id,out var current) && ReferenceEquals(current,job))
+                    {
+                        active.Remove(s.Id);
+                        if (s.Task == job.Id && s.Phase == JobState.Completed && !s.ReadOnly)
+                        {
+                            var terminal = s.Events.LastOrDefault(e => e.Item.Task == job.Id && e.Item.Phase == JobState.Completed);
+                            if (terminal != null)
+                                NotifyTaskBoardPhase(s.Id, JobState.Completed, terminal.Item.Code, s.Seq);
+                        }
+                    }
                 }
             }
             job.Cancel.Dispose();

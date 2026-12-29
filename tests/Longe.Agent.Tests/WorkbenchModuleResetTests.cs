@@ -169,6 +169,31 @@ public sealed class WorkbenchModuleResetTests : IDisposable
         Assert.Equal(originalSettings, await File.ReadAllTextAsync(settingsPath));
     }
 
+    // The task board starts sessions by itself, so its saved destination must be chosen again too.
+    [Fact]
+    public async Task R92_ModelModuleSwitchWithdrawsTheTaskBoardAuthorization()
+    {
+        await using var desk = new AgentDesk(Binding(), [new PracticeModel()], workspaceTools: false);
+        JsonElement Board(object input, string action = "taskBoard") =>
+            Arg(desk.Invoke(action, Arg(input), action == "taskBoardAuth"));
+        long Rev(JsonElement board) => board.GetProperty("boardRevision").GetInt64();
+        var board = Board(new { expectedBoardRevision = 0, modelId = "practice", accessMode = "plan" }, "taskBoardAuth");
+        Assert.True(board.GetProperty("auth").GetProperty("configuredByOwner").GetBoolean());
+
+        desk.WorkbenchModuleChanged("longe.workbench.usage@1", "usage-key", isOwn: false, reason: "lifecycle");
+        Assert.True(Board(new { action = "snapshot" }).GetProperty("auth").GetProperty("configuredByOwner").GetBoolean());
+
+        desk.WorkbenchModuleChanged("longe.workbench.models@1", "taker-key", isOwn: false, reason: "lifecycle");
+        board = Board(new { action = "snapshot" });
+        Assert.False(board.GetProperty("auth").GetProperty("configuredByOwner").GetBoolean());
+        board = Board(new { action = "createCard", expectedBoardRevision = Rev(board), title = "等重新选择模型" });
+        var card = board.GetProperty("cards")[0];
+        Assert.Equal("todo", card.GetProperty("column").GetString());
+        var refused = Assert.Throws<DeskError>(() => Board(new { action = "startCard", expectedBoardRevision = Rev(board),
+            cardId = card.GetProperty("id").GetString(), expectedCardRevision = card.GetProperty("revision").GetInt64() }));
+        Assert.Equal("PREAUTH_REQUIRED", refused.Code);
+    }
+
     [Fact]
     public async Task R92_IdleSessionPersistsModelResetAcrossReload()
     {

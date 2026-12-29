@@ -134,10 +134,19 @@ export function createWirings({ api,node,button,icon,rows,modal,close,notice,rep
     const content = []
     if (note) content.push(node('p',note,'note'))
     if (again) content.push(node('p',words(row).join('') + '确认之前这条接线不能用。'))
-    content.push(rows([['使用方',named(row.user)],['提供方',named(provider)],['接口',row.interface,true],['操作',operations(row,provider)]]))
+    const summaryRows = [['使用方',named(row.user)],['提供方',named(provider)],['接口',row.interface,true],['操作',operations(row,provider)]]
+    // M15 #337 (R-20): always surface caller publisher fingerprint explicitly for longe.note.capture@1.
+    if (row.interface === 'longe.note.capture@1')
+      summaryRows.splice(1,0,['调用方发布者指纹',row.user.publisher,true])
+    content.push(rows(summaryRows))
     if (!row.interface.startsWith(provider.packageId + '.'))
       content.push(node('p','这个接口的名字不是' + quoted(provider) + '起的，实际给出内容的是' + quoted(provider) + '。'))
-    if (row.own && row.idle && !sameParty(row.idle,provider))
+    if (row.interface === 'longe.note.capture@1') {
+      const autoCopy = row.user.packageId === 'ai.dengxia.reader'
+        ? '灯下里新划的线和写的笔记会自动写进拾页，之后不再逐条确认，也不做每日提示。自动写入只到拾页为止，不会发给模型，也不会自动写入记忆；灯下读不到拾页里的任何内容。随时可以撤回接线。'
+        : '确认后' + quoted(row.user) + '里新收进的笔记会自动写进' + quoted(provider) + '，之后不再逐条确认。自动写入只到' + quoted(provider) + '为止，不会发给模型，也不会自动写入记忆；' + quoted(row.user) + '读不到' + quoted(provider) + '里的任何内容。随时可以撤回接线。'
+      content.push(node('p',autoCopy))
+    } else if (row.own && row.idle && !sameParty(row.idle,provider))
       content.push(node('p','现在暂用' + quoted(row.user) + '自己带着的（接替它的' + quoted(row.idle) + '未运行），确认后换成' + quoted(provider) + '。' + quoted(row.idle) + '照常不变。'))
     else if (from && !sameParty(from,provider)) content.push(node('p','现在用的是' + quoted(from) + '，确认后换成' + quoted(provider) +
       '，正在办的调用作废。' + quoted(from) + '照常运行。'))

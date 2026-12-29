@@ -394,6 +394,21 @@ internal sealed record WorktreeChoiceView(bool Ok, string Choice, string? Branch
     RespectRequiredConstructorParameters = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 // Inputs
+[JsonSerializable(typeof(LeadConfigureInput))]
+[JsonSerializable(typeof(LeadDispatchInput))]
+[JsonSerializable(typeof(LeadStopInput))]
+[JsonSerializable(typeof(LegionScanInput))]
+[JsonSerializable(typeof(LegionConfirmInput))]
+[JsonSerializable(typeof(LegionVerifyInput))]
+[JsonSerializable(typeof(LegionAdoptInput))]
+[JsonSerializable(typeof(LeadStateView))]
+[JsonSerializable(typeof(LeadConfigureReply))]
+[JsonSerializable(typeof(LeadDispatchReply))]
+[JsonSerializable(typeof(LeadStopReply))]
+[JsonSerializable(typeof(LegionStateView))]
+[JsonSerializable(typeof(LegionScanReply))]
+[JsonSerializable(typeof(LegionConfirmReply))]
+[JsonSerializable(typeof(LegionVerifyReply))]
 [JsonSerializable(typeof(Core.ActiveWorkSnapshot))]
 [JsonSerializable(typeof(MemoryListInput))]
 [JsonSerializable(typeof(MemorySaveInput))]
@@ -710,6 +725,14 @@ internal sealed record WorktreeChoiceView(bool Ok, string Choice, string? Branch
 [JsonSerializable(typeof(NoteReferencesInput))]
 [JsonSerializable(typeof(ResolveReferenceInput))]
 [JsonSerializable(typeof(Longe.Agent.Core.References.ReferenceResolveResponse))]
+// #234. TaskBoard four-column single-writer contracts.
+[JsonSerializable(typeof(TaskBoardInput))]
+[JsonSerializable(typeof(TaskBoardAuthInput))]
+[JsonSerializable(typeof(TaskBoardEngine.PersistedBoard))]
+[JsonSerializable(typeof(TaskBoardView))]
+[JsonSerializable(typeof(TaskBoardAuthView))]
+[JsonSerializable(typeof(TaskBoardModelChoiceView))]
+[JsonSerializable(typeof(TaskBoardCardView))]
 internal sealed partial class AgentJsonContext : JsonSerializerContext
 {
     private static AgentJsonContext? strictInstance;
