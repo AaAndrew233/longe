@@ -596,8 +596,8 @@ export async function startDetachedWindow({
         const sessionId = input?.session
         const valid = typeof sessionId === 'string' && /^[a-f0-9]{32}$/.test(sessionId)
         if (operation === 'authority') {
-          if (!valid || document.querySelector('dialog[open]') ||
-              !['materials', 'model', 'models', 'editor', 'review', 'publication', 'project', 'access', 'material', 'file', 'export', 'agent', 'resourceGrant', 'resourceRevoke', 'resourceWriteGrant', 'resourceWriteRevoke', 'resourceWriteReview'].includes(op))
+          if ((!valid && op !== 'taskBoardAuth') || document.querySelector('dialog[open]') ||
+              !['taskBoardAuth', 'materials', 'model', 'models', 'editor', 'review', 'publication', 'project', 'access', 'material', 'file', 'export', 'agent', 'resourceGrant', 'resourceRevoke', 'resourceWriteGrant', 'resourceWriteRevoke', 'resourceWriteReview'].includes(op))
             return reply({ error: 'DENIED' })
           const r = frame.getBoundingClientRect()
           const at = input.anchor
@@ -618,7 +618,9 @@ export async function startDetachedWindow({
               material: input.material,
               anchor,
               pageName: view.appName + ' · 独立窗口',
-              snapshot: (after = 0) => serviceCall('service', 'snapshot', { session: sessionId, after }),
+              snapshot: op === 'taskBoardAuth'
+                ? () => serviceCall('service', 'taskBoard', { action: 'snapshot' })
+                : (after = 0) => serviceCall('service', 'snapshot', { session: sessionId, after }),
               call: (method, args = {}) => serviceCall(method === 'picker' ? 'picker' : 'authority', method, args)
             })
             if (phase === 'active' && !['export', 'material', 'file'].includes(op)) changes.postMessage('sessions')
