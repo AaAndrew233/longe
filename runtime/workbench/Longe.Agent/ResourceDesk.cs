@@ -548,7 +548,7 @@ public sealed partial class AgentDesk
                         candidate.Meta.InterfaceId, candidate.Meta.GrantId, data.Container.Id, data.Container.Name, digest),
                     data.Items.Select(i => new ResourceReadRow(
                         i.Id, i.Title, i.Body ?? "", i.Digest,
-                        ResourceGrantTools.BuildCitationPointer(candidate.Meta.AppIdentity, candidate.Meta.ResourceId, i.Id))).ToArray(),
+                        ResourceGrantTools.BuildCitationPointer(EffectiveReferenceRegistry, candidate.Meta.AppIdentity, candidate.Meta.ResourceId, i.Id))).ToArray(),
                     FormatSensitivityTag(sens)));
                 return (payload, [stamp], false, sens);
             }
@@ -736,7 +736,7 @@ public sealed partial class AgentDesk
                     var h = data.Hits[i];
                     if (!ResourceGrantTools.ValidResourceId(h.ItemId) || h.Start < 0 || h.End < h.Start) continue;
                     // #336: Citation pointer is ALWAYS assembled by Longe from the authorized container and range.
-                    var pointer = ResourceGrantTools.BuildCitationPointer(
+                    var pointer = ResourceGrantTools.BuildCitationPointer(EffectiveReferenceRegistry,
                         candidate.Meta.AppIdentity, candidate.Meta.ResourceId, h.ItemId, h.Start, h.End);
                     rows.Add(new ResourceSearchHitRow(h.ItemId, h.ItemTitle, h.Start, h.End, h.Snippet, h.Digest, pointer));
                 }
@@ -871,7 +871,7 @@ public sealed partial class AgentDesk
                     job.ItemReadDigests[itemKey] = wholeDigest;
 
                 // #336: Citation pointer is ALWAYS assembled by Longe from the authorized container and range.
-                var pointer = ResourceGrantTools.BuildCitationPointer(
+                var pointer = ResourceGrantTools.BuildCitationPointer(EffectiveReferenceRegistry,
                     candidate.Meta.AppIdentity, candidate.Meta.ResourceId, data.Item.Id, actualRange.Start, actualRange.End);
                 var stamp = new SourceStamp(
                     Wire.Digest(new ResourceIdentityDigest(candidate.Meta.AppIdentity, candidate.Meta.ResourceId))[..32],

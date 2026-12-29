@@ -330,12 +330,12 @@ internal sealed record ResourceReadSource(string Provider, string AppIdentity, l
 internal sealed record ResourceReadRow(string Id, string Title, string Body, string Digest, string? Pointer = null);
 internal sealed record ResourceReadSuccess(bool Ok, ResourceReadSource Source, ResourceReadRow[] Items, string? Sensitivity = null);
 internal sealed record ResourceSearchHitRow(string ItemId, string ItemTitle, int Start, int End,
-    string Snippet, string Digest, string Pointer);
+    string Snippet, string Digest, string? Pointer);
 internal sealed record ResourceSearchSuccess(bool Ok, ResourceReadSource Source, string Query,
     ResourceSearchHitRow[] Hits, string? NextCursor, string Sensitivity);
 internal sealed record ResourceReadItemSuccess(bool Ok, ResourceReadSource Source, string ItemId,
     string Title, string Body, ExternalResourceRange Range, int TotalLength, int? NextStart,
-    string Digest, string ContentDigest, string Pointer, string Sensitivity);
+    string Digest, string ContentDigest, string? Pointer, string Sensitivity);
 
 internal sealed record OrgRevisionReply(long OrgRevision);
 internal sealed record OrgTagReply(SessionTagRecord Tag, long OrgRevision);

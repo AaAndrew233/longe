@@ -237,6 +237,16 @@ M1 定稿 D-19 · 场景 · 规则 · 界面 · 验收
 | T-92 | 账户槽位 | 应用清单 `accounts` 字段声明的一条远端账户使用白名单项，含槽位编号 `id`、可选身份提供方 `issuer`、必填客户端标识 `clientId`（1 至 128 个不含空白的可见 ASCII 字符）、关联联网目的地 `destination`、可选受众 `audience`（默认且必须等于 `destination.origin`）、权限范围 `scopes` 与带凭据允许使用的 `paths`、`methods`（须为所引用 `destination` 的子集）。 | 不并入 M5 静态模型密钥；声明了账户槽位不等于已获授权，必须由用户在受信界面登录或确认同意后才能盲注入令牌。 | 清单省略 `clientId`、把 `audience` 写成与 `destination.origin` 不同的来源、放宽超出 `destination` 的路径或方法，或未经同意借用同 `(issuer, clientId)` 已有登录态。 |
 | T-93 | 受众访问令牌 | Longe 持主凭据按 RFC 8707 `resource` 向 `issuer` 换取并严格绑定 `(本机用户档案, issuer, clientId, 应用身份, 槽位, audience, 已批 scopes)` 的短效访问令牌。 | 默认仅存于 Host 进程内存并按该键隔离缓存，重启后由主凭据静默按需换取；发往目的地 `D` 的请求只能盲注入 `audience == D` 的令牌。应用页、工作进程、Agent、日志与导出包永远拿不到原文。 | 把为业务服务 B 换得的访问令牌注入发往业务服务 A 的请求，或响应回显访问令牌时仍交给应用页。 |
 
+### 灯下应用接入与扩展指针种类（M15-1、M15-2，#334）
+
+> 依据 D-116、D-117、#329 第 1 项与第 3 项实测结论，以及灯下联动规划第 4.4、6.1、10.1 节。
+
+| 编号 | 词 | 定义 | 容易混淆的边界 | 反例 |
+| --- | --- | --- | --- | --- |
+| T-95 | 扩展指针种类登记表 | 在统一双链指针内核（R-56）中按声明式规格表集中登记的扩展对象种类（如 `note`、`dengxia`），含种类名、作用域、是否支持二级条目路径、是否要求条目路径、是否支持段范围后缀以及可选归属绑定 `(packageId, publisherFingerprint)`。 | C#、前端 JS 与宿主解析/点击分派均读同一登记表，不再对单一 `note` 写死分支；不能覆盖或削弱内置七类（特别是 `rearview` 仍强制公开四列）。 | 在 `ReferenceProtocol`、`ReferenceAccess`、`NoteReferences` 或 `web/references.js` 里为每种应用各自写死特判或另起第二套解析器。 |
+| T-96 | 灯下指针 | 登记在扩展指针种类登记表里的 `dengxia` 种类稳定指针：整卷写作 `longe://dengxia/<书>/<卷>`，一段写作 `longe://dengxia/<书>/<卷>:<起>-<止>`。第二段按最后一个冒号切开，`<起>` 与 `<止>` 为该卷内按 Unicode 码点计数的左闭右开位置（`0 ≤ 起 < 止`）。 | 只记坐标，不固化正文；第一版每个指针只指连续的一段；仅包 ID 为 `ai.dengxia.reader` 且发布者公钥指纹与登记一致的应用可解析。不收 `#`、`?`、`%` 等禁用字符。 | 使用 `longe://dengxia/<书>/<卷>#<起>-<止>`、起止颠倒、缺一头、负数，或让包 ID / 发布者指纹不符的冒名应用解析 `dengxia` 指针。 |
+| T-97 | 片段白名单清洗 | 应用页面插入远端服务端排版 HTML 片段前，以 `DOMParser('text/html')` 解析并按允许元素、类名与属性白名单从零重建 DOM 节点的过程（对齐 #329 第 1 项）。 | 整棵移除脚本、样式表、内嵌框架、SVG/MathML、表单与媒体元素，剥离全部 `on*`、`style`（含 `url(`）与 `javascript:`/`data:` 链接，强制片段内按钮禁用；最小阅读应用与书稿预览（#339）共用同一份清洗实现。 | 对远端 HTML 直接赋值 `innerHTML` 或 `createContextualFragment`，以为 `applicationDocument` CSP 能拦住内联事件、`<style>` 篡改或 `window.Longe` 页面桥调用。 |
+
 ## 统一记忆系统：词表
 
 来源：`semantics/memory/01-glossary.md`

@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using System.Text.Json;
 using Longe.Agent.Core.Ports;
+using Longe.Agent.Core.References;
 
 namespace Longe.Agent;
 
@@ -335,56 +336,24 @@ public static class ResourceGrantTools
         id is { Length: > 0 and <= 80 } &&
         id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
 
-    /// <summary>M15 #336. Assemble an authoritative citation pointer strictly from the Longe-verified
+    /// <summary>M15 #336, Host R-87. Assemble an authoritative citation pointer strictly from the Longe-verified
     /// provider identity, authorized container ID, validated item ID, and optional Unicode code point range
-    /// [start, end). Never trusts any provider-supplied pointer string.</summary>
-    public static string BuildCitationPointer(
+    /// [start, end). Never trusts any provider-supplied pointer string. A provider without a registered
+    /// pointer kind gets none: a pointer nobody can parse or open is worse than no pointer.</summary>
+    public static string? BuildCitationPointer(ReferenceRegistry registry,
         string appIdentity, string authorizedContainerId, string itemId, int? start = null, int? end = null)
     {
-        var pkg = (appIdentity ?? "").Split('@')[0];
-        var kind = pkg switch
-        {
-            "ai.longe.shiye" => "note",
-            "ai.dengxia.reader" => "dengxia",
-            _ => "resource"
-        };
-        if (start is >= 0 && end is >= 0 && end >= start)
-            return $"longe://{kind}/{authorizedContainerId}/{itemId}:{start.Value}-{end.Value}";
-        return $"longe://{kind}/{authorizedContainerId}/{itemId}";
+        var kind = registry.All.FirstOrDefault(spec =>
+            spec.UsesResourceGrant && spec.Owner != null && spec.MatchesProvider(appIdentity));
+        if (kind == null && (appIdentity ?? "").Split('@')[0] == "ai.longe.shiye")
+            registry.TryGet("note", out kind);
+        return kind == null ? null : BuildPointer(kind.Kind, authorizedContainerId, itemId, start, end);
     }
 
-    /// <summary>M15 #336 / Host R-56. Splits an item path segment that may end with <c>:&lt;start&gt;-&lt;end&gt;</c>
-    /// at the last colon into validated itemId and optional half-open code point range.</summary>
-    public static bool TrySplitItemRange(string? segment, out string itemId, out int? start, out int? end)
-    {
-        itemId = "";
-        start = null;
-        end = null;
-        if (string.IsNullOrEmpty(segment)) return false;
-        var colon = segment.LastIndexOf(':');
-        if (colon < 0)
-        {
-            if (!ValidResourceId(segment)) return false;
-            itemId = segment;
-            return true;
-        }
-        var rawItem = segment[..colon];
-        var rawRange = segment[(colon + 1)..];
-        if (!ValidResourceId(rawItem)) return false;
-        var dash = rawRange.IndexOf('-');
-        if (dash <= 0 || dash == rawRange.Length - 1 || rawRange.IndexOf('-', dash + 1) >= 0) return false;
-        var sPart = rawRange[..dash];
-        var ePart = rawRange[(dash + 1)..];
-        if (!sPart.All(char.IsAsciiDigit) || !ePart.All(char.IsAsciiDigit)) return false;
-        if (!int.TryParse(sPart, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var s) ||
-            !int.TryParse(ePart, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var e) ||
-            s < 0 || e < s)
-            return false;
-        itemId = rawItem;
-        start = s;
-        end = e;
-        return true;
-    }
+    internal static string BuildPointer(string kind, string containerId, string itemId, int? start = null, int? end = null) =>
+        start is >= 0 && end > start
+            ? $"longe://{kind}/{containerId}/{itemId}:{start.Value}-{end.Value}"
+            : $"longe://{kind}/{containerId}/{itemId}";
 
     private static bool HasControlChars(string text)
     {

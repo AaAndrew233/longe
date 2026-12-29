@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Longe.Agent;
 using Longe.Agent.Core.Ports;
+using Longe.Agent.Core.References;
 using Xunit;
 
 namespace Longe.Agent.Tests;
@@ -550,7 +551,10 @@ public sealed class ResourceGrantTests : IDisposable
             }
             return new Completion("已完整搜索并分段读完。", [], new(1, 1));
         });
-        await using (var desk = new AgentDesk(Binding(bridge), [model], workspaceTools: false))
+        await using (var desk = new AgentDesk(Binding(bridge) with
+        {
+            ReferenceRegistryProvider = () => ReferenceRegistry.WithStandardExtensions(new string('e', 64))
+        }, [model], workspaceTools: false))
         {
             var sid = NewSession(desk);
             Call(desk, "resourceGrant", new { session = sid, providerKey = bridge.AppKey, choice = await Choice(desk, sid), resourceId = "bk_alpha", resourceLabel = "山谷书店" }, true);
@@ -580,6 +584,32 @@ public sealed class ResourceGrantTests : IDisposable
             // Grant is consumed after the turn -> next turn MUST NOT expose external read tools without fresh grant!
             Assert.Equal("consumed", Call(desk, "resourceState", new { session = sid }).GetProperty("status").GetString());
         }
+    }
+
+    [Fact]
+    public void M15_08_CitationPointersComeFromTheRegistryAndAlwaysParse()
+    {
+        var registry = ReferenceRegistry.WithStandardExtensions(new string('e', 64));
+        foreach (var (identity, expected) in new[]
+        {
+            ("ai.longe.shiye@" + new string('a', 64), "longe://note/bk_a/nt_1:4-9"),
+            ("ai.dengxia.reader@" + new string('e', 64), "longe://dengxia/bk_a/nt_1:4-9")
+        })
+        {
+            var pointer = ResourceGrantTools.BuildCitationPointer(registry, identity, "bk_a", "nt_1", 4, 9);
+            Assert.Equal(expected, pointer);
+            var parsed = ReferenceParser.ParseUri(pointer!, registry);
+            Assert.True(parsed.Ok);
+            Assert.Equal("nt_1", parsed.Reference!.ItemId);
+            Assert.Equal(new ReferenceSpan(4, 9), parsed.Reference.Span);
+            // An empty range is not a valid span, so it names the item.
+            var whole = ResourceGrantTools.BuildCitationPointer(registry, identity, "bk_a", "nt_1", 4, 4);
+            Assert.True(ReferenceParser.ParseUri(whole!, registry).Ok);
+            Assert.DoesNotContain(":4-4", whole);
+        }
+        // Another publisher, or an application without a registered kind, gets no pointer at all.
+        Assert.Null(ResourceGrantTools.BuildCitationPointer(registry, "ai.dengxia.reader@" + new string('f', 64), "bk_a", "nt_1"));
+        Assert.Null(ResourceGrantTools.BuildCitationPointer(registry, "dev.other.books@" + new string('e', 64), "bk_a", "nt_1"));
     }
 
     [Fact]
