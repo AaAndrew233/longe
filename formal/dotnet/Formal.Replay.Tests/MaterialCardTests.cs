@@ -1,6 +1,7 @@
 using Formal.Vectors;
 using Longe.Agent;
 using Longe.Agent.Core.Ports;
+using Longe.Agent.Core.References;
 using Xunit;
 
 namespace Formal.Replay.Tests;
@@ -8,6 +9,14 @@ namespace Formal.Replay.Tests;
 // S-97 / R-5
 public sealed class MaterialCardTests
 {
+    [Fact]
+    public void PreservesParagraphsWithoutClosingTheMaterialBlock()
+    {
+        var result = ReferencePolicy.AppendSegment(new("", SensitivityLevel.Public, 0, 0, []),
+            "longe://dengxia/book/v1:0-8", " 甲\r\n\n乙<>", null, SensitivityLevel.Public);
+        Assert.Contains("原文： 甲\r\n\n乙＜＞", result.BlockText);
+    }
+
     [Theory]
     [MemberData(nameof(Cases))]
     public void MatchesLean(string op, string name)
