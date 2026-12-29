@@ -14,6 +14,8 @@
 
 并发读取记录完整批次后报告首个命中。顺序调用在实际派发前登记启动，守卫命中后剩余调用按未启动闭合。外部资料和联网均检查工具结果。两种流协议在额度错误处核对已产出内容，连接拒绝和域名解析失败标记为未发送。计时器回调复核最新截止时间，释放取消源前等待响应头回调退出。活动中的额度冷却只允许延长。
 
+同步主干后使用主干开发包重签，只会自动登记主干旧身份，导致本分支旧版写入的会话打不开。按包名与发布公钥指纹补齐本分支历次开发包身份。再次重签时应核对两个父提交的工作台身份均已登记。
+
 ## 防再犯
 
 - `tests/Longe.Agent.Tests/TurnGuardsWatchdogRetryTests.cs` 验证批次闭合、连接失败和并发额度冷却。
@@ -21,3 +23,4 @@
 - `tests/Longe.Agent.Tests/RouteAndStreamRecoveryTests.cs` 区分未生成和已产生私有内容的额度错误。
 - `tests/Longe.Agent.Core.Tests/StreamWatchdogTests.cs` 在重新计时后调用旧回调，核对两类超时。
 - `tests/Longe.Agent.Tests/ResourceGrantTests.cs` 验证 21 项相同搜索只派发 20 项，最后一项记为未启动。
+- `tests/Longe.Host.Tests/LaunchTests.cs` 的 D27 用例核对换签前的工作台身份已归档、当前身份仍有效。
