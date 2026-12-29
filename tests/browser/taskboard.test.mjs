@@ -145,7 +145,7 @@ test('TaskBoard four-column dispatch, fenced [Board context], 4s debounce review
   await desk.locator('#tbNewTitle').fill('实现登录校验')
   await desk.locator('#tbNewBody').fill('请完成主任务说明')
   await button(desk.locator('#tbAddForm'), '添加卡片').click()
-  await page.waitForTimeout(800)
+  await desk.locator('.tbCardTitle', { hasText: '实现登录校验' }).waitFor()
   const tbDiag = {
     status: await desk.locator('#tbStatus').textContent(),
     banner: await desk.locator('#tbBanner').textContent(),
@@ -189,6 +189,12 @@ test('TaskBoard four-column dispatch, fenced [Board context], 4s debounce review
       await desk.locator('#taskBoardDialog[open]').waitFor()
     }
   }
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const tops = await desk.locator('.tbCol').evaluateAll(cols => cols.map(col => col.getBoundingClientRect().top))
+  assert.equal(tops.length, 4)
+  assert.equal(new Set(tops).size, 1)
+  await shot(page, '1440-light')
+  await page.setViewportSize({ width: 1024, height: 768 })
   await shot(page, '1024-light')
   await setTheme(true)
   await shot(page, '1024-dark')
@@ -213,13 +219,37 @@ test('TaskBoard four-column dispatch, fenced [Board context], 4s debounce review
   await desk.locator('details.boardCtxFold').waitFor()
   assert.equal(await desk.locator('details.boardCtxFold').getAttribute('open'), null, '[Board context] must default to collapsed')
 
+  // CA-37. Open a second workbench in the same signed-in browser session.
+  const [other] = await Promise.all([
+    page.waitForEvent('popup'),
+    page.evaluate(() => { window.open('/apps?home', '_blank') })
+  ])
+  other.on('pageerror', err => errors.push(err.message))
+  const second = app(other)
+  await second.locator('#openTaskBoard').click()
+  const otherCard = column => second.locator(`.tbCol[data-column="${column}"] .tbCard`, { hasText: '实现登录校验' })
+  await otherCard('review').waitFor()
+
   // Re-open board, test rework review -> doing and human done.
   await desk.locator('#openTaskBoard').click()
   await desk.locator('#taskBoardDialog[open]').waitFor()
-  await button(desk.locator('.tbCol[data-column="review"] .tbCard', { hasText: '实现登录校验' }), '打回返工').click()
+  // Exercise the DOM drop handlers in the sandboxed frame with a shared drag payload.
+  const dataTransfer = await reviewCard.evaluateHandle(() => new DataTransfer())
+  const doing = desk.locator('.tbCol[data-column="doing"]')
+  await reviewCard.dispatchEvent('dragstart', { dataTransfer })
+  await doing.dispatchEvent('dragover', { dataTransfer })
+  await doing.dispatchEvent('drop', { dataTransfer })
+  await dataTransfer.dispose()
   await desk.locator('.tbCol[data-column="doing"] .tbCardTitle', { hasText: '实现登录校验' }).waitFor()
-  await button(desk.locator('.tbCol[data-column="doing"] .tbCard', { hasText: '实现登录校验' }), '标记完成').click()
+  await otherCard('doing').waitFor()
+  await button(otherCard('doing'), '标记完成').click()
   await desk.locator('.tbCol[data-column="done"] .tbCardTitle', { hasText: '实现登录校验' }).waitFor()
+
+  // Keep the keyboard-accessible button path covered independently of the drop handlers.
+  await button(desk.locator('.tbCol[data-column="done"] .tbCard', { hasText: '实现登录校验' }), '重新打开').click()
+  await button(reviewCard, '打回返工').click()
+  await button(doing.locator('.tbCard', { hasText: '实现登录校验' }), '标记完成').click()
+  await otherCard('done').waitFor()
 
   assert.deepEqual(errors, [])
 })
