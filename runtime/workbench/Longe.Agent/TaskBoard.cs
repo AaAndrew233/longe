@@ -538,8 +538,10 @@ internal sealed class GitTaskBoardWorktreeAllocator : ITaskBoardWorktreeAllocato
     {
         if (string.IsNullOrWhiteSpace(rootPath) || LocalPathProbe.InspectKind(rootPath) != LocalPathEntryKind.Directory)
             return false;
-        var res = RunGit(rootPath, "rev-parse", "--is-inside-work-tree");
-        return res.ExitCode == 0 && res.StdOut.Trim() == "true";
+        // A checkout exposes the whole repository. Never widen a subdirectory grant.
+        var res = RunGit(rootPath, "rev-parse", "--show-toplevel");
+        return res.ExitCode == 0 &&
+            string.Equals(res.StdOut.TrimEnd('\r', '\n'), WorktreeAutoCleanup.Normalize(rootPath), StringComparison.Ordinal);
     }
 
     public bool TryAllocate(string parentRoot, string parentWorkspaceId, string cardId,
@@ -549,7 +551,7 @@ internal sealed class GitTaskBoardWorktreeAllocator : ITaskBoardWorktreeAllocato
         errorMessage = null;
         if (!IsGitRepository(parentRoot))
         {
-            errorMessage = "当前项目不是 Git 仓库，写任务自动退化为串行执行。";
+            errorMessage = "当前项目不是 Git 仓库根目录，写任务自动退化为串行执行。";
             return false;
         }
         var headCheck = RunGit(parentRoot, "rev-parse", "--verify", "--quiet", "HEAD");
@@ -796,7 +798,7 @@ internal sealed class TaskBoardEngine : IDisposable
                 if (string.IsNullOrEmpty(nextAuth.ProjectRoot))
                     degrade = null;
                 else if (!worktreeAllocator.IsGitRepository(nextAuth.ProjectRoot))
-                    degrade = "当前项目不是 Git 仓库，写任务自动退化为串行执行（parallel = 1）。";
+                    degrade = "当前项目不是 Git 仓库根目录，写任务自动退化为串行执行（parallel = 1）。";
             }
 
             board = board with { Auth = nextAuth, SerialDegradeReason = degrade };
@@ -1286,7 +1288,7 @@ internal sealed class TaskBoardEngine : IDisposable
             return TaskBoardDecisions.EffectiveParallel(board.Auth.RequestedParallel, true, true, false);
         var isGit = worktreeAllocator.IsGitRepository(board.Auth.ProjectRoot);
         if (!isGit)
-            degradeReason = "当前项目不是 Git 仓库，写任务自动退化为串行执行（parallel = 1）。";
+            degradeReason = "当前项目不是 Git 仓库根目录，写任务自动退化为串行执行（parallel = 1）。";
         var canWt = isGit && (string.IsNullOrEmpty(degradeReason) || !degradeReason.Contains("工作树", StringComparison.Ordinal));
         return TaskBoardDecisions.EffectiveParallel(board.Auth.RequestedParallel, isGit, canWt, true);
     }

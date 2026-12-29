@@ -403,6 +403,11 @@ public sealed class TaskBoardTests : IDisposable
         RunGit(repo, "commit", "-m", "init");
 
         var realAlloc = new GitTaskBoardWorktreeAllocator(wtBase, clock);
+        var subdirectory = Directory.CreateDirectory(Path.Combine(repo, "authorized")).FullName;
+        Assert.False(realAlloc.IsGitRepository(subdirectory));
+        Assert.False(realAlloc.TryAllocate(subdirectory, WorktreeAutoCleanup.ComputeWorkspaceId(subdirectory),
+            Wire.Id(), out var deniedTree, out _));
+        Assert.Null(deniedTree);
         var adapter = new FakeAdapter();
         using var gitBoard = CreateEngine(adapter, realAlloc);
         var s = gitBoard.ConfigureAuth(LocalAuth(0, parallel: 2, mode: AccessMode.AcceptEdits, projectRoot: repo));

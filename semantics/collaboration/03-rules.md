@@ -137,7 +137,7 @@ App/项目元数据、任务正文、Agent 产出的技能、知识图谱边及�
 
 ## CR-28 Git 项目多卡并行托管 Worktree 隔离与非 Git 串行退化（#234、#230）
 
-绑定 Git 项目的写任务看板（预授权档位高于只读 `plan`）开启 `parallel > 1` 时，进入 `doing` 的每张卡片必须通过 `#230` 托管机制（`ManagedWorktreeStore`）自动分配独立的托管 Git Worktree 分支与目录，杜绝多卡互踩同一根目录。若绑定目录并非 Git 仓库、Git 不可用或建树失败，同项目写卡片自动退化为串行执行（`effectiveParallel = 1`）并保留明确状态说明。看板数据持久存放在工作台会话分区 `taskboard-v1.json`，共用 `Journal` 单写者锁、`IStorageGate` 门禁、所有者私有权限，并列入 `StorageCleanup` 第 4 层保护（永不误删）。
+绑定 Git 项目的写任务看板（预授权档位高于只读 `plan`）开启 `parallel > 1` 时，进入 `doing` 的每张卡片必须通过 `#230` 托管机制（`ManagedWorktreeStore`）自动分配独立的托管 Git Worktree 分支与目录，杜绝多卡互踩同一根目录。若仅授权仓库子目录，禁止将会话绑定到整仓工作树。若绑定目录不是仓库根目录、Git 不可用或建树失败，同项目写卡片自动退化为串行执行（`effectiveParallel = 1`）并保留明确状态说明。看板数据持久存放在工作台会话分区 `taskboard-v1.json`，共用 `Journal` 单写者锁、`IStorageGate` 门禁、所有者私有权限，并列入 `StorageCleanup` 第 4 层保护（永不误删）。
 
 ## CR-29 `[Board context]` 非授权参考数据围栏与长度限制（#234、CR-10）
 
