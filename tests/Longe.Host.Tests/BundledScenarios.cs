@@ -60,23 +60,30 @@ public sealed partial class CenterScenarios
 
     private static BundledView Shelved(ApplicationCenter center, string key) => Assert.Single(center.State().Bundled,b => b.Key == key);
 
-    // D-78, T-55. What this build really brings, started by the product's own composition root. The program is the
-    // signed one in the repository, so a package that no longer fits it or this Host fails here, not at a first click.
+    // D-78, T-55, M15 #332. What this build really brings, started by the product's own composition root. The programs
+    // are the signed ones in the repository, so a package that no longer fits them or this Host fails here, not at a first click.
     [Fact]
     public async Task A91_ThisBuildBringsTheWorkbenchAndAWorkingSkillLibrary()
     {
-        const string library = "ai.longe.skills";
+        const string library = "ai.longe.skills", shiye = "ai.longe.shiye";
         var services = new BuiltinServices(home);
-        Assert.Equal([("ai.longe.workbench",true,false),(library,false,true)],services.Included.Select(b =>
+        Assert.Equal([("ai.longe.workbench",true,false),(library,false,true),(shiye,false,true)],services.Included.Select(b =>
             (VerifiedPackage.Inspect(b.Bundle,b.PublicKey).Application!.PackageId,b.Home,b.Program != null)));
         await using var runtime = new HostRuntime();
         await runtime.StartAsync();
         await using var center = new ApplicationCenter(home,runtime,services) { WorkerLimits=Quick };
         await center.StartAsync();
         await center.ApplyAsync(Choose(center,services.Included[0].Bundle));
-        var key = Assert.Single(center.State().Bundled,b => b.Prepare).Key;
+        var prepared = center.State().Bundled.Where(b => b.Prepare).Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(2,prepared.Count);
         await center.ApplyAsync(Choose(center,services.Included[1].Bundle));
+        await center.ApplyAsync(Choose(center,services.Included[2].Bundle));
+        var key = center.State().Applications.Single(a => a.Id == library).Key;
+        var shiyeKey = center.State().Applications.Single(a => a.Id == shiye).Key;
+        Assert.Contains(key,prepared);
+        Assert.Contains(shiyeKey,prepared);
         Assert.Equal((true,false),(App(center,key).Running,App(center,key).Files));
+        Assert.Equal((true,false),(App(center,shiyeKey).Running,App(center,shiyeKey).Files));
 
         var page = await Visit(center,key,ready:false);
         async Task<JsonElement> Call(string operation, object input) =>
@@ -98,6 +105,19 @@ public sealed partial class CenterScenarios
         Assert.True(App(center,key).Files);
         Assert.Contains(Directory.EnumerateFiles(Path.Combine(home,"bundled-" + library + "-v1"),"SKILL.md",SearchOption.AllDirectories),
             f => File.ReadAllText(f) == text);
+
+        // M15 #332. Shiye Notes also comes wired by default (R-35) and answers via its worker with no page open.
+        var wbKey = center.State().Applications.Single(a => a.Id == "ai.longe.workbench").Key;
+        var shiyeProvider = Assert.Single(center.ResourceProviders(wbKey), p => p.AppKey == shiyeKey);
+        Assert.True(shiyeProvider.Usable);
+        Assert.True(shiyeProvider.HasWorker);
+        Assert.True(shiyeProvider.IsBundled);
+        var shiyePage = await Visit(center,shiyeKey,ready:false);
+        var createdBook = await center.CallWorkerAsync(shiyePage.Page,"createBook",
+            JsonSerializer.SerializeToElement(new { name="山谷书店",revision=0L }));
+        Assert.Equal("山谷书店",createdBook.GetProperty("book").GetProperty("name").GetString());
+        Assert.True(App(center,shiyeKey).Files);
+        Assert.True(File.Exists(Path.Combine(home,"bundled-" + shiye + "-v1","private","index.json")));
     }
 
     [Theory]

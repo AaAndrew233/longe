@@ -139,12 +139,12 @@ test('S-49 S-50 S-52 / A-95..A-98 the desk opens things, folds to one line and c
   // A quick trial must not race the assertion that the workbench opens first.
   let page, release
   const waiting = new Promise(resolve => { release = resolve })
-  const skills = 'ai.longe.skills'
+  const skills = 'ai.longe.skills', shiye = 'ai.longe.shiye'
   await own.context.route('**/api/trial', async route => {
     const request = route.request()
     if (request.method() === 'POST' && new URL(request.url()).hostname === '127.0.0.1') {
       const manifest = request.postDataJSON()?.package?.manifest
-      if (manifest && JSON.parse(manifest).packageId === skills) await waiting
+      if (manifest && [skills,shiye].includes(JSON.parse(manifest).packageId)) await waiting
     }
     return route.fallback()
   })
@@ -155,8 +155,11 @@ test('S-49 S-50 S-52 / A-95..A-98 the desk opens things, folds to one line and c
     assert.equal(await band(page).locator('.deskTiles .deskTile').count(),0)
   } finally { release() }
   await tile(page,'技能库').waitFor()
-  assert.deepEqual(await band(page).locator('.deskTiles .deskOpen b').allInnerTexts(),['技能库'])
+  await tile(page,'拾页笔记').waitFor()
+  const bundledNames = own.run('./lg','api','state').applications.map(a => a.name).filter(name => ['技能库','拾页笔记'].includes(name))
+  assert.deepEqual(await band(page).locator('.deskTiles .deskOpen b').allInnerTexts(),bundledNames)
   assert.equal(installed(skills).state,'active')
+  assert.equal(installed(shiye).state,'active')
   // A-98. The same window from the desk and from 应用管理.
   await adding(page)
   const offered = () => modal(page).locator('.shelfRow b').allInnerTexts()
@@ -183,8 +186,8 @@ test('S-49 S-50 S-52 / A-95..A-98 the desk opens things, folds to one line and c
   // A-95. One tile each. Every Agent shares one card, narrower than a tile.
   await tile(page,'待办').waitFor()
   // R-46. In the same order as 应用管理.
-  const listed = own.run('./lg','api','state').applications.map(a => a.name).filter(name => ['技能库','随记','待办'].includes(name))
-  assert.equal(listed.length,3)
+  const listed = own.run('./lg','api','state').applications.map(a => a.name).filter(name => ['技能库','拾页笔记','随记','待办'].includes(name))
+  assert.equal(listed.length,4)
   assert.deepEqual(await band(page).locator('.deskTiles .deskOpen b').allInnerTexts(),listed)
   assert.deepEqual(await band(page).locator('.crewOpen').allInnerTexts(),['Longe Agent','Codex','Claude Code'])
   const width = async item => (await item.boundingBox()).width
