@@ -27,6 +27,14 @@
 
 - [034-note-save-pointer.md](034-note-save-pointer.md) — 多页面验收在随记收到首次点击前就开始等待保存回执（A-34 至 A-36）
 
+### Host / Lifecycle
+
+- [291-lifecycle-route.md](291-lifecycle-route.md) — 生命周期查询遗漏路由对拍与所有者鉴权（#280 / PR #291）
+
+### Host / 应用管理
+
+- [359-wiring-late-refresh.md](359-wiring-late-refresh.md) — 旧查询覆盖确认或撤回后的接线列表（PR #359）
+
 ### Host / Storage
 
 - [128-storage-recheck.md](128-storage-recheck.md) — 旧写满重复暂停，检查途中耗尽后回升又误解除暂停（#128）
