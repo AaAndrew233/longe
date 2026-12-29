@@ -579,7 +579,7 @@ test('#175-#179 requisite variety: 3-tier plan, pre-approval cold review, amend_
   await say(page,'动手制定三档判据计划',false)
 
   // 1. Open Host confirmation sheet -> shows 3-tier ratio summary + outOfScopePaths -> launch pre-approval cold review!
-  await desk.locator('#wait #confirm').filter({hasText:'打开受信确认…'}).click()
+  await press(page,desk.locator('#wait #confirm').filter({hasText:'打开受信确认…'}))
   await owner.getByRole('heading',{name:'核对计划契约'}).waitFor()
   const planSheetText=await owner.innerText()
   assert.match(planSheetText,/共 2 条：1 条机器实测 · 0 条独立冷复核 · 1 条人工核对/)
@@ -599,7 +599,7 @@ test('#175-#179 requisite variety: 3-tier plan, pre-approval cold review, amend_
   // #147: after the host sheet closes, verify the frame receives the pointer before toggling once.
   await press(page,button(preCard,'人工驳回'))
   await preCard.locator('.crDismissBox input').fill('草案已补充反例')
-  await button(preCard,'确认驳回').click()
+  await press(page,button(preCard,'确认驳回'))
   await preCard.locator('.coldReviewTag').filter({hasText:'已人工驳回'}).waitFor()
 
   // 3. Approve plan into acceptEdits; execution turn calls amend_plan, then edits notice.md WITHOUT running verifyCommand.
@@ -619,14 +619,14 @@ test('#175-#179 requisite variety: 3-tier plan, pre-approval cold review, amend_
     ['read_file',{path:'notice.md'}],
     ['edit_file',{path:'notice.md',old:'九点',new:'十点'}]
   ]
-  await desk.locator('#wait #confirm').filter({hasText:'打开受信确认…'}).click()
+  await press(page,desk.locator('#wait #confirm').filter({hasText:'打开受信确认…'}))
   await owner.getByRole('heading',{name:'核对计划契约'}).waitFor()
   await button(owner,'接受计划并执行（允许编辑）').click()
   await owner.waitFor({state:'hidden'})
 
   // 4. Approve in-flight amend_plan (zero permission widening: stays acceptEdits!).
   await desk.locator('#wait #confirm').filter({hasText:'核对契约修订…'}).waitFor()
-  await desk.locator('#wait #confirm').click()
+  await press(page,desk.locator('#wait #confirm'))
   await owner.getByRole('heading',{name:'核对计划契约修订'}).waitFor()
   assert.match(await owner.innerText(),/需同步更新 extra\.md 备注/)
   assert.match(await owner.innerText(),/绝不扩大当前访问权限/)
@@ -638,14 +638,14 @@ test('#175-#179 requisite variety: 3-tier plan, pre-approval cold review, amend_
   const card=desk.locator('#record .turnCheck').last()
   await card.waitFor()
   assert.match(await card.locator('.turnCheckBar').innerText(),/计划验证未完成 1/)
-  await card.locator('.tcVerifyBtn').click()
+  await press(page,card.locator('.tcVerifyBtn'))
   await owner.getByRole('heading',{name:'宿主一键独立复验'}).waitFor()
   assert.match(await owner.innerText(),/grep -q 十点 notice\.md/)
   await button(owner,'运行宿主独立复验').click()
   await owner.waitFor({state:'hidden'})
 
   // TurnCheck updates with host-verified exit 0 evidence!
-  await card.locator('.turnCheckBar').click()
+  await press(page,card.locator('.turnCheckBar'))
   await card.locator('.tcTag').filter({hasText:'宿主复验'}).waitFor()
   assert.match(await card.locator('.turnCheckBody').innerText(),/宿主独立复验退出 0/)
 

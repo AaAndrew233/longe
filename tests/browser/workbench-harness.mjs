@@ -262,12 +262,12 @@ async function say(page,text,wait=true){
   await desk.locator('#input').fill(text)
   if((await desk.locator('#label').innerText()).trim()!=='回环模型'||
     (await desk.locator('#effort').innerText()).includes('待确认')){
-    await desk.locator('#model').click()
+    await press(page,desk.locator('#model'))
     await choose(page,'回环模型')
     await models(page).waitFor({state:'hidden'})
     await desk.locator('#label').filter({hasText:'回环模型'}).waitFor()
   }
-  await desk.locator('#send:enabled').click()
+  await press(page,desk.locator('#send:enabled'))
   await desk.locator('#record [data-kind=accepted]').filter({hasText:text}).waitFor()
   if(wait)await desk.locator('#record [data-kind=answer]').last().waitFor()
 }
