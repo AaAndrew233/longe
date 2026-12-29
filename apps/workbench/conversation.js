@@ -186,9 +186,9 @@ function renderTypesetEvent(entry){
   block.tabIndex=-1
   const head=node('div',null,'row rwHead')
   const title=ts.blockingCode
-    ?'书稿试排需要确认'
+    ?(ts.blockingAction?'书稿试排需要确认':'书稿试排未完成')
     :`书稿试排（第 ${ts.attemptNumber||1} 次）`
-  const badge=node('span',ts.blockingCode?'待补齐':(ts.ok?'试排通过':`发现 ${ts.issueCount||0} 处问题`),
+  const badge=node('span',ts.blockingCode?(ts.blockingAction?'待补齐':'未完成'):ts.stale?'不是这一稿的':(ts.ok?'试排通过':`发现 ${ts.issueCount||0} 处问题`),
     'rwBadge '+(ts.blockingCode?'rwPending':ts.ok?'rwApplied':'rwPending'))
   head.append(node('strong',title),badge)
   if(ts.formatVersion)head.append(node('span',`格式版本 ${ts.formatVersion}`,'secondary'))

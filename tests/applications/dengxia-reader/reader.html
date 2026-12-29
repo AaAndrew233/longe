@@ -345,7 +345,7 @@ const agentExcerptEl = $('agentExcerpt')
 // Local persisted state: ONLY grouped coordinates, color, thought, contentVersion, stable mark IDs, and
 // coordinate-only pending capture queue (<= 200 items). ZERO book body text is EVER persisted.
 let revision = 0
-let store = { s: 1, g: {} }
+let store = ensureIdsForStore({ s: 1, g: {} })
 let books = []
 let activeBookId = null
 let activeVolumeId = null
@@ -356,9 +356,9 @@ let pendingRef = null
 
 // Runtime-only sync state (never persists book text).
 let captureConn = null // { connection, usable } | null
-let awaitingBackfillForConn = null // connection handle currently asking user once whether to backfill
+let nextFlushAt = 0, flushWait = 0 // back off while something outside this page keeps failing
 let flushingQueue = false
-let editingMarkKey = null // `${key}#${index}`
+let editingMarkKey = null // `${key}#${markId}`
 let syncTimer = null
 const excerptCache = new Map() // RAM-only: `${bookId}/${volId}:${start}-${end}` -> text
 
@@ -389,14 +389,17 @@ function hideMarkNotice() {
 }
 
 function parseStore(raw) {
-  if (!raw || typeof raw !== 'string') return { s: 1, g: {} }
   try {
-    const parsed = JSON.parse(raw)
+    const parsed = JSON.parse(raw || 'null')
     if (parsed && parsed.s === 1 && parsed.g && typeof parsed.g === 'object' && !Array.isArray(parsed.g)) {
+      const known = typeof parsed.k === 'string'
+      ensureIdsForStore(parsed)
+      // Highlights from before this page could send any: nobody has been asked about them yet.
+      if (!known) for (const id of Object.values(parsed.i).flat()) markUnsynced(parsed, id)
       return parsed
     }
   } catch {}
-  return { s: 1, g: {} }
+  return ensureIdsForStore({ s: 1, g: {} })
 }
 
 function cloneStore(src = store) {
@@ -404,6 +407,9 @@ function cloneStore(src = store) {
 }
 
 function ensureIdsForStore(obj) {
+  // Shiye keys a highlight by (this app, key). A counter alone would restart after the content is cleared and
+  // overwrite someone else's old highlight, so every store carries its own random prefix.
+  if (typeof obj.k !== 'string' || !obj.k) obj.k = [...crypto.getRandomValues(new Uint8Array(8))].map(b => (b % 36).toString(36)).join('')
   let nextSeq = Number.isInteger(obj.n) && obj.n >= 0 ? obj.n : 0
   if (!obj.i || typeof obj.i !== 'object' || Array.isArray(obj.i)) obj.i = {}
   for (const [key, grp] of Object.entries(obj.g || {})) {
@@ -422,12 +428,6 @@ function ensureIdsForStore(obj) {
   return obj
 }
 
-function markIdAt(obj, key, index) {
-  if (obj.i?.[key]?.[index]) return obj.i[key][index]
-  ensureIdsForStore(obj)
-  return obj.i[key][index]
-}
-
 function allExistingMarkDescriptors(obj = store) {
   const out = []
   for (const [key, grp] of Object.entries(obj.g || {})) {
@@ -439,7 +439,7 @@ function allExistingMarkDescriptors(obj = store) {
     const ids = obj.i?.[key] || []
     for (let idx = 0; idx < rows.length; idx++) {
       const [start, end, color, thought = ''] = rows[idx]
-      const id = ids[idx] || `legacy_${key}_${idx}`
+      const id = ids[idx]
       out.push({ id, key, bookId, volId, start, end, color, thought, contentVersion: grp.v || 'v1', deleted: false })
     }
   }
@@ -520,13 +520,14 @@ function renderSyncChrome() {
   const unsynced = unsyncedMarkDescriptors(store)
   syncCardEl.className = 'syncCard'
   if (qLen >= PENDING_QUEUE_LIMIT) {
-    showQueueFull(`待送队列已满（${qLen} / ${PENDING_QUEUE_LIMIT} 条），无法再暂存新划线，原有 ${qLen} 条旧待送记录均已保留未丢弃。请先启用或接通拾页完成补送。`)
+    showQueueFull(`待送队列已满（${qLen} / ${PENDING_QUEUE_LIMIT} 条），原有 ${qLen} 条都已保留。新划线先只存在灯下，送完后会再问要不要补收。请先启用或接通拾页。`)
   } else {
     hideQueueFull()
   }
 
-  if (awaitingBackfillForConn && captureConn && captureConn.connection === awaitingBackfillForConn && unsynced.length > 0) {
-    backfillTextEl.textContent = `已接上拾页笔记。检测到此前已有 ${unsynced.length} 条尚未收进拾页的划线，要不要现在补收进拾页？（确认前绝不静默写入）`
+  const asking = askingBackfill()
+  if (asking) {
+    backfillTextEl.textContent = `已接上拾页笔记。检测到此前已有 ${unsynced.length} 条尚未收进拾页的划线，要不要现在补收进拾页？确认前不会写入。`
     backfillBannerEl.hidden = false
   } else {
     backfillBannerEl.hidden = true
@@ -545,7 +546,7 @@ function renderSyncChrome() {
       : '拾页暂未运行（新划线将暂存本地待送队列，启用后自动补送）'
     return
   }
-  if (awaitingBackfillForConn === captureConn.connection) {
+  if (asking) {
     syncCardEl.classList.add('ok')
     syncStatusEl.textContent = '已接拾页 · 等待确认是否补收已有划线'
     return
@@ -567,34 +568,52 @@ function updateQuotaDisplay() {
   renderSyncChrome()
 }
 
-async function persistStore(nextStore) {
+// One change at a time, always on the latest store: a background send and a click never undo each other.
+let lastChange = Promise.resolve()
+function changeStore(apply) {
+  const run = lastChange.then(async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const next = ensureIdsForStore(cloneStore())
+      if (apply(next) === false) return false
+      const outcome = await writeStore(next)
+      if (outcome !== 'conflict') return outcome === 'saved'
+    }
+    showMarkNotice('划线数据正在别处更新，这次没有存上，请重试。')
+    return false
+  })
+  lastChange = run.catch(() => {})
+  return run
+}
+
+async function writeStore(nextStore) {
   const text = JSON.stringify(nextStore)
   if (text.length > STORAGE_LIMIT) {
     showMarkNotice(`存储空间已满（当前需 ${text.length} 字符，上限 ${STORAGE_LIMIT} 字符），未写入新划线，已有划线已全部保留。`)
-    return false
+    return 'failed'
   }
-  hideMarkNotice()
   try {
     const saved = await window.Longe.save(text, revision)
     revision = saved.revision
+    const redraw = JSON.stringify([store.g, store.i]) !== JSON.stringify([nextStore.g, nextStore.i])
     store = nextStore
     updateQuotaDisplay()
-    renderMarks()
-    return true
+    // A background send changes no highlight; redrawing would throw away a thought being typed.
+    if (redraw) renderMarks()
+    return 'saved'
   } catch (err) {
-    if (err?.message === 'BAD_INPUT') {
-      showMarkNotice(`存储空间已满（上限 ${STORAGE_LIMIT} 字符），未写入新划线，已有划线已全部保留。`)
-    } else if (err?.message === 'DRAFT_CONFLICT') {
+    if (err?.message === 'DRAFT_CONFLICT') {
       const latest = await window.Longe.read()
       revision = latest.revision
       store = parseStore(latest.text)
       updateQuotaDisplay()
       renderMarks()
-      showMarkNotice('划线数据已在别处更新，已重新载入，请重试。')
-    } else {
-      showMarkNotice('保存划线失败：' + (err?.detail || err?.message || '未知错误') + '。已有划线已保留。')
+      return 'conflict'
     }
-    return false
+    if (err?.message === 'BAD_INPUT')
+      showMarkNotice(`存储空间已满（上限 ${STORAGE_LIMIT} 字符），未写入新划线，已有划线已全部保留。`)
+    else
+      showMarkNotice('保存划线失败：' + (err?.detail || err?.message || '未知错误') + '。已有划线已保留。')
+    return 'failed'
   }
 }
 
@@ -724,12 +743,6 @@ function clearUnsynced(obj, id) {
   if (!obj.u.length) delete obj.u
 }
 
-function removeFromQueue(obj, id) {
-  if (!Array.isArray(obj.q)) return
-  obj.q = obj.q.filter(row => row[0] !== id)
-  if (!obj.q.length) delete obj.q
-}
-
 // Enqueue into store.q while strictly enforcing the 200-item ceiling without EVER dropping older items (R-20).
 function enqueueInto(obj, item) {
   if (!Array.isArray(obj.q)) obj.q = []
@@ -737,324 +750,194 @@ function enqueueInto(obj, item) {
   const encoded = encodeQueueItem(item, obj)
   if (existingIdx >= 0) {
     obj.q[existingIdx] = encoded
-    return { ok: true, updatedInPlace: true }
+    return true
   }
   if (obj.q.length >= PENDING_QUEUE_LIMIT) {
-    return { ok: false, reason: 'queue_full' }
+    return false
   }
   obj.q.push(encoded)
-  return { ok: true, updatedInPlace: false }
+  return true
 }
 
+// The passage, '' when Dengxia says it cannot be read, or an error when asking again later may help.
 async function fetchExcerptForMark(bookId, volId, start, end) {
   const cacheKey = `${bookId}/${volId}:${start}-${end}`
   if (excerptCache.has(cacheKey)) return excerptCache.get(cacheKey)
-  try {
-    const res = await apiGet(
-      `/open/v1/books/${encodeURIComponent(bookId)}/${encodeURIComponent(volId)}/text`,
-      { parts: `${start}-${end}` }
-    )
-    const text = res.status === 200 && typeof res.data?.parts?.[0]?.text === 'string'
-      ? res.data.parts[0].text
-      : ''
-    if (text) {
-      if (excerptCache.size > 256) excerptCache.clear()
-      excerptCache.set(cacheKey, text)
-    }
-    return text
-  } catch {
-    return ''
+  const res = await apiGet(
+    `/open/v1/books/${encodeURIComponent(bookId)}/${encodeURIComponent(volId)}/text`,
+    { parts: `${start}-${end}` }
+  )
+  if (res.status === 401 || res.status === 408 || res.status === 429 || res.status >= 500) throw new Error('UNAVAILABLE')
+  const text = res.status === 200 && typeof res.data?.parts?.[0]?.text === 'string' ? res.data.parts[0].text : ''
+  if (text) {
+    if (excerptCache.size > 256) excerptCache.clear()
+    excerptCache.set(cacheKey, text)
   }
+  return text
 }
 
 async function buildCapturePayload(item) {
   const selfIdentity = window.Longe?.identity || ''
-  if (!selfIdentity) throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' })
-  const excerpt = await fetchExcerptForMark(item.bookId, item.volId, item.start, item.end)
+  if (!selfIdentity) throw new Error('UNAVAILABLE')
   const entries = []
-  if (excerpt) entries.push({ role: 'quote', text: excerpt })
-  else if (!item.deleted) entries.push({ role: 'quote', text: `${item.volId}:${item.start}-${item.end}` })
-  if (item.thought) entries.push({ role: 'thought', text: item.thought })
+  // A deletion only adds a mark, and an unreadable passage is left out: Shiye keeps the words it already has.
+  if (!item.deleted) {
+    const excerpt = await fetchExcerptForMark(item.bookId, item.volId, item.start, item.end)
+    if (excerpt) entries.push({ role: 'quote', text: excerpt })
+    if (item.thought) entries.push({ role: 'thought', text: item.thought })
+  }
   return {
     sourceKey: `${selfIdentity}/${item.bookId}`,
     bookTitle: bookTitleFor(item.bookId, store),
     sourcePointers: [`longe://dengxia/${item.bookId}/${item.volId}:${item.start}-${item.end}`],
     entries,
-    dedupeKey: item.id,
+    dedupeKey: `${store.k}-${item.id}`,
     color: item.color || 'amber',
     contentVersion: item.contentVersion || store.g?.[item.key]?.v || 'v1',
     deleted: !!item.deleted
   }
 }
 
+// 'sent', or why this very item will never be accepted. Anything else throws and is tried again later.
 async function sendCaptureToShiye(item) {
-  if (!window.Longe?.call) throw Object.assign(new Error('WIRING_MISSING'), { code: 'WIRING_MISSING' })
   const payload = await buildCapturePayload(item)
-  const res = await window.Longe.call(CAPTURE_INTERFACE, 'capture', payload)
-  if (!res || res.status === 'refused') {
-    throw Object.assign(new Error(res?.refused || 'REFUSED'), { code: res?.refused || 'REFUSED', detail: res?.detail })
+  try {
+    const res = await window.Longe.call(CAPTURE_INTERFACE, 'capture', payload)
+    if (res?.status !== 'refused') return { sent: true }
+    return { refused: res.refused || 'REFUSED', detail: res.detail }
+  } catch (err) {
+    if (err?.message === 'BAD_INPUT' || err?.message === 'CAPTURE_TOO_LARGE') return { refused: err.message, detail: err.detail }
+    throw err
   }
-  return res
 }
 
-function isWiringGoneError(err) {
-  const code = err?.code || err?.message || ''
-  return code === 'WIRING_MISSING' || code === 'WIRING_ENDED' || code === 'WIRING_RECONFIRM' || code === 'INTERFACE_NOT_DECLARED'
-}
+const WIRING_GONE = new Set(['WIRING_MISSING', 'WIRING_ENDED', 'WIRING_RECONFIRM', 'INTERFACE_NOT_DECLARED'])
+const linked = (obj = store) => !!captureConn && obj.c === captureConn.connection
+const queued = (obj = store) => Array.isArray(obj.q) ? obj.q.length : 0
 
-function isTransientDeliveryError(err) {
-  const code = err?.code || err?.message || ''
-  return code === 'PROVIDER_STOPPED' || code === 'PROVIDER_FAILED' || code === 'OFFLINE' || code === 'UNAVAILABLE' || code === 'STORAGE_PAUSED'
+// R-20. Ask before sending anything drawn outside this consent, and again for what did not fit in a full queue.
+function askingBackfill() {
+  if (!captureConn?.usable) return false
+  return linked() ? !queued() && !!store.u?.length : unsyncedMarkDescriptors(store).length > 0
 }
 
 async function handleWiringDisconnected() {
   captureConn = null
-  awaitingBackfillForConn = null
-  const next = cloneStore()
-  let changed = false
-  if (next.c) { delete next.c; changed = true }
-  // Preserve any unsent queued items as unsynced so a future reconnect asks before sending (never silently sends).
-  if (Array.isArray(next.q) && next.q.length > 0) {
-    for (const raw of next.q) {
+  if (!store.c) return renderSyncChrome()
+  // What was not sent stays, marked so that a new consent asks first.
+  await changeStore(next => {
+    delete next.c
+    for (const raw of next.q || []) {
       const it = decodeQueueItem(raw, next)
       if (it && !it.deleted) markUnsynced(next, it.id)
     }
-    changed = true
-  }
-  if (changed) await persistStore(next)
-  else renderSyncChrome()
+  })
+  renderSyncChrome()
 }
 
 async function flushPendingQueue() {
-  if (flushingQueue || !captureConn || !captureConn.usable) return
-  if (awaitingBackfillForConn === captureConn.connection) return
-  if (!Array.isArray(store.q) || store.q.length === 0) {
-    renderSyncChrome()
-    return
-  }
+  if (flushingQueue) return
   flushingQueue = true
   renderSyncChrome()
   try {
-    while (Array.isArray(store.q) && store.q.length > 0 && captureConn && captureConn.usable) {
-      const sent = JSON.stringify(store.q[0])
-      const head = decodeQueueItem(store.q[0], store)
-      if (!head) {
-        const dropBad = cloneStore()
-        dropBad.q.shift()
-        if (!dropBad.q.length) delete dropBad.q
-        await persistStore(dropBad)
-        continue
-      }
-      try {
-        await sendCaptureToShiye(head)
-        const next = cloneStore()
-        // An edit made while this one was being sent replaced the row in place. It still has to go out.
-        if (JSON.stringify(next.q?.[0]) === sent) next.q.shift()
-        if (Array.isArray(next.q) && !next.q.length) delete next.q
-        if (!next.q?.some(row => row[0] === head.id)) clearUnsynced(next, head.id)
-        await persistStore(next)
-      } catch (err) {
-        if (isWiringGoneError(err)) {
-          await handleWiringDisconnected()
-          break
-        }
-        if (isTransientDeliveryError(err)) {
-          if (err?.code === 'PROVIDER_STOPPED' || err?.message === 'PROVIDER_STOPPED') {
-            if (captureConn) captureConn = { ...captureConn, usable: false }
-          }
-          renderSyncChrome()
-          break
-        }
-        // Non-transient validation refusal: stop flushing without losing remaining older items.
-        showMarkNotice(`同步划线 ${head.id} 失败：${err?.detail || err?.message || '未知错误'}`)
-        break
-      }
+    while (queued() && linked() && captureConn.usable && !window.Longe.signal?.aborted) {
+      const row = JSON.stringify(store.q[0])
+      const item = decodeQueueItem(store.q[0], store)
+      const outcome = item ? await sendCaptureToShiye(item) : { sent: true }
+      // The row may have been changed while it was on its way; then the newer one still has to go.
+      const dropped = await changeStore(next => {
+        if (JSON.stringify(next.q?.[0]) !== row) return
+        next.q.shift()
+        if (!next.q.length) delete next.q
+        if (item) clearUnsynced(next, item.id)
+      })
+      if (outcome.refused && !(item.deleted && outcome.refused === 'not_found'))
+        showMarkNotice(`划线 ${item.volId}:${item.start}-${item.end} 没能收进拾页：${outcome.detail || outcome.refused}。灯下里的划线还在。`)
+      if (!dropped) break
+      flushWait = 0
+    }
+  } catch (err) {
+    const code = err?.message || ''
+    if (WIRING_GONE.has(code)) await handleWiringDisconnected()
+    else {
+      if (code === 'PROVIDER_STOPPED' && captureConn) captureConn = { ...captureConn, usable: false }
+      flushWait = Math.min(flushWait ? flushWait * 2 : 1500, 30000)
+      nextFlushAt = Date.now() + flushWait
     }
   } finally {
     flushingQueue = false
-    // More than one queue's worth was accepted. Offer the rest instead of forgetting it.
-    if (captureConn?.usable && !store.q?.length && unsyncedMarkDescriptors(store).length) awaitingBackfillForConn = captureConn.connection
     renderSyncChrome()
   }
+}
+
+async function readConnection() {
+  if (!window.Longe?.connections || window.Longe.checking || window.Longe.signal?.aborted) return
+  let list
+  try { list = await window.Longe.connections(CAPTURE_INTERFACE) } catch { return }
+  const active = Array.isArray(list) ? list[0] : null
+  if (!active) return handleWiringDisconnected()
+  captureConn = { connection: active.connection, usable: !!active.usable }
 }
 
 async function checkCaptureWiring() {
-  if (!window.Longe?.connections || window.Longe.checking || window.Longe.signal?.aborted) return
-  let list = []
-  try {
-    list = await window.Longe.connections(CAPTURE_INTERFACE)
-  } catch {
-    captureConn = null
-    renderSyncChrome()
-    return
+  await readConnection()
+  if (captureConn && !linked() && !unsyncedMarkDescriptors(store).length) {
+    const { connection } = captureConn
+    await changeStore(next => { if (unsyncedMarkDescriptors(next).length) return false; next.c = connection })
   }
-  const active = Array.isArray(list) && list.length > 0 ? list[0] : null
-  if (!active) {
-    const wasConnected = !!captureConn || !!store.c
-    captureConn = null
-    awaitingBackfillForConn = null
-    if (wasConnected) await handleWiringDisconnected()
-    else renderSyncChrome()
-    return
-  }
-
-  captureConn = { connection: active.connection, usable: !!active.usable }
-  if (!captureConn.usable) {
-    renderSyncChrome()
-    return
-  }
-
-  // New wiring consent (first wire, or re-wired after revoke: Serial & opaque connection handle changed!).
-  if (store.c !== captureConn.connection) {
-    const unsynced = unsyncedMarkDescriptors(store)
-    if (unsynced.length > 0) {
-      // R-20: NEVER silently write pre-existing or post-revoke highlights to Shiye; ask the user once!
-      awaitingBackfillForConn = captureConn.connection
-      renderSyncChrome()
-      return
-    }
-    const next = cloneStore()
-    next.c = captureConn.connection
-    await persistStore(next)
-    awaitingBackfillForConn = null
-    renderSyncChrome()
-    return
-  }
-
-  // Same live wiring consent recovered from PROVIDER_STOPPED -> auto-flush pending queue in original order!
-  awaitingBackfillForConn = null
   renderSyncChrome()
-  if (Array.isArray(store.q) && store.q.length > 0) {
-    await flushPendingQueue()
-  }
+  await flushPendingQueue()
 }
 
 async function acceptBackfill() {
-  if (!captureConn || !captureConn.usable) return
-  const next = cloneStore()
-  ensureIdsForStore(next)
-  const unsynced = unsyncedMarkDescriptors(next)
-  let overflowed = false
-  for (const item of unsynced) {
-    const enq = enqueueInto(next, item)
-    if (!enq.ok) {
-      overflowed = true
-      break
+  if (!captureConn?.usable) return
+  const { connection } = captureConn
+  const saved = await changeStore(next => {
+    for (const item of unsyncedMarkDescriptors(next)) {
+      if (enqueueInto(next, item)) clearUnsynced(next, item.id)
     }
-  }
-  next.c = captureConn.connection
-  if (!overflowed) delete next.u
-  awaitingBackfillForConn = null
-  const saved = await persistStore(next)
-  if (overflowed) {
-    showQueueFull(`待送队列已满（${PENDING_QUEUE_LIMIT} / ${PENDING_QUEUE_LIMIT} 条），仅排入前 ${PENDING_QUEUE_LIMIT} 条，其余待送完后可再补收。`)
-  }
+    next.c = connection
+  })
   if (saved) await flushPendingQueue()
 }
 
 async function skipBackfill() {
   if (!captureConn) return
-  const next = cloneStore()
-  next.c = captureConn.connection
-  // User explicitly declined backfilling prior highlights: clear pending unsynced & old queue without writing to Shiye.
-  delete next.u
-  delete next.q
-  awaitingBackfillForConn = null
-  await persistStore(next)
+  const { connection } = captureConn
+  await changeStore(next => {
+    next.c = connection
+    delete next.u
+    delete next.q
+  })
   renderSyncChrome()
 }
 
-async function syncHighlightChange(item, nextStoreWithLocalEdit) {
-  // Always ensure store.b remembers display bookTitle for capture routing (never book body).
-  if (item.bookId) {
-    if (!nextStoreWithLocalEdit.b || typeof nextStoreWithLocalEdit.b !== 'object') nextStoreWithLocalEdit.b = {}
-    nextStoreWithLocalEdit.b[item.bookId] = bookTitleFor(item.bookId, nextStoreWithLocalEdit)
-  }
-
-  // Refresh live wiring state before deciding whether to push, queue, or keep local-only.
-  if (window.Longe?.connections && !window.Longe.checking) {
-    try {
-      const list = await window.Longe.connections(CAPTURE_INTERFACE)
-      const active = Array.isArray(list) && list.length > 0 ? list[0] : null
-      if (!active) {
-        captureConn = null
-        awaitingBackfillForConn = null
-        delete nextStoreWithLocalEdit.c
-      } else {
-        captureConn = { connection: active.connection, usable: !!active.usable }
-      }
-    } catch {}
-  }
-
-  // Case 1: Not wired (or awaiting backfill confirmation on a freshly established wiring) -> save locally, mark unsynced, NEVER write to Shiye.
-  if (!captureConn || (captureConn.usable && store.c !== captureConn.connection && awaitingBackfillForConn === captureConn.connection)) {
-    if (!item.deleted) markUnsynced(nextStoreWithLocalEdit, item.id)
-    else clearUnsynced(nextStoreWithLocalEdit, item.id)
-    return await persistStore(nextStoreWithLocalEdit)
-  }
-
-  // If newly wired with zero prior unsynced marks, bind store.c right now so this new highlight pushes immediately.
-  if (captureConn.usable && nextStoreWithLocalEdit.c !== captureConn.connection) {
-    if (unsyncedMarkDescriptors(nextStoreWithLocalEdit).length > 0) {
-      if (!item.deleted) markUnsynced(nextStoreWithLocalEdit, item.id)
-      else clearUnsynced(nextStoreWithLocalEdit, item.id)
-      awaitingBackfillForConn = captureConn.connection
-      return await persistStore(nextStoreWithLocalEdit)
+// The highlight and its place in the queue are saved together, so closing the page in between loses nothing.
+// applyLocal edits the store and returns the item, or null when the highlight is no longer there.
+async function saveHighlight(applyLocal) {
+  await readConnection()
+  hideMarkNotice()
+  const saved = await changeStore(next => {
+    const fresh = captureConn && !linked(next) && !unsyncedMarkDescriptors(next).length
+    const item = applyLocal(next)
+    if (!item) return false
+    if (!next.b || typeof next.b !== 'object') next.b = {}
+    next.b[item.bookId] = bookTitleFor(item.bookId, next)
+    if (fresh) next.c = captureConn.connection
+    const waiting = (next.q || []).some(row => row[0] === item.id)
+    if (!linked(next)) {
+      if (!item.deleted) return markUnsynced(next, item.id)
+      clearUnsynced(next, item.id)
+      if (waiting) enqueueInto(next, item)
+      return
     }
-    nextStoreWithLocalEdit.c = captureConn.connection
-  }
-
-  // Case 2: Wired, but provider is stopped OR queue already has waiting items (preserve strict FIFO order!) -> enqueue into store.q.
-  const hasWaitingQueue = Array.isArray(nextStoreWithLocalEdit.q) && nextStoreWithLocalEdit.q.length > 0
-  if (!captureConn.usable || hasWaitingQueue) {
-    const enq = enqueueInto(nextStoreWithLocalEdit, item)
-    if (!enq.ok) {
-      showQueueFull(`待送队列已满（${PENDING_QUEUE_LIMIT} / ${PENDING_QUEUE_LIMIT} 条），无法再加入新的待送划线，原有 ${PENDING_QUEUE_LIMIT} 条旧记录均已保留未丢弃。请先启用拾页完成补送。`)
-      return false
-    }
-    const saved = await persistStore(nextStoreWithLocalEdit)
-    if (saved && captureConn.usable) await flushPendingQueue()
-    return saved
-  }
-
-  // Case 3: Wired and usable with empty queue -> persist local edit first, then push immediately!
-  const saved = await persistStore(nextStoreWithLocalEdit)
-  if (!saved) return false
-  try {
-    await sendCaptureToShiye(item)
-    if (Array.isArray(store.u) && store.u.includes(item.id)) {
-      const cleaned = cloneStore()
-      clearUnsynced(cleaned, item.id)
-      await persistStore(cleaned)
-    }
-    renderSyncChrome()
-    return true
-  } catch (err) {
-    if (isWiringGoneError(err)) {
-      const afterGone = cloneStore()
-      delete afterGone.c
-      if (!item.deleted) markUnsynced(afterGone, item.id)
-      captureConn = null
-      awaitingBackfillForConn = null
-      await persistStore(afterGone)
-      return true
-    }
-    if (isTransientDeliveryError(err)) {
-      if (err?.code === 'PROVIDER_STOPPED' || err?.message === 'PROVIDER_STOPPED') {
-        if (captureConn) captureConn = { ...captureConn, usable: false }
-      }
-      const queued = cloneStore()
-      const enq = enqueueInto(queued, item)
-      if (!enq.ok) {
-        showQueueFull(`待送队列已满（${PENDING_QUEUE_LIMIT} / ${PENDING_QUEUE_LIMIT} 条），原有 ${PENDING_QUEUE_LIMIT} 条旧记录均已保留未丢弃。`)
-      } else {
-        await persistStore(queued)
-      }
-      return true
-    }
-    showMarkNotice(`推送划线至拾页失败：${err?.detail || err?.message || '未知错误'}`)
-    return true
-  }
+    if (enqueueInto(next, item)) return
+    if (!item.deleted) return markUnsynced(next, item.id)
+    showMarkNotice(`待送队列已满（${PENDING_QUEUE_LIMIT} 条），这条先不删，免得拾页收不到「原划线已删」。请先启用拾页送完再删。`)
+    return false
+  })
+  if (saved) void flushPendingQueue()
+  return saved
 }
 
 function renderMarks() {
@@ -1071,8 +954,8 @@ function renderMarks() {
   }
   rows.forEach((row, index) => {
     const [start, end, color, thought = ''] = row
-    const markId = store.i?.[key]?.[index] || `legacy_${index}`
-    const rowKey = `${key}#${index}`
+    const markId = store.i[key][index]
+    const rowKey = `${key}#${markId}`
     const card = document.createElement('div')
     card.className = 'markCard'
     card.dataset.color = color
@@ -1105,29 +988,20 @@ function renderMarks() {
     delBtn.className = 'delMarkBtn'
     delBtn.textContent = '删除'
     delBtn.onclick = async () => {
-      const clone = cloneStore()
-      ensureIdsForStore(clone)
-      const id = clone.i[key][index]
-      const ver = clone.g[key].v || activeVolumeMeta?.contentVersion || 'v1'
-      clone.g[key].m.splice(index, 1)
-      clone.i[key].splice(index, 1)
-      if (!clone.g[key].m.length) {
-        delete clone.g[key]
-        delete clone.i[key]
-      }
       editingMarkKey = null
-      await syncHighlightChange({
-        id,
-        key,
-        bookId: activeBookId,
-        volId: activeVolumeId,
-        start,
-        end,
-        color,
-        thought,
-        contentVersion: ver,
-        deleted: true
-      }, clone)
+      const [bookId, volId] = [activeBookId, activeVolumeId]
+      await saveHighlight(next => {
+        const at = next.i[key]?.indexOf(markId) ?? -1
+        if (at < 0) return null
+        const contentVersion = next.g[key].v || 'v1'
+        const [[from, to, tint, words = '']] = next.g[key].m.splice(at, 1)
+        next.i[key].splice(at, 1)
+        if (!next.g[key].m.length) {
+          delete next.g[key]
+          delete next.i[key]
+        }
+        return { id: markId, key, bookId, volId, start: from, end: to, color: tint, thought: words, contentVersion, deleted: true }
+      })
     }
     actions.append(locBtn, ' ', editBtn, ' ', delBtn)
     head.append(coord, actions)
@@ -1152,25 +1026,19 @@ function renderMarks() {
       saveEditBtn.textContent = '保存想法'
       saveEditBtn.onclick = async () => {
         const nextThought = ta.value.trim()
-        const clone = cloneStore()
-        ensureIdsForStore(clone)
-        const id = clone.i[key][index]
-        const ver = activeVolumeMeta?.contentVersion || clone.g[key].v || 'v1'
-        clone.g[key].v = ver
-        clone.g[key].m[index] = nextThought ? [start, end, color, nextThought] : [start, end, color]
-        editingMarkKey = null
-        await syncHighlightChange({
-          id,
-          key,
-          bookId: activeBookId,
-          volId: activeVolumeId,
-          start,
-          end,
-          color,
-          thought: nextThought,
-          contentVersion: ver,
-          deleted: false
-        }, clone)
+        const [bookId, volId] = [activeBookId, activeVolumeId]
+        const current = activeVolumeMeta?.contentVersion
+        const saved = await saveHighlight(next => {
+          const at = next.i[key]?.indexOf(markId) ?? -1
+          if (at < 0) return null
+          const contentVersion = current || next.g[key].v || 'v1'
+          next.g[key].v = contentVersion
+          const [from, to, tint] = next.g[key].m[at]
+          next.g[key].m[at] = nextThought ? [from, to, tint, nextThought] : [from, to, tint]
+          return { id: markId, key, bookId, volId, start: from, end: to, color: tint, thought: nextThought, contentVersion, deleted: false }
+        })
+        // A failed save keeps the box open with what was typed.
+        if (saved && editingMarkKey === rowKey) { editingMarkKey = null; renderMarks() }
       }
       editActions.append(cancelBtn, saveEditBtn)
       editBox.append(ta, editActions)
@@ -1335,30 +1203,18 @@ async function addHighlight() {
     return
   }
   const key = `${activeBookId}/${activeVolumeId}`
-  const next = cloneStore()
-  ensureIdsForStore(next)
-  const ver = activeVolumeMeta.contentVersion || next.g[key]?.v || 'v1'
-  if (!next.g[key]) next.g[key] = { v: ver, m: [] }
-  next.g[key].v = ver
-  if (!Array.isArray(next.i[key])) next.i[key] = []
-  next.n = (Number.isInteger(next.n) ? next.n : 0) + 1
-  const id = 'h' + next.n
+  const [bookId, volId, current] = [activeBookId, activeVolumeId, activeVolumeMeta.contentVersion]
   // Strictly store ONLY coordinates, color, optional thought, and contentVersion (NEVER book body text).
-  const tuple = thought ? [start, end, color, thought] : [start, end, color]
-  next.g[key].m.push(tuple)
-  next.i[key].push(id)
-  const saved = await syncHighlightChange({
-    id,
-    key,
-    bookId: activeBookId,
-    volId: activeVolumeId,
-    start,
-    end,
-    color,
-    thought,
-    contentVersion: ver,
-    deleted: false
-  }, next)
+  const saved = await saveHighlight(next => {
+    const contentVersion = current || next.g[key]?.v || 'v1'
+    if (!next.g[key]) next.g[key] = { v: contentVersion, m: [] }
+    next.g[key].v = contentVersion
+    if (!Array.isArray(next.i[key])) next.i[key] = []
+    const id = 'h' + ++next.n
+    next.g[key].m.push(thought ? [start, end, color, thought] : [start, end, color])
+    next.i[key].push(id)
+    return { id, key, bookId, volId, start, end, color, thought, contentVersion, deleted: false }
+  })
   if (saved) {
     $('markThought').value = ''
     activeSpan = { start, end }
@@ -1882,7 +1738,7 @@ document.addEventListener('visibilitychange', () => {
     await checkCaptureWiring()
     syncTimer = setInterval(() => {
       if (window.Longe.signal?.aborted) { clearInterval(syncTimer); return }
-      if (Array.isArray(store.q) && store.q.length > 0) void checkCaptureWiring()
+      if (queued() && Date.now() >= nextFlushAt) void checkCaptureWiring()
     }, 1500)
     window.Longe.signal?.addEventListener('abort', () => { if (syncTimer) clearInterval(syncTimer) })
   } else {

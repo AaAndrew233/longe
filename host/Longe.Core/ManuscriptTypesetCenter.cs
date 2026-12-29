@@ -161,6 +161,7 @@ public sealed partial class ApplicationCenter
     private readonly Lock typesetConsentGate = new();
     private bool typesetConsentsReadable = true;
     private ManuscriptTypesetConsentLedger typesetConsents = ManuscriptTypesetConsentLedger.Empty;
+    private readonly List<(PersistedManuscriptTypesetConsent Consent, CancellationTokenSource Stop)> typesetFlights = [];
 
     /// <summary>Dev/test-only canonical-origin -> loopback-origin transport rewrite map.
     /// ALWAYS <see langword="null"/> in production mode (<c>--production</c>); active ONLY when developer mode
@@ -248,7 +249,14 @@ public sealed partial class ApplicationCenter
         if (storage != null) storage.Save(() => { write(); return true; });
         else write();
         typesetConsents = bumped;
+        // Host R-94. A consent that is gone stops the check it allowed: no further volume leaves this machine.
+        foreach (var flight in typesetFlights)
+            if (!bumped.Consents.Any(c => SameTypesetConsent(c, flight.Consent)))
+                _ = flight.Stop.CancelAsync();
     }
+
+    private static bool SameTypesetConsent(PersistedManuscriptTypesetConsent a, PersistedManuscriptTypesetConsent b) =>
+        a with { GrantedAt = "" } == b with { GrantedAt = "" };
 
     internal void InvalidateManuscriptTypesetConsentsByApp(string appKey, string? slotId = null)
     {
@@ -720,6 +728,9 @@ public sealed partial class ApplicationCenter
             if (now == null || now.Generation != target.Generation || now.AppKey != target.AppKey)
                 throw new HostError("NETWORK_CANCELLED", 409);
             var (nowConsent, nowBinding) = BuildPolicyConsentPair(now, manuscriptId);
+            // Signing out also empties the binding. Say what the owner has to do about it.
+            if (!now.AccountSignedIn)
+                throw new HostError("ACCOUNT_SIGNIN_REQUIRED", 401);
             if (nowBinding != binding)
                 throw new HostError("TYPESET_CONSENT_REQUIRED", 403);
             var verdict = ManuscriptTypesetPolicy.AdmitAction(
@@ -740,6 +751,10 @@ public sealed partial class ApplicationCenter
                 throw MapTypesetVerdictToError(verdict);
         }
 
+        // One request for the format plus one per volume must fit the per-minute allowance, or waiting never helps.
+        if (stagedDoc.Volumes.Length + 1 > NetworkCaps.MaxRequestsPerMinute)
+            throw new HostError("TYPESET_TOO_MANY_VOLUMES", 413);
+
         // Step 3: Execute GET /open/v1/format + per-volume POST /open/v1/works/check via Host egress + account slot.
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, target.Lease.Stopping);
         var flight = new NetworkFlight(target.Generation, target.Destination.Origin, linkedCts);
@@ -747,12 +762,15 @@ public sealed partial class ApplicationCenter
         ReserveTypesetRateSlots(target.AppKey, target.AppIdentity.Split('@')[0], target.AppName,
             target.Destination, reqCount, flight);
 
+        var typesetFlight = (target.ManuscriptConsent!, linkedCts);
+        lock (typesetConsentGate) typesetFlights.Add(typesetFlight);
         try
         {
+            // Registered first, then checked: a revoke lands either in this check or in the cancellation.
+            RequireStillAllowed();
             var client = new AppNetworkClient(NetworkEgressPolicy, NetworkEgressNetwork, ResolveDevTransportOrigin);
 
             // 3a. Fetch authoritative format specification (GET /open/v1/format, unauthenticated).
-            RequireStillAllowed();
             var formatSent = await client.SendAsync(
                 target.Destination, TypesetFormatPath, "", "GET", null, null,
                 NetworkCaps, NetworkTimeout, linkedCts.Token).ConfigureAwait(false);
@@ -796,7 +814,7 @@ public sealed partial class ApplicationCenter
             foreach (var vol in stagedDoc.Volumes)
             {
                 linkedCts.Token.ThrowIfCancellationRequested();
-                var dengxiaMarkdown = BuildDengxiaVolumeMarkdown(stagedDoc.Title, vol.Title, vol.Markdown);
+                var (dengxiaMarkdown, lineShift) = BuildDengxiaVolumeMarkdown(stagedDoc.Title, vol.Title, vol.Markdown);
                 var reqBodyBytes = JsonSerializer.SerializeToUtf8Bytes(
                     new DengxiaWorkCheckRequest(
                         Volume: vol.Title,
@@ -848,7 +866,7 @@ public sealed partial class ApplicationCenter
                 if (sent.Response.Status < 200 || sent.Response.Status >= 300)
                     throw new HostError("TYPESET_UPSTREAM_FAILED", 502);
 
-                ParseVolumeCheckResponse(sent.Response.Body, vol, allIssues, allPreviews, ref allOk);
+                ParseVolumeCheckResponse(sent.Response.Body, vol, lineShift, allIssues, allPreviews, ref allOk);
             }
 
             // A result obtained under a withdrawn consent or an old generation is not kept.
@@ -875,7 +893,7 @@ public sealed partial class ApplicationCenter
                 AccountDisplayName: target.AccountDisplayName,
                 Issues: allIssues.ToArray(),
                 Previews: allPreviews.ToArray());
-            await SaveTypesetResultToWorkerAsync(target.AppKey, target.Generation, manuscriptId, persistWire, cancellationToken)
+            var stale = await SaveTypesetResultToWorkerAsync(target.AppKey, target.Generation, manuscriptId, persistWire, linkedCts.Token)
                 .ConfigureAwait(false);
 
             RecordNetworkDiagnostic(target.AppKey, target.AppIdentity.Split('@')[0], target.AppName,
@@ -886,7 +904,7 @@ public sealed partial class ApplicationCenter
                 Ok: allOk && allIssues.Count == 0,
                 ManuscriptId: manuscriptId,
                 ManuscriptDigest: effectiveDigest,
-                Stale: false,
+                Stale: stale,
                 FormatVersion: formatVersion,
                 FormatMarkdown: formatMarkdown,
                 CheckedAt: checkedAt,
@@ -896,20 +914,25 @@ public sealed partial class ApplicationCenter
                 Issues: allIssues.ToArray(),
                 Previews: allPreviews.ToArray());
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            // The application stopped, not the caller.
-            throw new HostError("NETWORK_CANCELLED", 409);
-        }
         catch (AppNetworkTransportException err)
         {
             RecordNetworkDiagnostic(target.AppKey, target.AppIdentity.Split('@')[0], target.AppName,
                 target.Destination.Id, target.Destination.Origin, TypesetCheckPath, "POST",
                 err.Code, err.Route, err.Detail);
+            // Name what ended the check, not just that the connection was cut.
+            if (!cancellationToken.IsCancellationRequested && linkedCts.IsCancellationRequested)
+                RequireStillAllowed();
             throw new HostError(err.Code, StatusForNetworkError(err.Code));
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Not the caller's own stop: consent, account or the app went away.
+            RequireStillAllowed();
+            throw new HostError("NETWORK_CANCELLED", 409);
         }
         finally
         {
+            lock (typesetConsentGate) typesetFlights.Remove(typesetFlight);
             lock (networkGate)
             {
                 if (networkFlights.TryGetValue(target.AppKey, out var list))
@@ -951,20 +974,25 @@ public sealed partial class ApplicationCenter
         }
     }
 
-    private static string BuildDengxiaVolumeMarkdown(string bookTitle, string volumeTitle, string bodyMarkdown)
+    /// <summary>Returns the text as sent and how far its line numbers lie from those of the volume body.
+    /// Dengxia numbers the lines it received, while the author and the Agent count lines in the body.</summary>
+    internal static (string Markdown, int LineShift) BuildDengxiaVolumeMarkdown(string bookTitle, string volumeTitle, string bodyMarkdown)
     {
-        var body = (bodyMarkdown ?? "").Replace("\r\n", "\n").Replace('\r', '\n').TrimStart('\n');
-        if (body.StartsWith("# ", StringComparison.Ordinal)) return body;
+        var whole = (bodyMarkdown ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
+        var body = whole.TrimStart('\n');
+        var trimmed = whole.Length - body.Length;
+        if (body.StartsWith("# ", StringComparison.Ordinal)) return (body, -trimmed);
         var safeBook = string.Concat((string.IsNullOrWhiteSpace(bookTitle) ? "未命名书稿" : bookTitle.Trim())
             .Select(c => char.IsWhiteSpace(c) ? '·' : c));
         var safeVol = string.IsNullOrWhiteSpace(volumeTitle) ? "第一卷" : volumeTitle.Trim().Replace('\n', ' ');
         var header = $"# {safeBook} {safeVol}";
-        return string.IsNullOrWhiteSpace(body) ? header : header + "\n\n" + body;
+        return (string.IsNullOrWhiteSpace(body) ? header : header + "\n\n" + body, 2 - trimmed);
     }
 
     private static void ParseVolumeCheckResponse(
         string body,
         StagedManuscriptVolume vol,
+        int lineShift,
         List<ManuscriptTypesetIssue> allIssues,
         List<ManuscriptTypesetPreview> allPreviews,
         ref bool allOk)
@@ -985,7 +1013,7 @@ public sealed partial class ApplicationCenter
                 {
                     if (item.ValueKind != JsonValueKind.Object) continue;
                     var volume = item.TryGetProperty("volume", out var vEl) && vEl.ValueKind == JsonValueKind.String ? vEl.GetString() ?? vol.Title : vol.Title;
-                    var line = item.TryGetProperty("line", out var lEl) && lEl.ValueKind == JsonValueKind.Number && lEl.TryGetInt32(out var ln) ? ln : 1;
+                    var line = item.TryGetProperty("line", out var lEl) && lEl.ValueKind == JsonValueKind.Number && lEl.TryGetInt32(out var ln) ? Math.Max(1, ln - lineShift) : 1;
                     var code = item.TryGetProperty("code", out var cEl) && cEl.ValueKind == JsonValueKind.String ? cEl.GetString() ?? "" : "";
                     var msg = item.TryGetProperty("message", out var mEl) && mEl.ValueKind == JsonValueKind.String ? mEl.GetString() ?? "" : "";
                     var fix = item.TryGetProperty("fix", out var fxEl) && fxEl.ValueKind == JsonValueKind.String ? fxEl.GetString() ?? "" : "";
@@ -1016,7 +1044,7 @@ public sealed partial class ApplicationCenter
         }
     }
 
-    private async Task SaveTypesetResultToWorkerAsync(
+    private async Task<bool> SaveTypesetResultToWorkerAsync(
         string appKey,
         long generation,
         string manuscriptId,
@@ -1037,7 +1065,8 @@ public sealed partial class ApplicationCenter
                 .ConfigureAwait(false);
             if (reply.TryGetProperty("refused", out var refEl) && refEl.ValueKind == JsonValueKind.String)
                 throw new HostError("PROVIDER_FAILED", 502);
-            if (commit) return;
+            if (commit)
+                return reply.TryGetProperty("stale", out var staleEl) && staleEl.ValueKind == JsonValueKind.True;
             uploadId = reply.GetProperty("uploadId").GetString();
             offset = next!.Value;
         }

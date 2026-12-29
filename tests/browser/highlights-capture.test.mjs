@@ -92,7 +92,7 @@ async function waitForCondition(fn, label, timeoutMs = 15000) {
   assert.fail(`Timed out waiting for ${label}${lastErr ? ': ' + lastErr.message : ''}`)
 }
 
-test('M15 #337 / S-27 S-28 S-29 / A-55..A-62: Dengxia highlights auto-capture into Shiye, separate lane, user commentary preservation, revoke/backfill, offline replay & 200-item queue cap' + variant, { timeout: 240000 }, async t => {
+test('M15 #337 / S-27 S-28 S-29 / A-55..A-62: Dengxia highlights auto-capture into Shiye, separate lane, user commentary preservation, revoke/backfill, offline replay & 200-item queue cap' + variant, { timeout: 480000 }, async t => {
   assert.ok(chrome, 'The local machine needs a system Chrome or Chromium binary')
   mkdirSync(report, { recursive: true })
   const mock = await startMockDengxiaServer()
@@ -445,7 +445,10 @@ test('M15 #337 / S-27 S-28 S-29 / A-55..A-62: Dengxia highlights auto-capture in
     const obj = JSON.parse(cur.text || '{"s":1,"g":{}}')
     obj.q = []
     for (let i = 1; i <= 200; i++) {
-      obj.q.push(['q_' + i, 'shanlin-jia/v2', i, i + 1, 'amber'])
+      // Few distinct passages, so that draining does not wait for the per-minute request allowance.
+      // Every fortieth row points far past the end of the volume.
+      const at = i % 40 ? 1 + i % 20 : 90000 + i
+      obj.q.push(['q_' + i, 'shanlin-jia/v2', at, at + 1, 'amber'])
     }
     const serialized = JSON.stringify(obj)
     if (serialized.length > 24000) return { ok: false, len: serialized.length }
@@ -468,12 +471,30 @@ test('M15 #337 / S-27 S-28 S-29 / A-55..A-62: Dengxia highlights auto-capture in
   await dxFrame6.locator('#addMarkBtn').click()
   await dxFrame6.locator('#queueFullBanner:not([hidden])', { hasText: '200 / 200' }).waitFor()
 
-  const contentOnDisk = JSON.parse(readFileSync(join(profileDir, 'applications', readerKey, 'content.json'), 'utf8'))
+  const readContent = () => JSON.parse(readFileSync(join(profileDir, 'applications', readerKey, 'content.json'), 'utf8'))
+  // The banner was already up before the click, so wait for the save itself.
+  await waitForCondition(() => JSON.parse(readContent().text).u?.length === 1, 'the 201st highlight on disk')
+  const contentOnDisk = readContent()
   const diskStore = JSON.parse(contentOnDisk.text)
   assert.equal(diskStore.q.length, 200, 'Pending queue must stay capped at 200 items')
   assert.equal(diskStore.q[0][0], 'q_1', 'Oldest queued item q_1 must NOT be dropped')
   assert.equal(diskStore.q[199][0], 'q_200', '200th queued item q_200 must stay intact')
   assert.ok(!contentOnDisk.text.includes('晨雾起于松岗'), 'Local storage must NEVER persist book body text')
+
+  // The highlight itself is saved, and nothing goes out on its own once the queue has drained: the reader asks again.
+  await dxFrame6.locator('#markList .markCard', { hasText: '第201条不应挤掉旧条' }).waitFor()
+  assert.deepEqual(diskStore.u.length, 1, 'The highlight that did not fit must be remembered as not sent')
+  await setShiyeAction('enable')
+  // Rows that point past the end of the volume are refused one by one and must not hold up the ones behind them.
+  await dxFrame6.locator('#backfillBanner:not([hidden])', { hasText: '1 条' }).waitFor({ timeout: 90_000 })
+  const drained = getBookHighlights(profileDir, '山林考略')
+  assert.ok(drained.length > 7, 'Readable queued highlights must have arrived')
+  assert.equal(drained.some(h => JSON.stringify(h).includes('第201条')), false, 'Must not be sent before the user agrees')
+  await dxFrame6.locator('#backfillConfirmBtn').click()
+  await waitForCondition(() => getBookHighlights(profileDir, '山林考略').some(h => JSON.stringify(h).includes('第201条')), 'the 201st highlight')
+  const keys = getBookHighlights(profileDir, '山林考略').map(h => h.capture.dedupeKey)
+  assert.equal(new Set(keys).size, keys.length)
+  assert.ok(keys.every(k => /^[0-9a-z]{8}-/.test(k)), 'Keys must carry the prefix of this store')
 
   // 9. A-62: Automation redline — zero model requests, zero memory database files created, zero external browser requests, zero page errors!
   assert.equal(existsSync(join(profileDir, 'workbench-sessions-v1')), false, 'Auto highlight capture must NOT create any Workbench session or trigger model calls')

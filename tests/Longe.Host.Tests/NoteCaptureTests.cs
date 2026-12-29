@@ -967,6 +967,19 @@ public sealed class NoteCaptureTests : IDisposable
                 Assert.Equal(new string('新', 3000), await Part("thought"));
                 Assert.Equal(longNote.TrimEnd(), await Part("userNote"));
 
+                // The limit counts what the caller sends. Chinese goes on as \uXXXX, twice the size, and still fits.
+                var wide = new string('长', 15000);
+                Assert.Equal("created", (await center.CallWiringAsync(dxPage, CoreAdmission.NoteCaptureInterface, "capture",
+                    JsonSerializer.SerializeToElement(new { sourceKey = edgeKey, bookTitle = "边界书", entries = new[] { new { role = "quote", text = wide } }, dedupeKey = "hl_wide" },
+                        new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))).GetProperty("status").GetString());
+                // An update that brings no passage keeps the one we have.
+                var wideAt = (await Capture("hl_wide", false, new { role = "thought", text = "只带想法" })).GetProperty("pointer").GetString()!.Split('/');
+                var wideAfter = await AskShiyeWorkerAsync(center, shiyeKey, "note", new { bookId = wideAt[3], noteId = wideAt[4], from = 0 });
+                Assert.Contains(wide[..5000], wideAfter.GetProperty("text").GetString());
+                // Deleting something Shiye never took in adds nothing.
+                var never = await Capture("never-sent", true, new { role = "quote", text = "引" });
+                Assert.Equal("not_found", never.GetProperty("refused").GetString());
+
                 // Count remains 5 highlights (no duplicate, no removal on external delete).
                 var bookAfter = await AskShiyeWorkerAsync(center, shiyeKey, "book", new { bookId, from = 0 });
                 Assert.Equal(5, bookAfter.GetProperty("book").GetProperty("highlightCount").GetInt32());

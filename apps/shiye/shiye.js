@@ -169,6 +169,7 @@ const hostErrors = {
   TYPESET_FILE_INVALID: '试排文件安全校验未通过，未发出任何网络请求。',
   TYPESET_DIGEST_MISMATCH: '试排文件摘要核对失败，未发出任何网络请求。',
   NETWORK_RATE_LIMITED: '试排频率已达上限，请稍后再试。',
+  TYPESET_TOO_MANY_VOLUMES: '分卷太多，一次试排发不完，请先把较短的分卷并起来。',
   TYPESET_EMPTY: '这份书稿还没有分卷，没有可试排的内容。',
   TYPESET_UPSTREAM_FAILED: '灯下试排服务暂未返回有效结果，请稍后重试。',
   OFFLINE: '与宿主的连接已断开。'
@@ -1000,9 +1001,10 @@ function renderTypeset() {
   typesetFormatBadge.hidden = !res.formatVersion
   typesetFormatBadge.textContent = res.formatVersion ? `格式版本 ${res.formatVersion}` : ''
   const issues = Array.isArray(res.issues) ? res.issues : []
+  const issueCount = res.issueCount ?? issues.length
   typesetSummaryTitle.textContent = issues.length === 0
     ? '试排通过，未发现格式问题'
-    : `试排发现 ${issues.length} 处格式问题`
+    : `试排发现 ${issueCount} 处格式问题`
 
   typesetIssuesList.textContent = ''
   if (issues.length === 0) {
@@ -1032,6 +1034,12 @@ function renderTypeset() {
       }
       typesetIssuesList.append(btn)
     }
+    if (issueCount > issues.length) {
+      const more = document.createElement('div')
+      more.className = 'typesetIssueMeta'
+      more.textContent = `先列出前 ${issues.length} 处，还有 ${issueCount - issues.length} 处。改好后再试排，会接着列出。`
+      typesetIssuesList.append(more)
+    }
   }
 
   const previews = Array.isArray(res.previews) ? res.previews : []
@@ -1054,11 +1062,18 @@ function renderTypeset() {
     }
     // Shiye R-22: ALWAYS render remote preview HTML strictly via shared DOM whitelist sanitizer!
     typesetPreviewBody.textContent = ''
+    const shown = previews.find(p => p.volumeId === chosenId)
+    if (shown && shown.pages > 1) {
+      const pageNote = document.createElement('p')
+      pageNote.className = 'typesetIssueMeta'
+      pageNote.textContent = `本卷共 ${shown.pages} 页，这里只预览第 ${shown.page} 页；问题清单检查的是整卷。`
+      typesetPreviewBody.append(pageNote)
+    }
     const rawHtml = typeof res.previewHtml === 'string' ? res.previewHtml : ''
     if (Sanitizer && typeof Sanitizer.sanitizeFragment === 'function') {
       typesetPreviewBody.append(Sanitizer.sanitizeFragment(rawHtml, document, DOMParser))
     } else {
-      typesetPreviewBody.textContent = rawHtml
+      typesetPreviewBody.append(document.createTextNode(rawHtml))
     }
   }
 }
@@ -1161,6 +1176,7 @@ async function fetchBookNotes(bookId) {
       list.push(...(part.notes || []))
     }
     if (part.revision === rev || round === 4) {
+      if (bookId !== selectedBookId) return
       revision = part.revision
       notes = list.filter(n => n.kind !== 'highlight')
       highlights = list.filter(n => n.kind === 'highlight')
@@ -1347,24 +1363,21 @@ async function switchBookSubTab(nextTab) {
 }
 
 async function refreshOutside(bookId = selectedBookId, noteId = selectedNoteId, passive = false) {
-  if (!busy && !hasDirty()) {
-    if (passive && selectedBookId && books.some(b => b.id === selectedBookId)) {
-      return reloadAll(selectedBookId, selectedNoteId)
-    }
-    return reloadAll(bookId, noteId)
-  }
+  // A highlight that arrives by itself refreshes quietly: it never changes what is open or takes the caret.
+  const quiet = passive && books.some(b => b.id === selectedBookId)
+  if (!busy && !hasDirty() && !quiet) return reloadAll(bookId, noteId)
   const open = selectedBookId
   try {
     await fetchBooks()
     await fetchManuscripts()
     if (open && open === selectedBookId && books.some(b => b.id === open)) {
       await fetchBookNotes(open)
-      if (highlightNoteDirty && activeNote?.kind === 'highlight') {
+      if (activeNote?.kind === 'highlight') {
+        const shown = activeNote.userNote
         const refreshed = await fetchNoteBody(open, activeNote.id).catch(() => null)
-        if (refreshed && activeNote?.id === refreshed.id) {
-          // Refresh captured side while keeping the unsaved userNote input untouched.
-          activeNote = { ...refreshed, userNote: activeNote.userNote }
-        }
+        if (refreshed && activeNote?.id === refreshed.id && (highlightNoteDirty || activeNote.userNote === shown))
+          // The captured side follows the source; words not saved yet stay as typed.
+          activeNote = highlightNoteDirty ? { ...refreshed, userNote: activeNote.userNote } : refreshed
       }
     }
     render()
@@ -1422,7 +1435,11 @@ async function selectBook(bookId, preferNoteId = null) {
   if (!bookId) return
   try {
     await fetchBookNotes(bookId)
-    if (seq !== loadSeq || window.Longe.signal.aborted) return
+    if (window.Longe.signal.aborted) return
+    if (seq !== loadSeq) {
+      if (bookId === selectedBookId) render()
+      return
+    }
     let targetNote = null
     if (preferNoteId && highlights.some(h => h.id === preferNoteId)) {
       bookSubTab = 'highlights'
@@ -1487,7 +1504,10 @@ async function fetchTypesetStatus(manuscriptId) {
   }
 }
 
+let typesetReadSeq = 0
+// A slower answer for another manuscript, or for an earlier tab, must never replace what is on screen.
 async function fetchTypesetResult(manuscriptId, volumeId = null) {
+  const seq = ++typesetReadSeq
   if (!manuscriptId) {
     activeTypesetResult = null
     return
@@ -1499,8 +1519,9 @@ async function fetchTypesetResult(manuscriptId, volumeId = null) {
     const payload = { manuscriptId, from }
     if (volumeId) payload.volumeId = volumeId
     const part = await ask('typesetResult', payload)
-    // The user has opened another manuscript: this result is not the one on screen.
-    if (manuscriptId !== selectedManuscriptId) return
+    if (seq !== typesetReadSeq || manuscriptId !== selectedManuscriptId) return
+    // A new check finished between two pieces: start over rather than join halves of two results.
+    if (first && part.checkedAt !== first.checkedAt) return fetchTypesetResult(manuscriptId, volumeId)
     if (!first) first = part
     if (!part.hasResult) {
       activeTypesetResult = { hasResult: false, stale: false, currentDigest: part.currentDigest }
@@ -1585,11 +1606,18 @@ async function selectVolume(volumeId, parentSeq = null) {
 
 async function reloadAll(keepBookId = null, keepNoteId = null, keepMsId = null, keepVolId = null) {
   const seq = ++loadSeq
+  const wasDirty = hasDirty()
   setStatus('正在加载…')
   try {
     await fetchBooks()
     await fetchManuscripts()
     if (seq !== loadSeq || window.Longe.signal.aborted) return
+    // R-2: what was typed while this was loading is kept; the next refresh takes in the rest.
+    if (!wasDirty && hasDirty()) {
+      setStatus('有修改未保存', 'dirty')
+      render()
+      return
+    }
     if (viewMode === 'manuscripts') {
       const nextMs = (keepMsId && manuscripts.some(m => m.id === keepMsId))
         ? keepMsId
@@ -1781,7 +1809,7 @@ async function saveAll() {
       revision = res.revision
       const typedOn = activeNote.userNote !== typedUserNote
       if (!typedOn) {
-        activeNote.userNote = res.note.userNote ?? ''
+        activeNote.userNote = typedUserNote.trim() ? typedUserNote.trimEnd() : ''
         activeNote.userNoteUpdatedAt = res.note.userNoteUpdatedAt || null
         activeNote.updatedAt = res.note.updatedAt || activeNote.updatedAt
         activeNote.digest = res.note.digest || activeNote.digest
@@ -2177,6 +2205,7 @@ newNoteBtn.onclick = async () => {
   if (!currentBook() || !await settled()) return
   bookSubTab = 'notes'
   const draftId = 'draft_' + Date.now()
+  loadSeq++ // A load still on its way must not replace this draft.
   activeNote = { id: draftId, kind: 'note', title: '新笔记', body: '', updatedAt: '', isNew: true }
   selectedNoteId = draftId
   noteDirty = true
@@ -2321,6 +2350,20 @@ dismissMigrateBtn.onclick = async () => {
   } catch { /* Non-fatal; keep hidden in current session */ }
 }
 
+// Signing in or out elsewhere (application management, another app) changes what this manuscript may do.
+window.addEventListener('longe:account', () => {
+  if (selectedManuscriptId) void fetchTypesetStatus(selectedManuscriptId).then(renderTypeset)
+})
+
+// An Agent may have checked this manuscript meanwhile. Coming back re-reads the stored result, locally.
+window.addEventListener('focus', () => {
+  if (!selectedManuscriptId || !activeManuscript || typesetBusy || busy) return
+  void Promise.all([
+    fetchTypesetStatus(selectedManuscriptId),
+    fetchTypesetResult(selectedManuscriptId, activePreviewVolumeId || selectedVolumeId)
+  ]).then(renderTypeset, () => {})
+})
+
 window.addEventListener('longe:workspace', ({ detail }) => {
   if (detail?.preferences?.theme) document.documentElement.dataset.theme = detail.preferences.theme
   if (detail?.legacyMigration) {
@@ -2337,15 +2380,12 @@ window.addEventListener('longe:workspace', ({ detail }) => {
     const match = ptr.match(/^longe:\/\/note\/([^/]+)\/([^/]+)$/)
     refreshOutside(match ? match[1] : selectedBookId, match ? match[2] : selectedNoteId, !!detail.noteCaptured.passive)
   }
-  if (detail?.typesetChanged || detail?.accountChanged) {
+  if (detail?.typesetChanged && detail.typesetChanged.manuscriptId === selectedManuscriptId) {
     if (selectedManuscriptId) {
       void Promise.all([
         fetchTypesetStatus(selectedManuscriptId),
         fetchTypesetResult(selectedManuscriptId, activePreviewVolumeId || selectedVolumeId)
       ]).then(() => {
-        if (activeTypesetResult?.hasResult && detail?.typesetChanged?.manuscriptId === selectedManuscriptId) {
-          typesetPanelOpen = true
-        }
         renderTypeset()
       })
     }

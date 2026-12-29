@@ -42,7 +42,8 @@ public sealed record ExternalManuscriptTypesetResult(
     ExternalManuscriptTypesetIssue[] Issues,
     string? ErrorCode = null,
     string? ErrorMessage = null,
-    ExternalManuscriptTypesetStatus? Status = null);
+    ExternalManuscriptTypesetStatus? Status = null,
+    bool Stale = false);
 
 public sealed record TypesetEvidenceRecord(
     string ManuscriptId,
@@ -54,7 +55,8 @@ public sealed record TypesetEvidenceRecord(
     string? BlockingCode = null,
     string? BlockingAction = null,
     string? BlockingMessage = null,
-    string? DestinationOrigin = null);
+    string? DestinationOrigin = null,
+    bool Stale = false);
 
 internal sealed record ManuscriptTypesetArgs(string ManuscriptId, bool WaitForPendingWrites = false);
 
@@ -377,7 +379,7 @@ public sealed partial class AgentDesk
         var includeFormatSpec = !job.TurnTypesetFormatSeen;
         job.TurnTypesetFormatSeen = true;
         var issueCount = result.Issues?.Length ?? 0;
-        var passed = result.Ok && issueCount == 0;
+        var passed = result.Ok && issueCount == 0 && !result.Stale;
         var evidence = new TypesetEvidenceRecord(
             args.ManuscriptId,
             passed,
@@ -385,7 +387,8 @@ public sealed partial class AgentDesk
             result.ManuscriptDigest ?? "",
             issueCount,
             attemptNumber,
-            DestinationOrigin: result.DestinationOrigin);
+            DestinationOrigin: result.DestinationOrigin,
+            Stale: result.Stale);
 
         var successPayload = new ManuscriptTypesetToolSuccess(
             Ok: true,
@@ -398,11 +401,15 @@ public sealed partial class AgentDesk
             Issues: result.Issues ?? [],
             AttemptNumber: attemptNumber,
             RemainingInTurn: Math.Max(0, ManuscriptTypesetTool.MaxTypesetsPerTurn - attemptNumber),
-            Note: passed
+            Note: result.Stale
+                ? "试排期间书稿又改过，这份结果不是现在这一稿的。请重新试排后再下结论。"
+                : passed
                 ? "试排通过，未发现格式问题。本工具仅用于试排检查，不会替用户发布。"
                 : $"发现 {issueCount} 处格式问题。请按灯下格式说明用 propose_resource_write 提交修改差异卡，切勿声称已发布或直接落盘。");
 
-        var summary = passed
+        var summary = result.Stale
+            ? $"第 {attemptNumber} 次试排完成，但期间书稿又改过，结果不是这一稿的"
+            : passed
             ? $"第 {attemptNumber} 次试排通过（格式版本 {result.FormatVersion}，0 处问题）"
             : $"第 {attemptNumber} 次试排发现 {issueCount} 处格式问题（格式版本 {result.FormatVersion}）";
         return (Wire.Text(successPayload), evidence, summary, false);

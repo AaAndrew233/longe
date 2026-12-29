@@ -303,7 +303,7 @@ function inspectRow(row){
         pair('书稿编号',ts.manuscriptId),
         ...(ts.formatVersion?[pair('灯下格式版本',ts.formatVersion)]:[]),
         ...(ts.manuscriptDigest?[pair('书稿摘要',ts.manuscriptDigest)]:[]),
-        pair('试排结论',ts.blockingCode?(ts.blockingMessage||ts.blockingCode):(ts.ok?'通过（0 处问题）':`发现 ${ts.issueCount||0} 处问题`))
+        pair('试排结论',ts.blockingCode?(ts.blockingMessage||ts.blockingCode):ts.stale?'试排期间书稿又改过，结果不是这一稿的':(ts.ok?'通过（0 处问题）':`发现 ${ts.issueCount||0} 处问题`))
       )
       if((ts.blockingAction==='login'||ts.blockingAction==='consent')&&typeof window.Longe?.openTypesetSetup==='function'){
         summary.unshift(button(

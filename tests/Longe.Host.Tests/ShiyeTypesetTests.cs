@@ -42,7 +42,7 @@ public sealed class ShiyeTypesetTests : IDisposable
         public string ActiveDisplayName { get; set; } = "甲作者";
         public string FormatVersion { get; set; } = "2026-12-29-test-v1";
         public int RateLimit { get; set; } = 60;
-        public Action<int>? OnCheck { get; set; }
+        public Func<int, Task>? OnCheck { get; set; }
         public string? CheckReply { get; set; }
         private readonly Dictionary<string, (string ClientId, string RedirectUri, string Challenge)> codes = new(StringComparer.Ordinal);
         private readonly HashSet<string> validTokens = new(StringComparer.Ordinal);
@@ -152,7 +152,7 @@ public sealed class ShiyeTypesetTests : IDisposable
                     return Results.Unauthorized();
                 if (CheckRequests > RateLimit)
                     return Results.StatusCode(429);
-                OnCheck?.Invoke(CheckRequests);
+                if (OnCheck != null) await OnCheck(CheckRequests);
                 if (CheckReply != null) return Results.Text(CheckReply, "application/json");
 
                 using var doc = await JsonDocument.ParseAsync(req.Body);
@@ -369,6 +369,8 @@ public sealed class ShiyeTypesetTests : IDisposable
         Assert.Equal(3, result.Issues.Length);
         Assert.Equal(["forbidden-markdown-bold", "heading-too-deep", "unmatched-note"],
             result.Issues.Select(i => i.Code).ToArray());
+        // Lines count in the volume body, not in the text with the heading Longe puts in front of it.
+        Assert.All(result.Issues, i => Assert.Equal(1, i.Line));
         Assert.Equal(3, result.Previews.Length);
         Assert.Equal(1, mock.FormatRequests);
         Assert.Equal(3, mock.CheckRequests);
@@ -402,6 +404,66 @@ public sealed class ShiyeTypesetTests : IDisposable
         {
             center.LeaveWiring(page);
         }
+    }
+
+    [Theory]
+    [InlineData("# 书 卷\n\n正文", 0)]
+    [InlineData("\n\n# 书 卷\n正文", -2)]
+    [InlineData("正文", 2)]
+    [InlineData("\n正文", 1)]
+    public void LineNumbersReferToTheVolumeBody(string body, int shift)
+    {
+        var (sent, lineShift) = ApplicationCenter.BuildDengxiaVolumeMarkdown("书", "卷", body);
+        Assert.Equal(shift, lineShift);
+        Assert.Equal(Array.FindIndex(body.Split('\n'), l => l == "正文"),
+            Array.FindIndex(sent.Split('\n'), l => l == "正文") - lineShift);
+    }
+
+    [Fact]
+    public async Task R94_EditMidCheckMarksTheResultStale_AndSignOutMidCheckStopsLaterVolumes()
+    {
+        await using var mock = await MockDengxiaServer.StartAsync();
+        var services = new BuiltinServices(home);
+        await using var center = await StartCenterAsync(services, mock, new InMemoryAccountSecretVault());
+        var (_, shiyeKey) = await InstallBundledAsync(center, services);
+        var (msId, volIds, rev) = await SeedThreeIssueManuscriptAsync(center, shiyeKey);
+        await CompleteAccountLoginAsync(center, shiyeKey);
+
+        async Task Stops(string code, Func<Task> end)
+        {
+            center.GrantManuscriptTypesetConsent(new ManuscriptTypesetConsentInput(msId));
+            var before = mock.CheckRequests;
+            mock.OnCheck = n => n == before + 1 ? end() : Task.CompletedTask;
+            var err = await Assert.ThrowsAsync<HostError>(() => center.TypesetManuscriptAsync(
+                msId, TypesetInitiator.User, false, 0));
+            Assert.Equal(code, err.Code);
+            Assert.Equal(before + 1, mock.CheckRequests);
+            mock.OnCheck = null;
+        }
+
+        var open = await center.OpenAsync(shiyeKey);
+        var page = center.AttendWiring(shiyeKey, open.Generation, open.Token, _ => { });
+        try
+        {
+            // Editing while the check runs: the result is kept, and says it is not this draft's.
+            center.GrantManuscriptTypesetConsent(new ManuscriptTypesetConsentInput(msId));
+            var first = mock.CheckRequests + 1;
+            mock.OnCheck = async n =>
+            {
+                if (n != first) return;
+                var body = JsonSerializer.Serialize(new { paragraphs = new[] { new { text = "改过了", originOp = "new", userEdited = true } } });
+                await center.CallWorkerAsync(page, "saveVolume", Elem(new
+                {
+                    manuscriptId = msId, volumeId = volIds[0], title = "第一卷",
+                    chunk = body, offset = 0, total = body.Length, commit = true, revision = rev
+                }));
+            };
+            Assert.True((await center.TypesetManuscriptAsync(msId, TypesetInitiator.User, false, 0)).Stale);
+        }
+        finally { center.LeaveWiring(page); }
+
+        await Stops("ACCOUNT_SIGNIN_REQUIRED",
+            () => center.SignOutAccountAsync(new AccountSignOutRequest("https://id.xnoetic.com", "longe")));
     }
 
     [Fact]
@@ -564,7 +626,7 @@ public sealed class ShiyeTypesetTests : IDisposable
 
         // The user withdraws the consent while volume one is on its way.
         center.GrantManuscriptTypesetConsent(new ManuscriptTypesetConsentInput(msId));
-        mock.OnCheck = _ => center.RevokeManuscriptTypesetConsent(new ManuscriptTypesetConsentInput(msId));
+        mock.OnCheck = _ => { center.RevokeManuscriptTypesetConsent(new ManuscriptTypesetConsentInput(msId)); return Task.CompletedTask; };
         var consent = await Assert.ThrowsAsync<HostError>(() =>
             center.TypesetManuscriptAsync(msId, TypesetInitiator.User, false, 0));
         Assert.Equal("TYPESET_CONSENT_REQUIRED", consent.Code);
@@ -574,7 +636,7 @@ public sealed class ShiyeTypesetTests : IDisposable
         // The user withdraws the agent's write grant while volume one is on its way.
         center.GrantManuscriptTypesetConsent(new ManuscriptTypesetConsentInput(msId));
         var granted = true;
-        mock.OnCheck = _ => granted = false;
+        mock.OnCheck = _ => { granted = false; return Task.CompletedTask; };
         var grant = await Assert.ThrowsAsync<HostError>(() =>
             center.TypesetManuscriptAsync(msId, TypesetInitiator.Agent, true, 0, agentStillGranted: () => granted));
         Assert.Equal("TYPESET_WRITE_GRANT_REQUIRED", grant.Code);
@@ -583,7 +645,7 @@ public sealed class ShiyeTypesetTests : IDisposable
 
         // Withdrawn during the last volume: nothing left to send, and the result is still not kept.
         granted = true;
-        mock.OnCheck = n => granted = n < 5;
+        mock.OnCheck = n => { granted = n < 5; return Task.CompletedTask; };
         await Assert.ThrowsAsync<HostError>(() =>
             center.TypesetManuscriptAsync(msId, TypesetInitiator.Agent, true, 0, agentStillGranted: () => granted));
         Assert.Equal(5, mock.CheckRequests);
