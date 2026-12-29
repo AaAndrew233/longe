@@ -73,7 +73,7 @@ async Task ShiyeAsync()
     const string file = "apps/shiye-catalog.json", archive = "apps/shiye-program.zip";
     const string project = "runtime/app-worker/Longe.Shiye.Worker/Longe.Shiye.Worker.csproj";
     string[] wanted = ["Longe.AppWorker.dll","Longe.Shiye.Worker.dll"];
-    await WorkerBundledAsync("shiye","apps/shiye",["shiye.css","shiye.js"],
+    await WorkerBundledAsync("shiye","apps/shiye",["shiye.css","provenance.js","shiye.js"],
         file,archive,"apps/retired-shiye-identities.json",project,wanted);
 }
 

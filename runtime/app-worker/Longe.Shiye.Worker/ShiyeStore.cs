@@ -13,7 +13,7 @@ namespace Longe.Shiye.Worker;
 /// and a human-readable UTF-8 text copy <c>notes.txt</c> for R-43 export. Every write uses temp-file + fsync
 /// + atomic rename. Every page/interface round-trip stays strictly within 64 KiB UTF-8 JSON.
 /// </summary>
-internal sealed class ShiyeStore
+internal sealed partial class ShiyeStore
 {
     internal const string ResourceReadInterface = "longe.resource.read@1";
     internal const string NoteCaptureInterface = "longe.note.capture@1";
@@ -29,10 +29,17 @@ internal sealed class ShiyeStore
     private const int RowRoom = 40 * 1024;
     private const int TextRoom = 44 * 1024;
     private const int ResourceRoom = 48 * 1024;
+    private const int MaxSearchHits = 20;
+    private const int MaxSearchQueryCodePoints = 256;
+    private const int MaxSearchCursorLength = 128;
     private const int MaxUploads = 32;
     private const int MaxNoteChars = 8 * 1024 * 1024;
     private const int MaxBookName = 48;
     private const int MaxNoteTitle = 120;
+    private const int MaxManuscriptTitle = 64;
+    private const int MaxManuscriptAuthor = 64;
+    private const int MaxManuscriptSummary = 1000;
+    private const int MaxParagraphWireBytes = 44 * 1024;
     private static readonly TimeSpan UploadTtl = TimeSpan.FromMinutes(10);
 
     private static readonly JsonSerializerOptions WireJson = new()
@@ -69,6 +76,7 @@ internal sealed class ShiyeStore
         public long Revision { get; set; }
         public bool MigrationDismissed { get; set; }
         public List<BookMeta> Books { get; set; } = [];
+        public List<ManuscriptMeta>? Manuscripts { get; set; }
         public Dictionary<string, CaptureIndexEntry>? Captures { get; set; }
         public List<string>? AppliedReceipts { get; set; }
     }
@@ -130,6 +138,11 @@ internal sealed class ShiyeStore
         public string CreatedAt { get; set; } = "";
         public string UpdatedAt { get; set; } = "";
         public CaptureMetaDoc? Capture { get; set; }
+
+        /// <summary>R-17: set when an accepted model proposal wrote this note, and never cleared. <c>model</c> for a
+        /// note the model created, <c>model_edited</c> once both have written in it. Absent on notes written before
+        /// this was recorded.</summary>
+        public string? Provenance { get; set; }
     }
 
     private sealed class PendingUpload(string bookId, string? noteId, int total, DateTimeOffset created)
@@ -144,6 +157,7 @@ internal sealed class ShiyeStore
     private readonly string home;
     private readonly string indexPath;
     private readonly string booksDir;
+    private readonly string manuscriptsDir;
     private readonly string readablePath;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly Dictionary<string, PendingUpload> uploads = new(StringComparer.Ordinal);
@@ -153,9 +167,11 @@ internal sealed class ShiyeStore
         this.home = home;
         indexPath = Path.Combine(home, "index.json");
         booksDir = Path.Combine(home, "books");
+        manuscriptsDir = Path.Combine(home, "manuscripts");
         readablePath = Path.Combine(home, "notes.txt");
         CleanupTempFiles(home);
         CleanupTempFiles(booksDir);
+        CleanupTempFiles(manuscriptsDir);
     }
 
     internal async Task<JsonElement> AnswerAsync(WorkerRequest request, CancellationToken stop)
@@ -192,6 +208,17 @@ internal sealed class ShiyeStore
                 "dismissMigration" => await DismissMigrationAsync(OptionalBool(input, "dismissed", true), stop).ConfigureAwait(false),
                 "migrateBook" => await MigrateBookAsync(input, stop).ConfigureAwait(false),
                 "migrateNote" => await MigrateNoteAsync(input, stop).ConfigureAwait(false),
+                "manuscripts" => await ManuscriptsAsync(OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
+                "manuscript" => await ManuscriptAsync(RequiredText(input, "manuscriptId"), OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
+                "volume" => await VolumeAsync(RequiredText(input, "manuscriptId"), RequiredText(input, "volumeId"), OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
+                "createManuscript" => await CreateManuscriptAsync(input, stop).ConfigureAwait(false),
+                "copyBookToManuscript" => await CopyBookToManuscriptAsync(input, stop).ConfigureAwait(false),
+                "updateManuscript" => await UpdateManuscriptAsync(input, stop).ConfigureAwait(false),
+                "deleteManuscript" => await DeleteManuscriptAsync(RequiredText(input, "manuscriptId"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
+                "createVolume" => await CreateVolumeAsync(RequiredText(input, "manuscriptId"), OptionalText(input, "title"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
+                "saveVolume" => await SaveVolumeAsync(input, stop).ConfigureAwait(false),
+                "reorderVolume" => await ReorderVolumeAsync(RequiredText(input, "manuscriptId"), RequiredText(input, "volumeId"), OptionalInt(input, "toIndex", -1), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
+                "deleteVolume" => await DeleteVolumeAsync(RequiredText(input, "manuscriptId"), RequiredText(input, "volumeId"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
                 _ => throw new InvalidOperationException(request.Operation)
             };
         }
@@ -201,7 +228,7 @@ internal sealed class ShiyeStore
         }
     }
 
-    // ---- longe.resource.read@1 (Host-trusted read-only resource wiring, R-2, R-3, R-6, R-7) ----
+    // ---- longe.resource.read@1 (Host-trusted read-only resource wiring, R-2, R-3, R-6, R-7, M15 #336) ----
 
     private async Task<JsonElement> HandleResourceInterfaceAsync(string operation, JsonElement input, CancellationToken stop)
     {
@@ -214,7 +241,8 @@ internal sealed class ShiyeStore
                 "listContainers" => ListContainers(index),
                 "listItems" => ListItems(index, OptionalText(input, "containerId")),
                 "readContainer" => ReadContainer(index, OptionalText(input, "containerId")),
-                "readItem" => ReadItem(index, OptionalText(input, "containerId"), OptionalText(input, "itemId")),
+                "readItem" => ReadItem(index, input),
+                "search" => SearchResource(index, input),
                 _ => throw new InvalidOperationException(operation)
             };
         }
@@ -233,13 +261,26 @@ internal sealed class ShiyeStore
             room -= size;
             containers.Add(row);
         }
+        if (index.Manuscripts != null)
+        {
+            foreach (var m in index.Manuscripts)
+            {
+                var row = new { id = m.Id, name = m.Title, itemCount = m.VolumeCount, updatedAt = m.UpdatedAt };
+                var size = Utf8WireBytes(row) + 1;
+                if (room - size < 0 && containers.Count > 0) break;
+                room -= size;
+                containers.Add(row);
+            }
+        }
         return Wire(new { containers });
     }
 
     private JsonElement ListItems(IndexDoc index, string? containerId)
     {
-        if (!ValidId(containerId) || LoadBookOrNull(index, containerId!) is not { } book)
+        if (!ValidId(containerId))
             return Wire(new { container = (object?)null, items = Array.Empty<object>() });
+        if (LoadBookOrNull(index, containerId!) is not { } book)
+            return ListManuscriptItems(index, containerId!);
         var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
         var items = new List<object>();
         var room = ResourceRoom - Utf8WireBytes(container);
@@ -251,13 +292,15 @@ internal sealed class ShiyeStore
             room -= size;
             items.Add(row);
         }
-        return Wire(new { container, items });
+        return Wire(new { container, items, sensitivity = "secret" });
     }
 
     private JsonElement ReadContainer(IndexDoc index, string? containerId)
     {
-        if (!ValidId(containerId) || LoadBookOrNull(index, containerId!) is not { } book)
+        if (!ValidId(containerId))
             return Wire(new { container = (object?)null, items = Array.Empty<object>(), digest = "" });
+        if (LoadBookOrNull(index, containerId!) is not { } book)
+            return ReadManuscriptContainer(index, containerId!);
         var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
         var digest = BookDigest(book);
         var items = new List<object>();
@@ -313,59 +356,167 @@ internal sealed class ShiyeStore
             room -= clippedSize;
             items.Add(clippedEntry);
         }
-        return Wire(new { container, items, digest });
+        return Wire(new { container, items, digest, sensitivity = "secret" });
     }
 
-    private JsonElement ReadItem(IndexDoc index, string? containerId, string? itemId)
+    private JsonElement ReadItem(IndexDoc index, JsonElement input)
     {
-        if (!ValidId(containerId) || !ValidId(itemId) || LoadBookOrNull(index, containerId!) is not { } book)
+        var containerId = OptionalText(input, "containerId");
+        var itemId = OptionalText(input, "itemId");
+        var start = ParseOptionalNonNegInt(input, "start");
+        var end = ParseOptionalNonNegInt(input, "end");
+        var startCp = start ?? 0;
+        if (end is { } endVal && endVal < startCp)
+            throw new InvalidOperationException("bad_range");
+
+        if (!ValidId(containerId) || !ValidId(itemId))
             return Wire(new { container = (object?)null, item = (object?)null, digest = "" });
+        if (LoadBookOrNull(index, containerId!) is not { } book)
+            return ReadManuscriptItem(index, containerId!, itemId!, startCp, end);
         var note = book.Notes.FirstOrDefault(n => n.Id == itemId);
         if (note == null)
             return Wire(new { container = (object?)null, item = (object?)null, digest = "" });
+
         var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
         var digest = NoteDigest(book.Id, note);
         var contentDigest = ContentDigest(note.Title, note.Body);
         var excerpt = ClipExcerpt(note.Body);
-        var fullItem = new
-        {
-            id = note.Id,
-            title = note.Title,
-            body = note.Body,
-            excerpt,
-            updatedAt = note.UpdatedAt,
-            digest,
-            contentDigest,
-            truncated = (bool?)null
-        };
-        var budget = ResourceRoom - Utf8WireBytes(container) - 256;
-        if (Utf8WireBytes(fullItem) <= budget)
-            return Wire(new { container, item = fullItem, digest });
-
         var overhead = Utf8WireBytes(new
         {
-            id = note.Id,
-            title = note.Title,
-            body = "",
-            excerpt,
-            updatedAt = note.UpdatedAt,
+            container,
+            item = new
+            {
+                id = note.Id,
+                title = note.Title,
+                body = "",
+                excerpt,
+                updatedAt = note.UpdatedAt,
+                digest,
+                contentDigest,
+                truncated = true
+            },
             digest,
-            contentDigest,
-            truncated = true
-        }) + 256;
-        var truncatedBody = TruncateBodyForWire(note.Body, Math.Max(512, budget - overhead));
-        var clipped = new
+            range = new { start = 0, end = 0 },
+            totalLength = 0,
+            nextStart = 0,
+            sensitivity = "secret"
+        }) + 512;
+        var bodyBudget = Math.Max(512, ResourceRoom - overhead);
+
+        var (slice, actualStart, actualEnd, totalLength, nextStart) =
+            SliceByCodePoints(note.Body, startCp, end, bodyBudget);
+        var truncated = actualStart > 0 || nextStart is not null;
+
+        return Wire(new
         {
-            id = note.Id,
-            title = note.Title,
-            body = truncatedBody,
-            excerpt,
-            updatedAt = note.UpdatedAt,
+            container,
+            item = new
+            {
+                id = note.Id,
+                title = note.Title,
+                body = slice,
+                excerpt,
+                updatedAt = note.UpdatedAt,
+                digest,
+                contentDigest,
+                truncated = truncated ? (bool?)true : null
+            },
             digest,
-            contentDigest,
-            truncated = (bool?)true
-        };
-        return Wire(new { container, item = clipped, digest });
+            range = new { start = actualStart, end = actualEnd },
+            totalLength,
+            nextStart,
+            sensitivity = "secret"
+        });
+    }
+
+    private JsonElement SearchResource(IndexDoc index, JsonElement input)
+    {
+        var containerId = OptionalText(input, "containerId");
+        var rawQuery = OptionalText(input, "query");
+        var query = rawQuery?.Trim() ?? "";
+        if (query.Length == 0 || CountCodePoints(query) > MaxSearchQueryCodePoints || HasControlChars(query))
+            throw new InvalidOperationException("bad_query");
+
+        var rawCursor = OptionalText(input, "cursor");
+        int startNoteIdx = 0;
+        int startCp = 0;
+        if (!string.IsNullOrEmpty(rawCursor))
+        {
+            if (rawCursor.Length > MaxSearchCursorLength || !TryParseSearchCursor(rawCursor, out startNoteIdx, out startCp))
+                throw new InvalidOperationException("bad_cursor");
+        }
+
+        if (!ValidId(containerId))
+            return Wire(new { container = (object?)null, hits = Array.Empty<object>(), nextCursor = (string?)null });
+        if (LoadBookOrNull(index, containerId!) is not { } book)
+            return SearchManuscriptResource(index, containerId!, query, startNoteIdx, startCp);
+
+        var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
+        var hits = new List<object>();
+        string? nextCursor = null;
+        var room = ResourceRoom - Utf8WireBytes(container) - 512;
+        var queryCpLen = CountCodePoints(query);
+
+        for (var noteIdx = startNoteIdx; noteIdx < book.Notes.Count; noteIdx++)
+        {
+            var note = book.Notes[noteIdx];
+            var body = note.Body;
+            if (string.IsNullOrEmpty(body)) continue;
+
+            var minCp = noteIdx == startNoteIdx ? startCp : 0;
+            // Fast pre-check before walking code points when starting from 0.
+            if (minCp == 0 && body.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+            var cursorUtf16 = 0;
+            var cursorCp = 0;
+            if (!AdvanceToCodePoint(body, minCp, ref cursorUtf16, ref cursorCp)) continue;
+
+            var noteDigest = NoteDigest(book.Id, note);
+            var searchUtf16 = cursorUtf16;
+            while (searchUtf16 < body.Length)
+            {
+                var foundUtf16 = body.IndexOf(query, searchUtf16, StringComparison.OrdinalIgnoreCase);
+                if (foundUtf16 < 0) break;
+
+                // Ensure found position is aligned on a valid code point boundary (never mid-surrogate).
+                if (foundUtf16 > 0 && char.IsLowSurrogate(body[foundUtf16]) && char.IsHighSurrogate(body[foundUtf16 - 1]))
+                {
+                    searchUtf16 = foundUtf16 + 1;
+                    continue;
+                }
+
+                AdvanceUtf16To(body, foundUtf16, ref cursorUtf16, ref cursorCp);
+                var hitStartCp = cursorCp;
+                var foundEndUtf16 = Math.Min(body.Length, foundUtf16 + query.Length);
+                if (foundEndUtf16 < body.Length && char.IsLowSurrogate(body[foundEndUtf16]) && char.IsHighSurrogate(body[foundEndUtf16 - 1]))
+                    foundEndUtf16++;
+                AdvanceUtf16To(body, foundEndUtf16, ref cursorUtf16, ref cursorCp);
+                var hitEndCp = Math.Max(hitStartCp + queryCpLen, cursorCp);
+
+                var snippet = ExtractSentenceSnippet(body, foundUtf16, foundEndUtf16);
+                var row = new
+                {
+                    itemId = note.Id,
+                    itemTitle = note.Title,
+                    start = hitStartCp,
+                    end = hitEndCp,
+                    snippet,
+                    digest = noteDigest
+                };
+                var rowSize = Utf8WireBytes(row) + 1;
+                if (hits.Count >= MaxSearchHits || (room - rowSize < 0 && hits.Count > 0))
+                {
+                    nextCursor = $"{noteIdx}:{hitStartCp}";
+                    return Wire(new { container, hits, nextCursor, sensitivity = "secret" });
+                }
+
+                room -= rowSize;
+                hits.Add(row);
+                searchUtf16 = foundEndUtf16;
+            }
+        }
+
+        return Wire(new { container, hits, nextCursor, sensitivity = "secret" });
     }
 
     // ---- longe.note.capture@1 (M15 #333, Shiye R-11, R-12) ----
@@ -857,7 +1008,7 @@ internal sealed class ShiyeStore
 
         var book = LoadBookOrNull(index, containerId!);
         if (book == null)
-            return Wire(new { ok = false, code = "NOT_FOUND", detail = "未找到目标笔记本。" });
+            return ProposeManuscriptWrite(index, containerId!, itemId!, mode, expectedDigest, title!, proposedDigest);
 
         var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
         if (mode == "create")
@@ -921,7 +1072,7 @@ internal sealed class ShiyeStore
 
         var book = LoadBookOrNull(index, containerId!);
         if (book == null)
-            return Wire(new { ok = false, code = "NOT_FOUND", detail = "未找到目标笔记本。" });
+            return ApplyManuscriptWrite(index, containerId!, itemId!, mode, expectedDigest, proposedDigest, receiptId!, title!, body);
 
         var ts = NowIso();
         string previousDigest;
@@ -938,6 +1089,8 @@ internal sealed class ShiyeStore
                 var curItem = new { id = existing.Id, title = existing.Title, updatedAt = existing.UpdatedAt, digest = previousDigest };
                 return Wire(new { ok = false, code = "DIGEST_MISMATCH", container = curContainer, item = curItem, previousDigest, detail = "写入前条目摘要已变化，已拒绝覆盖。" });
             }
+            if (existing.Body != body && existing.Provenance != ManuscriptProvenance.ModelWire)
+                existing.Provenance = ManuscriptProvenance.ModelEditedWire;
             existing.Title = title!;
             existing.Body = body;
             existing.UpdatedAt = ts;
@@ -950,7 +1103,11 @@ internal sealed class ShiyeStore
             if (book.Notes.Any(n => n.Id == itemId))
                 return Wire(new { ok = false, code = "CONFLICT", detail = "目标条目编号已存在。" });
             previousDigest = "";
-            note = new NoteDoc { Id = itemId!, Title = title!, Body = body, CreatedAt = ts, UpdatedAt = ts };
+            note = new NoteDoc
+            {
+                Id = itemId!, Title = title!, Body = body, CreatedAt = ts, UpdatedAt = ts,
+                Provenance = ManuscriptProvenance.ModelWire
+            };
             book.Notes.Add(note);
         }
 
@@ -1262,6 +1419,8 @@ internal sealed class ShiyeStore
                     var nextTitle = NormalizeNoteTitle(title ?? existing.Title);
                     if (existing.Capture != null && (existing.Title != nextTitle || existing.Body != body))
                         existing.Capture.UserEdited = true;
+                    if (existing.Provenance == ManuscriptProvenance.ModelWire && existing.Body != body)
+                        existing.Provenance = ManuscriptProvenance.ModelEditedWire;
                     existing.Title = nextTitle;
                     existing.Body = body;
                     existing.UpdatedAt = ts;
@@ -1624,6 +1783,7 @@ internal sealed class ShiyeStore
                 }
             }
         }
+        AppendReadableManuscripts(index, sb);
         WriteAtomic(readablePath, Encoding.UTF8.GetBytes(sb.ToString()));
     }
 
@@ -1772,7 +1932,7 @@ internal sealed class ShiyeStore
     }
 
     private static string TruncationNotice(int totalChars) =>
-        $"\n\n[正文过长已截断，原文共 {totalChars} 字；完整内容待分段读取支持]";
+        $"\n\n[正文过长已截断，原文共 {totalChars} 字；完整内容请分段读取]";
 
     private static string TruncateBodyForWire(string body, int maxEscapedBytes)
     {
@@ -1834,6 +1994,133 @@ internal sealed class ShiyeStore
         var total = 0;
         foreach (var c in text) total += EscapedCharBytes(c);
         return total;
+    }
+
+    // ---- Unicode code point slicing & search helpers (M15 #336, never splits surrogate pairs) ----
+
+    private static int? ParseOptionalNonNegInt(JsonElement input, string field)
+    {
+        if (!input.TryGetProperty(field, out var el) || el.ValueKind == JsonValueKind.Null) return null;
+        if (el.ValueKind != JsonValueKind.Number || !el.TryGetInt32(out var n) || n < 0)
+            throw new InvalidOperationException("bad_" + field);
+        return n;
+    }
+
+    private static int CountCodePoints(string text)
+    {
+        var count = 0;
+        for (var i = 0; i < text.Length;)
+        {
+            var step = char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) ? 2 : 1;
+            i += step;
+            count++;
+        }
+        return count;
+    }
+
+    private static (string Slice, int Start, int End, int TotalLength, int? NextStart) SliceByCodePoints(
+        string body, int startCp, int? endCp, int maxEscapedBytes)
+    {
+        var totalCp = 0;
+        var utf16Start = -1;
+        for (var i = 0; i < body.Length;)
+        {
+            if (totalCp == startCp) utf16Start = i;
+            var step = char.IsHighSurrogate(body[i]) && i + 1 < body.Length && char.IsLowSurrogate(body[i + 1]) ? 2 : 1;
+            i += step;
+            totalCp++;
+        }
+        if (startCp == totalCp) utf16Start = body.Length;
+        if (startCp < 0 || startCp > totalCp || utf16Start < 0)
+            throw new InvalidOperationException("range_out_of_bounds");
+
+        var targetEndCp = endCp is { } e ? Math.Min(e, totalCp) : totalCp;
+        if (targetEndCp < startCp)
+            throw new InvalidOperationException("bad_range");
+
+        var utf16End = utf16Start;
+        var actualEndCp = startCp;
+        var room = maxEscapedBytes;
+        while (actualEndCp < targetEndCp && utf16End < body.Length)
+        {
+            var step = char.IsHighSurrogate(body[utf16End]) && utf16End + 1 < body.Length && char.IsLowSurrogate(body[utf16End + 1]) ? 2 : 1;
+            var bytes = step == 2 ? 4 : EscapedCharBytes(body[utf16End]);
+            if (room - bytes < 0 && actualEndCp > startCp) break;
+            room -= bytes;
+            utf16End += step;
+            actualEndCp++;
+        }
+
+        var slice = body[utf16Start..utf16End];
+        int? nextStart = actualEndCp < totalCp ? actualEndCp : null;
+        return (slice, startCp, actualEndCp, totalCp, nextStart);
+    }
+
+    private static bool TryParseSearchCursor(string cursor, out int noteIdx, out int codePointOffset)
+    {
+        noteIdx = 0;
+        codePointOffset = 0;
+        var colon = cursor.IndexOf(':');
+        if (colon <= 0 || colon == cursor.Length - 1 || cursor.IndexOf(':', colon + 1) >= 0) return false;
+        var a = cursor[..colon];
+        var b = cursor[(colon + 1)..];
+        if (!a.All(char.IsAsciiDigit) || !b.All(char.IsAsciiDigit)) return false;
+        return int.TryParse(a, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out noteIdx) &&
+               int.TryParse(b, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out codePointOffset);
+    }
+
+    private static bool AdvanceToCodePoint(string body, int targetCp, ref int utf16Pos, ref int cpPos)
+    {
+        while (cpPos < targetCp && utf16Pos < body.Length)
+        {
+            var step = char.IsHighSurrogate(body[utf16Pos]) && utf16Pos + 1 < body.Length && char.IsLowSurrogate(body[utf16Pos + 1]) ? 2 : 1;
+            utf16Pos += step;
+            cpPos++;
+        }
+        return cpPos == targetCp;
+    }
+
+    private static void AdvanceUtf16To(string body, int targetUtf16, ref int utf16Pos, ref int cpPos)
+    {
+        while (utf16Pos < targetUtf16 && utf16Pos < body.Length)
+        {
+            var step = char.IsHighSurrogate(body[utf16Pos]) && utf16Pos + 1 < body.Length && char.IsLowSurrogate(body[utf16Pos + 1]) ? 2 : 1;
+            utf16Pos += step;
+            cpPos++;
+        }
+    }
+
+    private static bool IsSentenceBoundary(char c) =>
+        c is '\n' or '\r' or '。' or '！' or '？' or '；' or '.' or '!' or '?' or ';';
+
+    private static string ExtractSentenceSnippet(string body, int hitStartUtf16, int hitEndUtf16)
+    {
+        const int maxSideCodePoints = 40;
+        var left = hitStartUtf16;
+        var leftCps = 0;
+        while (left > 0 && leftCps < maxSideCodePoints)
+        {
+            var prev = left - 1;
+            if (prev > 0 && char.IsLowSurrogate(body[prev]) && char.IsHighSurrogate(body[prev - 1]))
+                prev--;
+            if (IsSentenceBoundary(body[prev])) break;
+            left = prev;
+            leftCps++;
+        }
+        var right = hitEndUtf16;
+        var rightCps = 0;
+        while (right < body.Length && rightCps < maxSideCodePoints)
+        {
+            var ch = body[right];
+            if (ch is '\n' or '\r') break;
+            var step = char.IsHighSurrogate(ch) && right + 1 < body.Length && char.IsLowSurrogate(body[right + 1]) ? 2 : 1;
+            right += step;
+            rightCps++;
+            if (step == 1 && IsSentenceBoundary(ch)) break;
+        }
+        var raw = body[left..right];
+        var collapsed = string.Join(' ', raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return ClipRunes(collapsed, 160);
     }
 
     private static string RequiredText(JsonElement input, string field) =>

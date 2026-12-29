@@ -9,7 +9,7 @@ import { connect, info, root, status, validateEndpoint, tokenFile } from '../too
 import { explainCalls, explainWorkers } from '../tools/lg/wiring.mjs'
 import { explainRequests } from '../tools/lg/network.mjs'
 import { standIns } from '../tools/lg/desk.mjs'
-import { shiyeSeedData, shiyeSourceKeySeedData } from '../tools/lg/shiye.mjs'
+import { shiyeManuscriptSeedData, shiyeSeedData, shiyeSourceKeySeedData } from '../tools/lg/shiye.mjs'
 
 const record = { port: 19231, instance: '9'.repeat(32) }
 const health = { ok: true, instance: record.instance, environment: 'development' }
@@ -351,6 +351,15 @@ test('data seed shiye previews without writing and seed data isolates two same-n
     const uncat = skData.books.find(b => b.isUncategorized === true)
     assert.equal(uncat?.name, '未归类')
     assert.equal(uncat?.sourceKey, null)
+    // M15 #339 Part 1: synthetic manuscript container with 3 volumes, 3 provenance states & lastPublished placeholder.
+    const msData = shiyeManuscriptSeedData()
+    assert.equal(msData.manuscripts.length, 1)
+    const ms = msData.manuscripts[0]
+    assert.ok(ms.id.startsWith('ms_'))
+    assert.equal(ms.volumes.length, 3)
+    assert.equal(ms.lastPublished, null)
+    const provs = new Set(ms.volumes.flatMap(v => v.paragraphs.map(p => p.provenance)))
+    assert.deepEqual([...provs].sort(), ['human', 'model', 'model_edited'])
   } finally {
     rmSync(dir,{ recursive:true,force:true })
   }
@@ -560,4 +569,15 @@ test('M15 #331 / lg code for ACCOUNT_* and data seed accounts', t => {
 
   assert.equal(cli(dir, ['data', 'seed', 'accounts'], 0).status, 'preview')
   assert.equal(cli(dir, ['data', 'seed', 'accounts', 'extra', '--write'], 2).code, 'USAGE')
+})
+
+// M15 #334 (S-82..S-84, A-145, A-147). `lg data seed dengxia` preview, usage, and idempotent write validation.
+test('M15 #334 / lg data seed dengxia previews by default and requires an initialized profile to write', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'longe-dx-lg-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  assert.equal(cli(dir, ['data', 'seed', 'dengxia'], 0).status, 'preview')
+  assert.equal(cli(dir, ['data', 'seed', 'dengxia', 'extra', '--write'], 2).code, 'USAGE')
+  assert.equal(cli(dir, ['data', 'seed', 'dengxia', '--write'], 3).code, 'OFFLINE')
+  assert.deepEqual(readdirSync(dir), [])
 })

@@ -12,6 +12,8 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Longe.Shiye.Worker.Tests" />
+    <InternalsVisibleTo Include="Formal.Replay.Tests" />
+    <InternalsVisibleTo Include="Longe.Host.Tests" />
     <ProjectReference Include="..\Longe.AppWorker\Longe.AppWorker.csproj" />
   </ItemGroup>
 </Project>

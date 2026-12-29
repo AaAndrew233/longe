@@ -110,9 +110,10 @@ function fillResourceWriteCard(block,card){
   const isApplied=card.status==='applied'&&card.applied===true
   const isCreate=card.mode==='create'
   const deltaSign=card.charDelta>0?'+':''
+  const mergedTag=(card.mergedEdits||1)>1?` · 已合并 ${card.mergedEdits} 次提议`:''
   const charLine=isCreate
     ?`新增条目 · ${card.afterChars} 字（+${card.afterChars} 字）`
-    :`${card.beforeChars} 字 → ${card.afterChars} 字（${deltaSign}${card.charDelta} 字${card.majorChange?' · 改动超一半':''}）`
+    :`${card.beforeChars} 字 → ${card.afterChars} 字（${deltaSign}${card.charDelta} 字${card.majorChange?' · 改动超一半':''}${mergedTag}）`
   const titleLine=isCreate
     ?`新增：${card.afterTitle}`
     :(card.beforeTitle&&card.beforeTitle!==card.afterTitle?`${card.beforeTitle} → ${card.afterTitle}`:card.afterTitle)
@@ -165,14 +166,23 @@ function renderEvent(entry,replay=false){
   if(e.kind==='memorySaved'||e.kind==='memoryProposed'||e.kind==='memoryNotice')return renderMemoryInlineEvent(entry)
   if(e.kind==='resourceWriteProposed'&&e.resourceWriteCard){
     if($('event-'+entry.seq))return
+    const live=(state?.resourceWrite?.cards||[]).find(c=>c.cardId===e.resourceWriteCard.cardId)
+    const model=live||e.resourceWriteCard
+    const sig=JSON.stringify(model)+'|'+(state?.readOnly?1:0)
+    const existingCard=[...document.querySelectorAll('#record > .rwCard[data-card-id]')].find(el=>el.dataset.cardId===e.resourceWriteCard.cardId)
+    if(existingCard){
+      if(existingCard.dataset.sig!==sig){
+        existingCard.dataset.sig=sig
+        fillResourceWriteCard(existingCard,model)
+      }
+      return
+    }
     const block=node('article',null,'rwCard')
     block.id='event-'+entry.seq
     block.dataset.kind=e.kind
     if(e.task)block.dataset.task=e.task
     block.tabIndex=-1
-    const live=(state?.resourceWrite?.cards||[]).find(c=>c.cardId===e.resourceWriteCard.cardId)
-    const model=live||e.resourceWriteCard
-    block.dataset.sig=JSON.stringify(model)+'|'+(state?.readOnly?1:0)
+    block.dataset.sig=sig
     fillResourceWriteCard(block,model)
     $('record').append(block)
     return
