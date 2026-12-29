@@ -436,10 +436,11 @@ public sealed class TaskBoardTests : IDisposable
         ns = serialBoard.CreateCard(ns.BoardRevision, "串行任务 1");
         ns = serialBoard.CreateCard(ns.BoardRevision, "串行任务 2");
         ns = serialBoard.StartCard(ns.BoardRevision, ns.Cards[0].Id, ns.Cards[0].Revision);
-        ns = serialBoard.StartCard(ns.BoardRevision, ns.Cards[1].Id, ns.Cards[1].Revision);
+        var full = Assert.Throws<DeskError>(() =>
+            serialBoard.StartCard(ns.BoardRevision, ns.Cards[1].Id, ns.Cards[1].Revision));
+        Assert.Equal("QUOTA_FULL", full.Code);
         Assert.Equal(TaskBoardColumn.Doing, ns.Cards[0].Column);
-        Assert.Equal(TaskBoardColumn.Todo, ns.Cards[1].Column);
-        Assert.True(ns.Cards[1].ErrorReceipt);
+        Assert.Equal(TaskBoardColumn.Todo, serialBoard.Snapshot().Cards[1].Column);
     }
 
     [Fact]

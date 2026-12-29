@@ -107,7 +107,7 @@ internal static class TaskBoardDecisions
                     return new(TaskBoardStepOutcome.RejectedInvalidTransition, s, false);
                 if (!env.Preauthorized || env.SilentFullAccess)
                     return new(TaskBoardStepOutcome.RejectedPreauth, s, false);
-                if (env.AutoFill && env.DoingCount >= env.EffectiveParallel)
+                if (env.DoingCount >= env.EffectiveParallel)
                     return new(TaskBoardStepOutcome.RejectedQuota, s, false);
                 return new(TaskBoardStepOutcome.Applied, s with
                 {

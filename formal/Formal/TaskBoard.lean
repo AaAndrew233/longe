@@ -116,7 +116,7 @@ def stepCard (s : CardState) (op : CardOp) (env : DispatchEnv) : StepResult :=
         ⟨.rejectedInvalidTransition, s, false⟩
       else if !env.preauthorized || env.silentFullAccess then
         ⟨.rejectedPreauth, s, false⟩
-      else if env.autoFill && env.doingCount >= env.effectiveParallel then
+      else if env.doingCount >= env.effectiveParallel then
         ⟨.rejectedQuota, s, false⟩
       else
         ⟨.applied, { s with
@@ -408,7 +408,7 @@ theorem applied_user_op_bumps_revision
     by_cases h2 : (s.dispatching || s.hasActiveSession) = true; · simp [h1, h2] at happ
     by_cases h3 : (s.column != .todo) = true; · simp [h1, h2, h3] at happ
     by_cases h4 : (!env.preauthorized || env.silentFullAccess) = true; · simp [h1, h2, h3, h4] at happ
-    by_cases h5 : (env.autoFill && decide (env.doingCount >= env.effectiveParallel)) = true; · simp [h1, h2, h3, h4, h5] at happ
+    by_cases h5 : env.doingCount >= env.effectiveParallel; · simp [h1, h2, h3, h4, h5] at happ
     simp [h1, h2, h3, h4, h5]
   case humanFollowUp =>
     simp only [stepCard] at happ ⊢
@@ -464,7 +464,6 @@ theorem rework_from_review_prioritized_without_autofill
 
 theorem autofill_dispatch_never_exceeds_quota
     (s : CardState) (env : DispatchEnv)
-    (hauto : env.autoFill = true)
     (hfull : env.doingCount >= env.effectiveParallel) :
     (stepCard s .startDispatch env).outcome ≠ .applied := by
   simp only [stepCard]
@@ -476,9 +475,7 @@ theorem autofill_dispatch_never_exceeds_quota
   · simp
   split
   · simp
-  · have hq : (env.autoFill && decide (env.doingCount >= env.effectiveParallel)) = true := by
-      simp [hauto, hfull]
-    simp [hq]
+  · simp [hfull]
 
 theorem preauth_required_and_no_silent_full_access
     (s : CardState) (env : DispatchEnv)
@@ -525,7 +522,7 @@ theorem done_only_by_human
       by_cases h2 : (s.dispatching || s.hasActiveSession) = true; · simp [h1, h2] at hdone; exact False.elim (hnot hdone)
       by_cases h3 : (s.column != .todo) = true; · simp [h1, h2, h3] at hdone; exact False.elim (hnot hdone)
       by_cases h4 : (!env.preauthorized || env.silentFullAccess) = true; · simp [h1, h2, h3, h4] at hdone; exact False.elim (hnot hdone)
-      by_cases h5 : (env.autoFill && decide (env.doingCount >= env.effectiveParallel)) = true; · simp [h1, h2, h3, h4, h5] at hdone; exact False.elim (hnot hdone)
+      by_cases h5 : env.doingCount >= env.effectiveParallel; · simp [h1, h2, h3, h4, h5] at hdone; exact False.elim (hnot hdone)
       simp [h1, h2, h3, h4, h5] at hdone
   | confirmStarted =>
       simp only [stepCard] at hdone

@@ -411,7 +411,7 @@ def formal():
     taskboard = (ROOT / "formal/vectors/taskboard-vectors.json").read_bytes()
     taskboard_cases = json.loads(taskboard)["vectors"]
     taskboard_runs = [r.attrib["testName"] for r in cases if "TaskBoardFormalVectorTests.MatchesLean" in r.attrib["testName"]]
-    if len(taskboard_cases) != 97 or len(taskboard_runs) != len(taskboard_cases) or len(set(taskboard_runs)) != len(taskboard_cases):
+    if len(taskboard_cases) != 98 or len(taskboard_runs) != len(taskboard_cases) or len(set(taskboard_runs)) != len(taskboard_cases):
         raise ValueError("Incomplete or duplicate taskboard replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)

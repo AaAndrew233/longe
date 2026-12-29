@@ -92,6 +92,7 @@ def stepVectors : List String :=
       ("dispatch-stale", todoIdle, .startDispatch, baseEnv 0),
       ("dispatch-no-preauth", todoIdle, .startDispatch, { baseEnv 1 with preauthorized := false }),
       ("dispatch-silent-full", todoIdle, .startDispatch, { baseEnv 1 with silentFullAccess := true }),
+      ("dispatch-manual-quota-full", todoIdle, .startDispatch, { baseEnv 1 with doingCount := 1, effectiveParallel := 1 }),
       ("dispatch-autofill-quota-full", todoIdle, .startDispatch, { baseEnv 1 with autoFill := true, doingCount := 2, effectiveParallel := 2 }),
       ("dispatch-autofill-quota-ok", todoIdle, .startDispatch, { baseEnv 1 with autoFill := true, doingCount := 1, effectiveParallel := 2 }),
       ("dispatch-dup-dispatching", doingDispatching, .startDispatch, baseEnv 2),
