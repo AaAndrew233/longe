@@ -1460,20 +1460,42 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
   }
   async function legionVerify(){
     resetViewClass()
+    const {targets}=await call('legionScan',{session})
+    if(!targets.length){
+      page('Legion 宿主客观验收',[
+        node('p','当前项目没有可用的托管工作树。请先准备隔离工作树。','ownerNote')
+      ],[back()])
+      return
+    }
+    const choices=node('div')
+    for(const target of targets){
+      const label=node('label',null,'ownerItem')
+      const radio=node('input')
+      radio.type='radio'
+      radio.name='legionTarget'
+      radio.value=target.workspace
+      radio.checked=targets.length===1
+      label.append(radio,node('span',target.branch+' · '+target.path))
+      choices.append(label)
+    }
     const squadBox=presetField('小队标识','default','default')
     const runBox=presetField('行动标识','run-1','run-1')
     const baseBox=presetField('基线提交（baseCommit）','HEAD','HEAD')
     page('Legion 宿主客观验收',[
       node('p','宿主受信层将在目标工作树直接以 set -o pipefail 独立执行冻结验收命令，并机械核对 diff：凡触碰受保护门禁脚本、测试预期或军令配置者，强制标为「门禁被修改，需人工单审」。','ownerNote'),
-      squadBox.box,runBox.box,baseBox.box
+      choices,squadBox.box,runBox.box,baseBox.box
     ],[
       back(),
-      commit('执行宿主客观验收','legionVerify',()=>({
-        session,
-        squadId:squadBox.item.value.trim()||'default',
-        runId:runBox.item.value.trim()||'run-1',
-        baseCommit:baseBox.item.value.trim()||'HEAD'
-      }))
+      commit('执行宿主客观验收','legionVerify',()=>{
+        const selected=choices.querySelector('input:checked')
+        if(!selected)throw {code:'BAD_INPUT'}
+        return {
+          session,targetWorkspace:selected.value,
+          squadId:squadBox.item.value.trim()||'default',
+          runId:runBox.item.value.trim()||'run-1',
+          baseCommit:baseBox.item.value.trim()||'HEAD'
+        }
+      })
     ])
   }
   async function legionAdopt(){

@@ -178,6 +178,13 @@ test('M9 #232/#233: Lead stripped catalog, pre-grant, cascade stop, Legion scan/
   await owner.waitFor({ state: 'hidden' })
   await dlg.locator('.clbRoleVal').filter({ hasText: 'longe' }).first().waitFor()
 
+  // CA-38. The project has no registered worktree, so execution is unavailable.
+  await desk.locator('#collabLegionVerifyBtn').click()
+  await owner.getByText('当前项目没有可用的托管工作树。请先准备隔离工作树。').waitFor()
+  assert.equal(await owner.getByRole('button', { name: '执行宿主客观验收' }).count(), 0)
+  await button(owner, '取消').click()
+  await owner.waitFor({ state: 'hidden' })
+
   // Narrow mobile viewport (390x844 dark): verify zero horizontal overflow inside dialog.
   await desk.locator('#closeCollabDialog').click()
   await dlg.waitFor({ state: 'hidden' })

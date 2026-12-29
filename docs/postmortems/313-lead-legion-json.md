@@ -19,3 +19,10 @@
 - `tests/Longe.Agent.Tests/LeadCoordinatorTests.cs` 的 CA34 用例覆盖配置、派发、回读和停止的请求与响应。
 - `tests/Longe.Host.Tests/JsonContractTests.cs` 的 EveryReachableEnumKeepsItsStringForm 遍历可达枚举，拒绝数字编码。
 - `tests/browser/lead-legion.test.mjs` 通过宿主窗口保存预授权限、停止并确认小队。
+
+## 复核补充：普通项目无法指定验收目标
+
+普通项目确认小队后，宿主只检查当前目录，导致验收必然被拒。受信窗口现列出本项目的托管工作树，提交时宿主重新核验目录身份与 Git 双向链接。无目标时显示提示。
+
+- `tests/Longe.Agent.Tests/LegionSquadTests.cs` 的 CA38 覆盖父项目、工作树自身、跨项目、已清理和断链。
+- `tests/browser/lead-legion.test.mjs` 覆盖无目标时没有执行入口。

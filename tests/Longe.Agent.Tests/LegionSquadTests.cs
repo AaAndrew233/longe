@@ -75,6 +75,22 @@ public sealed class LegionSquadTests : IDisposable
     }
 
     [Fact]
+    public void CA38_VerificationTargetsRequireLiveProjectWorktree()
+    {
+        var (repo, _, path, _) = CreateGitRepoWithWorktree();
+        var project = WorktreeAutoCleanup.ComputeWorkspaceId(repo);
+        var target = WorktreeAutoCleanup.ComputeWorkspaceId(path);
+        var tree = new ManagedWorktreeEntry(target, path, project, repo, "legion/lane-1", DateTimeOffset.UtcNow);
+        Assert.Equal(target, Assert.Single(AgentDesk.LegionTargets([tree], project, repo)).Workspace);
+        Assert.Single(AgentDesk.LegionTargets([tree], target, path));
+        Assert.Empty(AgentDesk.LegionTargets([tree], Wire.Id(), repo));
+        Assert.Empty(AgentDesk.LegionTargets([tree with { CleanedAt = DateTimeOffset.UtcNow }], project, repo));
+        Assert.Empty(AgentDesk.LegionTargets([tree with { IsManagedByLonge = false }], project, repo));
+        File.Delete(Path.Combine(path, ".git"));
+        Assert.Empty(AgentDesk.LegionTargets([tree], project, repo));
+    }
+
+    [Fact]
     public void CA36_ScannerPreviewOnly_HeterogeneousRev_And_BoundaryFromBlindTester()
     {
         var (repo, _, _, _) = CreateGitRepoWithWorktree();

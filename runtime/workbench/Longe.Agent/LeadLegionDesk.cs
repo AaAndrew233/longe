@@ -37,7 +37,8 @@ internal sealed record LegionVerifyInput(
     string SquadId,
     string RunId,
     string BaseCommit,
-    string[]? Commands = null);
+    string[]? Commands = null,
+    string? TargetWorkspace = null);
 
 internal sealed record LegionAdoptInput(
     string Session,
@@ -52,7 +53,8 @@ internal sealed record LeadDispatchReply(bool Accepted, string Code, LeadChildRe
 internal sealed record LeadStopReply(LeadCascadeReceipt Receipt, LeadGroupedSummary Grouped);
 internal sealed record LegionStateView(string Session, string RoleBoundaryNote, LegionJournalEvent? Config,
     LegionSettlementReport[] Reports);
-internal sealed record LegionScanReply(LegionScaffoldPreview Preview, string RoleBoundaryNote);
+internal sealed record LegionTarget(string Workspace, string Branch, string Path);
+internal sealed record LegionScanReply(LegionScaffoldPreview Preview, string RoleBoundaryNote, LegionTarget[] Targets);
 internal sealed record LegionConfirmReply(LegionSquadConfig Config, string RoleBoundaryNote);
 
 public sealed partial class AgentDesk
@@ -206,6 +208,25 @@ public sealed partial class AgentDesk
         return new LegionStateView(s.Id, LegionRoleRoster.RevRoleBoundaryNote, latestConfig, reports);
     }
 
+    // CR-31. Resolve owner selections against the live registry, never a client path.
+    internal static IEnumerable<LegionTarget> LegionTargets(IEnumerable<ManagedWorktreeEntry> trees,
+        string workspace, string root)
+    {
+        foreach (var tree in trees)
+        {
+            if (!tree.IsManagedByLonge || tree.CleanedAt != null) continue;
+            var target = tree.EffectiveWorkspaceId ?? tree.WorkspaceId;
+            var path = WorktreeAutoCleanup.Normalize(tree.WorktreePath);
+            var parent = WorktreeAutoCleanup.Normalize(tree.ParentRootPath);
+            var current = WorktreeAutoCleanup.Normalize(root);
+            if (!(workspace == target && current == path) &&
+                !(workspace == tree.ParentWorkspaceId && current == parent)) continue;
+            if (WorktreeAutoCleanup.TrustedRoot(parent, tree.ParentWorkspaceId) &&
+                WorktreeAutoCleanup.TrustedRoot(path, target) && WorktreeAutoCleanup.TrustedLink(parent, path))
+                yield return new LegionTarget(target, tree.BranchName, path);
+        }
+    }
+
     private object LegionScan(LegionScanInput input)
     {
         var s = log.Read(Wire.RequireId(input.Session));
@@ -214,7 +235,8 @@ public sealed partial class AgentDesk
         var pool = new List<string> { "longe" };
         pool.AddRange(adapters.Values.OfType<LocalAgent>().Where(a => a.Running).Select(a => LocalAgents.Prefix + a.Kind.Id));
         var preview = LegionScanner.ScanProject(root, pool);
-        return new LegionScanReply(preview, LegionRoleRoster.RevRoleBoundaryNote);
+        return new LegionScanReply(preview, LegionRoleRoster.RevRoleBoundaryNote,
+            LegionTargets(managedWorktrees.Load(), s.Workspace, root).ToArray());
     }
 
     private object LegionConfirm(LegionConfirmInput input)
@@ -250,12 +272,11 @@ public sealed partial class AgentDesk
         if (string.IsNullOrWhiteSpace(input.RunId)) throw new DeskError("BAD_INPUT");
         if (s.Workspace.Length == 0 || !TryGetPresentWorkspace(s.Workspace, false, out var root))
             throw new DeskError("FOLDER");
-        var tree = managedWorktrees.FindByWorkspace(s.Workspace);
-        if (tree is not { IsManagedByLonge: true, CleanedAt: null } ||
-            WorktreeAutoCleanup.Normalize(tree.WorktreePath) != WorktreeAutoCleanup.Normalize(root))
-            throw new DeskError("DENIED");
+        var target = LegionTargets(managedWorktrees.Load(), s.Workspace, root)
+            .FirstOrDefault(t => t.Workspace == (input.TargetWorkspace ?? s.Workspace));
+        if (target == null) throw new DeskError("DENIED");
         var verdict = legionSquads.RunHostFrozenVerifyAsync(
-            saved.Orders, root, input.BaseCommit, input.Commands).GetAwaiter().GetResult();
+            saved.Orders, target.Path, input.BaseCommit, input.Commands).GetAwaiter().GetResult();
         log.Append(s, new Note(
             "legionVerify",
             verdict.Label,

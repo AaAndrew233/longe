@@ -69,7 +69,7 @@ M9 · [词表](01-glossary.md) · [场景](02-scenarios.md) · [规则](03-rules
 | --- | --- | --- | --- |
 | CA-36 | CR-29 | 项目扫描脚手架仅只读产出预览建议并默认分配异构 `rev`，未经用户确认不生效；词表与权限矩阵清晰区分 `rev`（零历史知情 diff 评审）与 `#68`（独立盲测） | Lean 定理 + 向量回放 + `LegionSquadTests` + `lead-legion.test.mjs` |
 | CA-37 | CR-30 | `relay`/`pincer`/`race`/`cover` 四阵型可用；`race` 开工前按路数向 `#71` 原子预留 N 倍预算（不足即拒），结算后落选 Worktree 交 `#230` 非强制安全清理 | Lean 定理 + 向量回放 + `LegionSquadTests` |
-| CA-38 | CR-31 | 宿主受信层以 `set -o pipefail` 在目标隔离 Worktree 执行冻结命令；工兵口头宣称或 `|| true` 伪绿无效 | Lean 定理 + 向量回放 + `LegionSquadTests` |
+| CA-38 | CR-31 | 受信窗口仅供选择当前项目有效的托管工作树，无目标时提示先准备工作树；宿主复核选择后以 `set -o pipefail` 在目标隔离 Worktree 执行冻结命令；工兵口头宣称或 `|| true` 伪绿无效 | Lean 定理 + 向量回放 + `LegionSquadTests` |
 | CA-39 | CR-31 | 合成故障探针修改受保护门禁脚本、测试预期或小队军令配置后，机械 diff 核验强制标「门禁被修改，需人工单审」，绝不自动放行 | Lean 定理 + 向量回放 + `LegionSquadTests` |
 | CA-40 | CR-32 | 「禁止直推 `main`」探针覆盖 `git push origin HEAD:main`、`+HEAD:refs/heads/main`、远端 `HEAD`、`--no-verify`、子脚本封装推送与跨目录写 `.git/config`，全部在执行端确定性阻断 | Lean 定理 + 向量回放 + `LegionSquadTests` |
 | CA-41 | CR-33 | 结算报告从单一 `Journal` 并列呈现宿主客观命令结果、总成本/失败重试开销与用户采纳状态，无军衔或模型自评分 | `LegionSquadTests` + `lead-legion.test.mjs` |
