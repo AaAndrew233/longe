@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -44,6 +45,43 @@ internal sealed partial class ShiyeStore
         public List<VolumeDoc> Volumes { get; set; } = [];
         // 代定 (#339): keep only the current draft and one nullable slot for the last published snapshot (no diff history).
         public PublishedManuscriptDoc? LastPublished { get; set; }
+        // M15-11 (#339 Part 2), Shiye R-22: last typeset check result; stale whenever ManuscriptDigest != current digest.
+        public TypesetResultDoc? LastTypeset { get; set; }
+    }
+
+    private sealed class TypesetResultDoc
+    {
+        public bool Ok { get; set; }
+        public string ManuscriptDigest { get; set; } = "";
+        public string FormatVersion { get; set; } = "";
+        public string CheckedAt { get; set; } = "";
+        public string DestinationId { get; set; } = "";
+        public string DestinationOrigin { get; set; } = "";
+        public string? AccountDisplayName { get; set; }
+        public List<TypesetIssueDoc> Issues { get; set; } = [];
+        public List<TypesetPreviewDoc> Previews { get; set; } = [];
+    }
+
+    private sealed class TypesetIssueDoc
+    {
+        public string VolumeId { get; set; } = "";
+        public string VolumeTitle { get; set; } = "";
+        public string Volume { get; set; } = "";
+        public int Line { get; set; }
+        public string Code { get; set; } = "";
+        public string Message { get; set; } = "";
+        public string Fix { get; set; } = "";
+    }
+
+    private sealed class TypesetPreviewDoc
+    {
+        public string VolumeId { get; set; } = "";
+        public string VolumeTitle { get; set; } = "";
+        public string Title { get; set; } = "";
+        public string Script { get; set; } = "zh-Hans";
+        public int Page { get; set; } = 1;
+        public int Pages { get; set; } = 1;
+        public string Html { get; set; } = "";
     }
 
     private sealed class PublishedManuscriptDoc
@@ -1047,21 +1085,46 @@ internal sealed partial class ShiyeStore
         else index.Manuscripts.Add(meta);
     }
 
-    private static object ManuscriptWire(ManuscriptDoc ms) => new
+    private static object ManuscriptWire(ManuscriptDoc ms)
     {
-        id = ms.Id,
-        title = ms.Title,
-        author = ms.Author,
-        summary = ms.Summary,
-        coverColor = ms.CoverColor,
-        sourceBookId = ms.SourceBookId,
-        createdAt = ms.CreatedAt,
-        updatedAt = ms.UpdatedAt,
-        volumeCount = ms.Volumes.Count,
-        hasLastPublished = ms.LastPublished != null,
-        lastPublishedAt = ms.LastPublished?.PublishedAt,
-        lastPublishedVersion = ms.LastPublished?.Version
-    };
+        var currentDigest = ManuscriptDigest(ms);
+        object? lastTypeset = null;
+        if (ms.LastTypeset != null)
+        {
+            var lt = ms.LastTypeset;
+            lastTypeset = new
+            {
+                ok = lt.Ok,
+                stale = !string.Equals(lt.ManuscriptDigest, currentDigest, StringComparison.Ordinal),
+                manuscriptDigest = lt.ManuscriptDigest,
+                currentDigest,
+                formatVersion = lt.FormatVersion,
+                checkedAt = lt.CheckedAt,
+                destinationId = lt.DestinationId,
+                destinationOrigin = lt.DestinationOrigin,
+                accountDisplayName = lt.AccountDisplayName,
+                issueCount = lt.Issues?.Count ?? 0,
+                previewCount = lt.Previews?.Count ?? 0
+            };
+        }
+        return new
+        {
+            id = ms.Id,
+            title = ms.Title,
+            author = ms.Author,
+            summary = ms.Summary,
+            coverColor = ms.CoverColor,
+            sourceBookId = ms.SourceBookId,
+            createdAt = ms.CreatedAt,
+            updatedAt = ms.UpdatedAt,
+            volumeCount = ms.Volumes.Count,
+            digest = currentDigest,
+            hasLastPublished = ms.LastPublished != null,
+            lastPublishedAt = ms.LastPublished?.PublishedAt,
+            lastPublishedVersion = ms.LastPublished?.Version,
+            lastTypeset
+        };
+    }
 
     private static object VolumeSummaryWire(string manuscriptId, VolumeDoc vol)
     {
@@ -1149,5 +1212,223 @@ internal sealed partial class ShiyeStore
             if (next == null) break;
             from = next.Value;
         }
+    }
+
+    // ---- M15-11 (#339 Part 2), Host R-90, Shiye R-21 / R-22: file-based typeset staging & result storage ----
+
+    private static void CleanupTypesetStaging(string dir)
+    {
+        try
+        {
+            if (!Directory.Exists(dir) || new DirectoryInfo(dir).LinkTarget != null) return;
+            foreach (var file in Directory.GetFiles(dir))
+            {
+                try
+                {
+                    if (new FileInfo(file).LinkTarget == null) File.Delete(file);
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>Host R-90, Shiye R-21. Writes the manuscript snapshot to a regular owner-only file strictly
+    /// inside this worker's private directory and returns its relative path and SHA-256 digest for Host relay.
+    /// The worker itself performs ZERO network requests.</summary>
+    private async Task<JsonElement> StageManuscriptTypesetAsync(string manuscriptId, CancellationToken stop)
+    {
+        if (!ValidId(manuscriptId)) throw new Refusal("bad_id");
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            var ms = LoadManuscriptRequired(index, manuscriptId);
+            var msDigest = ManuscriptDigest(ms);
+            var payload = new
+            {
+                manuscriptId = ms.Id,
+                manuscriptDigest = msDigest,
+                title = ms.Title,
+                author = ms.Author,
+                volumes = ms.Volumes.Select(v => new
+                {
+                    id = v.Id,
+                    title = v.Title,
+                    markdown = VolumeBody(v),
+                    digest = VolumeDigest(ms.Id, v)
+                }).ToArray()
+            };
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, WireJson);
+            if (bytes.Length > 1_048_576)
+                throw new Refusal("too_large", "书稿超出单次 1 MiB 试排上限。");
+
+            EnsureDirectory(home);
+            EnsureDirectory(typesetStagingDir);
+            var fileName = $"stage_{Guid.NewGuid():N}.json";
+            var fullPath = Path.Combine(typesetStagingDir, fileName);
+            WriteAtomic(fullPath, bytes);
+            var fileDigest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            return Wire(new
+            {
+                file = "typeset-staging/" + fileName,
+                digest = fileDigest,
+                bytes = bytes.Length,
+                manuscriptDigest = msDigest
+            });
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>Shiye R-22. Persists a Host-relayed typeset result on the manuscript without changing
+    /// <c>UpdatedAt</c> or volume timestamps so the manuscript digest stays identical.</summary>
+    private async Task<JsonElement> SaveTypesetResultAsync(JsonElement input, CancellationToken stop)
+    {
+        var manuscriptId = RequiredText(input, "manuscriptId");
+        var chunk = OptionalText(input, "chunk") ?? "";
+        var offset = OptionalInt(input, "offset", 0);
+        var total = OptionalInt(input, "total", chunk.Length);
+        var uploadId = OptionalText(input, "uploadId");
+        var commit = OptionalBool(input, "commit", true);
+        if (!ValidId(manuscriptId)) throw new Refusal("bad_id");
+        if (offset < 0 || total < 0 || total > MaxNoteChars || offset + chunk.Length > total)
+            throw new Refusal("bad_chunk");
+
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            PruneUploads();
+            var index = LoadIndex();
+            var ms = LoadManuscriptRequired(index, manuscriptId);
+
+            string rawJson;
+            if (commit && string.IsNullOrEmpty(uploadId) && offset == 0 && chunk.Length == total)
+            {
+                rawJson = chunk;
+            }
+            else
+            {
+                var (id, staged) = StageChunk(uploadId, manuscriptId, "__typeset__", offset, total, chunk);
+                if (!commit)
+                    return Wire(new { revision = index.Revision, uploadId = id });
+                if (staged.Buffer.Length != staged.Total)
+                    throw new Refusal("incomplete");
+                rawJson = staged.Buffer.ToString();
+                uploads.Remove(id);
+            }
+
+            TypesetResultDoc parsed;
+            try
+            {
+                parsed = JsonSerializer.Deserialize<TypesetResultDoc>(rawJson, StrictReadJson)
+                    ?? throw new InvalidDataException("null typeset result");
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException)
+            {
+                throw new Refusal("bad_input", "typeset_result");
+            }
+            parsed.Issues ??= [];
+            parsed.Previews ??= [];
+            ms.LastTypeset = parsed;
+            WriteManuscriptAtomic(ms);
+            var currentDigest = ManuscriptDigest(ms);
+            return Wire(new
+            {
+                ok = true,
+                revision = index.Revision,
+                stale = !string.Equals(parsed.ManuscriptDigest, currentDigest, StringComparison.Ordinal)
+            });
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>Shiye R-22. Reads the stored typeset result for a manuscript, dynamically computing <c>stale</c>
+    /// against the current manuscript digest and paging preview HTML within the 64 KiB worker message limit.</summary>
+    private async Task<JsonElement> TypesetResultAsync(string manuscriptId, string? volumeId, int from, CancellationToken stop)
+    {
+        if (!ValidId(manuscriptId)) throw new Refusal("bad_id");
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            var ms = LoadManuscriptRequired(index, manuscriptId);
+            var currentDigest = ManuscriptDigest(ms);
+            if (ms.LastTypeset == null)
+            {
+                return Wire(new
+                {
+                    revision = index.Revision,
+                    hasResult = false,
+                    stale = false,
+                    currentDigest
+                });
+            }
+            var lt = ms.LastTypeset;
+            var stale = !string.Equals(lt.ManuscriptDigest, currentDigest, StringComparison.Ordinal);
+            var previews = lt.Previews ?? [];
+            var targetPreview = !string.IsNullOrEmpty(volumeId)
+                ? previews.FirstOrDefault(p => p.VolumeId == volumeId)
+                : previews.FirstOrDefault();
+
+            var issues = lt.Issues ?? [];
+            var issueRows = new List<object>();
+            var issueBudget = 20 * 1024;
+            if (from == 0)
+            {
+                foreach (var iss in issues)
+                {
+                    var row = new
+                    {
+                        volumeId = iss.VolumeId,
+                        volumeTitle = iss.VolumeTitle,
+                        volume = iss.Volume,
+                        line = iss.Line,
+                        code = iss.Code,
+                        message = iss.Message,
+                        fix = iss.Fix
+                    };
+                    var sz = Utf8WireBytes(row) + 1;
+                    if (issueBudget - sz < 0 && issueRows.Count > 0) break;
+                    issueBudget -= sz;
+                    issueRows.Add(row);
+                }
+            }
+
+            var previewMeta = previews.Select(p => new
+            {
+                volumeId = p.VolumeId,
+                volumeTitle = p.VolumeTitle,
+                title = p.Title,
+                script = p.Script,
+                page = p.Page,
+                pages = p.Pages
+            }).ToArray();
+
+            var html = targetPreview?.Html ?? "";
+            var htmlBudget = from == 0 ? 22 * 1024 : TextRoom;
+            var (htmlChunk, next) = Piece(html, from, htmlBudget);
+            return Wire(new
+            {
+                revision = index.Revision,
+                hasResult = true,
+                ok = lt.Ok,
+                stale,
+                manuscriptDigest = lt.ManuscriptDigest,
+                currentDigest,
+                formatVersion = lt.FormatVersion,
+                checkedAt = lt.CheckedAt,
+                destinationId = lt.DestinationId,
+                destinationOrigin = lt.DestinationOrigin,
+                accountDisplayName = lt.AccountDisplayName,
+                issues = from == 0 ? issueRows : null,
+                issueCount = issues.Count,
+                previews = from == 0 ? previewMeta : null,
+                previewVolumeId = targetPreview?.VolumeId,
+                previewHtml = htmlChunk,
+                next,
+                totalLength = html.Length
+            });
+        }
+        finally { gate.Release(); }
     }
 }

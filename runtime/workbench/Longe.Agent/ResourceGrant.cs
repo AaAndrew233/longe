@@ -112,6 +112,9 @@ public interface IExternalResourceBridge
         string expectedDigest, string proposedDigest, string receiptId, string title, string body,
         Func<bool>? stillAllowed, CancellationToken token) =>
         throw new DeskError("WIRING_MISSING");
+    Task<ExternalManuscriptTypesetResult> TypesetManuscriptAsync(
+        string manuscriptId, bool agentHasWriteGrant, int agentTurnCount, CancellationToken token) =>
+        throw new DeskError("WIRING_MISSING");
 }
 
 internal enum ResourceReadVerdict

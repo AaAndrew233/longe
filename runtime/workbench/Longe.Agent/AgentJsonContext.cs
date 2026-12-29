@@ -675,6 +675,13 @@ internal sealed record WorktreeChoiceView(bool Ok, string Choice, string? Branch
 [JsonSerializable(typeof(NoteReferencesInput))]
 [JsonSerializable(typeof(ResolveReferenceInput))]
 [JsonSerializable(typeof(Longe.Agent.Core.References.ReferenceResolveResponse))]
+[JsonSerializable(typeof(ExternalManuscriptTypesetIssue))]
+[JsonSerializable(typeof(ExternalManuscriptTypesetStatus))]
+[JsonSerializable(typeof(ExternalManuscriptTypesetResult))]
+[JsonSerializable(typeof(TypesetEvidenceRecord))]
+[JsonSerializable(typeof(ManuscriptTypesetArgs))]
+[JsonSerializable(typeof(ManuscriptTypesetToolSuccess))]
+[JsonSerializable(typeof(ManuscriptTypesetToolFailure))]
 internal sealed partial class AgentJsonContext : JsonSerializerContext
 {
     private static AgentJsonContext? strictInstance;

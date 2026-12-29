@@ -117,13 +117,14 @@ function buildTrace(events,s){
       if(!row){add(entry,'error','调用归属待核对',turn);continue}
       attach(row,entry)
       if(k==='toolStarted'){row.start=entry.time;row.phaseCode='RUNNING';row.phase=row.name==='run_liupei_harness'?'运行六辔编排':
-        row.name==='analyze_dependencies'?'运行内核':isProjectTool(row.name)?'进行中':'正在读取'}
+        row.name==='analyze_dependencies'?'运行内核':row.name==='typeset_manuscript'?'正在试排':isProjectTool(row.name)?'进行中':'正在读取'}
       else{
-        row.failed=e.code==='TOOL_FAILED'
+        row.failed=e.code==='TOOL_FAILED'||Boolean(e.typeset?.blockingCode)
         row.phaseCode=k==='toolResult'?(row.failed?'TOOL_FAILED':'COMPLETED'):e.code==='TOOL_NOT_STARTED'?'TOOL_NOT_STARTED':'MODEL_OUTCOME_UNKNOWN'
-        row.phase=k==='toolResult'?(isProjectTool(row.name)?e.text:'已完成'):e.code==='TOOL_NOT_STARTED'?'尚未执行':'结果未知'
+        row.phase=k==='toolResult'?(isProjectTool(row.name)||row.name==='typeset_manuscript'?e.text:'已完成'):e.code==='TOOL_NOT_STARTED'?'尚未执行':'结果未知'
         row.end=entry.time
-        row.result={status:row.phase,message:e.text||e.code,source:e.sources?.[0],...(e.finding?{finding:e.finding}:{})}
+        if(e.typeset)row.typeset=e.typeset
+        row.result={status:row.phase,message:e.text||e.code,source:e.sources?.[0],...(e.finding?{finding:e.finding}:{}),...(e.typeset?{typeset:e.typeset}:{})}
       }
       continue
     }
@@ -210,6 +211,6 @@ function searchable(row){
     row.providerRequestId,row.providerTraceId,
     row.index&&'请求 #'+row.index,row.turn&&'第 '+row.turn.number+' 轮',
     ...row.events.map(e=>[e.item.text,e.item.kind,stepLabels[e.item.kind],noteLabels[e.item.kind],e.item.model,
-      e.item.code,e.item.providerRequestId,e.item.providerTraceId,JSON.stringify(e.item.sources),...(e.item.attachments||[]).map(f=>f.name),JSON.stringify(e.item.document),JSON.stringify(e.item.resourceWriteCard),JSON.stringify(e.item.usage)].join(' ')),
+      e.item.code,e.item.providerRequestId,e.item.providerTraceId,JSON.stringify(e.item.sources),...(e.item.attachments||[]).map(f=>f.name),JSON.stringify(e.item.document),JSON.stringify(e.item.resourceWriteCard),JSON.stringify(e.item.typeset),JSON.stringify(e.item.usage)].join(' ')),
     JSON.stringify(row.options),JSON.stringify(row.params),JSON.stringify(row.result)].join('\n').toLocaleLowerCase()
 }

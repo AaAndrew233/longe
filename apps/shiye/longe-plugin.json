@@ -6,6 +6,25 @@
   "entry": "index.html",
   "contract": ">=1.0.0 <2.0.0",
   "capabilities": [],
+  "network": [
+    {
+      "id": "dengxia",
+      "origin": "https://dengxia.ai",
+      "paths": ["/open/v1/format", "/open/v1/works/check"],
+      "methods": ["GET", "POST"]
+    }
+  ],
+  "accounts": [
+    {
+      "id": "xnoetic",
+      "issuer": "https://id.xnoetic.com",
+      "clientId": "longe",
+      "destination": "dengxia",
+      "scopes": ["dengxia:works"],
+      "paths": ["/open/v1/works/check"],
+      "methods": ["POST"]
+    }
+  ],
   "provides": [
     {
       "interface": "longe.resource.read@1",
@@ -61,7 +80,10 @@
       { "name": "createVolume", "effect": "write", "input": ["manuscriptId", "title", "revision"], "output": ["revision", "volume", "refused", "detail"] },
       { "name": "saveVolume", "effect": "write", "input": ["manuscriptId", "volumeId", "title", "chunk", "offset", "total", "uploadId", "commit", "revision"], "output": ["revision", "uploadId", "volume", "refused", "detail"] },
       { "name": "reorderVolume", "effect": "write", "input": ["manuscriptId", "volumeId", "toIndex", "revision"], "output": ["revision", "volumes", "refused", "detail"] },
-      { "name": "deleteVolume", "effect": "write", "input": ["manuscriptId", "volumeId", "revision"], "output": ["revision", "refused", "detail"] }
+      { "name": "deleteVolume", "effect": "write", "input": ["manuscriptId", "volumeId", "revision"], "output": ["revision", "refused", "detail"] },
+      { "name": "stageManuscriptTypeset", "effect": "write", "input": ["manuscriptId"], "output": ["file", "digest", "bytes", "manuscriptDigest", "refused", "detail"] },
+      { "name": "saveTypesetResult", "effect": "write", "input": ["manuscriptId", "chunk", "offset", "total", "uploadId", "commit"], "output": ["ok", "revision", "uploadId", "stale", "refused", "detail"] },
+      { "name": "typesetResult", "effect": "read", "input": ["manuscriptId", "volumeId", "from"], "output": ["revision", "hasResult", "ok", "stale", "manuscriptDigest", "currentDigest", "formatVersion", "checkedAt", "destinationId", "destinationOrigin", "accountDisplayName", "issues", "issueCount", "previews", "previewVolumeId", "previewHtml", "next", "totalLength", "refused", "detail"] }
     ]
   }
 }

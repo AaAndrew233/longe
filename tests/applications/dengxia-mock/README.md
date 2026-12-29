@@ -27,6 +27,8 @@ node tests/applications/dengxia-mock/server.mjs 17420
 - `GET /open/v1/find?q=<词>&book=<可选书ID>&limit=<可选1..50>&cursor=<可选卷序:码点>`：在当前可见书目中按码点全文检索，返回命中位置码点区间、`contentDigest` 与续取游标 `nextCursor`；显式指定 `book` 且该书不存在或不可见时返回 `404`。
 - `GET /open/v1/books/{book}/guide`：返回该书合成导读。
 - `GET /open/v1/style`：返回合成排版 CSS（不含外链 `url()`、`@import`、`@font-face`）。
+- `GET /open/v1/format`（#339，对齐灯下 `OpenWorks.cs`）：不要求令牌，返回 `{ version, markdown, palettes, subjects, limits, notice }` 当前书稿格式说明与上限。
+- `POST /open/v1/works/check`（#339，对齐灯下 `OpenWorks.cs` 与 `TextFormat.cs`）：校验 `Bearer` 令牌与 `dengxia:works` 范围（缺失令牌返回 `401`，缺 `dengxia:works` 范围返回 `403 insufficient_scope`，超频返回 `429 rate_limited`，请求体限 1 MiB），逐行检查卷首 `# 书名 卷名`、小节层级与空格、代码块、水平线、Markdown 列表/加粗/脚注、HTML 标签/图片、全角括号成对与嵌套、表格栏数及命例格式，返回 `{ ok, formatVersion, markdownDigest, issues, preview }`；`preview.html` 与阅读片段采用同一块级渲染（同一段逐字一致），在 `malicious` 模式下追加恶意片段用于验证预览清洗。
 - `GET /open/v1/me`：验证 `Bearer` 令牌并返回合成账号与分组。
 - `GET|POST /open/v1/echo`：回显请求方法、查询参数、已收到的请求头与正文（验证宿主代发不带 Cookie）。
 - `GET /open/v1/timeout`：延迟响应，验证宿主代理超时返回 `NETWORK_TIMEOUT`。
@@ -36,6 +38,7 @@ node tests/applications/dengxia-mock/server.mjs 17420
 - `POST /__mock/visibility`：`{ "bookId": "shanlin-jia", "visible": false }` — 运行中动态将某书改为不可见或恢复可见。
 - `POST /__mock/volume-text`：`{ "bookId": "shanlin-jia", "volumeId": "v2", "text" | "appendText" | "replace": ... }` — 运行中动态修改某卷正文并递增 `contentVersion`、重算 `contentDigest` 与 `codePointLength`，用于验证分段读取中途内容变更时摘要变化不把两版拼在一起。
 - `POST /__mock/mode`：`{ "mode": "normal" | "malicious" | "timeout" | "unavailable", "timeoutMs": 36000 }` — 切换正常、恶意片段注入、超时或服务出错（503）模式。
+- `POST /__mock/check-limit`：`{ "limit": 60, "resetWindow": true }` — 调整 `POST /open/v1/works/check` 固定窗口每分钟频率上限，用于验收 Agent 与宿主守灯下频率上限。
 - `GET /__mock/state`：查询当前模式、隐藏书目与最近请求记录。
 - `POST /__mock/reset`：恢复初始书目正文、可见性与状态。
 

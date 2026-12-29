@@ -202,6 +202,10 @@ namespace Longe.Host.Tests;
 // route: POST /api/shiye/migrate
 // route: POST /api/shiye/capture/prepare
 // route: POST /api/shiye/capture
+// route: POST /api/shiye/typeset/status
+// route: POST /api/shiye/typeset/consent
+// route: POST /api/shiye/typeset/revoke
+// route: POST /api/shiye/typeset
 public sealed class RouteContractTests : IDisposable
 {
     private readonly string home;

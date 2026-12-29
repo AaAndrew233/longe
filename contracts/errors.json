@@ -89,5 +89,12 @@
   "ACCOUNT_TOKEN_ECHO_REFUSED": "远端服务在响应正文或响应头中回显了账户令牌，Longe 已整条丢弃以防泄露。",
   "ACCOUNT_VAULT_UNAVAILABLE": "本机系统安全存储不可用，无法安全保存或读取账户主凭据。",
   "CAPTURE_TOO_LARGE": "单条内容超过 64 KiB 上限，已拒绝收进拾页笔记，未做截断。",
-  "CONFIRM_REQUIRED": "此操作需先在受信确认界面由用户确认。"
+  "CONFIRM_REQUIRED": "此操作需先在受信确认界面由用户确认。",
+  "TYPESET_CONSENT_REQUIRED": "这份书稿尚未获得发往灯下试排的同意，请先在受信界面确认一次试排同意。",
+  "TYPESET_WRITE_GRANT_REQUIRED": "Agent 当前没有这份书稿的写入授权，无法代为发起试排。",
+  "TYPESET_TURN_LIMIT_EXCEEDED": "本轮试排次数已达上限（20 次），请检查修改后再开启新一轮。",
+  "TYPESET_FILE_INVALID": "待试排临时文件未通过私有目录普通文件与链接安全校验，已拒绝且未发出网络请求。",
+  "TYPESET_DIGEST_MISMATCH": "待试排临时文件摘要核对失败，已拒绝且未发出网络请求。",
+  "TYPESET_PUBLISH_NOT_ALLOWED": "试排同意只用于书稿试排，绝不能替代发布或替用户发布。",
+  "TYPESET_UPSTREAM_FAILED": "灯下试排接口未返回有效结果，请稍后重试。"
 }

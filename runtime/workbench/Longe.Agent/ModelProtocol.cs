@@ -88,6 +88,7 @@ internal static class Contracts
             ..executor=="longe" && externalResources is { Length:>0 } && externalResources.Any(r=>r.ToolId==ResourceGrantPolicy.SearchToolName) ? new[]{ResourceGrantPolicy.SearchToolName} : Array.Empty<string>(),
             ..executor=="longe" && externalResources is { Length:>0 } && externalResources.Any(r=>r.ToolId==ResourceGrantPolicy.ReadItemToolName) ? new[]{ResourceGrantPolicy.ReadItemToolName} : Array.Empty<string>(),
             ..executor=="longe" && externalResources is { Length:>0 } && externalResources.Any(r=>r.ToolId==ResourceWritePolicy.ToolName) ? new[]{ResourceWritePolicy.ToolName} : Array.Empty<string>(),
+            ..executor=="longe" && externalResources is { Length:>0 } && externalResources.Any(r=>r.ToolId==ManuscriptTypesetTool.ToolName) ? new[]{ManuscriptTypesetTool.ToolName} : Array.Empty<string>(),
             ..executor=="liupei" && (extraGraph || grant.Materials.Any(m=>!m.Source.Instruction)) ? new[]{Harness} : Array.Empty<string>(),
             ..executor=="longe" && method!=null && (extraGraph || grant.Materials.Any(m=>!m.Source.Instruction)) ? new[]{Graph} : Array.Empty<string>(),
             ..stage==Stage.Propose && grant.Target!=null ? new[]{Propose} : Array.Empty<string>(),
@@ -177,6 +178,15 @@ internal static class Contracts
                     r.ToolId,r.AppName,r.AppIdentity,r.AppGeneration,r.ResourceId,r.ResourceLabel,r.Action)).ToArray()))
                 .Append("。请使用 ").Append(ResourceWritePolicy.ToolName)
                 .Append(" 提交修改（须带读到时的 expectedDigest）或新增提议（单条不超过 64 KiB、单轮最多 10 张待决差异卡、禁止删除）。该工具只生成宿主受信差异卡、绝不直接落盘，用户点击接受前严禁声称「已经改好了」或「已写入」。");
+        }
+        var typesets=externalResources.Where(r=>r.ToolId==ManuscriptTypesetTool.ToolName).ToArray();
+        if (typesets.Length>0)
+        {
+            sb.Append("\n当前书稿已开放试排工具 ").Append(ManuscriptTypesetTool.ToolName)
+                .Append("（仅限对已授权写入的书稿 ").Append(typesets[0].ResourceId)
+                .Append(" 发起灯下试排，单轮最多 20 次；绝不能替用户发布）。提交修改差异卡后，可调用 ")
+                .Append(ManuscriptTypesetTool.ToolName)
+                .Append(" 并设 waitForPendingWrites=true 等待用户接受差异卡后自动复试。若试排返回缺登录或缺少书稿试排同意，如实告诉用户点击原处按钮补齐，切勿编造已试排或已发布。");
         }
         return sb.ToString();
     }
@@ -331,7 +341,9 @@ internal static class Contracts
             {
                 errors[call.Id]=call.Name==ResourceWritePolicy.ToolName
                     ? "已拒绝（DENIED:NO_WRITE_GRANT）：当前会话没有该容器的外部资源写入授权（只读授权不能换取写入授权），不能调用 propose_resource_write。"
-                    : $"错误：工具 {PlainName(call.Name)} 当前不可用。当前可用工具：{string.Join("、",turn.Tools)}。";
+                    : call.Name==ManuscriptTypesetTool.ToolName
+                        ? "已拒绝（DENIED:TYPESET_WRITE_GRANT_REQUIRED）：当前会话没有该书稿的写入授权，不能调用 typeset_manuscript。"
+                        : $"错误：工具 {PlainName(call.Name)} 当前不可用。当前可用工具：{string.Join("、",turn.Tools)}。";
                 continue;
             }
             if (call.Arguments is not {Length:>0 and <=256*1024})
@@ -392,6 +404,11 @@ internal static class Contracts
             {
                 if (turn.Executor!="longe") errors[call.Id]="错误：当前执行者无权调用外部资源写入提议工具。";
                 else if (!ResourceWriteTools.TryParse(call,out _,out var err)) errors[call.Id]="错误："+err;
+            }
+            else if (call.Name==ManuscriptTypesetTool.ToolName)
+            {
+                if (turn.Executor!="longe") errors[call.Id]="错误：当前执行者无权调用书稿试排工具。";
+                else if (!ManuscriptTypesetTool.TryParse(call,out _,out var err)) errors[call.Id]="错误："+err;
             }
             else if (Longe.Agent.Memory.DesktopMemoryTools.Known(call.Name))
             {
@@ -488,6 +505,11 @@ internal static class Contracts
             else if (call.Name==ResourceWritePolicy.ToolName)
             {
                 if (turn.Executor!="longe" || !ResourceWriteTools.TryParse(call,out _,out _))
+                    throw new ModelError(turn.Executor!="longe" ? "DENIED" : "INVALID_TOOL_ARGUMENTS",true);
+            }
+            else if (call.Name==ManuscriptTypesetTool.ToolName)
+            {
+                if (turn.Executor!="longe" || !ManuscriptTypesetTool.TryParse(call,out _,out _))
                     throw new ModelError(turn.Executor!="longe" ? "DENIED" : "INVALID_TOOL_ARGUMENTS",true);
             }
             else if (Longe.Agent.Memory.DesktopMemoryTools.Known(call.Name))

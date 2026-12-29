@@ -297,6 +297,20 @@ function inspectRow(row){
       else summary.push(node('p','仅保留材料来源和版本。原文需要重新选择。','secondary'))
     }
     if(row.name==='update_todos')summary.unshift(todoLines(row.params.items))
+    if(row.typeset){
+      const ts=row.typeset
+      summary.unshift(
+        pair('书稿编号',ts.manuscriptId),
+        ...(ts.formatVersion?[pair('灯下格式版本',ts.formatVersion)]:[]),
+        ...(ts.manuscriptDigest?[pair('书稿摘要',ts.manuscriptDigest)]:[]),
+        pair('试排结论',ts.blockingCode?(ts.blockingMessage||ts.blockingCode):(ts.ok?'通过（0 处问题）':`发现 ${ts.issueCount||0} 处问题`))
+      )
+      if((ts.blockingAction==='login'||ts.blockingAction==='consent')&&typeof window.Longe?.openTypesetSetup==='function'){
+        summary.unshift(button(
+          ts.blockingAction==='login'?'登录并连接灯下账户…':'同意把这份书稿发到灯下试排…',
+          ()=>{ void window.Longe.openTypesetSetup(ts.manuscriptId,ts.blockingAction) },'primary'))
+      }
+    }
     if(row.document)summary.push(pair('操作号',row.document.id),pair('字节格式',row.document.format))
   }else if(row.kind==='system'){
     summary.push(node('pre',row.instruction))

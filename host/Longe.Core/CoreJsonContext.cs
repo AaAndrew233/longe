@@ -146,6 +146,21 @@ internal sealed record TrialStampPayload(string Key, Command Change, Draft Copy)
 [JsonSerializable(typeof(ShiyeCaptureWiringStatus))]
 [JsonSerializable(typeof(NoteCaptureEntryPayload))]
 [JsonSerializable(typeof(NoteCapturePayload))]
+[JsonSerializable(typeof(PersistedManuscriptTypesetConsent))]
+[JsonSerializable(typeof(ManuscriptTypesetConsentLedger))]
+[JsonSerializable(typeof(ManuscriptTypesetStatusInput))]
+[JsonSerializable(typeof(ManuscriptTypesetConsentInput))]
+[JsonSerializable(typeof(ManuscriptTypesetRunInput))]
+[JsonSerializable(typeof(ManuscriptTypesetStatusView))]
+[JsonSerializable(typeof(ManuscriptTypesetIssue))]
+[JsonSerializable(typeof(ManuscriptTypesetPreview))]
+[JsonSerializable(typeof(ManuscriptTypesetResult))]
+[JsonSerializable(typeof(StagedManuscriptVolume))]
+[JsonSerializable(typeof(StagedManuscriptPayload))]
+[JsonSerializable(typeof(DengxiaWorkCheckRequest))]
+[JsonSerializable(typeof(StageManuscriptTypesetInput))]
+[JsonSerializable(typeof(SaveTypesetResultChunkInput))]
+[JsonSerializable(typeof(PersistedTypesetResultWire))]
 internal sealed partial class CoreJsonContext : JsonSerializerContext
 {
     private static CoreJsonContext? strictInstance;

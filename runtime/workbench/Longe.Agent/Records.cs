@@ -168,7 +168,9 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     string? ProviderRequestId=null,
     string? ProviderTraceId=null,
     // M15 #333 / #335. Authoritative material provenance attached to this turn (never parsed from model prose).
-    TurnMaterialSource[]? MaterialSources=null);
+    TurnMaterialSource[]? MaterialSources=null,
+    // M15-11 (#339 Part 2), Workbench R-65. Manuscript typeset evidence (format version, digest, issue count, in-place action hint; never body prose).
+    TypesetEvidenceRecord? Typeset=null);
 internal sealed record MemoryNoticeRecord(
     string Kind,
     string? MemoryId=null,

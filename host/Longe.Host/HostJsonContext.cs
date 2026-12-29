@@ -284,6 +284,13 @@ internal sealed record NoteCaptureExecuteResponse(string Status, string Pointer,
 [JsonSerializable(typeof(M3Routes.TransferIdInput))]
 [JsonSerializable(typeof(M3Routes.TransferRejectInput))]
 [JsonSerializable(typeof(M3Routes.TransferRecomputeInput))]
+[JsonSerializable(typeof(ManuscriptTypesetStatusInput))]
+[JsonSerializable(typeof(ManuscriptTypesetConsentInput))]
+[JsonSerializable(typeof(ManuscriptTypesetRunInput))]
+[JsonSerializable(typeof(ManuscriptTypesetStatusView))]
+[JsonSerializable(typeof(ManuscriptTypesetIssue))]
+[JsonSerializable(typeof(ManuscriptTypesetPreview))]
+[JsonSerializable(typeof(ManuscriptTypesetResult))]
 internal sealed partial class HostJsonContext : JsonSerializerContext
 {
     private static HostJsonContext? strictInstance;

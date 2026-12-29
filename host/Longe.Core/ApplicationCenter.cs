@@ -181,6 +181,7 @@ public sealed partial class ApplicationCenter(string home, HostRuntime runtime, 
             Volatile.Write(ref mode,ReadMode());
             LoadLoopbackOrigins();
             LoadAccounts();
+            LoadManuscriptTypesetConsents();
             // A pre-D-9 draft is never run or assigned to a new publisher. Offer its owner export
             // independently; unreadable early state never means a fresh install.
             var previous = Path.Combine(home,DevelopmentProfile.PreviousDraft);

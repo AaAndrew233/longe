@@ -131,7 +131,8 @@ try
     {
         AccountSecretEntryFactory = PlatformAccountSecret.CreateFactory(productionMode),
         AccountLoopbackListener = new KestrelOAuthLoopbackListener(),
-        AccountBrowserLauncher = new SystemBrowserLauncher(productionMode)
+        AccountBrowserLauncher = new SystemBrowserLauncher(productionMode),
+        DevOriginMap = ApplicationCenter.ParseDevOriginMap(productionMode)
     };
     services.RunningApps=center.RunningPackages;
     services.LibrarySource=(key,generation)=>new HostLibrarySource(center,key,generation);

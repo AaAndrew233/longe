@@ -4,6 +4,7 @@
 // Opening a book or manuscript NEVER starts any model task and NEVER sends any network request.
 const CHUNK_BUDGET = 36 * 1024
 const Prov = globalThis.ShiyeProvenance
+const Sanitizer = globalThis.LongeFragmentSanitizer
 
 const el = id => document.getElementById(id)
 const statusEl = el('status')
@@ -62,7 +63,22 @@ const msSummaryInput = el('msSummaryInput')
 const msCoverPicker = el('msCoverPicker')
 const msIdTag = el('msIdTag')
 const msPublishedTag = el('msPublishedTag')
+const typesetBtn = el('typesetBtn')
+const typesetToggleBtn = el('typesetToggleBtn')
 const deleteManuscriptBtn = el('deleteManuscriptBtn')
+const typesetBar = el('typesetBar')
+const typesetStatusText = el('typesetStatusText')
+const typesetLoginBtn = el('typesetLoginBtn')
+const typesetRevokeBtn = el('typesetRevokeBtn')
+const typesetPanel = el('typesetPanel')
+const typesetSummaryTitle = el('typesetSummaryTitle')
+const typesetStaleBadge = el('typesetStaleBadge')
+const typesetFormatBadge = el('typesetFormatBadge')
+const typesetCloseBtn = el('typesetCloseBtn')
+const typesetIssuesList = el('typesetIssuesList')
+const typesetPreviewWrap = el('typesetPreviewWrap')
+const typesetPreviewTabs = el('typesetPreviewTabs')
+const typesetPreviewBody = el('typesetPreviewBody')
 const emptyManuscript = el('emptyManuscript')
 const emptyManuscriptMessage = el('emptyManuscriptMessage')
 const volumeEditor = el('volumeEditor')
@@ -92,6 +108,11 @@ let activeManuscript = null // { id, title, author, summary, coverColor, sourceB
 let activeVolume = null // { id, title, updatedAt, digest, paragraphs: [...] }
 let manuscriptDirty = false
 let volumeDirty = false
+let activeTypesetStatus = null
+let activeTypesetResult = null
+let activePreviewVolumeId = null
+let typesetPanelOpen = false
+let typesetBusy = false
 let draftSeq = 0
 let armedDelete = null
 
@@ -118,6 +139,13 @@ const hostErrors = {
   PROVIDER_STOPPED: '拾页后台程序暂不可用，请到应用管理检查或重试。',
   STORAGE_PAUSED: '本机存储已暂停写入，未保存。请先清理空间并重新检查。',
   PROVIDER_FAILED: '后台程序未完成答复，请重试。',
+  ACCOUNT_SIGNIN_REQUIRED: '未登录灯下账户，可继续写作，暂不能试排。',
+  ACCOUNT_CONSENT_REQUIRED: '尚未确认允许拾页使用该灯下账户。',
+  TYPESET_CONSENT_REQUIRED: '这份书稿尚未同意发到灯下试排。',
+  TYPESET_FILE_INVALID: '试排文件安全校验未通过，未发出任何网络请求。',
+  TYPESET_DIGEST_MISMATCH: '试排文件摘要核对失败，未发出任何网络请求。',
+  NETWORK_RATE_LIMITED: '试排频率已达上限，请稍后再试。',
+  TYPESET_UPSTREAM_FAILED: '灯下试排服务暂未返回有效结果，请稍后重试。',
   OFFLINE: '与宿主的连接已断开。'
 }
 const explain = err => err?.refused ? (refusals[err.message] || err.detail || '操作未完成。') : (hostErrors[err?.message] || '操作失败，请重试。')
@@ -604,6 +632,7 @@ function drawParagraphList() {
       setStatus('有修改未保存', 'dirty')
       saveBtn.disabled = busy
       syncCardProvenance()
+      renderTypesetStaleOnly()
     }
 
     splitBtn.onclick = () => splitParagraphAt(idx, ta.selectionStart)
@@ -660,6 +689,7 @@ function splitParagraphAt(index, cursor) {
   setStatus('已拆段，有修改未保存', 'dirty')
   saveBtn.disabled = busy
   renderParagraphList(null)
+  renderTypesetStaleOnly()
   const rightTa = paragraphListEl.querySelector(`.paraCard[data-index="${index + 1}"] .paraInput`)
   if (rightTa) rightTa.focus()
 }
@@ -687,6 +717,7 @@ function mergeParagraphWithNext(index) {
   setStatus('已合并段落，有修改未保存', 'dirty')
   saveBtn.disabled = busy
   renderParagraphList(null)
+  renderTypesetStaleOnly()
   const ta = paragraphListEl.querySelector(`.paraCard[data-index="${index}"] .paraInput`)
   if (ta) ta.focus()
 }
@@ -710,6 +741,7 @@ function insertParagraphAfter(index) {
   setStatus('有修改未保存', 'dirty')
   saveBtn.disabled = busy
   renderParagraphList(null)
+  renderTypesetStaleOnly()
   const ta = paragraphListEl.querySelector(`.paraCard[data-index="${at}"] .paraInput`)
   if (ta) ta.focus()
 }
@@ -721,6 +753,134 @@ function deleteParagraphAt(index) {
   setStatus('有修改未保存', 'dirty')
   saveBtn.disabled = busy
   renderParagraphList(null)
+  renderTypesetStaleOnly()
+}
+
+function isCurrentTypesetStale() {
+  return !!(activeTypesetResult?.hasResult && (activeTypesetResult.stale || manuscriptDirty || volumeDirty))
+}
+
+function renderTypesetStaleOnly() {
+  if (!activeTypesetResult?.hasResult) return
+  typesetStaleBadge.hidden = !isCurrentTypesetStale()
+}
+
+function renderTypeset() {
+  const ms = activeManuscript
+  if (!ms) {
+    typesetBar.hidden = true
+    typesetPanel.hidden = true
+    typesetToggleBtn.hidden = true
+    return
+  }
+  const st = activeTypesetStatus
+  typesetBar.hidden = false
+  typesetBtn.disabled = busy || typesetBusy || !volumes.length
+  typesetBtn.textContent = typesetBusy ? '试排中…' : '试排'
+
+  if (!st || !st.accountSignedIn) {
+    typesetStatusText.textContent = '未登录灯下账户，可继续写作，暂不能试排。'
+    typesetLoginBtn.hidden = false
+    typesetLoginBtn.textContent = '登录并连接灯下账户…'
+    typesetLoginBtn.disabled = busy || typesetBusy
+    typesetRevokeBtn.hidden = true
+  } else if (!st.accountSlotConsented) {
+    typesetStatusText.textContent = st.blockingMessage || '已登录同源账户，请先确认允许拾页连接灯下试排。'
+    typesetLoginBtn.hidden = false
+    typesetLoginBtn.textContent = '确认连接灯下账户…'
+    typesetLoginBtn.disabled = busy || typesetBusy
+    typesetRevokeBtn.hidden = true
+  } else if (!st.manuscriptConsented) {
+    const who = st.accountDisplayName || st.accountSubject || st.issuer
+    typesetStatusText.textContent = `已连接灯下账户（${who}）；点击「试排」将先请你在宿主对话框确认一次试排同意。`
+    typesetLoginBtn.hidden = true
+    typesetRevokeBtn.hidden = true
+  } else {
+    const who = st.accountDisplayName || st.accountSubject || st.issuer
+    typesetStatusText.textContent = `已同意把这份书稿发到灯下试排（${who} · 仅试排不发布）`
+    typesetLoginBtn.hidden = true
+    typesetRevokeBtn.hidden = false
+    typesetRevokeBtn.disabled = busy || typesetBusy
+  }
+
+  const res = activeTypesetResult
+  const hasRes = !!(res && res.hasResult)
+  typesetToggleBtn.hidden = !hasRes
+  if (hasRes) {
+    const cnt = res.issueCount ?? (res.issues?.length || 0)
+    typesetToggleBtn.textContent = typesetPanelOpen
+      ? '收起试排结果'
+      : (isCurrentTypesetStale() ? '试排结果（不是这一稿的）' : (cnt > 0 ? `试排结果（${cnt} 处问题）` : '试排通过 · 预览'))
+  }
+  typesetPanel.hidden = !(hasRes && typesetPanelOpen)
+  if (!hasRes || !typesetPanelOpen) return
+
+  const stale = isCurrentTypesetStale()
+  typesetStaleBadge.hidden = !stale
+  typesetFormatBadge.hidden = !res.formatVersion
+  typesetFormatBadge.textContent = res.formatVersion ? `格式版本 ${res.formatVersion}` : ''
+  const issues = Array.isArray(res.issues) ? res.issues : []
+  typesetSummaryTitle.textContent = issues.length === 0
+    ? '试排通过，未发现格式问题'
+    : `试排发现 ${issues.length} 处格式问题`
+
+  typesetIssuesList.textContent = ''
+  if (issues.length === 0) {
+    const okRow = document.createElement('div')
+    okRow.className = 'typesetIssueMeta'
+    okRow.textContent = '全稿符合当前灯下书稿格式要求。'
+    typesetIssuesList.append(okRow)
+  } else {
+    for (const iss of issues) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'typesetIssueRow'
+      btn.setAttribute('role', 'listitem')
+      const head = document.createElement('div')
+      const title = document.createElement('strong')
+      title.textContent = `${iss.volumeTitle || iss.volume || '分卷'} · 第 ${iss.line || 1} 行 · ${iss.code || ''}`
+      head.append(title)
+      const msg = document.createElement('div')
+      msg.textContent = iss.message || ''
+      const fix = document.createElement('div')
+      fix.className = 'typesetIssueFix'
+      fix.textContent = iss.fix ? `改法：${iss.fix}` : ''
+      btn.append(head, msg)
+      if (iss.fix) btn.append(fix)
+      if (iss.volumeId) {
+        btn.onclick = () => { void goToVolume(iss.volumeId) }
+      }
+      typesetIssuesList.append(btn)
+    }
+  }
+
+  const previews = Array.isArray(res.previews) ? res.previews : []
+  typesetPreviewWrap.hidden = previews.length === 0
+  if (previews.length > 0) {
+    typesetPreviewTabs.textContent = ''
+    const chosenId = res.previewVolumeId || activePreviewVolumeId || previews[0].volumeId
+    for (const p of previews) {
+      const tab = document.createElement('button')
+      tab.type = 'button'
+      tab.role = 'tab'
+      tab.className = 'typesetPreviewTab' + (p.volumeId === chosenId ? ' active' : '')
+      tab.setAttribute('aria-selected', p.volumeId === chosenId ? 'true' : 'false')
+      tab.textContent = p.volumeTitle || p.title || p.volumeId
+      tab.onclick = () => {
+        activePreviewVolumeId = p.volumeId
+        void fetchTypesetResult(ms.id, p.volumeId).then(renderTypeset)
+      }
+      typesetPreviewTabs.append(tab)
+    }
+    // Shiye R-22: ALWAYS render remote preview HTML strictly via shared DOM whitelist sanitizer!
+    typesetPreviewBody.textContent = ''
+    const rawHtml = typeof res.previewHtml === 'string' ? res.previewHtml : ''
+    if (Sanitizer && typeof Sanitizer.sanitizeFragment === 'function') {
+      typesetPreviewBody.append(Sanitizer.sanitizeFragment(rawHtml, document, DOMParser))
+    } else {
+      typesetPreviewBody.textContent = rawHtml
+    }
+  }
 }
 
 function renderManuscriptEditor() {
@@ -739,6 +899,7 @@ function renderManuscriptEditor() {
     deleteManuscriptBtn.disabled = busy
     renderCoverPicker(ms.coverColor)
   }
+  renderTypeset()
   if (!ms || !activeVolume) {
     volumeEditor.hidden = true
     emptyManuscript.hidden = false
@@ -1042,12 +1203,68 @@ async function selectNote(noteId, parentSeq = null) {
   }
 }
 
+async function fetchTypesetStatus(manuscriptId) {
+  if (!manuscriptId || typeof window.Longe.typesetStatus !== 'function') {
+    activeTypesetStatus = null
+    return
+  }
+  try {
+    activeTypesetStatus = await window.Longe.typesetStatus(manuscriptId)
+  } catch {
+    activeTypesetStatus = null
+  }
+}
+
+async function fetchTypesetResult(manuscriptId, volumeId = null) {
+  if (!manuscriptId) {
+    activeTypesetResult = null
+    return
+  }
+  let html = ''
+  let from = 0
+  let first = null
+  while (from != null) {
+    const payload = { manuscriptId, from }
+    if (volumeId) payload.volumeId = volumeId
+    const part = await ask('typesetResult', payload)
+    if (!first) first = part
+    if (!part.hasResult) {
+      activeTypesetResult = { hasResult: false, stale: false, currentDigest: part.currentDigest }
+      return
+    }
+    html += part.previewHtml || ''
+    from = part.next
+  }
+  activeTypesetResult = {
+    hasResult: true,
+    ok: !!first.ok,
+    stale: !!first.stale,
+    manuscriptDigest: first.manuscriptDigest || '',
+    currentDigest: first.currentDigest || '',
+    formatVersion: first.formatVersion || '',
+    checkedAt: first.checkedAt || '',
+    destinationId: first.destinationId || '',
+    destinationOrigin: first.destinationOrigin || '',
+    accountDisplayName: first.accountDisplayName || null,
+    issues: first.issues || [],
+    issueCount: first.issueCount ?? (first.issues?.length || 0),
+    previews: first.previews || [],
+    previewVolumeId: first.previewVolumeId || volumeId || first.previews?.[0]?.volumeId || null,
+    previewHtml: html
+  }
+  activePreviewVolumeId = activeTypesetResult.previewVolumeId
+}
+
 async function selectManuscript(manuscriptId, preferVolumeId = null) {
   const seq = ++loadSeq
   selectedManuscriptId = manuscriptId
   selectedVolumeId = null
   activeManuscript = null
   activeVolume = null
+  activeTypesetStatus = null
+  activeTypesetResult = null
+  activePreviewVolumeId = null
+  typesetPanelOpen = false
   manuscriptDirty = false
   volumeDirty = false
   volumes = []
@@ -1059,6 +1276,13 @@ async function selectManuscript(manuscriptId, preferVolumeId = null) {
     const targetVol = (preferVolumeId && volumes.some(v => v.id === preferVolumeId))
       ? preferVolumeId
       : (volumes[0]?.id || null)
+    // Pure local reads only (Host ledger + local worker): ZERO outbound network requests on open (R-22).
+    await Promise.all([
+      fetchTypesetStatus(manuscriptId),
+      fetchTypesetResult(manuscriptId, targetVol)
+    ])
+    if (seq !== loadSeq || window.Longe.signal.aborted) return
+    if (activeTypesetResult?.hasResult) typesetPanelOpen = true
     if (targetVol) await selectVolume(targetVol, seq)
     else { setStatus('已保存', 'ok'); render() }
   } catch (err) {
@@ -1302,7 +1526,11 @@ async function saveAll() {
       const caret = volumeCaret()
       activeVolume = withLaterTyping(saved, activeVolume, sent)
       volumeDirty = activeVolume !== saved
+      await fetchTypesetResult(selectedManuscriptId, activePreviewVolumeId || selectedVolumeId)
       renderParagraphList(caret)
+    }
+    if (manuscriptDirty === false && selectedManuscriptId && activeTypesetResult?.hasResult) {
+      await fetchTypesetResult(selectedManuscriptId, activePreviewVolumeId || selectedVolumeId)
     }
     if (hasDirty()) setStatus('有修改未保存', 'dirty')
     else setStatus('已保存', 'ok')
@@ -1535,6 +1763,7 @@ msTitleInput.oninput = () => {
   manuscriptDirty = true
   setStatus('有修改未保存', 'dirty')
   saveBtn.disabled = busy
+  renderTypesetStaleOnly()
 }
 
 msAuthorInput.oninput = () => {
@@ -1543,6 +1772,7 @@ msAuthorInput.oninput = () => {
   manuscriptDirty = true
   setStatus('有修改未保存', 'dirty')
   saveBtn.disabled = busy
+  renderTypesetStaleOnly()
 }
 
 msSummaryInput.oninput = () => {
@@ -1551,6 +1781,7 @@ msSummaryInput.oninput = () => {
   manuscriptDirty = true
   setStatus('有修改未保存', 'dirty')
   saveBtn.disabled = busy
+  renderTypesetStaleOnly()
 }
 
 volumeTitleInput.oninput = () => {
@@ -1560,6 +1791,76 @@ volumeTitleInput.oninput = () => {
   setStatus('有修改未保存', 'dirty')
   renderVolumes()
   saveBtn.disabled = busy
+  renderTypesetStaleOnly()
+}
+
+typesetBtn.onclick = async () => {
+  if (!activeManuscript || busy || typesetBusy) return
+  if (!await settled()) return
+  typesetBusy = true
+  setStatus('正在发往灯下试排…')
+  renderTypeset()
+  try {
+    const outcome = await window.Longe.typesetManuscript(activeManuscript.id)
+    if (outcome?.status) activeTypesetStatus = outcome.status
+    if (!outcome?.ok) {
+      setStatus(outcome?.cancelled ? '已取消试排' : (activeTypesetStatus?.blockingMessage || '未完成试排'), outcome?.cancelled ? '' : 'error')
+      return
+    }
+    await fetchTypesetResult(activeManuscript.id, selectedVolumeId)
+    typesetPanelOpen = true
+    const cnt = activeTypesetResult?.issueCount || 0
+    setStatus(cnt === 0 ? '试排通过，未发现格式问题' : `试排完成，发现 ${cnt} 处格式问题`, cnt === 0 ? 'ok' : 'dirty')
+  } catch (err) {
+    setStatus(explain(err), 'error')
+  } finally {
+    typesetBusy = false
+    renderTypeset()
+  }
+}
+
+typesetToggleBtn.onclick = () => {
+  typesetPanelOpen = !typesetPanelOpen
+  renderTypeset()
+}
+
+typesetCloseBtn.onclick = () => {
+  typesetPanelOpen = false
+  renderTypeset()
+}
+
+typesetLoginBtn.onclick = async () => {
+  if (!activeManuscript || busy || typesetBusy) return
+  typesetBusy = true
+  renderTypeset()
+  try {
+    const res = await window.Longe.openTypesetSetup(activeManuscript.id, 'login')
+    if (res?.status) activeTypesetStatus = res.status
+    else await fetchTypesetStatus(activeManuscript.id)
+    if (res?.ok) setStatus('已连接灯下账户，可以点击「试排」', 'ok')
+  } catch (err) {
+    setStatus(explain(err), 'error')
+  } finally {
+    typesetBusy = false
+    renderTypeset()
+  }
+}
+
+typesetRevokeBtn.onclick = async () => {
+  if (!activeManuscript || busy || typesetBusy) return
+  typesetBusy = true
+  renderTypeset()
+  try {
+    const res = await window.Longe.revokeTypesetConsent(activeManuscript.id)
+    if (res?.status) activeTypesetStatus = res.status
+    else await fetchTypesetStatus(activeManuscript.id)
+    setStatus('已收回这份书稿的试排同意', 'ok')
+  } catch (err) {
+    setStatus(explain(err), 'error')
+  } finally {
+    typesetBusy = false
+    renderTypeset()
+  }
 }
 
 newNoteBtn.onclick = async () => {
@@ -1713,6 +2014,19 @@ window.addEventListener('longe:workspace', ({ detail }) => {
     const ptr = typeof detail.noteCaptured.pointer === 'string' ? detail.noteCaptured.pointer : ''
     const match = ptr.match(/^longe:\/\/note\/([^/]+)\/([^/]+)$/)
     refreshOutside(match ? match[1] : selectedBookId, match ? match[2] : selectedNoteId)
+  }
+  if (detail?.typesetChanged || detail?.accountChanged) {
+    if (selectedManuscriptId) {
+      void Promise.all([
+        fetchTypesetStatus(selectedManuscriptId),
+        fetchTypesetResult(selectedManuscriptId, activePreviewVolumeId || selectedVolumeId)
+      ]).then(() => {
+        if (activeTypesetResult?.hasResult && detail?.typesetChanged?.manuscriptId === selectedManuscriptId) {
+          typesetPanelOpen = true
+        }
+        renderTypeset()
+      })
+    }
   }
   if (detail?.reference?.kind === 'note') openPointer(detail.reference)
 })

@@ -110,6 +110,8 @@
           <span id="msIdTag" class="idTag" title="书稿不透明稳定编号"></span>
           <span id="msPublishedTag" class="pubTag" title="只留当前稿与一份上次发布稿占位，不留每次差异历史">尚无已发布稿</span>
           <span class="spacer"></span>
+          <button id="typesetBtn" type="button" class="primary">试排</button>
+          <button id="typesetToggleBtn" type="button" class="quiet" hidden>试排结果</button>
           <button id="deleteManuscriptBtn" type="button" class="danger">删除书稿</button>
         </div>
         <div id="manuscriptMetaRow" class="msMetaBar" hidden>
@@ -122,6 +124,31 @@
             <div id="msCoverPicker" class="coverPicker" role="group" aria-label="封面配色"></div>
           </div>
         </div>
+        <section id="typesetBar" class="typesetBar" aria-label="书稿试排状态" hidden>
+          <span id="typesetStatusText" class="typesetStatusText"></span>
+          <span class="spacer"></span>
+          <button id="typesetLoginBtn" type="button" class="quiet" hidden>登录并连接灯下账户…</button>
+          <button id="typesetRevokeBtn" type="button" class="quiet" hidden>收回试排同意</button>
+        </section>
+        <section id="typesetPanel" class="typesetPanel" aria-label="书稿试排结果与预览" hidden>
+          <div class="typesetPanelHead">
+            <strong id="typesetSummaryTitle">试排结果</strong>
+            <span id="typesetStaleBadge" class="staleBadge" hidden>不是这一稿的</span>
+            <span id="typesetFormatBadge" class="idTag" hidden></span>
+            <span class="spacer"></span>
+            <button id="typesetCloseBtn" type="button" class="quiet">收起</button>
+          </div>
+          <div id="typesetIssuesWrap" class="typesetIssuesWrap">
+            <div id="typesetIssuesList" class="typesetIssuesList" role="list" aria-label="试排问题清单"></div>
+          </div>
+          <div id="typesetPreviewWrap" class="typesetPreviewWrap" hidden>
+            <div class="typesetPreviewHead">
+              <span class="metaLabel">灯下排版只读预览</span>
+              <div id="typesetPreviewTabs" class="typesetPreviewTabs" role="tablist" aria-label="分卷预览切换"></div>
+            </div>
+            <div id="typesetPreviewBody" class="typesetPreviewBody" aria-label="排好书稿只读预览"></div>
+          </div>
+        </section>
         <div id="emptyManuscript" class="emptyPane" style="margin:auto">
           <p id="emptyManuscriptMessage">新建书稿，或在笔记本中点击「整理成书稿」生成独立副本。</p>
         </div>
@@ -147,6 +174,7 @@
 </div>
 <script>
 'use strict'
+/* @fragment-sanitizer.js */
 /* @provenance.js */
 /* @shiye.js */
 </script>
