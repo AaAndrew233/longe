@@ -266,8 +266,9 @@ test('M15 #334 / S-82 S-83 S-84 / A-142..A-148: Dengxia minimal reader, precheck
   await callerPane.waitFor()
   const callerFrame = callerPane.frameLocator('iframe')
   // R-87. A page that nobody clicked can neither take the view nor learn which applications exist.
-  await page.waitForFunction(() => !navigator.userActivation.isActive, null, { timeout: 15_000 })
+  // Every evaluate counts as a user gesture for about five seconds, so the page itself waits that out before it asks.
   const unprompted = await callerFrame.locator('body').evaluate(async () => {
+    await new Promise(done => setTimeout(done, 7000))
     try { return { value: await window.Longe.openReference('longe://dengxia/shanlin-jia/v2') } }
     catch (error) { return { code: error.code || error.message } }
   })
