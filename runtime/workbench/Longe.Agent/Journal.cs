@@ -573,6 +573,8 @@ internal sealed class Journal(string root, string identity, TimeProvider clock,
             .GroupBy(e=>e.Item.Step).Select(g=>(Step:g.Key,Items:g.Select(e=>e.Item.Kind).ToHashSet())).ToArray();
         foreach (var (step,kinds) in steps)
         {
+            if (kinds.Contains("commandBackground") && !kinds.Contains("commandEnd"))
+                Append(session,new Note("commandEnd","上次运行中断，后台命令结果未知，请核对。未重新启动。",session.Task,Step:step,Code:"UNKNOWN"));
             if (kinds.Contains("tool") && !kinds.Overlaps(["toolResult","toolInterrupted"]))
                 Append(session,new Note("toolInterrupted",Task:session.Task,Step:step,
                     Code:kinds.Contains("toolStarted") ? "TOOL_OUTCOME_UNKNOWN" : "TOOL_NOT_STARTED"));

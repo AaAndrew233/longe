@@ -189,6 +189,7 @@ public sealed partial class AgentDesk
         internal int SteerOrder;
         internal bool Streaming;
         internal string? StopReason;
+        internal readonly Dictionary<string,BackgroundCommand> Commands=new(StringComparer.Ordinal);
         // R-34 (D-46). Set when 六辔 Agent loads a plain-language task: the case ledger, the move the
         // program allows this round and the readings it was computed from.
         internal LiupeiCase? Case;
@@ -588,6 +589,10 @@ public sealed partial class AgentDesk
                     await ReadAsync(job,turn,reply).ConfigureAwait(false);
                     continue;
                 }
+                // S-9. No background command may write after the turn's final receipt.
+                // A project plan can atomically close this turn and start its successor in Decide.
+                if (reply.Calls.Length==0 || reply.Calls.Any(c=>c.Name is ProjectPlan.Tool or Contracts.Propose))
+                    await DrainCommandsAsync(job).ConfigureAwait(false);
                 Decision decision;
                 IReadOnlyDictionary<string,string>? todoReplies=null;
                 lock (sync)
@@ -796,6 +801,7 @@ public sealed partial class AgentDesk
         }
         catch (Exception err) when (err is not OutOfMemoryException)
         {
+            await DrainCommandsAsync(job).ConfigureAwait(false);
             lock (sync)
             {
                 var s=job.Session;
@@ -844,6 +850,7 @@ public sealed partial class AgentDesk
         }
         finally
         {
+            await DrainCommandsAsync(job).ConfigureAwait(false);
             Task cleanup;
             lock (sync)
             {

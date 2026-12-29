@@ -364,6 +364,12 @@ def formal():
             raise ValueError(f"Incomplete or duplicate replay of {file}")
         worker_vectors[file] = {"vectors": len(rows), "sha256": sha256(raw).hexdigest()}
     worker_total = sum(x["vectors"] for x in worker_vectors.values())
+    # R-22, R-3 (#306–308). Check every launch decision and every background admission.
+    command_bytes = (ROOT / "formal/vectors/command-vectors.json").read_bytes()
+    command_cases = json.loads(command_bytes)["vectors"]
+    command_runs = [r.attrib["testName"] for r in cases if "CommandFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    if len(command_cases) != 128 or len(command_runs) != 128 or len(set(command_runs)) != 128:
+        raise ValueError("Incomplete or duplicate command replay")
     # D-106 / F-14 (#261). Session groups & custom tags formal decision core.
     org_bytes = (ROOT / "formal/vectors/session-organization-vectors.json").read_bytes()
     org_cases = json.loads(org_bytes)["vectors"]
@@ -429,7 +435,7 @@ def formal():
         raise ValueError("Incomplete or duplicate taskboard replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)
-                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + len(ms_prov_cases) + len(meter_cases) + len(taskboard_cases) + 3),
+                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(command_cases) + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + len(ms_prov_cases) + len(meter_cases) + len(taskboard_cases) + 3),
             "collaboration":collab_vectors,
             "taskboardVectors":len(taskboard_cases), "taskboardSha256":sha256(taskboard).hexdigest(),
             "manuscriptProvenanceVectors":len(ms_prov_cases), "manuscriptProvenanceSha256":sha256(ms_prov).hexdigest(),
@@ -439,6 +445,7 @@ def formal():
             "worker":worker_vectors,
             "memoryPolicyVectors":len(memory_policy_cases), "memoryPolicySha256":sha256(memory_policy).hexdigest(),
             "rearviewVectors":len(rearview_cases), "rearviewSha256":sha256(rearview).hexdigest(),
+            "commandVectors":len(command_cases), "commandSha256":sha256(command_bytes).hexdigest(),
             "sessionOrganizationVectors":len(org_cases),
             "contextMeterVectors":len(meter_cases), "contextMeterSha256":sha256(meter_bytes).hexdigest(),
             "sessionOrganizationSha256":sha256(org_bytes).hexdigest(),
@@ -910,6 +917,12 @@ def browser():
         if sum(case.get("name","").startswith(prefix) for case in workbench_cases) < count:
             raise ValueError("Missing workbench entry evidence for " + prefix)
     evidence["mainSuiteTests"] = len(cases)
+    # D-115. Verify both owner decisions and the resulting command scopes, without mixing milestones.
+    for prefix in ("S-9 / timed out command", "S-41 / command environment"):
+        if sum(case.get("name", "").startswith(prefix) for case in workbench_cases) != 1:
+            raise ValueError("Missing or duplicate command replay: " + prefix)
+    for image in ("scope", "once", "pause", "background", "environment"):
+        output(f"agent-command-{image}.png")
     evidence["additionalBrowserScenarios"] = {}
     _, evidence["m3BrowserScenarios"] = workbench_evidence.browser_scopes(
         (case.attrib["name"] for case in workbench_cases),
@@ -1109,6 +1122,13 @@ def nativeaot_parity():
         if sys.platform == "darwin":
             import apple_link_map
             symbols = apple_link_map.verify(ROOT, aot_dir, rid)
+        # R-22, #307/#308. Both packaged hosts must carry a real, working supervisor.
+        # The helper reports a local temporary directory. Do not include that path in the evidence.
+        supervisors = {}
+        for mode, directory in (("jit", jit_dir), ("aot", aot_dir)):
+            supervisors[mode] = workbench_evidence.command_supervisor(directory)
+            subprocess.run([str(directory / "longe-command"), "--probe"], cwd="/", env={},
+                           stdout=subprocess.DEVNULL, check=True, timeout=10)
         library = "libe_sqlite3.dylib" if sys.platform == "darwin" else "libe_sqlite3.so"
         if not (aot_dir / library).is_file() or (aot_dir / library).is_symlink():
             raise ValueError(f"Missing M11 SQLite asset {library}")
@@ -1143,6 +1163,7 @@ def nativeaot_parity():
         raise ValueError("Incomplete or failing JIT vs NativeAOT route parity")
     if sys.platform == "darwin":
         evidence["localLinkMap"] = symbols
+    evidence["commandSupervisorSha256"] = supervisors
     evidence["resourceBrowserCases"] = browser_cases
     return evidence
 

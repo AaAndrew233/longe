@@ -197,6 +197,8 @@ internal sealed record ReviewView(
     LiupeiCovenantView? Card = null, SourceStamp[]? Sources = null,
     string? Tool = null, string? Target = null, bool? Create = null,
     string? Before = null, string? After = null, string? Command = null, int? Seconds = null,
+    string? Workdir = null, string? Shell = null, bool? Background = null, string? EscalationReason = null,
+    bool? ContinueInBackground = null, string? WriteScope = null,
     LineDiff.Change? Change = null, string? Folder = null, AccessMode? Access = null,
     long? PlanSeq = null, long? SupersedesPlanSeq = null, string? Reason = null,
     string? Digest = null, long? ExpectedSeq = null, string? PermissionRevision = null,
@@ -250,7 +252,8 @@ internal sealed record SnapshotView(
     bool CanSteer, int SteerQueuedCount, int SteerQueueLimit,
     AskWaitView? Ask, PendingProjectPlanView? PendingProjectPlan,
     PendingProjectPlanAmendView? PendingProjectPlanAmend, ProjectPlanRecord? ActivePlan,
-    string? Action, AccessMode? Access, string Agent, bool Folder, WorktreeCleanedView? WorktreeCleaned, string Stream, int StreamCursor,
+    string? Action, int BackgroundCount, bool HasBackground, AccessMode? Access, string Agent, bool Folder,
+    WorktreeCleanedView? WorktreeCleaned, string Stream, int StreamCursor,
     long Frame, string? Attempt, long Generation, CapabilityStamp? Capability, ResourceGrantStateView Resource, ResourceWriteStateView ResourceWrite, TurnView? Turn,
     TurnCheckSummary[] TurnChecks, bool HostVerifying, DeliveryMetricsSummary DeliveryMetrics,
     InstructionHealthView? Instructions, SkillCriteriaLink[] SkillCriteria,
@@ -259,6 +262,13 @@ internal sealed record SnapshotView(
     string? Project, string Workspace, bool Bound, string Revision,
     JsonObject[]? ToolSchemas, ExecutorView[]? Executors, SourceStamp[] Sources, string? Target,
     AgentDesk.EditorState Editor, bool CanWrite, Entry[] History, long Through, long[] Available);
+// S-9, R-22. Return only the user-visible command and status, never the process or its environment.
+internal sealed record BackgroundCommandView(string ResourceId, string Command, DateTimeOffset Started,
+    string Status, string Scope, bool Running);
+internal sealed record BackgroundListView(BackgroundCommandView[] Commands);
+internal sealed record ReattachCommandView(
+    string ResourceId, string Outcome, bool Resync, long Generation, ResourceState State, int Cursor,
+    string? Delta, string? Text, bool More, long Seq, long DroppedBytes, string Notice);
 internal sealed record ReattachDeltaView(
     string ResourceId, string Outcome, bool Resync, long Generation, ResourceState State,
     int Cursor, string Delta, long Frame, long Seq);
@@ -481,6 +491,11 @@ internal sealed record WorktreeChoiceView(bool Ok, string Choice, string? Branch
 [JsonSerializable(typeof(ProjectTools.WriteArgs))]
 [JsonSerializable(typeof(ProjectTools.EditArgs))]
 [JsonSerializable(typeof(ProjectTools.RunArgs))]
+[JsonSerializable(typeof(ProjectTools.JobArgs))]
+[JsonSerializable(typeof(Core.CommandSpec))]
+[JsonSerializable(typeof(BackgroundInput))]
+[JsonSerializable(typeof(BackgroundListView))]
+[JsonSerializable(typeof(ReattachCommandView))]
 [JsonSerializable(typeof(WebTools.QueryArgs))]
 [JsonSerializable(typeof(WebTools.FetchArgs))]
 [JsonSerializable(typeof(WebSettingsInput))]

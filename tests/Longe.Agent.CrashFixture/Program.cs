@@ -13,6 +13,22 @@ public static class Probe
         var root=Path.Combine(Path.GetTempPath(),"longe-crash-"+args[0]);
         if (!Directory.Exists(root) || Directory.EnumerateFileSystemEntries(root).Any()) return 3;
         root=ProjectFile.RootPath(root);
+        // S-9, R-22. A fixed command in the synthetic profile. Killing only this
+        // host must end its shell and background child without any managed cleanup.
+        if (args[1]=="command-group")
+        {
+            var info=new System.Diagnostics.ProcessStartInfo("/bin/bash")
+            {
+                WorkingDirectory=root,
+                ArgumentList={"-c","/bin/sleep 40 & echo $$ $!; wait"}
+            };
+            info.Environment.Clear();
+            await using var command=new CommandProcess(info,Longe.LocalStorage.LocalPathProbe.Inspect(root).Identity);
+            command.Start();
+            Console.WriteLine(await command.StandardOutput.ReadLineAsync());
+            Console.Out.Flush();
+            return await command.WaitForExitAsync();
+        }
         void Pause(string at)
         {
             if (at!=args[1]) return;

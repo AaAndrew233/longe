@@ -78,7 +78,7 @@ const SEARCH_CATALOG = [
   { id: 'storage', tab: 'about', title: '存储健康', section: '存储健康', keywords: '磁盘 硬盘 空间 存储 已满 写满 暂停 重新检查 disk storage' },
   { id: 'storage-cleanup', tab: 'about', title: '存储清理与体检', section: '存储清理与体检', keywords: '清理 磁盘 空间 产物 缓存 释放 体检 自动回收 cleanup audit artifacts' },
   { id: 'rearview', tab: 'about', title: '倒后镜诊断快照', section: '倒后镜诊断快照', keywords: '倒后镜 足迹 诊断 导出 快照 排查 rearview freeze' },
-  { id: 'about-runtime', tab: 'about', title: '运行状态与宿主服务', section: '运行状态', keywords: '运行状态 宿主 服务 插件 实例 刷新 健康 health runtime' }
+  { id: 'about-runtime', tab: 'about', title: '运行状态与宿主服务', section: '运行状态', keywords: '运行状态 宿主 服务 插件 实例 刷新 健康 命令执行环境 命令解释器 搜索路径 health runtime shell PATH' }
 ]
 
 const HOST_SERVICES = {
@@ -280,6 +280,8 @@ export function createSettingsPage(ctx) {
   let healthInfo = null
   let healthPhase = 'idle'
   let runtimeReloading = false
+  let commandInfo = null, commandPending = false
+  const expandedPaths = new Set()
   let usageSummary = null
 
   // Build static Cindy-style shell inside #settingsPage
@@ -3288,6 +3290,15 @@ export function createSettingsPage(ctx) {
     const snap = ctx.getSnapshot()
     const unavailable = ctx.isUnavailable()
     const r = snap?.runtime
+    if (!commandInfo && !commandPending && !unavailable && ctx.getCommandEnvironment) {
+      commandPending = true
+      ctx.getCommandEnvironment().then(info => { commandInfo = info })
+        .catch(() => { commandInfo = { problem: '命令环境暂时不可用，请刷新运行状态。' } })
+        .finally(() => {
+          commandPending = false
+          if (isOpen && activeTab === 'about') renderAbout()
+        })
+    }
 
     if (healthPhase === 'idle') {
       healthPhase = 'loading'
@@ -3336,6 +3347,7 @@ export function createSettingsPage(ctx) {
     const refreshBtn = actionBtn(runtimeReloading ? '刷新中…' : '刷新运行状态', () => {
       if (runtimeReloading) return
       runtimeReloading = true
+      commandInfo = null
       healthPhase = 'idle'
       refreshStorageOverview(true)
       renderAbout()
@@ -3424,6 +3436,25 @@ export function createSettingsPage(ctx) {
       section('关于 Longe', aboutCard),
       section('软件更新', updateCard),
       section('运行概览', card(...runtimeRows)),
+      section('命令执行环境', card(
+        row({ id: 'command-shell', title: '命令解释器', hint: commandInfo?.problem,
+          control: node('span', commandInfo?.shell || (commandInfo ? '不可用' : unavailable ? '未连接' : '正在读取…'), 'spInfoValue') }),
+        ...[['inherited','宿主搜索路径'],['added','Longe 补充的路径']].map(([key,title]) => {
+          const names = commandInfo?.[key]
+          const paths = node('details', null, 'spCommandPaths')
+          const summary = node('summary', title)
+          summary.append(node('span', names ? names.length + ' 个目录' : '—', 'spInfoValue'))
+          paths.append(summary)
+          for (const path of names || []) paths.append(node('code', path))
+          paths.open = expandedPaths.has(key)
+          paths.ontoggle = () => {
+            if (!paths.isConnected) return
+            if (paths.open) expandedPaths.add(key)
+            else expandedPaths.delete(key)
+          }
+          return paths
+        })
+      )),
       storageSection(),
       storageCleanupSection(),
       mounted || rearviewSection()

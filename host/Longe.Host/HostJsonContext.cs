@@ -150,6 +150,7 @@ internal sealed record NoteCaptureExecuteResponse(string Status, string Pointer,
 [JsonSerializable(typeof(CallDataPayload))]
 [JsonSerializable(typeof(ViewRegisteredPayload))]
 [JsonSerializable(typeof(ShelfItemPayload))]
+[JsonSerializable(typeof(Longe.Agent.CommandEnvironmentView))]
 [JsonSerializable(typeof(ShelfItemPayload[]))]
 [JsonSerializable(typeof(DeskRoutes.Pick))]
 [JsonSerializable(typeof(BuiltinServices.Distribution))]

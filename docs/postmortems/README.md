@@ -48,6 +48,8 @@
 
 ### Workbench / Agent
 
+- [325-background-write-denial.md](325-background-write-denial.md) — 后台列表与输出回读漏报可能的写入限制（PR #325）
+
 - [335-ask-agent.md](335-ask-agent.md) — 问 Agent 首次接线中断、选段与回查不一致（PR #362）
 - [293-refused-field-scope.md](293-refused-field-scope.md) — 来源隔离、部分输出与推理档位固化（PR #293）
 - [275-turn-guard-boundaries.md](275-turn-guard-boundaries.md) — 工具完成、流式超时与换源边界（PR #295）

@@ -22,6 +22,7 @@ import Formal.WorkerLifecycleVectors
 import Formal.WiringVectors
 import Formal.AppWorkerVectors
 import Formal.LocalAgentVectors
+import Formal.CommandVectors
 import Formal.MemoryPolicyVectors
 import Formal.WorkOwnershipVectors
 import Formal.CharterGateVectors
@@ -57,7 +58,7 @@ def manifest : List Formal.VectorFile :=
     Formal.Storage.vectorFile, Formal.LiupeiReins.vectorFile, Formal.Admission.vectorFile, Formal.Dependencies.vectorFile, Formal.DeveloperMode.vectorFile,
     Formal.TurnCheck.vectorFile, Formal.ColdReview.vectorFile, Formal.MemoryDelivery.vectorFile,
     Formal.WorkerIsolation.vectorFile, Formal.WorkerConfig.vectorFile, Formal.WorkerTaint.vectorFile, Formal.WorkerLifecycle.vectorFile,
-    Formal.Wiring.vectorFile, Formal.AppWorker.vectorFile, Formal.LocalAgent.vectorFile,
+    Formal.Wiring.vectorFile, Formal.AppWorker.vectorFile, Formal.LocalAgent.vectorFile, Formal.Command.vectorFile,
     Formal.MemoryPolicy.vectorFile, Formal.WorkOwnership.vectorFile, Formal.CharterGate.vectorFile,
     Formal.Rearview.vectorFile, Formal.WebPermission.vectorFile, Formal.ResourceGrant.vectorFile, Formal.ResourceWrite.vectorFile, Formal.References.vectorFile,
     Formal.SessionOrganization.vectorFile, Formal.TeamHost.vectorFile, Formal.LeadLegion.vectorFile, Formal.TurnSteering.vectorFile, Formal.LibrarySkill.vectorFile,

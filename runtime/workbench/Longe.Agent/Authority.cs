@@ -413,6 +413,10 @@ public sealed partial class AgentDesk
             return new ReviewView(wait.Kind,wait.Id,wait.Text,wait.Until,job.Snapshot.Label,
                 Sources:[],Tool:act.Tool,Target:act.Path,Create:act.Create,Before:act.Before,After:act.After,
                 Command:act.Command,Seconds:act.Seconds,
+                Workdir:act.Execution?.Directory.Path,Shell:act.Execution?.Shell,Background:act.Execution?.Background,
+                EscalationReason:act.EscalationReason,ContinueInBackground:act.ContinueInBackground,
+                WriteScope:act.Execution==null ? null : CommandRuntime.Label(act.RunningScope ??
+                    (act.EscalationReason!=null ? Core.CommandScope.Once : Core.CommandScope.Workspace)),
                 Change:act.Before==null ? null : LineDiff.Compare(act.Before,act.After!),
                 Folder:job.Project!.Root,Access:job.Session.Mode,Provenance:wait.Provenance);
         if (wait.ProjectPlan is { } planDraft)
@@ -561,7 +565,7 @@ public sealed partial class AgentDesk
                     throw new DeskError("STALE");
             }
         }
-        else if (input.Mode!=null && (wait.Action==null || !input.Approve || input.Revise!=null ||
+        else if (input.Mode!=null && (wait.Action==null || wait.Action.ContinueInBackground || wait.Action.EscalationReason!=null || !input.Approve || input.Revise!=null ||
             !projectTools || !Enum.IsDefined(input.Mode.Value) ||
             !ProjectTools.AllowsWithoutAsking(input.Mode.Value,wait.Action.Tool) ||
             job.Project==null || !job.Project.AllowsAction(input.Mode.Value,wait.Action)))

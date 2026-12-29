@@ -264,6 +264,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
                     (false,"leadState")=>LeadState(input.Input<SessionInput>()),
                     (false,"legionState")=>LegionState(input.Input<SessionInput>()),
                     (true,"review")=>Review(input.Input<StopInput>()),
+                    (true,"background")=>BackgroundList(input.Input<BackgroundInput>(),false),
+                    (true,"stopBackground")=>BackgroundList(input.Input<BackgroundInput>(),true),
                     (true,"decide")=>Decide(input.Input<ReviewInput>()),
                     (true,"leadConfigure")=>LeadConfigure(input.Input<LeadConfigureInput>()),
                     (true,"leadDispatch")=>LeadDispatch(input.Input<LeadDispatchInput>()),
@@ -698,6 +700,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
                 amendWait.Until,amendDraft,ProjectPlan.ComputeDiff(prevPlan,amendDraft)) : null,
             ActivePlanFor(s),
             job?.Pending?.Action?.Subject,
+            job?.Commands.Values.Count(c=>!c.Run.Result.IsCompleted) ?? 0,job?.Commands.Count>0,
             projectTools && LocalAgents.Seat(s.Model)==null ? s.Mode : null,
             Seated(s),
             HasPresentWorkspace(s.Workspace,s.Tutorial),
@@ -766,6 +769,19 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var s=log.Read(input.Session);
         active.TryGetValue(s.Id,out var job);
         var liveId=job!=null && !string.IsNullOrEmpty(job.Step) ? $"model:{job.Id}:{job.Step}" : null;
+        if (job!=null && job.Commands.TryGetValue(input.ResourceId,out var command))
+        {
+            Check(job,false);
+            if (input.Generation!=binding.Generation) throw new DeskError("STALE");
+            var resync=input.Cursor<0 || input.Cursor>command.Run.Cursor;
+            (string Text,int Cursor,bool More) slice;
+            try { slice=command.Run.ReadFrom(resync ? 0 : (int)input.Cursor); }
+            catch (ToolRefusal) { resync=true;slice=command.Run.ReadFrom(0); }
+            return new ReattachCommandView(command.Id,resync ? "snapshotResync" : "delta",resync,
+                binding.Generation,s.Resources[command.Id].State,slice.Cursor,
+                resync ? null : slice.Text,resync ? slice.Text : null,slice.More,s.Seq,
+                command.Run.DroppedBytes,command.OutputNotice);
+        }
         if (liveId!=null && liveId==input.ResourceId)
         {
             var head=job!.Visible.Length;
