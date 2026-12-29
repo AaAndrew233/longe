@@ -553,4 +553,93 @@ public sealed class ShiyeResourceTests : IDisposable
         var recomputedContentDigest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("三十万字考据长稿\0" + reconstructed)));
         Assert.Equal(wholeContentDigest, recomputedContentDigest);
     }
+
+    [Fact]
+    public async Task M15_08_DengxiaReaderManifest_DeclaresSearchAndRangedRead_EnforcesPurePageStoppedAndRejectsUnknownFields()
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var dengxiaDir = Path.Combine(root, "tests", "applications", "dengxia-reader");
+        var manifestText = File.ReadAllText(Path.Combine(dengxiaDir, "longe-plugin.json"));
+        var readerHtml = File.ReadAllText(Path.Combine(dengxiaDir, "reader.html"));
+
+        using var author = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var spki = author.ExportSubjectPublicKeyInfo();
+        var snap = LocalContentSnapshot.FromFiles(new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["longe-plugin.json"] = Encoding.UTF8.GetBytes(manifestText),
+            ["reader.html"] = Encoding.UTF8.GetBytes(readerHtml)
+        });
+        var archive = PluginArtifactArchive.Encode(snap);
+        var sig = author.SignData(archive, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        var dengxiaBundle = new SignedBundle(manifestText, Convert.ToBase64String(sig), Archive: Convert.ToBase64String(archive));
+
+        const string wbManifest = """
+        {
+          "packageId": "ai.longe.workbench.dengxia.test",
+          "name": "测试工作台",
+          "version": "1.0.0",
+          "kind": "bundle",
+          "entry": "index.html",
+          "contract": ">=1.0.0 <2.0.0",
+          "capabilities": ["data.read"],
+          "consumes": [
+            {
+              "interface": "longe.resource.read@1",
+              "scope": ["listContainers", "listItems", "readContainer", "readItem", "search"],
+              "providers": "many"
+            }
+          ]
+        }
+        """;
+        var wbBundle = SignCustomBundle(author, wbManifest);
+
+        await using var runtime = new HostRuntime();
+        await runtime.StartAsync();
+        await using var center = new ApplicationCenter(home, runtime, new TestServices(
+            new BundledPackage(spki, "受信测试", dengxiaBundle),
+            new BundledPackage(spki, "受信测试", wbBundle)));
+        await center.StartAsync();
+        if (center.DeveloperState().Enabled)
+            await center.SwitchDeveloperModeAsync(new DeveloperSwitch(false, true));
+
+        var dengxiaKey = await InstallActiveAsync(center, dengxiaBundle, "ai.dengxia.reader");
+        var wbKey = await InstallActiveAsync(center, wbBundle, "ai.longe.workbench.dengxia.test");
+        long Rev(string k) => center.State().Applications.Single(a => a.Key == k).Installation.Revision!.Value;
+        center.ConfirmWiring(new WiringChange(wbKey, dengxiaKey, Longe.Core.Admission.ResourceReadInterface, Rev(wbKey), Rev(dengxiaKey)));
+
+        var info = Assert.Single(center.ResourceProviders(wbKey), p => p.AppKey == dengxiaKey);
+        Assert.False(info.HasWorker);
+        Assert.True(info.SupportsSearch);
+        Assert.True(info.SupportsRange);
+        Assert.Equal("PROVIDER_STOPPED", info.StatusCode);
+
+        var wbOpen = await center.OpenAsync(wbKey);
+        // Closed pure-page Dengxia MUST return PROVIDER_STOPPED without launching anything.
+        Assert.Equal("PROVIDER_STOPPED", (await Assert.ThrowsAsync<HostError>(() =>
+            center.CallResourceWiringAsync(wbKey, wbOpen.Generation, dengxiaKey, "search",
+                JsonDocument.Parse("""{"containerId":"shanlin-jia","query":"松岗"}""").RootElement))).Code);
+        Assert.Equal("PROVIDER_STOPPED", (await Assert.ThrowsAsync<HostError>(() =>
+            center.CallResourceWiringAsync(wbKey, wbOpen.Generation, dengxiaKey, "readItem",
+                JsonDocument.Parse("""{"containerId":"shanlin-jia","itemId":"v1","start":0,"end":8}""").RootElement))).Code);
+
+        // Open pure-page -> unknown fields and invalid ranges MUST be rejected with BAD_INPUT.
+        var dxOpen = await center.OpenAsync(dengxiaKey);
+        WiringPage? dxPage = null;
+        dxPage = center.AttendWiring(dengxiaKey, dxOpen.Generation, dxOpen.Token, req =>
+        {
+            center.AnswerWiring(dxPage!, req.Id, JsonDocument.Parse(
+                """{"container":{"id":"shanlin-jia","name":"山林考略","itemCount":2,"updatedAt":""},"hits":[],"nextCursor":null,"sensitivity":"public"}""").RootElement);
+        });
+        center.ReadyWiring(dxPage);
+        Assert.Equal("BAD_INPUT", (await Assert.ThrowsAsync<HostError>(() =>
+            center.CallResourceWiringAsync(wbKey, wbOpen.Generation, dengxiaKey, "search",
+                JsonDocument.Parse("""{"containerId":"shanlin-jia","query":"松岗","unknownField":true}""").RootElement))).Code);
+        Assert.Equal("BAD_INPUT", (await Assert.ThrowsAsync<HostError>(() =>
+            center.CallResourceWiringAsync(wbKey, wbOpen.Generation, dengxiaKey, "readItem",
+                JsonDocument.Parse("""{"containerId":"shanlin-jia","itemId":"v1","start":0,"end":8,"unknownField":1}""").RootElement))).Code);
+        Assert.Equal("BAD_INPUT", (await Assert.ThrowsAsync<HostError>(() =>
+            center.CallResourceWiringAsync(wbKey, wbOpen.Generation, dengxiaKey, "readItem",
+                JsonDocument.Parse("""{"containerId":"shanlin-jia","itemId":"v1","start":12,"end":4}""").RootElement))).Code);
+        center.LeaveWiring(dxPage);
+    }
 }

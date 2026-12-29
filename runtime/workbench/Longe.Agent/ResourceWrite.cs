@@ -110,6 +110,14 @@ internal enum ResourceWriteReconcileOutcome
     StillUnknown
 }
 
+/// <summary>M15 #339 Part 1, Shiye R-18. Mirrors <c>Formal.ManuscriptProvenance.MergeCardVerdict</c>.</summary>
+internal enum ResourceWriteMergeCardVerdict
+{
+    MergeIntoExistingCard,
+    CreateNewCard,
+    DenySizeLimit
+}
+
 /// <summary>M15 #338, Shiye R-14 / R-15, Workbench R-60.
 /// Pure decision rules replayed exhaustively against <c>formal/Formal/ResourceWrite.lean</c>.</summary>
 internal static class ResourceWritePolicy
@@ -190,6 +198,19 @@ internal static class ResourceWritePolicy
 
     internal static bool IsAppliedReceipt(ResourceWriteCardStatus card, bool _modelClaimsModified) =>
         card == ResourceWriteCardStatus.Applied;
+
+    /// <summary>M15 #339 Part 1, Shiye R-18. Replayed exhaustively against <c>Formal.ManuscriptProvenance.mergeVolumeDiffCard</c>.
+    /// Same-turn edits targeting the same container/volume with an existing pending card on the same base digest
+    /// merge into that single diff card rather than creating multiple cards, subject to the 64 KiB cap.</summary>
+    internal static ResourceWriteMergeCardVerdict MergeVolumeDiffCard(
+        bool sameTurn, bool sameContainer, bool sameItem,
+        bool existingPending, bool baseDigestMatches, bool mergedWithinSize)
+    {
+        if (!mergedWithinSize) return ResourceWriteMergeCardVerdict.DenySizeLimit;
+        if (sameTurn && sameContainer && sameItem && existingPending && baseDigestMatches)
+            return ResourceWriteMergeCardVerdict.MergeIntoExistingCard;
+        return ResourceWriteMergeCardVerdict.CreateNewCard;
+    }
 }
 
 /// <summary>M15 #338. Durable session trace metadata for an external write diff card (never stores rejected bodies at provider).</summary>
@@ -222,7 +243,8 @@ internal sealed record ResourceWriteCardMeta(
     string? ReceiptId = null,
     string? ReconciledState = null,
     string? Code = null,
-    string? Message = null);
+    string? Message = null,
+    int MergedEdits = 1);
 
 internal sealed record ProposeResourceWriteArgs(
     string ContainerId,
@@ -236,7 +258,7 @@ internal sealed record ResourceWriteContainersInput(string Session, string Provi
 internal sealed record ResourceWriteGrantInput(string Session, string ProviderKey, string ResourceId, string ResourceLabel = "", string? Executor = null, string? Choice = null);
 internal sealed record ResourceWriteRevokeInput(string Session, string? GrantId = null);
 internal sealed record ResourceWriteCardInput(string Session, string CardId);
-internal sealed record ResourceWriteDecideInput(string Session, string CardId, bool Accept);
+internal sealed record ResourceWriteDecideInput(string Session, string CardId, bool Accept, string? ProposedDigest = null);
 internal sealed record ResourceWriteReconcileInput(string Session, string CardId);
 
 internal sealed record ResourceWriteCardSummaryView(
@@ -266,7 +288,8 @@ internal sealed record ResourceWriteCardSummaryView(
     bool Applied,
     string? ReconciledState = null,
     string? Code = null,
-    string? Message = null);
+    string? Message = null,
+    int MergedEdits = 1);
 
 internal sealed record ResourceWriteCardDetailView(
     string CardId,
@@ -300,7 +323,8 @@ internal sealed record ResourceWriteCardDetailView(
     bool Applied,
     string? ReconciledState = null,
     string? Code = null,
-    string? Message = null);
+    string? Message = null,
+    int MergedEdits = 1);
 
 internal sealed record ResourceWriteStateView(
     bool HasGrant,
@@ -342,6 +366,233 @@ internal static class ResourceWriteTools
 {
     internal static string ContentDigest(string title, string body) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(title + "\0" + body)));
+
+    /// <summary>M15 #339 Part 1, Shiye R-18. Deterministic 3-way line-hunk merge for combining multiple
+    /// same-turn proposed edits targeting the same volume/item relative to the common disk baseline <paramref name="baseBody"/>.
+    /// Hunks that share no baseline line are both kept. Where they overlap, the whole connected region takes the
+    /// newer incoming version. Insertions at the edge of a replacement, or two insertions at one point, are both
+    /// kept, except that an earlier insertion the incoming text already repeats is not written twice. Incoming text
+    /// is never dropped. Only lines with text are aligned: the blank lines between paragraphs all look alike and
+    /// would otherwise line up one paragraph with another.</summary>
+    internal static string MergeSameItemBody(string baseBody, string currentAfter, string incomingAfter)
+    {
+        if (string.Equals(currentAfter, incomingAfter, StringComparison.Ordinal)) return incomingAfter;
+        if (string.Equals(currentAfter, baseBody, StringComparison.Ordinal)) return incomingAfter;
+        if (string.Equals(incomingAfter, baseBody, StringComparison.Ordinal)) return currentAfter;
+
+        var origin = SplitText(baseBody);
+        var current = SplitText(currentAfter);
+        var incoming = SplitText(incomingAfter);
+        var cur = DiffHunks(origin.Lines, current.Lines);
+        var inc = DiffHunks(origin.Lines, incoming.Lines);
+
+        // A kept line takes the gap after it from the side that changed it, the newer one first.
+        var curGaps = GapsByBaseLine(origin, current, cur);
+        var incGaps = GapsByBaseLine(origin, incoming, inc);
+        var baseLines = new TextLine[origin.Lines.Length];
+        for (var i = 0; i < baseLines.Length; i++)
+            baseLines[i] = new(origin.Lines[i].Text, Newer(origin.Lines[i].Gap, curGaps[i], incGaps[i]));
+
+        var merged = new List<TextLine>();
+        int pos = 0, ci = 0, ii = 0;
+        while (ci < cur.Count || ii < inc.Count)
+        {
+            // Two insertions at one point (for example two appends): keep both unless the later one is cumulative.
+            if (ci < cur.Count && ii < inc.Count && cur[ci].Inserts && inc[ii].Inserts && cur[ci].BaseStart == inc[ii].BaseStart)
+            {
+                var earlier = cur[ci++].Replacement;
+                var later = inc[ii++];
+                AppendSlice(merged, baseLines, pos, later.BaseStart);
+                if (!StartsWithLines(later.Replacement, earlier) && !EndsWithLines(later.Replacement, earlier))
+                    merged.AddRange(earlier);
+                merged.AddRange(later.Replacement);
+                pos = later.BaseStart;
+                continue;
+            }
+
+            // Grow one region from the first hunk until no remaining hunk of either side overlaps it.
+            var fromCurrent = ii >= inc.Count || (ci < cur.Count && Precedes(cur[ci], inc[ii]));
+            var first = fromCurrent ? cur[ci] : inc[ii];
+            var start = first.BaseStart;
+            var end = first.BaseEnd;
+            int cEnd = fromCurrent ? ci + 1 : ci, iEnd = fromCurrent ? ii : ii + 1;
+            while (true)
+            {
+                if (cEnd < cur.Count && cur[cEnd].BaseStart < end) end = Math.Max(end, cur[cEnd++].BaseEnd);
+                else if (iEnd < inc.Count && inc[iEnd].BaseStart < end) end = Math.Max(end, inc[iEnd++].BaseEnd);
+                else break;
+            }
+
+            AppendSlice(merged, baseLines, pos, start);
+            if (iEnd == ii)
+            {
+                // Only the earlier proposal touched this region. Skip an insertion the touching incoming hunk repeats.
+                var repeated = first.Inserts && inc.Any(h => !h.Inserts &&
+                    ((h.BaseEnd == start && EndsWithLines(h.Replacement, first.Replacement)) ||
+                     (h.BaseStart == start && StartsWithLines(h.Replacement, first.Replacement))));
+                if (!repeated) merged.AddRange(first.Replacement);
+            }
+            else
+            {
+                var at = start;
+                for (var k = ii; k < iEnd; k++)
+                {
+                    AppendSlice(merged, baseLines, at, inc[k].BaseStart);
+                    merged.AddRange(inc[k].Replacement);
+                    at = inc[k].BaseEnd;
+                }
+                AppendSlice(merged, baseLines, at, end);
+            }
+            pos = end;
+            ci = cEnd;
+            ii = iEnd;
+        }
+
+        AppendSlice(merged, baseLines, pos, baseLines.Length);
+        return JoinText(merged, Newer(origin.Lead, current.Lead, incoming.Lead), Newer(origin.Tail, current.Tail, incoming.Tail),
+            UsualGap(incoming) ?? UsualGap(current) ?? UsualGap(origin) ?? "\n");
+    }
+
+    // One line with text, and the line breaks (with any blank lines) between it and the next one. Empty for the last.
+    private readonly record struct TextLine(string Text, string Gap);
+
+    private sealed record TextLines(string Lead, TextLine[] Lines, string Tail);
+
+    private static TextLines SplitText(string text)
+    {
+        List<(int Start, int End)> spans = [];
+        for (var at = 0; at <= text.Length;)
+        {
+            var end = text.IndexOf('\n', at);
+            if (end < 0) end = text.Length;
+            if (!text.AsSpan(at, end - at).IsWhiteSpace()) spans.Add((at, end));
+            at = end + 1;
+        }
+        if (spans.Count == 0) return new(text, [], "");
+        var lines = new TextLine[spans.Count];
+        for (var i = 0; i < lines.Length; i++)
+            lines[i] = new(text[spans[i].Start..spans[i].End], i + 1 < lines.Length ? text[spans[i].End..spans[i + 1].Start] : "");
+        return new(text[..spans[0].Start], lines, text[spans[^1].End..]);
+    }
+
+    private static string JoinText(List<TextLine> lines, string lead, string tail, string usualGap)
+    {
+        var text = new StringBuilder(lead);
+        for (var i = 0; i < lines.Count; i++)
+        {
+            text.Append(lines[i].Text);
+            if (i + 1 < lines.Count) text.Append(lines[i].Gap.Length > 0 ? lines[i].Gap : usualGap);
+        }
+        return text.Append(tail).ToString();
+    }
+
+    private static string? UsualGap(TextLines text) => text.Lines.Length > 1 ? text.Lines[0].Gap : null;
+
+    private static string Newer(string origin, string current, string incoming) => incoming != origin ? incoming : current;
+
+    private static string[] GapsByBaseLine(TextLines origin, TextLines other, List<LineHunk> hunks)
+    {
+        var gaps = origin.Lines.Select(l => l.Gap).ToArray();
+        int at = 0, shift = 0;
+        foreach (var hunk in hunks.Append(new LineHunk(gaps.Length, gaps.Length, [])))
+        {
+            for (; at < hunk.BaseStart; at++)
+                // The last line has no gap; that says nothing about the lines the other side keeps after it.
+                if (other.Lines[at + shift].Gap is { Length: > 0 } gap) gaps[at] = gap;
+            at = hunk.BaseEnd;
+            shift += hunk.Replacement.Length - (hunk.BaseEnd - hunk.BaseStart);
+        }
+        return gaps;
+    }
+
+    private readonly record struct LineHunk(int BaseStart, int BaseEnd, TextLine[] Replacement)
+    {
+        internal bool Inserts => BaseStart == BaseEnd;
+    }
+
+    private static bool Precedes(LineHunk a, LineHunk b) =>
+        a.BaseStart < b.BaseStart || (a.BaseStart == b.BaseStart && a.BaseEnd < b.BaseEnd);
+
+    private static bool EndsWithLines(TextLine[] full, TextLine[] suffix) =>
+        suffix.Length <= full.Length && SameText(full.AsSpan(full.Length - suffix.Length), suffix);
+
+    private static void AppendSlice(List<TextLine> target, TextLine[] source, int from, int to)
+    {
+        for (var i = from; i < to && i < source.Length; i++) target.Add(source[i]);
+    }
+
+    private static bool StartsWithLines(TextLine[] full, TextLine[] prefix) =>
+        prefix.Length <= full.Length && SameText(full.AsSpan(0, prefix.Length), prefix);
+
+    private static bool SameText(ReadOnlySpan<TextLine> a, ReadOnlySpan<TextLine> b)
+    {
+        for (var i = 0; i < a.Length; i++)
+            if (!SameText(a[i], b[i])) return false;
+        return true;
+    }
+
+    private static bool SameText(TextLine a, TextLine b) => string.Equals(a.Text, b.Text, StringComparison.Ordinal);
+
+    private static List<LineHunk> DiffHunks(TextLine[] baseLines, TextLine[] otherLines)
+    {
+        var m = baseLines.Length;
+        var n = otherLines.Length;
+        var prefix = 0;
+        while (prefix < m && prefix < n && SameText(baseLines[prefix], otherLines[prefix]))
+            prefix++;
+        var suffix = 0;
+        while (suffix < m - prefix && suffix < n - prefix &&
+               SameText(baseLines[m - 1 - suffix], otherLines[n - 1 - suffix]))
+            suffix++;
+
+        var midM = m - prefix - suffix;
+        var midN = n - prefix - suffix;
+        var matches = new List<(int B, int O)>(prefix + suffix);
+        for (var i = 0; i < prefix; i++) matches.Add((i, i));
+
+        if (midM > 0 && midN > 0 && (long)midM * midN <= 1_000_000)
+        {
+            var dp = new int[midM + 1, midN + 1];
+            for (var i = midM - 1; i >= 0; i--)
+            {
+                for (var j = midN - 1; j >= 0; j--)
+                {
+                    if (SameText(baseLines[prefix + i], otherLines[prefix + j]))
+                        dp[i, j] = dp[i + 1, j + 1] + 1;
+                    else
+                        dp[i, j] = Math.Max(dp[i + 1, j], dp[i, j + 1]);
+                }
+            }
+            int bi = 0, oi = 0;
+            while (bi < midM && oi < midN)
+            {
+                if (SameText(baseLines[prefix + bi], otherLines[prefix + oi]))
+                {
+                    matches.Add((prefix + bi, prefix + oi));
+                    bi++;
+                    oi++;
+                }
+                else if (dp[bi + 1, oi] >= dp[bi, oi + 1]) bi++;
+                else oi++;
+            }
+        }
+        for (var k = suffix - 1; k >= 0; k--)
+            matches.Add((m - 1 - k, n - 1 - k));
+
+        var hunks = new List<LineHunk>();
+        var bPos = 0;
+        var oPos = 0;
+        for (var k = 0; k <= matches.Count; k++)
+        {
+            var bLim = k < matches.Count ? matches[k].B : m;
+            var oLim = k < matches.Count ? matches[k].O : n;
+            if (bLim > bPos || oLim > oPos)
+                hunks.Add(new LineHunk(bPos, bLim, otherLines[oPos..oLim]));
+            bPos = bLim + 1;
+            oPos = oLim + 1;
+        }
+        return hunks;
+    }
 
     internal static int CountRunes(string? text)
     {

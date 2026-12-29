@@ -132,6 +132,55 @@ export function shiyeSourceKeySeedData() {
   }
 }
 
+export function shiyeManuscriptSeedData() {
+  return {
+    schema: 2,
+    manuscripts: [
+      {
+        id: 'ms_mountain_notes01',
+        title: '山谷读书札记',
+        author: '拾页合成作者',
+        summary: '合成三卷书稿样例，覆盖人写、模型写与模型写经人修改三种来源标记与上次发布稿空占位。',
+        coverColor: 'qingliu',
+        sourceBookId: 'bk_valley_alpha001',
+        createdAt: '2026-12-28T09:00:00Z',
+        updatedAt: '2026-12-28T09:00:00Z',
+        lastPublished: null,
+        volumes: [
+          {
+            id: 'vol_mountain_0001',
+            title: '第一卷·冬日书单',
+            createdAt: '2026-12-28T09:00:00Z',
+            updatedAt: '2026-12-28T09:00:00Z',
+            paragraphs: [
+              { id: 'p_m_v1_0001', text: '甲本记录：《山中来信》《纸上风物》《冬夜茶话》。', provenance: 'human' },
+              { id: 'p_m_v1_0002', text: '本周五晚举办读书会，入场限十二人，需提前留座。', provenance: 'model' }
+            ]
+          },
+          {
+            id: 'vol_mountain_0002',
+            title: '第二卷·展架陈列',
+            createdAt: '2026-12-28T09:05:00Z',
+            updatedAt: '2026-12-28T09:05:00Z',
+            paragraphs: [
+              { id: 'p_m_v2_0001', text: '靠窗第一层陈列自然博物与地方志，门口置借阅卡与铅笔。', provenance: 'model_edited' }
+            ]
+          },
+          {
+            id: 'vol_mountain_0003',
+            title: '第三卷·霜降补记',
+            createdAt: '2026-12-28T09:10:00Z',
+            updatedAt: '2026-12-28T09:10:00Z',
+            paragraphs: [
+              { id: 'p_m_v3_0001', text: '院中桂树于霜降前一周开花，茶室留有干桂一罐。', provenance: 'human' }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+
 export function shiyeSeed() {
   const folder = mkdtempSync(join(tmpdir(), 'longe-shiye-'))
   try {
@@ -150,6 +199,9 @@ export function shiyeSeed() {
     const sourceKeyData = shiyeSourceKeySeedData()
     const sourceKeySeedFile = join(folder, 'shiye-source-key-books.json')
     writeFileSync(sourceKeySeedFile, JSON.stringify(sourceKeyData, null, 2) + '\n')
+    const manuscriptData = shiyeManuscriptSeedData()
+    const manuscriptSeedFile = join(folder, 'shiye-manuscript-seed.json')
+    writeFileSync(manuscriptSeedFile, JSON.stringify(manuscriptData, null, 2) + '\n')
     // One-character corrupted sample for R-9 migration corruption interception tests.
     const corruptedSeedFile = join(folder, 'shiye-corrupted-draft.json')
     writeFileSync(corruptedSeedFile, rawJson.replace('"books":', '"bookx":'))
@@ -163,12 +215,14 @@ export function shiyeSeed() {
       legacyPackage: packed.file,
       seedFile,
       sourceKeySeedFile,
+      manuscriptSeedFile,
       corruptedSeedFile,
       interface: 'longe.resource.read@1',
       captureInterface: 'longe.note.capture@1',
       writeInterface: 'longe.resource.write@1',
       books: data.books.map(b => ({ id: b.id, name: b.name, noteCount: b.notes.length })),
       sourceKeyBooks: sourceKeyData.books.map(b => ({ id: b.id, name: b.name, sourceKey: b.sourceKey, noteCount: b.notes.length })),
+      manuscripts: manuscriptData.manuscripts.map(m => ({ id: m.id, title: m.title, coverColor: m.coverColor, volumeCount: m.volumes.length })),
       sentinels: {
         authorizedBookId: 'bk_valley_alpha001',
         sameNameUnauthorizedBookId: 'bk_valley_beta0002',

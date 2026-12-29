@@ -40,6 +40,7 @@ public sealed class ResourceGrantTests : IDisposable
         public string ConsentDigest { get; set; } = new('c',64);
         public bool DuplicateIds { get; set; }
         public bool Usable { get; set; } = true;
+        public bool Failing { get; set; }
         public string StatusCode { get; set; } = "OK";
         public bool Wired { get; set; } = true;
         public bool SupportsSearch { get; set; }
@@ -98,6 +99,7 @@ public sealed class ResourceGrantTests : IDisposable
         public Task<ExternalResourceItemResult> ReadItemAsync(string providerKey, long expectedGeneration, string containerId, string itemId, int? start, int? end, Func<bool>? stillAllowed, CancellationToken token)
         {
             ReadItemCalls++;
+            if (Failing) throw new DeskError("PROVIDER_FAILED");
             if (!Usable) throw new DeskError("PROVIDER_STOPPED");
             if (!RemoteVisible || containerId != "bk_alpha" || itemId != "nt_a1")
                 return Task.FromResult(new ExternalResourceItemResult(null, null, ""));
@@ -126,6 +128,7 @@ public sealed class ResourceGrantTests : IDisposable
                 if (stillAllowed?.Invoke() == false) throw new DeskError("REVOKED");
                 return res;
             }
+            if (Failing) throw new DeskError("PROVIDER_FAILED");
             if (!Usable) throw new DeskError("PROVIDER_STOPPED");
             if (!RemoteVisible || containerId != "bk_alpha")
                 return new ExternalResourceSearchResult(null, [], null, Sensitivity);
@@ -738,6 +741,72 @@ public sealed class ResourceGrantTests : IDisposable
         // Step 5: stopped provider -> authorized book gets PROVIDER_STOPPED; unauthorized book stays indistinguishable "(MISSING)"!
         Assert.Contains("PROVIDER_STOPPED", outputs[8]);
         Assert.Equal(outputs[0], outputs[9]);
+    }
+
+    [Fact]
+    public async Task M15_08_ProviderFailureIsNotReportedAsMissing()
+    {
+        var bridge = new MockBridge { SupportsSearch = true, SupportsRange = true, Failing = true, Sensitivity = "public" };
+        List<string> outputs = [];
+        var asked = false;
+        var model = new OneShotToolModel(q =>
+        {
+            outputs.AddRange(q.Messages.Where(m => m.Role == "tool").Select(m => m.Content ?? "").Skip(outputs.Count));
+            if (asked) return new Completion("完成。", [], new(1, 1));
+            asked = true;
+            return new Completion("", [
+                new ToolCall("f1", "search_resource", """{"resourceId":"bk_alpha","query":"甲"}"""),
+                new ToolCall("f2", "read_resource_item", """{"resourceId":"bk_alpha","itemId":"nt_a1"}"""),
+                new ToolCall("f3", "search_resource", """{"resourceId":"bk_beta","query":"密"}""")
+            ], new(1, 1));
+        });
+        await using var desk = new AgentDesk(Binding(bridge), [model], workspaceTools: false);
+        var sid = NewSession(desk);
+        Call(desk, "resourceGrant", new { session = sid, providerKey = bridge.AppKey, choice = await Choice(desk, sid), resourceId = "bk_alpha", resourceLabel = "山谷书店" }, true);
+        desk.Invoke("draft", Elem(new { session = sid, version = 0L, text = "服务出错" }), false);
+        var snap = Call(desk, "snapshot", new { session = sid, after = 0 });
+        desk.Invoke("submit", Elem(new { session = sid, request = Wire.Id(), expected = snap.GetProperty("seq").GetInt64(), draftVersion = snap.GetProperty("draftVersion").GetInt64(), revision = snap.GetProperty("revision").GetString(), model = "practice", text = "服务出错" }), false);
+        await WaitIdleAsync(desk, sid);
+
+        Assert.Equal(3, outputs.Count);
+        Assert.Contains("PROVIDER_FAILED", outputs[0]);
+        Assert.Contains("PROVIDER_FAILED", outputs[1]);
+        // The other book is refused before the provider is asked, so its answer does not change.
+        Assert.Contains("\"(MISSING)\"", outputs[2]);
+        Assert.DoesNotContain("PROVIDER_FAILED", outputs[2]);
+    }
+
+    [Fact]
+    public async Task M15_08_WholeReadSaysWhatWasCutOrLeftOut()
+    {
+        var bridge = new MockBridge { Sensitivity = "public", HoldNextRead = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        bridge.HoldNextRead.SetResult(new ExternalResourceReadResult(
+            new ExternalResourceContainer("bk_alpha", "山谷书店", 3, "2026-12-25T09:00:00Z"),
+            [
+                new ExternalResourceItem("nt_a1", "甲", "", "d1", "全文", ""),
+                new ExternalResourceItem("nt_a2", "乙", "", "d2", "半", "", Truncated: true)
+            ], "book", "public"));
+        string? output = null;
+        var model = new OneShotToolModel(q =>
+        {
+            output = q.Messages.LastOrDefault(m => m.Role == "tool")?.Content;
+            return output == null
+                ? new Completion("", [new ToolCall("r1", "read_resource", """{"resourceId":"bk_alpha"}""")], new(1, 1))
+                : new Completion("完成。", [], new(1, 1));
+        });
+        await using var desk = new AgentDesk(Binding(bridge), [model], workspaceTools: false);
+        var sid = NewSession(desk);
+        Call(desk, "resourceGrant", new { session = sid, providerKey = bridge.AppKey, choice = await Choice(desk, sid), resourceId = "bk_alpha", resourceLabel = "山谷书店" }, true);
+        desk.Invoke("draft", Elem(new { session = sid, version = 0L, text = "整本读取" }), false);
+        var snap = Call(desk, "snapshot", new { session = sid, after = 0 });
+        desk.Invoke("submit", Elem(new { session = sid, request = Wire.Id(), expected = snap.GetProperty("seq").GetInt64(), draftVersion = snap.GetProperty("draftVersion").GetInt64(), revision = snap.GetProperty("revision").GetString(), model = "practice", text = "整本读取" }), false);
+        await WaitIdleAsync(desk, sid);
+
+        using var doc = JsonDocument.Parse(output!);
+        var items = doc.RootElement.GetProperty("items");
+        Assert.False(items[0].TryGetProperty("truncated", out _));
+        Assert.True(items[1].GetProperty("truncated").GetBoolean());
+        Assert.Equal(1, doc.RootElement.GetProperty("omittedItems").GetInt32());
     }
 
     [Fact]

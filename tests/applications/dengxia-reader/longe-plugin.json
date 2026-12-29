@@ -30,9 +30,10 @@
       "interface": "longe.resource.read@1",
       "operations": [
         { "name": "listContainers", "effect": "read", "input": [], "output": ["containers"] },
-        { "name": "listItems", "effect": "read", "input": ["containerId"], "output": ["container", "items"] },
-        { "name": "readContainer", "effect": "read", "input": ["containerId"], "output": ["container", "items", "digest"] },
-        { "name": "readItem", "effect": "read", "input": ["containerId", "itemId"], "output": ["container", "item", "digest"] }
+        { "name": "listItems", "effect": "read", "input": ["containerId"], "output": ["container", "items", "sensitivity"] },
+        { "name": "readContainer", "effect": "read", "input": ["containerId"], "output": ["container", "items", "digest", "sensitivity"] },
+        { "name": "readItem", "effect": "read", "input": ["containerId", "itemId", "start", "end"], "output": ["container", "item", "digest", "range", "totalLength", "nextStart", "sensitivity"] },
+        { "name": "search", "effect": "read", "input": ["containerId", "query", "cursor"], "output": ["container", "hits", "nextCursor", "sensitivity"] }
       ]
     }
   ],

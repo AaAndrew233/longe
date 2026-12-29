@@ -895,3 +895,30 @@ import Formal
 #print axioms Formal.AppAccounts.invalid_grant_signs_out_triple
 #print axioms Formal.AppAccounts.invalid_target_and_scope_keep_master
 #print axioms Formal.AppAccounts.network_error_keeps_master
+
+-- M15-11 (#339 Part 1) Manuscript Paragraph Provenance Monotonicity & Single-Volume Diff-Card Merging (Shiye R-17, R-18)
+#print axioms Formal.ManuscriptProvenance.merge_comm
+#print axioms Formal.ManuscriptProvenance.merge_assoc
+#print axioms Formal.ManuscriptProvenance.merge_idem
+#print axioms Formal.ManuscriptProvenance.merge_rank
+#print axioms Formal.ManuscriptProvenance.merge_preserves_model_involvement_left
+#print axioms Formal.ManuscriptProvenance.merge_preserves_model_involvement_right
+#print axioms Formal.ManuscriptProvenance.merge_human_iff
+#print axioms Formal.ManuscriptProvenance.split_preserves_provenance
+#print axioms Formal.ManuscriptProvenance.split_never_returns_human
+#print axioms Formal.ManuscriptProvenance.split_then_merge_roundtrip
+#print axioms Formal.ManuscriptProvenance.userEdit_model_becomes_modelEdited
+#print axioms Formal.ManuscriptProvenance.userEdit_never_returns_human
+#print axioms Formal.ManuscriptProvenance.userPasteInto_never_returns_human
+#print axioms Formal.ManuscriptProvenance.userNew_always_human
+#print axioms Formal.ManuscriptProvenance.accepted_modelInsert_is_model
+#print axioms Formal.ManuscriptProvenance.unaccepted_modelInsert_none
+#print axioms Formal.ManuscriptProvenance.accepted_modelEdit_human_becomes_modelEdited
+#print axioms Formal.ManuscriptProvenance.accepted_modelEdit_never_returns_human
+#print axioms Formal.ManuscriptProvenance.unaccepted_modelEdit_no_change
+#print axioms Formal.ManuscriptProvenance.step_monotonic_no_return_to_human
+#print axioms Formal.ManuscriptProvenance.trace_monotonic_no_return_to_human
+#print axioms Formal.ManuscriptProvenance.acceptance_scenario_insert_edit_split
+#print axioms Formal.ManuscriptProvenance.same_volume_in_turn_merges_into_single_card
+#print axioms Formal.ManuscriptProvenance.over_size_merge_denied
+#print axioms Formal.ManuscriptProvenance.different_turn_or_volume_creates_new_card
