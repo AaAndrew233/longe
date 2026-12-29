@@ -638,15 +638,16 @@ def browser():
     run(["python3","-B","build/check-results.py","app-accounts.xml"])
     if len(list(ET.parse(output("app-accounts.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing M15 #331 app-accounts browser checks")
-    # Host F-20 / S-82..S-84 / R-56 / R-87..R-89 (M15 #334). Fragment sanitizer DOMParser + Dengxia minimal reader,
-    # full install precheck, local mock service, pointer registry & owner binding, capacity refusal & offline UI.
+    # Host F-20 / S-82..S-84 / R-56 / R-87..R-89 (M15 #334) & #336 Part 2 (S-22, host/S-54, workbench/S-89, A-47):
+    # Fragment sanitizer DOMParser, Dengxia minimal reader, full install precheck, local mock service,
+    # pointer registry & owner binding, capacity refusal, offline UI, and longe.resource.read@1 search + ranged read E2E.
     run(["node","--test","--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "dengxia-app.xml"),
-         "tests/browser/fragment-sanitizer.test.mjs","tests/browser/dengxia-app.test.mjs"],
+         "tests/browser/fragment-sanitizer.test.mjs","tests/browser/dengxia-app.test.mjs","tests/browser/dengxia-read-search.test.mjs"],
         env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
     run(["python3","-B","build/check-results.py","dengxia-app.xml"])
-    if len(list(ET.parse(output("dengxia-app.xml")).iter("testcase"))) < 2:
-        raise ValueError("Missing M15 #334 fragment sanitizer & dengxia-app browser checks")
+    if len(list(ET.parse(output("dengxia-app.xml")).iter("testcase"))) < 3:
+        raise ValueError("Missing M15 #334/#336 fragment sanitizer, dengxia-app & dengxia-read-search browser checks")
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
                  "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
                  "agent-liupei-agent-1024","agent-liupei-agent-702",
