@@ -33,6 +33,8 @@
 
 ### Workbench / Agent
 
+- [293-refused-field-scope.md](293-refused-field-scope.md) — 来源隔离、部分输出与推理档位固化（PR #293）
+
 - [003-turn-check-interrupted-exit-zero-and-redraw-error.md](003-turn-check-interrupted-exit-zero-and-redraw-error.md) — 宿主中断后未闭合工具误报「均退出 0」与「只读」，无答复回合重绘核对卡抛 `NotFoundError`（PR #162）
 
 ### Workbench / UI
