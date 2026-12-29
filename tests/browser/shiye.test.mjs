@@ -100,6 +100,17 @@ test('M6 #136 + M15 #332 / Bundled Shiye worker, legacy migration, 300k note, cl
   })
 
   const page = await ctx.newPage()
+  let pauseNextChunk
+  await page.routeWebSocket(/.*/, ws => {
+    const server = ws.connectToServer()
+    ws.onMessage(message => {
+      const data = pauseNextChunk && JSON.parse(String(message))
+      if (data?.operation === 'note' && JSON.parse(data.input).from > 0) {
+        pauseNextChunk(() => server.send(message))
+        pauseNextChunk = null
+      } else server.send(message)
+    })
+  })
   await page.goto(readFileSync(env.LONGE_TEST_FILE, 'utf8'))
   await page.locator('#developerBadge').waitFor()
 
@@ -257,7 +268,6 @@ test('M6 #136 + M15 #332 / Bundled Shiye worker, legacy migration, 300k note, cl
   await write(rivalFrame, '，乙处添')
   await press(rival, rivalFrame.locator('#saveBtn'))
   await rivalFrame.locator('#status').getByText('已保存').waitFor()
-  await rival.close()
   await press(page, shFrame.locator('#saveBtn'))
   await shFrame.locator('#status').getByText('两份都留').waitFor()
   assert.equal(await bodyOf(shFrame), '原文，甲处添')
@@ -273,6 +283,22 @@ test('M6 #136 + M15 #332 / Bundled Shiye worker, legacy migration, 300k note, cl
     kept.add(await bodyOf(shFrame))
   }
   assert.deepEqual(kept, new Set(['原文，甲处添', '原文，乙处添']))
+
+  // R-2 / A-21: another window replaces both ends between two reads of the same note.
+  const longRow = frame => frame.locator('#noteList .rowItem').filter({ hasText: '三十万字书稿' })
+  await press(rival, longRow(rivalFrame))
+  await rivalFrame.locator('#noteChars').getByText('300,006 字').waitFor()
+  const revised = '新版' + longText + '第一句第二句末尾'
+  await rivalFrame.locator('#noteBody').fill(revised)
+  const paused = new Promise(resolve => { pauseNextChunk = resolve })
+  await press(page, longRow(shFrame))
+  const resume = await paused
+  await press(rival, rivalFrame.locator('#saveBtn'))
+  await rivalFrame.locator('#status').getByText('已保存').waitFor()
+  resume()
+  await shFrame.locator('#status').getByText('已保存').waitFor()
+  assert.ok(await bodyOf(shFrame) === revised, 'Opening a note must never mix two versions')
+  await rival.close()
 
   async function setTheme(target, toDark) {
     await target.locator('#arrange').click()
