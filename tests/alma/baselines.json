@@ -794,8 +794,10 @@
         281,
         282
       ],
-      "status": "实现中（PR #293；钉版后上游新增，落地移植正则须署名）",
-      "portedTargets": []
+      "status": "实现中（PR #293；已登记移植正则与 MIT 署名）",
+      "portedTargets": [
+        "runtime/workbench/Longe.Agent.Core/RefusedFieldFallback.cs"
+      ]
     },
     {
       "path": "electron/refusedParamsFallback.test.ts",
@@ -807,8 +809,10 @@
       "issues": [
         282
       ],
-      "status": "实现中（PR #293；钉版后上游新增，落地移植向量须署名）",
-      "portedTargets": []
+      "status": "实现中（PR #293；已登记移植向量与 MIT 署名）",
+      "portedTargets": [
+        "tests/Longe.Agent.Core.Tests/RefusedFieldFallbackTests.cs"
+      ]
     },
     {
       "path": "electron/reasoning-replay.ts",
