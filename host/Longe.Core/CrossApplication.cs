@@ -72,11 +72,14 @@ public sealed partial class ApplicationCenter
     /// <summary>M4-25. Registered experimental interfaces. This Longe registers none yet; tests register their own.</summary>
     internal IReadOnlyCollection<string> Registered { get; init; } = Admission.Registered;
 
-    // R-11, R-22. Only this Longe's facts, never another application's.
+    // R-11, R-22, R-77. Only this Longe's facts, never another application's.
     private HostFacts Facts()
     {
         var current = Volatile.Read(ref mode);
-        return new HostFacts(current.On,Registered,Admission.Registry);
+        return new HostFacts(current.On,Registered,Admission.Registry)
+        {
+            LoopbackOrigins = CurrentLoopbackOrigins(),
+        };
     }
 
     private DeveloperModeRecord ReadMode() => DeveloperModeRecord.Read(home);

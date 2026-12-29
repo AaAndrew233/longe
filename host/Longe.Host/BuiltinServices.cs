@@ -34,7 +34,10 @@ internal sealed class BuiltinServices : IApplicationServices
     private static readonly Supply[] Supplies=
     [
         // D-78. The skill library.
-        new(()=>Resource("Longe.SkillLibraryCatalog"),()=>Resource("Longe.SkillLibraryProgram"),()=>Resource("Longe.RetiredSkillLibraryIdentities"),ApplicationCenter.LibraryInterface)
+        new(()=>Resource("Longe.SkillLibraryCatalog"),()=>Resource("Longe.SkillLibraryProgram"),()=>Resource("Longe.RetiredSkillLibraryIdentities"),ApplicationCenter.LibraryInterface),
+        // M15-5 (#332), M15-8/M15-9 (#333), M15-10 (#338), D-116. Shiye Notes with worker & private directory,
+        // default wired to workbench for longe.resource.read@1, longe.note.capture@1 and longe.resource.write@1 (R-35).
+        new(()=>Resource("Longe.ShiyeCatalog"),()=>Resource("Longe.ShiyeProgram"),()=>Resource("Longe.RetiredShiyeIdentities"),Longe.Core.Admission.ResourceReadInterface,Longe.Core.Admission.NoteCaptureInterface,Longe.Core.Admission.ResourceWriteInterface)
     ];
 
     private readonly string homeDir;
@@ -47,6 +50,8 @@ internal sealed class BuiltinServices : IApplicationServices
     // M6 #136, D-105. Host-trusted bridge for longe.resource.read@1 wired providers. Only bundled workbench gets it.
     internal Func<string,long,ILibrarySource>? LibrarySource { get; set; }
     internal Func<string,long,IExternalResourceBridge>? ResourceBridge { get; set; }
+    // M15 #334 (R-56, R-87). Live pointer kind registry bound to registered publisher fingerprints.
+    internal Func<ReferenceRegistry>? ReferenceRegistryProvider { get; set; }
     private readonly string effects;
     private readonly string providers;
     private readonly string applications;
@@ -445,6 +450,7 @@ internal sealed class BuiltinServices : IApplicationServices
                 ..binding.Earlier.Select(e=>new EarlierStore(e.Identity,e.Store))]) : null,
             bundled ? Accepted(binding.Owner.Identity,binding.Earlier.Select(e=>e.Identity)) : null)
             {Storage=storage==null ? null : new Gate(storage),
+             ReferenceRegistryProvider=currentWorkbench ? ReferenceRegistryProvider : null,
              ReferenceResolver=currentWorkbench && rearview!=null ? ReadPublicReference : null,
              Rearview=rearview==null ? null : new RearviewSinkAdapter(rearview),
              UserInstructionsDir=currentWorkbench ? userInstructionsDir : null,
@@ -492,6 +498,9 @@ internal sealed class BuiltinServices : IApplicationServices
         public Task<object> ConsolidateMemoryAsync(JsonElement input,CancellationToken token)=>
             bound.Desk.ConsolidateMemoryAsync(input,token);
         public Task<object> ResourceContainersAsync(JsonElement input,CancellationToken token)=>bound.Desk.ResourceContainersHostAsync(input,token);
+        public Task<object> ResourceWriteContainersAsync(JsonElement input,CancellationToken token)=>bound.Desk.ResourceWriteContainersHostAsync(input,token);
+        public Task<object> ResourceWriteDecideAsync(JsonElement input,CancellationToken token)=>bound.Desk.ResourceWriteDecideHostAsync(input,token);
+        public Task<object> ResourceWriteReconcileAsync(JsonElement input,CancellationToken token)=>bound.Desk.ResourceWriteReconcileHostAsync(input,token);
         public Task<object> NoteReferencesAsync(JsonElement input,CancellationToken token)=>bound.Desk.NoteReferencesAsync(input,token);
         public async Task<object> ResolveReferenceAsync(JsonElement input,CancellationToken token)=>await bound.Desk.ResolveReferenceAsync(input,token).ConfigureAwait(false);
         public Task<object> SubmitWithReferencesAsync(JsonElement input,CancellationToken token)=>bound.Desk.SubmitWithReferencesAsync(input,token);

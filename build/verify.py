@@ -154,6 +154,12 @@ def unit():
         raise ValueError("Missing ROUTES.md EndpointDataSource contract gate")
     if sum(name.startswith("Longe.Host.Tests.JsonContractTests.") for name in names) < 9:
         raise ValueError("Missing generated JSON compatibility cases")
+    if sum(name.startswith("Longe.Host.Tests.AppNetworkTests.") for name in names) < 11:
+        raise ValueError("Missing M15 #330 application network egress cases")
+    if sum(name.startswith("Longe.Host.Tests.AppAccountTests.") for name in names) < 11:
+        raise ValueError("Missing M15 #331 remote account slot cases")
+    if sum(name.startswith("Longe.Host.Tests.ShiyeManuscriptTests.") for name in names) < 2:
+        raise ValueError("Missing M15 #339 Part 1 Shiye manuscript container & provenance cases")
     return {"passed": passed, "injectionCases": len(binding), "crossEndCases": len(cross_end),
             "nestedCases": len(nested), "viewCases": len(views), "handoff": sorted(required),
             "takenFromReuse": ported, "wired": wired, "backgroundPrograms": len(programs), "bundled": len(bundled)}
@@ -286,15 +292,17 @@ def formal():
     if len(reins_cases) != 1422 or len(reins_replays) != len(reins_cases) or len(set(reins_replays)) != len(reins_cases):
         raise ValueError("Incomplete or duplicate liupei reins replay")
     m4 = {}
-    # Host F-12 (D-99) is checked with them: it widens the same admission and answers the same wirings.
-    for file, cls, expected in (("admission-vectors.json", "AdmissionFormalVectorTests", 660),
+    # Host F-12 (D-99), M15 #330 (R-77..R-81), and M15 #331 (R-82..R-86, D-118, D-119).
+    for file, cls, expected in (("admission-vectors.json", "AdmissionFormalVectorTests", 718),
+                                ("app-network-vectors.json", "AppNetworkFormalVectorTests", 87),
+                                ("app-accounts-vectors.json", "AppAccountsFormalVectorTests", 51),
                                 ("memory-selection-vectors.json", "MemorySelectionFormalVectorTests", 40),
                                 ("dependencies-vectors.json", "DependenciesFormalVectorTests", 459),
                                 ("developer-mode-vectors.json", "DeveloperModeFormalVectorTests", 158),
                                 ("local-agent-vectors.json", "LocalAgentFormalVectorTests", 376),
                                 ("memory-delivery-vectors.json", "MemoryDeliveryFormalVectorTests", 64),
-                                ("wiring-vectors.json", "WiringFormalVectorTests", 274),
-                                ("references-vectors.json", "ReferencesFormalVectorTests", 308),
+                                ("wiring-vectors.json", "WiringFormalVectorTests", 285),
+                                ("references-vectors.json", "ReferencesFormalVectorTests", 374),
                                 ("library-skill-vectors.json", "LibrarySkillFormalVectorTests", 40),
                                 ("app-worker-vectors.json", "AppWorkerFormalVectorTests", 1209),
                                 ("remote-access-vectors.json", "RemoteAccessFormalVectorTests", 333)):
@@ -318,11 +326,11 @@ def formal():
     cold_review_runs = [r.attrib["testName"] for r in cases if "ColdReviewFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(cold_review_cases) != 308 or len(cold_review_runs) != len(cold_review_cases) or len(set(cold_review_runs)) != len(cold_review_cases):
         raise ValueError("Incomplete or duplicate cold-review replay")
-    # M6 #136, D-105. External read-only resource grant & one-time receipt decision core.
+    # M6 #136, D-105, M15 #336. External read-only resource grant (including search & code-point range) decision core.
     resource_grant = (ROOT / "formal/vectors/resource-grant-vectors.json").read_bytes()
     resource_grant_cases = json.loads(resource_grant)["vectors"]
     resource_grant_runs = [r.attrib["testName"] for r in cases if "ResourceGrantFormalVectorTests.MatchesLean" in r.attrib["testName"]]
-    if len(resource_grant_cases) != 432 or len(resource_grant_runs) != len(resource_grant_cases) or len(set(resource_grant_runs)) != len(resource_grant_cases):
+    if len(resource_grant_cases) != 1240 or len(resource_grant_runs) != len(resource_grant_cases) or len(set(resource_grant_runs)) != len(resource_grant_cases):
         raise ValueError("Incomplete or duplicate resource-grant replay")
     # D-104 (#242). M13 Team Host isolation, materialization, revocation, zero reverse-RPC, invites & CAS.
     team_host = (ROOT / "formal/vectors/team-host-vectors.json").read_bytes()
@@ -349,13 +357,22 @@ def formal():
     org_runs = [r.attrib["testName"] for r in cases if "SessionOrganizationFormalVectorTests.MatchesLean" in r.attrib["testName"]]
     if len(org_cases) != 140 or len(org_runs) != len(org_cases) or len(set(org_runs)) != len(org_cases):
         raise ValueError("Incomplete or duplicate session-organization replay")
-    # #228 / R-56 / A-102: shared C#/JS reference parser parity vectors.
+    # #228 / #334 / #339 / R-56 / R-87 / R-88 / A-102 / A-142 / A-144: shared C#/JS reference parser + Lean parse/owner replay,
+    # fragment sanitizer whitelist parity, local fake Dengxia server unit checks, and Shiye manuscript provenance JS replay.
     run(["node", "--test", "--test-reporter=junit",
-         "--test-reporter-destination=" + str(OUT / "references-js.xml"), "tests/references.test.mjs"])
+         "--test-reporter-destination=" + str(OUT / "references-js.xml"),
+         "tests/references.test.mjs", "tests/fragment-sanitizer.test.mjs", "tests/dengxia-mock.test.mjs",
+         "tests/shiye-provenance.test.mjs"])
     run(["python3", "-B", "build/check-results.py", "references-js.xml"])
     ref_js = len(list(ET.parse(output("references-js.xml")).iter("testcase")))
-    if ref_js < 5:
-        raise ValueError("Missing JS reference parser parity tests")
+    if ref_js < 139:
+        raise ValueError("Missing JS reference parser / fragment sanitizer / dengxia-mock / shiye-provenance parity tests")
+    # M15 #339 Part 1 / Shiye R-17..R-18 / A-50..A-52. Manuscript provenance monotonicity & same-volume card merge formal replay.
+    ms_prov = (ROOT / "formal/vectors/manuscript-provenance-vectors.json").read_bytes()
+    ms_prov_cases = json.loads(ms_prov)["vectors"]
+    ms_prov_runs = [r.attrib["testName"] for r in cases if "ManuscriptProvenanceFormalVectorTests.MatchesLean" in r.attrib["testName"]]
+    if len(ms_prov_cases) != 128 or len(ms_prov_runs) != len(ms_prov_cases) or len(set(ms_prov_runs)) != len(ms_prov_cases):
+        raise ValueError("Incomplete or duplicate manuscript-provenance replay")
     rearview = (ROOT / "formal/vectors/rearview-vectors.json").read_bytes()
     rearview_cases = json.loads(rearview)["vectors"]
     rearview_runs = [r.attrib["testName"] for r in cases if "RearviewFormalVectorTests.MatchesLean" in r.attrib["testName"]]
@@ -380,8 +397,9 @@ def formal():
         raise ValueError("Incomplete or duplicate memory-policy replay")
     return {"passed":check_trx("model.trx", count + len(inputs) + len(driver) + len(views_inputs) + len(protocol_inputs) + len(liupei_cases)
                                + len(storage_inputs) + len(reins_cases) + m4_total + len(turn_check_cases) + len(cold_review_cases)
-                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + 3),
+                               + len(team_host_cases) + len(resource_grant_cases) + worker_total + collab_total + len(memory_policy_cases) + len(rearview_cases) + len(org_cases) + len(ms_prov_cases) + 3),
             "collaboration":collab_vectors,
+            "manuscriptProvenanceVectors":len(ms_prov_cases), "manuscriptProvenanceSha256":sha256(ms_prov).hexdigest(),
             "resourceGrantVectors":len(resource_grant_cases), "resourceGrantSha256":sha256(resource_grant).hexdigest(),
             "referencesJsParity": ref_js,
             "worker":worker_vectors,
@@ -594,6 +612,20 @@ def browser():
     run(["python3","-B","build/check-results.py","shiye-pointers.xml"])
     if len(list(ET.parse(output("shiye-pointers.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing Shiye pointer references browser check")
+    # M15 #333, M15-8, M15-9. Workbench one-click note capture into Shiye, sourceKey grouping, rewire/reinstall, incognito & rebind.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "note-capture.xml"),"tests/browser/note-capture.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","note-capture.xml"])
+    if len(list(ET.parse(output("note-capture.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing M15 note capture browser check")
+    # M15 #339 Part 1, Shiye F-10 / S-23..S-25 / R-16..R-18. Manuscript container, notebook deep copy, provenance evolution, single-card merge & zero-network E2E.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "manuscript.xml"),"tests/browser/manuscript.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","manuscript.xml"])
+    if len(list(ET.parse(output("manuscript.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing M15 #339 Part 1 Shiye manuscript browser check")
     # D-106 / F-14 / S-91..S-94 (#261). Session groups, custom tags, preferred target, top bar, @ cross-quoting,
     # pending intent, detached window, two-window STALE and broken catalog degradation on the prebuilt Host.
     run(["node","--test","--test-reporter=junit",
@@ -609,6 +641,30 @@ def browser():
     run(["python3","-B","build/check-results.py","remote-access.xml"])
     if len(list(ET.parse(output("remote-access.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing remote access UI checks")
+    # Host F-18 / S-73..S-75 / R-77..R-81 (M15 #330). App network allowlist, window.Longe.request, preview/detail/reconfirm.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "app-network.xml"),"tests/browser/app-network.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","app-network.xml"])
+    if len(list(ET.parse(output("app-network.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing M15 #330 app-network browser checks")
+    # Host F-19 / S-76..S-81 / R-82..R-86 (M15 #331, D-118, D-119). Remote account slots, Kestrel loopback login, trusted 账户 page.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "app-accounts.xml"),"tests/browser/app-accounts.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","app-accounts.xml"])
+    if len(list(ET.parse(output("app-accounts.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing M15 #331 app-accounts browser checks")
+    # Host F-20 / S-82..S-84 / R-56 / R-87..R-89 (M15 #334) & #336 Part 2 (S-22, host/S-54, workbench/S-89, A-47):
+    # Fragment sanitizer DOMParser, Dengxia minimal reader, full install precheck, local mock service,
+    # pointer registry & owner binding, capacity refusal, offline UI, and longe.resource.read@1 search + ranged read E2E.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "dengxia-app.xml"),
+         "tests/browser/fragment-sanitizer.test.mjs","tests/browser/dengxia-app.test.mjs","tests/browser/dengxia-read-search.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","dengxia-app.xml"])
+    if len(list(ET.parse(output("dengxia-app.xml")).iter("testcase"))) < 3:
+        raise ValueError("Missing M15 #334/#336 fragment sanitizer, dengxia-app & dengxia-read-search browser checks")
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
                  "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
                  "agent-liupei-agent-1024","agent-liupei-agent-702",
@@ -639,6 +695,11 @@ def browser():
                  "shiye-app-light","shiye-app-dark","shiye-grant-light","shiye-grant-dark",
                  # M6 #229. Shiye @note: picker, PROVIDER_STOPPED prompt and isolated listing, light and dark.
                  "shiye-pointers-light","shiye-pointers-dark",
+                 # M15 #333. Workbench one-click note capture, trusted rewire/incognito modals, and Shiye rebind UI, light and dark.
+                 "note-capture-workbench-light","note-capture-workbench-dark","note-capture-shiye-rebind-light",
+                 "note-capture-rewire-modal-light","note-capture-incognito-modal-light",
+                 # M15 #339 Part 1. Shiye manuscript container & paragraph provenance editor, light and dark.
+                 "manuscript-editor-light","manuscript-editor-dark",
                  # M4, S-19..S-24. Developer mode, packing, dependencies and refusals, light and dark.
                  "developer-dialog-1120","developer-empty-390","developer-preview-1120","developer-refused-1120",
                  "developer-dependencies-1120","developer-dependencies-390","developer-depended-1120","developer-close-1120",

@@ -48,7 +48,7 @@ function buildTrace(events,s){
   }
   for(const entry of events){
     const e=entry.item,k=e.kind,doc=e.document
-    if(k==='review'||k==='plan'||k==='actionReview'||k==='projectPlanReview')approvals++
+    if(k==='review'||k==='plan'||k==='actionReview'||k==='projectPlanReview'||k==='resourceWriteProposed')approvals++
     if(k==='summary')summaries++
     if(k==='receipt'&&e.task&&doc?.state==='published')published.add(e.task)
     if(k==='rating'){ratings.set(e.references[0],e.text);continue}
@@ -189,8 +189,14 @@ function buildTrace(events,s){
         k==='workspaceDiff'?'工作区对账 · '+(e.workspaceDiff?.gitAvailable?(e.workspaceDiff.changedPaths?.length||0)+' 处变动':'非 Git 目录'):
         '偏离归因 · '+(e.text||'')
       add(entry,k==='hostVerifyResult'&&e.code==='TOOL_FAILED'?'error':'context',label,turn,{code:e.code})
-    }else if(['grant','revoke','route','project','access','erased'].includes(k) || k==='retry' && e.code==='SOURCE_SWITCH'){
+    }else if(['grant','revoke','route','project','access','erased','resourceWriteGrant','resourceWriteRevoked'].includes(k) || k==='retry' && e.code==='SOURCE_SWITCH'){
       add(entry,'context',e.text||e.project||'项目',k==='retry'?turn:null,{sources:e.sources,code:e.code})
+    }else if(['resourceWriteProposed','resourceWriteAccepted','resourceWriteApplied','resourceWriteRejected','resourceWriteVoided','resourceWriteUnknown','resourceWriteReconciled'].includes(k)){
+      const card=e.resourceWriteCard
+      const summary=card
+        ?`${stepLabels[k]||k} · ${card.appName}/${card.containerName}/${card.afterTitle} (${card.itemId}) · 提议者 ${card.proposer} · 决定 ${card.decision}`
+        :(e.text||stepLabels[k]||k)
+      add(entry,k==='resourceWriteUnknown'?'error':'decision',summary,turn,{code:e.code,params:card?{cardId:card.cardId,containerId:card.containerId,itemId:card.itemId,proposer:card.proposer,beforeDigest:card.beforeDigest,proposedDigest:card.proposedDigest,newDigest:card.newDigest,decision:card.decision}:undefined})
     }else if(['approvedPlan','revisePlan','projectPlanReview','projectPlanAccepted','reviseProjectPlan','projectPlanAmendReview','projectPlanAmended','reviseProjectPlanAmend','actionReview','actionApproved','actionDenied','question','answered','declined','published','confirmed','stopping','stopped','failed','interrupt','attemptFailed','answer','plan'].includes(k)){
       const issue=['failed','interrupt','attemptFailed'].includes(k)
       add(entry,issue?'error':k==='answer'||k==='plan'?'assistant':'decision',
@@ -227,6 +233,6 @@ function searchable(row){
     row.providerRequestId,row.providerTraceId,
     row.index&&'请求 #'+row.index,row.turn&&'第 '+row.turn.number+' 轮',
     ...row.events.map(e=>[e.item.text,e.item.kind,stepLabels[e.item.kind],noteLabels[e.item.kind],e.item.model,
-      e.item.code,e.item.providerRequestId,e.item.providerTraceId,JSON.stringify(e.item.sources),...(e.item.attachments||[]).map(f=>f.name),JSON.stringify(e.item.document),JSON.stringify(e.item.usage)].join(' ')),
+      e.item.code,e.item.providerRequestId,e.item.providerTraceId,JSON.stringify(e.item.sources),...(e.item.attachments||[]).map(f=>f.name),JSON.stringify(e.item.document),JSON.stringify(e.item.resourceWriteCard),JSON.stringify(e.item.usage)].join(' ')),
     JSON.stringify(row.options),JSON.stringify(row.params),JSON.stringify(row.result)].join('\n').toLocaleLowerCase()
 }

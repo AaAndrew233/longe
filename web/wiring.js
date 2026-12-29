@@ -90,7 +90,7 @@ export function createWiring({ session, ended, open = url => new WebSocket(url),
       return
     }
     if (frame.kind === 'call') {
-      page.deliver({ id: frame.id, interface: frame.interface, operation: frame.operation, input: JSON.parse(frame.input) })
+      page.deliver({ id: frame.id, interface: frame.interface, operation: frame.operation, input: JSON.parse(frame.input), callerIdentity: frame.callerIdentity ?? null })
       return
     }
     const call = page.calls.get(frame.id)
