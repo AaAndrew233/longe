@@ -160,6 +160,8 @@ def unit():
         raise ValueError("Missing M15 #331 remote account slot cases")
     if sum(name.startswith("Longe.Host.Tests.ShiyeManuscriptTests.") for name in names) < 2:
         raise ValueError("Missing M15 #339 Part 1 Shiye manuscript container & provenance cases")
+    if sum(name.startswith("Longe.Host.Tests.NoteCaptureTests.A5") for name in names) < 2:
+        raise ValueError("Missing M15 #337 highlights auto-capture & separate lane cases")
     return {"passed": passed, "injectionCases": len(binding), "crossEndCases": len(cross_end),
             "nestedCases": len(nested), "viewCases": len(views), "handoff": sorted(required),
             "takenFromReuse": ported, "wired": wired, "backgroundPrograms": len(programs), "bundled": len(bundled)}
@@ -721,6 +723,16 @@ def browser():
     run(["python3","-B","build/check-results.py","dengxia-app.xml"])
     if len(list(ET.parse(output("dengxia-app.xml")).iter("testcase"))) < 3:
         raise ValueError("Missing M15 #334/#336 fragment sanitizer, dengxia-app & dengxia-read-search browser checks")
+    # Shiye F-11 / S-27..S-29 / R-19..R-20 / A-55..A-62 (M15 #337):
+    # Dengxia highlights & notes auto-capture into Shiye dedicated highlights lane, personal commentary isolation,
+    # revoke & backfill confirmation, offline queue replay, and 200-item queue ceiling.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "highlights-capture.xml"),
+         "tests/browser/highlights-capture.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","highlights-capture.xml"])
+    if len(list(ET.parse(output("highlights-capture.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing M15 #337 highlights-capture browser checks")
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
                  "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
                  "taskboard-1024-light","taskboard-1024-dark","taskboard-702-light","taskboard-702-dark","taskboard-390-light",
@@ -757,6 +769,8 @@ def browser():
                  # M15 #333. Workbench one-click note capture, trusted rewire/incognito modals, and Shiye rebind UI, light and dark.
                  "note-capture-workbench-light","note-capture-workbench-dark","note-capture-shiye-rebind-light",
                  "note-capture-rewire-modal-light","note-capture-incognito-modal-light",
+                 # M15 #337. Dengxia highlights wiring confirm modal & Shiye highlights lane (light and dark).
+                 "highlights-wiring-confirm-light","highlights-shiye-light","highlights-shiye-dark",
                  # M15 #339 Part 1. Shiye manuscript container & paragraph provenance editor, light and dark.
                  "manuscript-editor-light","manuscript-editor-dark",
                  # M4, S-19..S-24. Developer mode, packing, dependencies and refusals, light and dark.
