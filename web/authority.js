@@ -1497,9 +1497,12 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
       const isCreate=data.mode==='create'
       const pct=Math.round((data.changeRatio||0)*100)
       const deltaSign=data.charDelta>0?'+':''
+      const mergedNote=(data.mergedEdits||1)>1?` · 已合并本卷 ${data.mergedEdits} 次提议`:''
+      const spotCount=data.change?.spots?.length||0
+      const spotNote=!isCreate&&spotCount>1?` · 共 ${spotCount} 处改动`:''
       const charText=isCreate
         ?`新增条目 · 共 ${data.afterChars} 字（+${data.afterChars} 字）`
-        :`原文 ${data.beforeChars} 字 → 改后 ${data.afterChars} 字（${deltaSign}${data.charDelta} 字 · 约改动 ${pct}%）`
+        :`原文 ${data.beforeChars} 字 → 改后 ${data.afterChars} 字（${deltaSign}${data.charDelta} 字 · 约改动 ${pct}%${spotNote}${mergedNote}）`
       const statusText=statusLabels[data.status]||data.status
       const headMeta=node('div',null,'changeMeta')
       const headTop=node('div',null,'changeMetaTop')
@@ -1570,7 +1573,7 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
             renderCard(refreshed,res?.message||null)
           },'secondary',true),
           button('接受并写入',async()=>{
-            const res=await call('resourceWriteDecide',{session,cardId:data.cardId,accept:true})
+            const res=await call('resourceWriteDecide',{session,cardId:data.cardId,accept:true,proposedDigest:data.proposedDigest})
             if(res?.ok&&res.status==='applied'){finish(true);return}
             const refreshed=await call('resourceWriteCard',{session,cardId:data.cardId})
             renderCard(refreshed,res?.message||null)

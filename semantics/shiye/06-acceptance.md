@@ -51,6 +51,13 @@
 | A-45 | 分段读取中途条目内容变更导致整条摘要变化时，后续分段立即被拒（`DIGEST_CHANGED`），绝不把两版内容拼在一起。 | `ResourceGrantFormalVectorTests` + `ResourceGrantTests` |
 | A-46 | 搜索与分段读答复带密级（公开 `Public`、受限 `Confidential`、缺省按 `Secret`）并在交付模型前核对外发授权；出处指针由 Longe 按已授权容器与返回范围拼接，忽略提供方自写指针；提供方未启动答复 `PROVIDER_STOPPED`；撤权后迟到结果不交付；停用再启用须重授权。 | `ResourceGrantTests` + `ShiyeResourceTests` |
 | A-47 | 灯下最小阅读应用与假服务接入 `longe.resource.read@1`（含搜索、分段读、跳转原段与远端不可见变 `(MISSING)`）。 | 待 `#334` 合并后于 `#336` 第 2 个 PR 实现并验收（当前未验证） |
+| A-48 | 书稿语义包（`T-19..T-22`、`F-10`、`S-23..S-26`、`R-16..R-18`、`A-48..A-54`）定稿，`Formal.ManuscriptProvenance` Lean 模型、公理审计（零 `sorry`）、确定性向量生成与 C#（`Longe.Shiye.Worker`）+ JS（`apps/shiye/provenance.js`）双端全量向量回放一致。 | `formal/gate/formal-gate.sh` + `ManuscriptProvenanceFormalVectorTests` + `tests/shiye-provenance.test.mjs` |
+| A-49 | 书稿与笔记本并列存储（书名、署名、简介、封面配色、有序分卷、每卷正文与 `lastPublished` 占位，不留每次差异历史）；从笔记本生成独立书稿副本后修改书稿，原笔记本逐字不变；R-43 导出包含书稿文件与人可读全文。 | `ShiyeManuscriptTests` + `tests/browser/manuscript.test.mjs` |
+| A-50 | 补写段落接受后记为 `model`（模型写）；用户改动模型段落任一字后记为 `model_edited`（模型写经人修改）；拆成两段后两段均非 `human`；并段按 `human < model_edited < model` 取最靠近模型的一种（绝不退回 `human`）；粘贴新段按 `human` 记且界面明示「按操作记」；工作进程拒绝降级伪造。 | `ManuscriptProvenanceFormalVectorTests` + `tests/shiye-provenance.test.mjs` + `ShiyeManuscriptTests` + `tests/browser/manuscript.test.mjs` |
+| A-51 | Agent 对书稿同一卷提出多处修改（含同轮多次提议改同一卷）合并为该卷一张差异卡；未接受（待决、拒绝、撤权）时书稿正文与来源零变更；接受后原人写修改段变 `model_edited`、未动人写段保持 `human`、新增段记 `model`。 | `ResourceWriteTests` + `ShiyeManuscriptTests` + `tests/browser/manuscript.test.mjs` |
+| A-52 | 打开书稿与切换编辑分卷零自动模型任务、零网络请求（真实浏览器网络监听与模型回环计数均为 0）。 | `tests/browser/manuscript.test.mjs` |
+| A-53 | 书稿容器无缝接入 `#336` 只读接口（`listContainers`、`listItems`、`readContainer`、Unicode 码点分段 `readItem`、`search`）与 `#338` 写入差异接口；`./lg data seed shiye` 补上书稿合成样例。 | `ShiyeManuscriptTests` + `tests/lg.test.mjs` |
+| A-54 | 书稿试排、清洗预览、Host 按文件代发与随附灯下排版技能（`#339` 第 2 部分）。 | 待 `#339` 第 2 个 PR 实现并验收（当前未验证） |
 
 ## 明确未覆盖（留给后续 M6 任务）
 
