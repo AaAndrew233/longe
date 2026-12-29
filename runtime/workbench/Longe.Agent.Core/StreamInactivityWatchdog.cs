@@ -344,6 +344,14 @@ public sealed class StreamInactivityWatchdog : IDisposable
 
             var threshold = isKeepalive ? options.KeepaliveDeadTimeout!.Value : options.MainTimeout;
             var armedAt = isKeepalive ? keepaliveArmedAt : mainArmedAt;
+            // D-108. Change cannot retract a callback already queued before a frame.
+            var remaining = threshold - (clock.GetUtcNow() - armedAt);
+            if (remaining > TimeSpan.Zero)
+            {
+                var timer = isKeepalive ? keepaliveTimer : mainTimer;
+                timer?.Change(remaining > threshold ? threshold : remaining, Timeout.InfiniteTimeSpan);
+                return;
+            }
             var blockedInWindow = stallMonitor.BlockedDurationSince(armedAt);
             var totalBlockedMs = (long)Math.Round(stallMonitor.BlockedDurationSince(startedAt).TotalMilliseconds);
 

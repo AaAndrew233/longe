@@ -30,6 +30,9 @@ public sealed class StreamWatchdogTests
             return timer;
         }
 
+        public Action CaptureCallback(TimeSpan due) =>
+            timers.Single(timer => timer.NextFire == utcNow + due).Invoke;
+
         public void Advance(TimeSpan delta)
         {
             if (delta < TimeSpan.Zero)
@@ -107,6 +110,27 @@ public sealed class StreamWatchdogTests
                 return ValueTask.CompletedTask;
             }
         }
+    }
+
+    [Theory]
+    [InlineData(false, 60)]
+    [InlineData(true, 30)]
+    public void QueuedTimeoutAfterDataFrameHonorsNewDeadline(bool keepalive, int seconds)
+    {
+        var clock = new FakeClock();
+        using var stall = new LocalStallMonitor(clock);
+        using var dog = new StreamInactivityWatchdog(
+            StreamWatchdogPolicy.FromSettings(AgentGuardSettings.Default, false, clock, stall));
+        dog.Start();
+        if (keepalive) dog.OnKeepalive();
+        var queued = clock.CaptureCallback(TimeSpan.FromSeconds(seconds));
+        clock.Advance(TimeSpan.FromSeconds(seconds - 1));
+        dog.OnDataFrame();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        queued();
+        Assert.False(dog.Token.IsCancellationRequested);
+        clock.Advance(TimeSpan.FromSeconds(seconds - 1));
+        Assert.True(dog.Token.IsCancellationRequested);
     }
 
     [Fact]
