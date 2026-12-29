@@ -86,4 +86,6 @@ import Formal.AppAccounts
 import Formal.AppAccountsVectors
 import Formal.ManuscriptProvenance
 import Formal.ManuscriptProvenanceVectors
+import Formal.WorkbenchModules
+import Formal.WorkbenchModulesVectors
 import Formal.MaterialCard

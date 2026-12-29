@@ -29,6 +29,12 @@ const drops = {
   narrowed:'使用方改成了只接一个提供方'
 }
 
+const TERMINAL_IFACE = 'longe.workbench.terminal@1'
+const WORKBENCH_MODULES = {
+  'longe.workbench.models@1': '模型配置',
+  'longe.workbench.usage@1': '用量与额度',
+  'longe.workbench.terminal@1': '终端'
+}
 const quoted = party => '「' + party.name + '」'
 // The provider that was agreed to. While an application uses its own part, that is the one that is out (R-34).
 const agreed = row => row.idle ?? (row.own ? null : row.provider)
@@ -224,6 +230,8 @@ export function createWirings({ api,node,button,icon,rows,modal,close,notice,rep
   }
 
   function actions(row,{ leave,compact,after } = {}) {
+    // M5 R-91, D-71 third point. Terminal replacement is closed until workbench R-23 is revised.
+    if (row.interface === TERMINAL_IFACE) return []
     const out = []
     const add = (label,about,fn) => {
       const b = button(label,fn,'secondary')
@@ -269,7 +277,8 @@ export function createWirings({ api,node,button,icon,rows,modal,close,notice,rep
     meta.append('接口 ',node('span',row.interface,'mono'),' · 操作 ',node('span',row.scope.join('、'),'mono'))
     body.append(head,meta)
     const why = []
-    if (!options.compact && row.idle) why.push(words(row).join('') + '接替它的' + quoted(row.idle) + '停下时，' + quoted(row.user) + '先用自己带着的。')
+    if (row.interface === TERMINAL_IFACE) why.push('终端暂不开放接替。')
+    else if (!options.compact && row.idle) why.push(words(row).join('') + '接替它的' + quoted(row.idle) + '停下时，' + quoted(row.user) + '先用自己带着的。')
     else if (!options.compact || !['OK','PROVIDER_STOPPED','NO_APP'].includes(row.code)) why.push(...words(row))
     if (!provider && !row.own && !only) why.push(row.candidates.length ? '可以接：' + row.candidates.map(c => c.name).join('、') + '。' :
       '还没有安装开放这个接口的应用。')
@@ -371,6 +380,8 @@ export function createWirings({ api,node,button,icon,rows,modal,close,notice,rep
         head.append(node('span',line.by.name),node('span','从','wireVerb'),node('span',line.own ? '自己带着的' : line.from.name),
           node('span','换成','wireVerb'),node('span',review.application.name))
         const meta = node('div',null,'relationMeta')
+        if (Object.hasOwn(WORKBENCH_MODULES,line.interface))
+          meta.append('接替工作台的「' + WORKBENCH_MODULES[line.interface] + '」 · ')
         if (!line.own) meta.append('现在的发布者 ',publisherOf(line.from.publisher),' · ')
         meta.append('接口 ',node('span',line.interface,'mono'))
         body.append(head,meta)

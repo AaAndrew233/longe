@@ -364,6 +364,7 @@ public sealed partial class AgentDesk
         }
         CancelConsolidation(s.Id);
         view.ApplyRoute(grant,s.Seq,references);
+        modelReselectPending.Remove(s.Id);
         if (model is GroupModel && input.Model!=previousModel) freshGroups.Add(s.Id);
         else if (input.Model!=previousModel) freshGroups.Remove(s.Id);
         return new RouteResultView(s.Seq,grant.Revision,snapshot.ToStamp());

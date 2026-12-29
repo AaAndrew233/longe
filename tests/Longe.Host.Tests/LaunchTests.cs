@@ -74,6 +74,7 @@ public sealed partial class CenterScenarios
         Assert.True(services.Retired("ai.longe.workbench@442953d16421498e55c6add456c60430cf5de0d5f3657decda33ac4d98ab958b"));
         Assert.True(services.Retired("ai.longe.workbench@70b4f876aa75377a370f54cce9e5d9dd2e4155825b3305787c98025c17451c7f"));
         Assert.True(services.Retired("ai.longe.workbench@02ef45fa1443017016a23dd0056c2a8c924182fb6a81e40fd71a0601b0e58ae5"));
+        Assert.True(services.Retired("ai.longe.workbench@936139f6e68103ea9262a07fc329f39f3035d73b7a988d8066eec9e62c73e325"));
         Assert.True(services.Retired("ai.longe.workbench@579ccb2a8e55d63de55ccea69f594f56f1309331f9cca2d4bbf5e3c31d12aeed"));
         Assert.True(services.Retired("ai.longe.workbench@0070d912bbcfceec1e7be4ce4857496a6234bae68e55e018e44a5a72f9d49943"));
         Assert.True(services.Retired("ai.longe.workbench@71476cd2d0f31774585355cd934381a4d311cf88210371be2158ced6f4d959dd"));

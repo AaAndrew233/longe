@@ -145,7 +145,10 @@ def unit():
                 "A33_HandoffSharesEventInputsWithDsh",
                 "A33_HandoffReloadsTheTrustedFileAndRestoresAfterFailure",
                 "R33_Usage_route_enforces_ui_client_lease_size_limit_and_revocation",
-                "A64_OnlyTheOwnersWindowConfirmsAndOnlyItsOwnPagesReachTheSocket"}
+                "A64_OnlyTheOwnersWindowConfirmsAndOnlyItsOwnPagesReachTheSocket",
+                "A149_A150_A151_A152_A153_ReplaceableModuleLifecycleAndNotifications",
+                "A154_TerminalTakeoverIsHardRefusedBeforeConfirmation",
+                "A155_EmbeddedModuleViewsEnforceTripleLivenessAndPerAppQuota"}
     actual = {row.attrib["testName"].split(".")[-1] for row in records
               if row.attrib["testName"].startswith("Longe.Host.Tests.CenterScenarios.")}
     if required - actual:
@@ -204,7 +207,8 @@ def workbench():
                   "NavigationTests", "SkillTests", "AttemptTests", "LiupeiTests", "LiupeiHarnessTests",
                   "HarnessProtocolTests", "DialogueTests", "ProjectToolsTests", "ProjectBrowserTests",
                   "AttachmentTests", "ShellCompletionTests", "UsageProviderTests", "UsageRuntimeTests",
-                  "UsageLinkTests", "RequisiteVarietyProbesTests", "DesktopMemoryTests", "DesktopMemoryQueryPlanTests"):
+                  "UsageLinkTests", "RequisiteVarietyProbesTests", "DesktopMemoryTests", "DesktopMemoryQueryPlanTests",
+                  "WorkbenchModuleResetTests"):
         if not any(("." + suite + ".") in name for name in names):
             raise ValueError(f"Missing workbench suite: {suite}")
     counts = {}
@@ -313,7 +317,8 @@ def formal():
                                 ("references-vectors.json", "ReferencesFormalVectorTests", 374),
                                 ("library-skill-vectors.json", "LibrarySkillFormalVectorTests", 40),
                                 ("app-worker-vectors.json", "AppWorkerFormalVectorTests", 1209),
-                                ("remote-access-vectors.json", "RemoteAccessFormalVectorTests", 333)):
+                                ("remote-access-vectors.json", "RemoteAccessFormalVectorTests", 333),
+                                ("workbench-modules-vectors.json", "WorkbenchModulesFormalVectorTests", 220)):
         raw = (ROOT / "formal/vectors" / file).read_bytes()
         rows = json.loads(raw)["vectors"]
         runs = [r.attrib["testName"] for r in cases if f"{cls}.MatchesLean" in r.attrib["testName"]]
@@ -747,6 +752,14 @@ def browser():
     run(["python3","-B","build/check-results.py","highlights-capture.xml"])
     if len(list(ET.parse(output("highlights-capture.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing M15 #337 highlights-capture browser checks")
+    # M5 #135, D-71, R-90..R-93, A-149..A-155. Replaceable workbench modules and terminal hard refusal.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "workbench-modules.xml"),"tests/browser/m5-workbench-modules.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","workbench-modules.xml"])
+    if len(list(ET.parse(output("workbench-modules.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing M5 replaceable workbench modules browser check")
+
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
                  "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
                  "taskboard-1024-light","taskboard-1024-dark","taskboard-702-light","taskboard-702-dark","taskboard-390-light",
@@ -788,6 +801,8 @@ def browser():
                  "highlights-wiring-confirm-light","highlights-shiye-light","highlights-shiye-dark",
                  # M15 #339 Part 1. Shiye manuscript container & paragraph provenance editor, light and dark.
                  "manuscript-editor-light","manuscript-editor-dark",
+                 # M5 #135. Replaceable workbench models module view (zero-secret fixture), light and dark at 1120 and 390.
+                 *(f"m5-models-replaced{tone}-{width}" for tone in ("","-dark") for width in (1120,390)),
                  # M4, S-19..S-24. Developer mode, packing, dependencies and refusals, light and dark.
                  "developer-dialog-1120","developer-empty-390","developer-preview-1120","developer-refused-1120",
                  "developer-dependencies-1120","developer-dependencies-390","developer-depended-1120","developer-close-1120",
@@ -1175,6 +1190,9 @@ result = {
                      "Longe Worker on a live PostgreSQL database",
                      "optional semantic vector enhancement against live external embedding clouds",
                      "a real Codex, Claude Code or pi program with an account",
+                     "secret-custody outbound proxy for third-party workbench module replacements (D-71 point 5)",
+                     "opening terminal replacement (workbench R-23 / open question 31)",
+                     "cross-app model invocation interface (M8 writing app / D-71 point 4)",
                      "#241 signed .app Sparkle upgrade keychain regression (awaiting #241 merge)",
                      "osx-x64 NativeAOT runtime execution (requires an Intel Mac, D-20)"],
     "steps": steps,
