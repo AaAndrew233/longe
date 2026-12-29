@@ -66,6 +66,7 @@ internal sealed record BundledSkillDescriptorPayload(string PackageHash, Bundled
 internal sealed record SkillCatalogDigestItem(string Id, string Version, string Digest);
 internal sealed record SkillCatalogDigestPayload(long Generation, string Package, SkillCatalogDigestItem[] Skills);
 internal sealed record SubmissionFingerprintPayload(string Identity, Submission Input);
+internal sealed record SteerFingerprintPayload(string Identity, string Kind, SteerInput Input);
 internal sealed record PlanExecFingerprintPayload(
     string Id, string ExecReqId, string Decision, string? Digest, AccessMode NextMode, string Model);
 internal sealed record QuestionGrantIdPayload(
@@ -101,7 +102,8 @@ internal sealed record ExportEvent(
     long? Generation, CapabilityStamp? Capability, AuthorizationProvenance? Provenance,
     ArtifactRef[]? Artifacts, TurnCheckpointRecord? Checkpoint, string? Executor,
     LiupeiOptions? MethodOptions, LiupeiCaseRecord? Liupei,
-    string[]? ReferencedUris, Longe.Agent.Core.Ports.SensitivityLevel? ReferenceWatermark);
+    string[]? ReferencedUris, Longe.Agent.Core.Ports.SensitivityLevel? ReferenceWatermark,
+    string? AnnouncedAction=null);
 internal sealed record ExportProjection(
     int Version, string Owner, string Session, long Sequence, string Digest, string Status,
     string Title, string Draft, AttachmentStamp[]? DraftAttachments, string Model, string Workspace,
@@ -245,6 +247,7 @@ internal sealed record SnapshotView(
     bool Authorized, bool ReadOnly, bool Archived, bool Pinned, Branch? Origin, bool HasTurns,
     int? Capacity, int? Reserve, bool Torn, string? Task, JobState? Phase, bool Orphan,
     DocumentFact? Document, DocumentFact[] Unresolved, bool Busy, string? Pending,
+    bool CanSteer, int SteerQueuedCount, int SteerQueueLimit,
     AskWaitView? Ask, PendingProjectPlanView? PendingProjectPlan,
     PendingProjectPlanAmendView? PendingProjectPlanAmend, ProjectPlanRecord? ActivePlan,
     string? Action, AccessMode? Access, string Agent, bool Folder, WorktreeCleanedView? WorktreeCleaned, string Stream, int StreamCursor,
@@ -270,6 +273,11 @@ internal sealed record LookupView(
     long? AcceptedSeq, JobState? Phase, long? TerminalSeq, string? TerminalCode,
     long? Generation, string? SnapshotId, DocumentFact[] Unresolved,
     string? PromotedGroupId, string? GroupAttachSkipped, long? OrgRevision);
+internal sealed record SteerLookupView(
+    string Request, string State, string SteerStatus, string? Task, long? DraftVersion, long Seq,
+    long AcceptedSeq, string? DeliveredStep, long? SettledSeq, string? NotDeliveredCode,
+    JobState? Phase, long? TerminalSeq, string? TerminalCode,
+    long? Generation, string? SnapshotId, DocumentFact[] Unresolved);
 internal sealed record WorktreeCleanedView(string ParentWorkspace, string Branch);
 internal sealed record BrowserEntryView(
     string? Id, string Name, string Path, string Kind, bool? Ignored, string? Why, string[]? Parents);
@@ -282,7 +290,7 @@ internal sealed record BrowserFindResultsView(
     string Workspace, BrowserEntryView[] Matches, bool Partial, int Tag);
 internal sealed record ProviderGroupSourceView(
     string Id, string Provider, string Model, bool Off, int Weight, string Tier, string? Effort,
-    string Name, string ProviderLabel, string[] Efforts, string? Block);
+    string Name, string ProviderLabel, string[] Efforts, string? Block, DateTimeOffset? Until=null);
 internal sealed record ProviderGroupHoursView(int From, int To, int[] Days, string Group, string? Name);
 internal sealed record ProviderGroupTraceView(
     string Id, string Name, string ProviderLabel, string State, string Why, DateTimeOffset? Until);
@@ -297,11 +305,13 @@ internal sealed record ProviderModelView(
     string Id, string Model, string Name, string? Description, int ContextWindow, int MaxTokens, int MaxImageDimension,
     string[] Input, string[] ReasoningEfforts, string? DefaultReasoningEffort, bool DefaultEnabled,
     bool Visible, bool Disabled, bool Enabled);
+internal sealed record RefusedFallbackView(string Route, string Model, string ModelName, string WireModel,
+    string[] Fields, JsonObject CompatPatch, bool UsageUnreported, string Notice);
 internal sealed record ProviderItemView(
     string Route, string Label, string? DisplayName, string Kind, string Api, string BaseUrl,
     string? DefaultBaseUrl, bool BaseUrlEditable, int MaxRetries, int? DefaultMaxImageDimension, string? Template, bool Suspended,
     string EgressTrustLevel, bool IsLoopback, bool HasCustomModels, bool HasCatalogDefault, int DisableOverrideCount, int VisibilityOverrideCount,
-    string Key, JsonNode? Profile, ProviderDiscoveryView? Discovery, ProviderModelView[] Models);
+    string Key, JsonNode? Profile, RefusedFallbackView[] RefusedFallbacks, ProviderDiscoveryView? Discovery, ProviderModelView[] Models);
 internal sealed record ProviderTemplateView(
     string Id, string Name, string Api, string BaseUrl, bool NeedsBaseUrl, bool BaseUrlEditable,
     bool RequiresApiKey, string? DocsUrl, string? RegionHint, int? DefaultMaxImageDimension, int Models, bool Added);
@@ -544,6 +554,8 @@ internal sealed record WorktreeChoiceView(bool Ok, string Choice, string? Branch
 [JsonSerializable(typeof(BundledSkillDescriptorPayload))]
 [JsonSerializable(typeof(SkillCatalogDigestPayload))]
 [JsonSerializable(typeof(SubmissionFingerprintPayload))]
+[JsonSerializable(typeof(SteerInput))]
+[JsonSerializable(typeof(SteerFingerprintPayload))]
 [JsonSerializable(typeof(PlanExecFingerprintPayload))]
 [JsonSerializable(typeof(QuestionGrantIdPayload))]
 [JsonSerializable(typeof(ProjectPlanGrantIdPayload))]
@@ -610,6 +622,7 @@ internal sealed record WorktreeChoiceView(bool Ok, string Choice, string? Branch
 [JsonSerializable(typeof(ReattachLiveResyncView))]
 [JsonSerializable(typeof(ReattachRecordedResyncView))]
 [JsonSerializable(typeof(LookupView))]
+[JsonSerializable(typeof(SteerLookupView))]
 [JsonSerializable(typeof(BrowserUnavailableView))]
 [JsonSerializable(typeof(BrowserFilesView))]
 [JsonSerializable(typeof(BrowserFailureView))]
