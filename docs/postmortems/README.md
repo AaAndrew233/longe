@@ -28,6 +28,8 @@
 
 ### Workbench / UI
 
+- [313-lead-legion-json.md](313-lead-legion-json.md) — 主干切换 JSON 源生成后，协作请求无法读写（PR #313）
+
 - [004-workbench-esc-stop-swallowed-during-submit-settle.md](004-workbench-esc-stop-swallowed-during-submit-settle.md) — 停止按钮已可点但发送收尾标记仍为真时第一次 `Esc` 被吞，需按三次才能停止（PR #201）
 
 ### Memory / AgentCore
