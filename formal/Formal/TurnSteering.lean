@@ -106,6 +106,7 @@ inductive AcceptVerdict where
 
 /-- R-2 / D-109. Pure steering admission decision before mutating the queue. -/
 def decideAccept (seen : SeenSteer) (executor : ExecutorKind) (slot : SteerSlot)
+    -- D-109: queueFull includes the capacity of the single draft used on return.
     (validBinding queueFull : Bool) : AcceptVerdict :=
   match seen with
   | .same => .replayed

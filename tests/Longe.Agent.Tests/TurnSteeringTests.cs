@@ -414,6 +414,12 @@ public sealed class TurnSteeringTests
         }));
         Assert.Equal("CONFLICT", conflict.Code);
 
+        // D-109: 第一条 + two line breaks + this input would exceed the return draft by one.
+        var tooLong = new string('文', 31996);
+        Assert.Equal("STEER_QUEUE_FULL", Assert.Throws<DeskError>(() => Steer(t, tooLong)).Code);
+        Assert.Equal(tooLong, t.Snapshot().GetProperty("draft").GetString());
+        Assert.Equal(1, t.Snapshot().GetProperty("steerQueuedCount").GetInt32());
+
         // Fill remaining 3 slots (queue cap = 4).
         var req2 = Wire.Id();
         var req3 = Wire.Id();
@@ -539,6 +545,11 @@ public sealed class TurnSteeringTests
             Attach(t1, "bug.png", "image/png", png);
             Attach(t1, "trace.log", Attachments.Text, txt);
             Steer(t1, "补发报错截图和日志");
+            // R-25 / D-109: two queued files plus nine more cannot return to one draft.
+            for (var i = 0; i < 9; ++i)
+                Attach(t1, $"extra-{i}.log", Attachments.Text, Encoding.UTF8.GetBytes($"line {i}"));
+            Assert.Equal("STEER_QUEUE_FULL", Assert.Throws<DeskError>(() => Steer(t1, "额外附件")).Code);
+            Assert.Equal(9, t1.Snapshot().GetProperty("attachments").GetArrayLength());
 
             release.TrySetResult();
             var done = await t1.Wait();

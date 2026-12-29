@@ -582,10 +582,8 @@ internal sealed class Journal(string root, string identity, TimeProvider clock,
             (storage==null || storage.AllowsChange))
         {
             var mergedText=string.Join("\n\n",pendingSteers.Select(st=>st.Text).Where(t=>t.Length>0));
-            if (mergedText.Length>32000) mergedText=mergedText[..32000];
             var mergedFiles=pendingSteers.SelectMany(st=>st.Attachments)
-                .GroupBy(f=>f.Id,StringComparer.Ordinal).Select(g=>g.First())
-                .Take(Attachments.MaxCount).ToArray();
+                .GroupBy(f=>f.Id,StringComparer.Ordinal).Select(g=>g.First()).ToArray();
             if (mergedText.Length>0 || mergedFiles.Length>0)
                 Append(session,new Note("draft",mergedText,Attachments:mergedFiles.Length==0 ? null : mergedFiles));
         }

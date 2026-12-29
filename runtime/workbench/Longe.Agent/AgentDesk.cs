@@ -780,6 +780,15 @@ public sealed partial class AgentDesk : IAsyncDisposable
     // R-2, R-3, R-16, R-17, R-25, R-51, D-109 (#278).
     // Admit an in-turn steering message for an active Longe Agent task without interrupting the current step,
     // without escalating authority/access/approvals, and with strict idempotency + queue cap.
+    private static bool FitsReturnedDraft(List<QueuedSteer> queue,string text,AttachmentStamp[] files)
+    {
+        if (queue.Count>=TurnSteeringCore.MaxQueue) return false;
+        var texts=queue.Select(st=>st.Text).Append(text).Where(t=>t.Length>0);
+        if (string.Join("\n\n",texts).Length>32000) return false;
+        var allFiles=queue.SelectMany(st=>st.Attachments).Concat(files).DistinctBy(f=>f.Id).ToArray();
+        return allFiles.Length<=Attachments.MaxCount && allFiles.Sum(f=>f.Size)<=Attachments.MaxTotal;
+    }
+
     private object Steer(SteerInput input)
     {
         var s=log.Read(input.Session);
@@ -810,7 +819,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
             input.DraftVersion==s.DraftVersion &&
             s.Draft==input.Text &&
             s.DraftFiles.Select(f=>f.Id).SequenceEqual(input.Attachments ?? []);
-        var queueFull=(matchedJob ? activeJob!.SteerQueue.Count : 0)>=TurnSteeringCore.MaxQueue;
+        // D-109: all queued inputs must fit in one draft on stop or restart.
+        var queueFull=matchedJob && !FitsReturnedDraft(activeJob!.SteerQueue,input.Text,s.DraftFiles);
         var verdict=TurnSteeringCore.DecideAccept(seen,execKind,slot,validBinding,queueFull);
         if (verdict==SteerAcceptVerdict.Replayed) return Lookup(new(s.Id,input.Request));
         if (verdict!=SteerAcceptVerdict.Accepted)

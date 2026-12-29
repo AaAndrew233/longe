@@ -403,10 +403,8 @@ public sealed partial class AgentDesk
         // R-16: Never overwrite an existing unsent draft (e.g. typed in another window).
         if (s.Draft.Length>0 || s.DraftFiles.Length>0) return;
         var mergedText=string.Join("\n\n",returnedSteers.Select(st=>st.Text).Where(t=>t.Length>0));
-        if (mergedText.Length>32000) mergedText=mergedText[..32000];
         var mergedFiles=returnedSteers.SelectMany(st=>st.Attachments)
-            .GroupBy(f=>f.Id,StringComparer.Ordinal).Select(g=>g.First())
-            .Take(Attachments.MaxCount).ToArray();
+            .GroupBy(f=>f.Id,StringComparer.Ordinal).Select(g=>g.First()).ToArray();
         if (mergedText.Length>0 || mergedFiles.Length>0)
             log.Append(s,new Note("draft",mergedText,Attachments:mergedFiles.Length==0 ? null : mergedFiles));
     }
