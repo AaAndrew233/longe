@@ -400,6 +400,12 @@ def formal():
             raise ValueError(f"Incomplete or duplicate replay of {file}")
         collab_vectors[file] = {"vectors": len(rows), "sha256": sha256(raw).hexdigest()}
     collab_total = sum(x["vectors"] for x in collab_vectors.values())
+    # S-13 / R-5. The replay enumerates all 64 permission rows in one test.
+    web_bytes = (ROOT / "formal/vectors/web-permission-vectors.json").read_bytes()
+    web_rows = json.loads(web_bytes)["vectors"]
+    web_runs = [r for r in cases if r.attrib["testName"].endswith("WebPermissionFormalVectorTests.ExhaustivePermissionMatrixMatchesLean")]
+    if len(web_rows) != 64 or len(web_runs) != 1:
+        raise ValueError("Missing web permission replay")
     # D-102, D-107 (#209, #210). Unified memory policy formal replay.
     memory_policy = (ROOT / "formal/vectors/memory-policy-vectors.json").read_bytes()
     memory_policy_cases = json.loads(memory_policy)["vectors"]
@@ -413,6 +419,7 @@ def formal():
             "manuscriptProvenanceVectors":len(ms_prov_cases), "manuscriptProvenanceSha256":sha256(ms_prov).hexdigest(),
             "resourceGrantVectors":len(resource_grant_cases), "resourceGrantSha256":sha256(resource_grant).hexdigest(),
             "referencesJsParity": ref_js,
+            "webPermissionVectors":len(web_rows), "webPermissionSha256":sha256(web_bytes).hexdigest(),
             "worker":worker_vectors,
             "memoryPolicyVectors":len(memory_policy_cases), "memoryPolicySha256":sha256(memory_policy).hexdigest(),
             "rearviewVectors":len(rearview_cases), "rearviewSha256":sha256(rearview).hexdigest(),
@@ -617,6 +624,13 @@ def browser():
         if len(list(ET.parse(output(result)).iter("testcase"))) < minimum:
             raise ValueError("Missing local/team isolation checks")
     for image in ("team-dual-light", "team-dual-dark", "team-public-390", "team-private-390", "team-no-model"):
+        output(image + ".png")
+    # S-13 / #310. Real desktop search settings and both approval scopes, with no live external requests.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "web-search.xml"),"tests/browser/web-search.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","web-search.xml"])
+    for image in ("web-search-light", "web-search-dark", "web-review-once", "web-review-session"):
         output(image + ".png")
     # M11 / D-102 (#215). Desktop unified memory dialog, dual-track notices, consolidation & archive restore.
     run(["node","--test","--test-reporter=junit",
