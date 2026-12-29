@@ -739,6 +739,12 @@ public sealed class TurnGuardsWatchdogRetryTests
         Assert.Equal(1, callsByHost["127.0.0.1:9101"]);
         Assert.Empty(t.Notes("retry"));
 
+        // D-108, D-107. Refusal at connect time delivered no memory to the provider.
+        var dead = Assert.IsType<RouteModel>(hub.Find("dead/m"));
+        var unsent = await Assert.ThrowsAsync<ModelError>(() => dead.BeginAsync(
+            new("s","j","1/1/x",Stage.Answer,"q",[new("user","q")],[],null,[]), _ => {}, default));
+        Assert.True(ProviderHub.WasNotSent(unsent));
+
         // Clear cooldown so dead/m is tried first in the group test.
         clock.Advance(TimeSpan.FromMinutes(2));
 
@@ -748,7 +754,7 @@ public sealed class TurnGuardsWatchdogRetryTests
         var r2 = await t.Wait();
         Assert.Equal("completed", r2.GetProperty("phase").GetString());
         Assert.Equal("备用源答复", t.Notes("answer").Last().GetProperty("text").GetString());
-        Assert.Equal(2, callsByHost["127.0.0.1:9101"]); // tried once for group
+        Assert.Equal(3, callsByHost["127.0.0.1:9101"]); // tried once for group
         Assert.Equal(1, callsByHost["127.0.0.1:9102"]);
         Assert.Contains(t.Notes("retry"), n => n.GetProperty("code").GetString() == "SOURCE_SWITCH");
         Assert.DoesNotContain(t.Notes("retry"), n => n.GetProperty("code").GetString() == "UNREACHABLE");

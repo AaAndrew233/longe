@@ -1214,8 +1214,12 @@ internal sealed class ProviderHub : IAsyncDisposable
             {
                 var classified=ProviderErrorClass.ClassifyException(hre);
                 if (classified.Code=="UNREACHABLE")
-                    throw new ModelError("UNREACHABLE",settled:true,
+                {
+                    var error=new ModelError("UNREACHABLE",settled:true,
                         detail:"连不上这个地址，请核对「模型提供方」中的服务地址，或确认本机服务已启动。");
+                    error.Data[BeforeTransport]=true;
+                    throw error;
+                }
                 throw new ModelError("TRANSPORT",true);
             }
             using (response)
