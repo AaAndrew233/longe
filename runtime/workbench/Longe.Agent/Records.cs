@@ -171,7 +171,7 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     string? ProviderRequestId=null,
     string? ProviderTraceId=null,
     // M15 #333 / #335. Authoritative material provenance attached to this turn (never parsed from model prose).
-    TurnMaterialSource[]? MaterialSources=null,
+    TurnMaterialSource[]? MaterialSources=null, SegmentStamp[]? Segments=null,
     // #232, #233 (CR-24..CR-33). Structured Lead coordinator and Legion squad events on the single Journal.
     LeadJournalEvent? LeadEvent=null,
     LegionJournalEvent? LegionEvent=null);
