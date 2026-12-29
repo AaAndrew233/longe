@@ -35,7 +35,7 @@ node tests/applications/dengxia-mock/server.mjs 17420
 
 - `POST /__mock/visibility`：`{ "bookId": "shanlin-jia", "visible": false }` — 运行中动态将某书改为不可见或恢复可见。
 - `POST /__mock/volume-text`：`{ "bookId": "shanlin-jia", "volumeId": "v2", "text" | "appendText" | "replace": ... }` — 运行中动态修改某卷正文并递增 `contentVersion`、重算 `contentDigest` 与 `codePointLength`，用于验证分段读取中途内容变更时摘要变化不把两版拼在一起。
-- `POST /__mock/mode`：`{ "mode": "normal" | "malicious" | "timeout", "timeoutMs": 36000 }` — 切换正常、恶意片段注入或超时模式。
+- `POST /__mock/mode`：`{ "mode": "normal" | "malicious" | "timeout" | "unavailable", "timeoutMs": 36000 }` — 切换正常、恶意片段注入、超时或服务出错（503）模式。
 - `GET /__mock/state`：查询当前模式、隐藏书目与最近请求记录。
 - `POST /__mock/reset`：恢复初始书目正文、可见性与状态。
 

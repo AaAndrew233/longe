@@ -548,8 +548,10 @@ public sealed partial class AgentDesk
                         candidate.Meta.InterfaceId, candidate.Meta.GrantId, data.Container.Id, data.Container.Name, digest),
                     data.Items.Select(i => new ResourceReadRow(
                         i.Id, i.Title, i.Body ?? "", i.Digest,
-                        ResourceGrantTools.BuildCitationPointer(EffectiveReferenceRegistry, candidate.Meta.AppIdentity, candidate.Meta.ResourceId, i.Id))).ToArray(),
-                    FormatSensitivityTag(sens)));
+                        ResourceGrantTools.BuildCitationPointer(EffectiveReferenceRegistry, candidate.Meta.AppIdentity, candidate.Meta.ResourceId, i.Id),
+                        i.Truncated ? true : null)).ToArray(),
+                    FormatSensitivityTag(sens),
+                    data.Container.ItemCount > data.Items.Length ? data.Container.ItemCount - data.Items.Length : null));
                 return (payload, [stamp], false, sens);
             }
         }
@@ -766,6 +768,10 @@ public sealed partial class AgentDesk
                 return (Wire.Text(new ResourceReadFailure(false, err.Code, "授权或应用版本在搜索期间已变化，迟到结果未交付。")), [], true, null);
             if (err.Code == "BAD_INPUT")
                 return (Wire.Text(new ResourceReadFailure(false, "BAD_INPUT", "搜索参数或续取游标无效。")), [], true, null);
+            // Only an authorized container gets this far, so saying the provider failed reveals nothing about others.
+            if (err.Code == "PROVIDER_FAILED")
+                return (Wire.Text(new ResourceReadFailure(false, "PROVIDER_FAILED",
+                    "提供方没能完成这次搜索，可能是暂时出错或参数无效；这不代表内容不存在。")), [], true, null);
             return (Wire.Text(new ResourceReadFailure(false, "(MISSING)", "(MISSING)")), [], true, null);
         }
         catch (OperationCanceledException)
@@ -903,6 +909,10 @@ public sealed partial class AgentDesk
                 return (Wire.Text(new ResourceReadFailure(false, err.Code, "授权或应用版本在读取期间已变化，迟到结果未交付。")), [], true, null);
             if (err.Code == "BAD_INPUT")
                 return (Wire.Text(new ResourceReadFailure(false, "BAD_INPUT", "分段读取范围参数无效或越界。")), [], true, null);
+            // Only an authorized container gets this far, so saying the provider failed reveals nothing about others.
+            if (err.Code == "PROVIDER_FAILED")
+                return (Wire.Text(new ResourceReadFailure(false, "PROVIDER_FAILED",
+                    "提供方没能完成这次读取，可能是暂时出错或参数无效；这不代表内容不存在。")), [], true, null);
             return (Wire.Text(new ResourceReadFailure(false, "(MISSING)", "(MISSING)")), [], true, null);
         }
         catch (OperationCanceledException)

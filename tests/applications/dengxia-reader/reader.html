@@ -856,6 +856,17 @@ function bookSensitivity(book) {
   return 'secret'
 }
 
+// Only an answer that says "you cannot see this" may become an empty container. A failing service is reported as a
+// failure, otherwise the agent would tell the user that an existing book does not exist.
+function visibleBody(res, ok) {
+  if ([401, 403, 404, 410].includes(res.status)) return null
+  if (res.status !== 200 || !res.data || !ok(res.data)) throw new Error('PROVIDER_FAILED')
+  return res.data
+}
+const isBook = d => Array.isArray(d.volumes)
+const isText = d => Boolean(d.parts?.[0])
+const volumeDigestOf = d => d.contentDigest || d.contentVersion || ''
+
 // M15 #336 (M15-4, Shiye R-3..R-8 / S-22). Complete longe.resource.read@1 provider on Dengxia pure-page app:
 // - Container = book, Item = volume; listContainers is reachable only by Host trusted authorization UI.
 // - Never supplies custom pointers (Longe Host assembles citation pointers from authorized container & range).
@@ -869,7 +880,7 @@ function registerResourceProvider() {
         assertAllowedFields(input, new Set())
         await refreshAccountAvailability()
         const res = await apiGet('/open/v1/books')
-        if (res.status !== 200 || !Array.isArray(res.data?.books)) return { containers: [] }
+        if (res.status !== 200 || !Array.isArray(res.data?.books)) throw new Error('PROVIDER_FAILED')
         const containers = []
         let room = RESOURCE_WIRE_ROOM
         for (const b of res.data.books) {
@@ -887,7 +898,7 @@ function registerResourceProvider() {
         if (!RESOURCE_ID_RE.test(bookId)) return { container: null, items: [] }
         await refreshAccountAvailability()
         const res = await apiGet(`/open/v1/books/${encodeURIComponent(bookId)}`)
-        if (res.status !== 200 || !res.data || !Array.isArray(res.data.volumes)) {
+        if (!visibleBody(res, isBook)) {
           return { container: null, items: [] }
         }
         const container = { id: res.data.id, name: res.data.title, itemCount: res.data.volumes.length, updatedAt: '' }
@@ -908,19 +919,21 @@ function registerResourceProvider() {
         if (!RESOURCE_ID_RE.test(bookId)) return { container: null, items: [], digest: '' }
         await refreshAccountAvailability()
         const res = await apiGet(`/open/v1/books/${encodeURIComponent(bookId)}`)
-        if (res.status !== 200 || !res.data || !Array.isArray(res.data.volumes)) {
+        if (!visibleBody(res, isBook)) {
           return { container: null, items: [], digest: '' }
         }
         const sensitivity = bookSensitivity(res.data)
         const container = { id: res.data.id, name: res.data.title, itemCount: res.data.volumes.length, updatedAt: '' }
-        const digest = res.data.volumes.map(v => v.contentDigest || v.contentVersion || '').join(',')
+        const digests = res.data.volumes.map(volumeDigestOf)
         const items = []
-        let room = RESOURCE_WIRE_ROOM - utf8Bytes(JSON.stringify(container)) - utf8Bytes(digest) - 512
-        for (const v of res.data.volumes) {
-          const volDigest = v.contentDigest || v.contentVersion || ''
+        let room = RESOURCE_WIRE_ROOM - utf8Bytes(JSON.stringify(container)) - utf8Bytes(digests.join(',')) - 512
+        for (const [index, v] of res.data.volumes.entries()) {
+          // The text answer carries its own version. A book edited after its catalogue was read must not have the new
+          // text labelled with the old digest.
+          let version = v
           const totalCp = Math.max(0, Number(v.codePointLength) || 0)
           const overhead = utf8Bytes(JSON.stringify({
-            id: v.id, title: v.title, updatedAt: '', digest: volDigest, contentDigest: v.contentDigest || '',
+            id: v.id, title: v.title, updatedAt: '', digest: volumeDigestOf(v), contentDigest: v.contentDigest || '',
             body: '', excerpt: '', truncated: true
           })) + 256
           let body = ''
@@ -931,9 +944,11 @@ function registerResourceProvider() {
               `/open/v1/books/${encodeURIComponent(bookId)}/${encodeURIComponent(v.id)}/text`,
               { parts: `0-${reqEnd}` }
             )
-            if (textRes.status !== 200 || !textRes.data?.parts?.[0]) {
+            if (!visibleBody(textRes, isText)) {
               return { container: null, items: [], digest: '' }
             }
+            version = textRes.data
+            digests[index] = volumeDigestOf(version)
             const raw = String(textRes.data.parts[0].text || '')
             const { slice, codePoints } = sliceToWireBudget(raw, Math.max(256, room - overhead))
             body = slice
@@ -945,8 +960,8 @@ function registerResourceProvider() {
             id: v.id,
             title: v.title,
             updatedAt: '',
-            digest: volDigest,
-            contentDigest: v.contentDigest || '',
+            digest: volumeDigestOf(version),
+            contentDigest: version.contentDigest || '',
             body,
             excerpt: clipCodePoints(body, 120),
             ...(truncated ? { truncated: true } : {})
@@ -956,7 +971,7 @@ function registerResourceProvider() {
           room -= rowBytes
           items.push(row)
         }
-        return { container, items, digest, sensitivity }
+        return { container, items, digest: digests.join(','), sensitivity }
       },
       readItem: async input => {
         const args = assertAllowedFields(input, new Set(['containerId', 'itemId', 'start', 'end']))
@@ -977,7 +992,7 @@ function registerResourceProvider() {
         }
         await refreshAccountAvailability()
         const bookRes = await apiGet(`/open/v1/books/${encodeURIComponent(bookId)}`)
-        if (bookRes.status !== 200 || !bookRes.data || !Array.isArray(bookRes.data.volumes)) {
+        if (!visibleBody(bookRes, isBook)) {
           return { container: null, item: null, digest: '' }
         }
         const vol = bookRes.data.volumes.find(v => v.id === volId)
@@ -997,7 +1012,7 @@ function registerResourceProvider() {
 
         if (startCp === targetEndCp) {
           const metaRes = await apiGet(`/open/v1/books/${encodeURIComponent(bookId)}/${encodeURIComponent(volId)}`)
-          if (metaRes.status !== 200 || !metaRes.data) return { container: null, item: null, digest: '' }
+          if (!visibleBody(metaRes, () => true)) return { container: null, item: null, digest: '' }
           const freshTotal = Math.max(0, Number(metaRes.data.codePointLength ?? listedTotal))
           if (startCp > freshTotal) throw new Error('BAD_INPUT')
           const wholeDigest = metaRes.data.contentDigest || metaRes.data.contentVersion || ''
@@ -1029,7 +1044,7 @@ function registerResourceProvider() {
           `/open/v1/books/${encodeURIComponent(bookId)}/${encodeURIComponent(volId)}/text`,
           { parts: `${startCp}-${reqEndCp}` }
         )
-        if (textRes.status !== 200 || !textRes.data?.parts?.[0]) {
+        if (!visibleBody(textRes, isText)) {
           return { container: null, item: null, digest: '' }
         }
         const freshTotal = Math.max(0, Number(textRes.data.codePointLength ?? listedTotal))
@@ -1103,7 +1118,7 @@ function registerResourceProvider() {
         }
         await refreshAccountAvailability()
         const bookRes = await apiGet(`/open/v1/books/${encodeURIComponent(bookId)}`)
-        if (bookRes.status !== 200 || !bookRes.data || !Array.isArray(bookRes.data.volumes)) {
+        if (!visibleBody(bookRes, isBook)) {
           return { container: null, hits: [], nextCursor: null }
         }
         const sensitivity = bookSensitivity(bookRes.data)
@@ -1116,8 +1131,8 @@ function registerResourceProvider() {
         const findQuery = { q: query, book: bookId, limit: String(RESOURCE_MAX_SEARCH_HITS) }
         if (cursor) findQuery.cursor = cursor
         const findRes = await apiGet('/open/v1/find', findQuery)
-        if (findRes.status === 404) return { container: null, hits: [], nextCursor: null }
-        if (findRes.status !== 200 || !Array.isArray(findRes.data?.hits)) throw new Error('BAD_INPUT')
+        if (findRes.status === 400) throw new Error('BAD_INPUT')
+        if (!visibleBody(findRes, d => Array.isArray(d.hits))) return { container: null, hits: [], nextCursor: null }
 
         const volIdxById = new Map(bookRes.data.volumes.map((v, i) => [v.id, i]))
         const hits = []

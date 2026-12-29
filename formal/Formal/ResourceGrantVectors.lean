@@ -86,6 +86,14 @@ def readOpName : ReadOp → String
   | .search => "search"
   | .writeAttempt => "writeAttempt"
 
+/-- Short label used only in case names. xUnit cuts a displayed string at 50 characters, and two names that agree up
+to there would be counted as one case. -/
+def readOpTag : ReadOp → String
+  | .readContainer => "rc"
+  | .readItem => "ri"
+  | .search => "s"
+  | .writeAttempt => "w"
+
 def rangeVerdictName : RangeVerdict → String
   | .valid => "valid"
   | .invalidNegative => "invalid_negative"
@@ -133,7 +141,7 @@ def authorizeOpVectors : List String :=
   exhaustiveVectors (α := (ReadOp × (Bool × Bool)) × ((Bool × Bool) × ((Bool × Bool) × Bool))) fun
     ((op, (ga, wc)), ((sc, se), ((cs, pu), rv))) =>
       vec "authorizeOp"
-        (String.intercalate "-" (readOpName op :: ([ga, wc, sc, se, cs, pu, rv].map boolJson)))
+        (String.intercalate "-" (readOpTag op :: ([ga, wc, sc, se, cs, pu, rv].map boolJson)))
         [("readOp", strJson (readOpName op)), ("grantActive", boolJson ga),
          ("wiringConfirmed", boolJson wc), ("sameContainer", boolJson sc),
          ("sameExecutor", boolJson se), ("capSupported", boolJson cs),

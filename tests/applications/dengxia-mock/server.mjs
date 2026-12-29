@@ -102,7 +102,7 @@ export function startMockDengxiaServer(options = {}) {
   const hiddenBooks = new Set(options.hiddenBooks || [])
   const heldWaiters = []
   const state = {
-    mode: options.mode ?? 'normal', // 'normal' | 'malicious' | 'timeout'
+    mode: options.mode ?? 'normal', // 'normal' | 'malicious' | 'timeout' | 'unavailable'
     timeoutMs: options.timeoutMs ?? 36000,
     requestCount: 0,
     requests: []
@@ -239,7 +239,7 @@ export function startMockDengxiaServer(options = {}) {
       if (pathname === '/__mock/mode' && req.method === 'POST') {
         try {
           const body = JSON.parse(await readBody(req) || '{}')
-          if (!['normal', 'malicious', 'timeout'].includes(body.mode)) {
+          if (!['normal', 'malicious', 'timeout', 'unavailable'].includes(body.mode)) {
             return sendJson(res, 400, { error: 'invalid_mode' })
           }
           state.mode = body.mode
@@ -290,6 +290,8 @@ export function startMockDengxiaServer(options = {}) {
       })
       return
     }
+
+    if (state.mode === 'unavailable') return sendJson(res, 503, { error: 'unavailable' })
 
     if (pathname === '/open/v1/echo') {
       let body = ''

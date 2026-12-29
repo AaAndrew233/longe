@@ -264,7 +264,7 @@ function packDengxiaMockReader(dir, mockOrigin, idpOrigin, env) {
   return out
 }
 
-test('M15 #336 / S-22 host/S-54 workbench/S-89 A-47: Dengxia search, >64 KiB surrogate-safe ranged read, citation jump, digest drift, remote hiding, PROVIDER_STOPPED, revoke drop, disable/re-enable & Confidential sensitivity', { timeout: 240000 }, async t => {
+test('M15 #336 / S-22 host/S-54 workbench/S-89 A-47: Dengxia search, >64 KiB surrogate-safe ranged read, citation jump, digest drift, remote hiding, PROVIDER_STOPPED, revoke drop, disable/re-enable & Confidential sensitivity', { timeout: 480000 }, async t => {
   assert.ok(chrome, 'Chromium executable is required')
   const mock = await startMockDengxiaServer()
   const oidc = await startMockOidc(mock.validToken)
@@ -699,6 +699,66 @@ test('M15 #336 / S-22 host/S-54 workbench/S-89 A-47: Dengxia search, >64 KiB sur
   assert.equal(s5HiddenOutputs[0], missingBaseline, 'remote-hidden search must be byte-identical to unauthorized (MISSING)')
   assert.equal(s5HiddenOutputs[1], missingBaseline, 'remote-hidden readItem must be byte-identical to unauthorized (MISSING)')
   mock.setBookVisibility('shanlin-jia', true)
+
+  // 5b. A failing service is a failure, not a missing book; the unauthorized book still answers (MISSING).
+  await grantDengxiaBook('shanlin-jia')
+  mock.setMode('unavailable')
+  let failedOutputs = null
+  mockModel.setHandler(({ toolMsgs }) => {
+    if (!toolMsgs.length) {
+      return {
+        calls: [
+          { name: 'search_resource', args: { resourceId: 'shanlin-jia', query: '松岗' } },
+          { name: 'read_resource_item', args: { resourceId: 'shanlin-jia', itemId: 'v1', start: 0, end: 12 } },
+          { name: 'search_resource', args: { resourceId: 'shanlin-yi', query: '松岗' } }
+        ]
+      }
+    }
+    failedOutputs = [...toolMsgs]
+    return { reply: '灯下暂时出错。' }
+  })
+  await sendTurn('灯下服务暂时出错时搜索与读取')
+  assert.equal(failedOutputs.length, 3)
+  for (const out of failedOutputs.slice(0, 2)) assert.equal(JSON.parse(out).code, 'PROVIDER_FAILED', out)
+  assert.equal(failedOutputs[2], missingBaseline)
+
+  // A whole-container read uses up its own one-time grant, so it is asked for separately.
+  mock.setMode('normal')
+  await grantDengxiaBook('shanlin-jia')
+  mock.setMode('unavailable')
+  let failedWhole = null
+  mockModel.setHandler(({ toolMsgs }) => {
+    if (!toolMsgs.length) return { calls: [{ name: 'read_resource', args: { resourceId: 'shanlin-jia' } }] }
+    failedWhole = toolMsgs[0]
+    return { reply: '灯下暂时出错。' }
+  })
+  await sendTurn('灯下服务暂时出错时整本读取')
+  mock.setMode('normal')
+  assert.equal(JSON.parse(failedWhole).code, 'PROVIDER_FAILED', failedWhole)
+
+  // 5c. The book changes between its catalogue and its text: the row carries the version of the text it holds.
+  await grantDengxiaBook('shanlin-jia')
+  const heldText = mock.holdNext(({ pathname }) => pathname === '/open/v1/books/shanlin-jia/v1/text')
+  const { contentDigest: v1Before, plainText: v1Text } = mock.getVolume('shanlin-jia', 'v1')
+  let wholeRead = null
+  mockModel.setHandler(({ toolMsgs }) => {
+    if (!toolMsgs.length) return { calls: [{ name: 'read_resource', args: { resourceId: 'shanlin-jia' } }] }
+    wholeRead = JSON.parse(toolMsgs[0])
+    return { reply: '读完。' }
+  })
+  const wholeTurn = sendTurn('整本读取途中正文变更')
+  await heldText.entered
+  mock.updateVolumeText('shanlin-jia', 'v1', { text: `改后哨兵\n${v1Text}` })
+  const v1After = mock.getVolume('shanlin-jia', 'v1').contentDigest
+  heldText.release()
+  await wholeTurn
+  assert.notEqual(v1After, v1Before)
+  assert.equal(wholeRead.ok, true)
+  const v1Row = wholeRead.items.find(i => i.itemId === 'v1' || i.id === 'v1')
+  assert.ok(v1Row.body.includes('改后哨兵'))
+  assert.equal(v1Row.digest, v1After)
+  assert.equal(v1Row.truncated, true, 'the text grew past the catalogued length, so its tail is reported as cut')
+  mock.reset()
 
   // =========================================================================
   // 6. Pure-page provider closed -> PROVIDER_STOPPED + Workbench「打开」guidance
