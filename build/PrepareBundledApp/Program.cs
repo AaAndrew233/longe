@@ -14,18 +14,19 @@ using Longe.PluginArtifacts;
 // the two signed files of each, plus the program of the one that brings one.
 //   dotnet run --project build/PrepareBundledApp
 //     compares what is signed with the sources. Ordinary builds do this and never sign.
-//   dotnet run --project build/PrepareBundledApp -- workbench|skills --write [--rotate-development-fixture]
+//   dotnet run --project build/PrepareBundledApp -- workbench|skills|shiye --write [--rotate-development-fixture]
 //     signs one of them. Development fixtures only: the private part of the key exists only in this process, so
 //     signing again changes the publisher, and that has to be asked for.
 var (which,write,rotate) = args switch
 {
     [] => ((string?)null,false,false),
-    ["workbench" or "skills","--write"] => (args[0],true,false),
-    ["workbench" or "skills","--write","--rotate-development-fixture"] => (args[0],true,true),
-    _ => throw new ArgumentException("Expected nothing, or: workbench|skills --write [--rotate-development-fixture]"),
+    ["workbench" or "skills" or "shiye","--write"] => (args[0],true,false),
+    ["workbench" or "skills" or "shiye","--write","--rotate-development-fixture"] => (args[0],true,true),
+    _ => throw new ArgumentException("Expected nothing, or: workbench|skills|shiye --write [--rotate-development-fixture]"),
 };
 if (which is null or "workbench") await WorkbenchAsync();
 if (which is null or "skills") await SkillLibraryAsync();
+if (which is null or "shiye") await ShiyeAsync();
 
 async Task WorkbenchAsync()
 {
@@ -60,23 +61,42 @@ async Task SkillLibraryAsync()
 {
     const string file = "apps/skills-catalog.json", archive = "apps/skills-program.zip";
     const string project = "runtime/reuse/src/Longe.Skill.Worker/Longe.Skill.Worker.csproj";
-    var (source,manifest) = await AssembleAsync("apps/skills",["skills.css","compare.js","skills.js"]);
+    string[] wanted = ["Longe.AppWorker.dll","Longe.Core.Contracts.dll","Longe.Http.dll","Longe.LocalStorage.dll","Longe.Skill.dll","Longe.Skill.Library.dll",
+        "Longe.Skill.Library.Local.dll","Longe.Skill.Worker.dll","Longe.Subprocess.dll","Longe.Workspace.Contracts.dll","Microsoft.Extensions.AI.Abstractions.dll","YamlDotNet.dll"];
+    await WorkerBundledAsync("skill library","apps/skills",["skills.css","compare.js","skills.js"],
+        file,archive,"apps/retired-skills-identities.json",project,wanted);
+}
+
+// M15-5 (#332), D-116, R-37, R-44, R-45. Shiye Notes with its background worker and private directory.
+async Task ShiyeAsync()
+{
+    const string file = "apps/shiye-catalog.json", archive = "apps/shiye-program.zip";
+    const string project = "runtime/app-worker/Longe.Shiye.Worker/Longe.Shiye.Worker.csproj";
+    string[] wanted = ["Longe.AppWorker.dll","Longe.Shiye.Worker.dll"];
+    await WorkerBundledAsync("shiye","apps/shiye",["shiye.css","provenance.js","shiye.js"],
+        file,archive,"apps/retired-shiye-identities.json",project,wanted);
+}
+
+async Task WorkerBundledAsync(string label,string folder,string[] modules,string file,string archive,
+    string retiredFile,string project,string[] wanted)
+{
+    var (source,manifest) = await AssembleAsync(folder,modules);
     var sources = Sources(project);
     if (write)
     {
         using var signer = Signer(file);
-        var program = await CompileAsync(project);
+        var program = await CompileAsync(project,wanted);
         var (snapshot,named) = Name(source,manifest,program);
         var (package,bundle) = Seal(signer,snapshot,named);
-        Retire(file,"apps/retired-skills-identities.json",package.Owner);
+        Retire(file,retiredFile,package.Owner);
         File.WriteAllBytes(archive,program);
         Save(file,new Parcel(signer.ExportSubjectPublicKeyInfo(),bundle,sources));
     }
     var expected = Load<Parcel>(file);
     var (delivered,stated) = Name(source,manifest,File.ReadAllBytes(archive));
     Compare(expected.Bundle,expected.PublicKey,delivered,stated,file);
-    if (expected.Source != sources) throw new InvalidDataException("The program of the skill library is older than its sources. Sign it again.");
-    Console.WriteLine("Verified skill library and its program");
+    if (expected.Source != sources) throw new InvalidDataException($"The program of the {label} is older than its sources. Sign it again.");
+    Console.WriteLine($"Verified {label} and its program");
 
     // The digest belongs to one archive, so it is not in the reviewed manifest.
     static (LocalContentSnapshot,string) Name(LocalContentSnapshot page,string manifest,byte[] program)
@@ -158,11 +178,8 @@ static T Load<T>(string file) => JsonSerializer.Deserialize<T>(File.ReadAllBytes
 static void Save<T>(string file,T value) => File.WriteAllText(file,JsonSerializer.Serialize(value,CatalogueJson.Options) + "\n");
 
 // R-37. A program archive holds assemblies and nothing else, all at the top level.
-static async Task<byte[]> CompileAsync(string project)
+static async Task<byte[]> CompileAsync(string project,string[] wanted)
 {
-    // One by one: whatever a reference brings along is delivered to the user and runs as the user.
-    string[] wanted = ["Longe.AppWorker.dll","Longe.Core.Contracts.dll","Longe.Http.dll","Longe.LocalStorage.dll","Longe.Skill.dll","Longe.Skill.Library.dll",
-        "Longe.Skill.Library.Local.dll","Longe.Skill.Worker.dll","Longe.Subprocess.dll","Longe.Workspace.Contracts.dll","Microsoft.Extensions.AI.Abstractions.dll","YamlDotNet.dll"];
     var output = Directory.CreateTempSubdirectory("longe-program-");
     try
     {

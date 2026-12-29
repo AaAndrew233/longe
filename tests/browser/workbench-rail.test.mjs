@@ -617,6 +617,12 @@ test('D-28 / real classic rail, project controls, search, bulk organization and 
   await desk.locator('#input[readonly]').waitFor()
   await manage('核对清单','恢复会话')
   await desk.locator('#input:not([readonly])').waitFor()
+  // D-28 / #147: deliver a delayed focus request after the rail regained the keyboard.
+  await page.locator('#newSession').focus()
+  await input.evaluate(()=>window.dispatchEvent(new CustomEvent('longe:workspace',{
+    detail:{selection:{action:'focus'}}
+  })))
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'newSession')
   await setting('单列表')
   assert.equal(await rail.locator('.projectHead').count(),0)
   await button(rail,'多选会话').click()

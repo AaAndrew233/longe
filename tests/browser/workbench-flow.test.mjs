@@ -289,6 +289,8 @@ test('S-9 S-17 / keep the reading position, cancel a long stream and send the re
   const before=await reader.evaluate(el=>{
     const distance=el.scrollHeight-el.clientHeight
     el.scrollTop=0
+    // #147: force a render in the same task, before Chromium dispatches scroll.
+    window.render()
     return distance
   })
   assert.ok(before>200)

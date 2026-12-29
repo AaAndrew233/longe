@@ -29,8 +29,9 @@ public sealed record DeskBinding(string Identity, string Store, long Generation,
     // M6 #136, D-105. Host-trusted bridge for longe.resource.read@1 wired providers.
     public IExternalResourceBridge? ExternalResources { get; init; }
     public ILibrarySource? LibrarySource { get; init; }
-    // #228, Host R-56..R-59. Optional structured reference resolver, extension registry, and model sensitivity cap.
+    // #228, #334, Host R-56..R-59, R-87. Optional structured reference resolver, live extension registry provider, and model sensitivity cap.
     public ReferenceRegistry? ReferenceRegistry { get; init; }
+    public Func<ReferenceRegistry>? ReferenceRegistryProvider { get; init; }
     public Func<ParsedReference, (ReferenceAccessContext Context, ReferenceTargetObject Target)?>? ReferenceResolver { get; init; }
     public Func<string, bool, SensitivityLevel>? ModelMaxSensitivity { get; init; }
 }
@@ -103,6 +104,14 @@ internal static class Wire
 }
 
 internal sealed record SourceStamp(string Id, string Name, string Digest, bool Instruction, bool Truncated);
+/// <summary>M15 #333 / #335. Authoritative provenance of one material attached to a turn (never taken from model output text).</summary>
+public sealed record TurnMaterialSource(
+    string ProviderIdentity,
+    string ContainerId,
+    string BookTitle,
+    string Pointer,
+    string? ProviderName = null,
+    bool AuthorizedToShiye = false);
 internal sealed record DocumentFact(string Id, string Target, string TargetKey, string Before,
     string After, string Binding, string Format, OperationState State);
 internal sealed record Usage(int Input, int Output, int Reasoning=0, decimal? Allowance=null,
@@ -146,6 +155,8 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     MemoryNoticeRecord? MemoryNotice=null,
     // M6 #136, D-71 §7, D-105. Opaque metadata for single-resource grants (never stores note bodies).
     ResourceGrantMeta? ResourceGrant=null,
+    // M15 #338. Durable trace metadata for external write diff cards (proposer, target, digests, user decision).
+    ResourceWriteCardMeta? ResourceWriteCard=null,
     // #228, Host R-58. Ordered URI pointers ONLY (never 600-char card summaries) + monotonic sensitivity watermark.
     string[]? ReferencedUris=null,
     SensitivityLevel? ReferenceWatermark=null,
@@ -155,7 +166,9 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     // D-112, R-8, R-12 (#302). Sanitized provider request & trace ids recorded on attempt end records
     // (always null for incognito sessions, local agents, and practice models; never sent to models).
     string? ProviderRequestId=null,
-    string? ProviderTraceId=null);
+    string? ProviderTraceId=null,
+    // M15 #333 / #335. Authoritative material provenance attached to this turn (never parsed from model prose).
+    TurnMaterialSource[]? MaterialSources=null);
 internal sealed record MemoryNoticeRecord(
     string Kind,
     string? MemoryId=null,
@@ -167,7 +180,7 @@ internal sealed record MemoryNoticeRecord(
     string? SensitivityLevel=null,
     string? SourceOriginKind=null,
     int? SkippedCount=null);
-internal sealed record HostVerifyRecord(string Command,int? ExitCode,bool TimedOut,bool Failed,string Duration);
+internal sealed record HostVerifyRecord(string Command,bool TimedOut,bool Failed,string Duration,int? ExitCode=null);
 internal sealed record ColdReviewCitation(string Path,bool Verified,string Reason,string? Quote=null);
 internal sealed record ColdReviewMeta(string OriginKind,string OriginLabel,bool SameOrigin,
     string[]? TruncatedFiles=null,ColdReviewCitation[]? Citations=null);

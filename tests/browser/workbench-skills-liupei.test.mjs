@@ -538,4 +538,3 @@ test('S-2 / A-5 A-6 A-7 A-9 A-10 A-20 / library skills cross a live wiring witho
   assert.deepEqual(outside,[])
   assert.deepEqual(errors,[])
 })
-

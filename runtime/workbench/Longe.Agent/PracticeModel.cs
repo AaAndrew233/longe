@@ -35,9 +35,11 @@ internal sealed class PracticeModel(bool alternate=false) : IModel
         var outputs=t.Messages.Where(l=>l.Role=="tool").Select(l=>l.Content).ToArray();
         if (t.Executor=="liupei") return Harness(t,outputs);
         if (t.Method!=null) return Kernel(t,outputs);
-        if (t.ExternalResources is { Length:>0 } resources && (outputs.Length>0 || t.Tools.Contains(ResourceGrantPolicy.ToolName)) &&
-            !t.Question.Contains("longe://note/",StringComparison.Ordinal))
-            return SummarizeExternalResource(resources[0],outputs);
+        if (t.ExternalResources?.FirstOrDefault(r=>r.ToolId==ResourceGrantPolicy.ToolName) is { } readRes &&
+            (outputs.Length>0 || t.Tools.Contains(ResourceGrantPolicy.ToolName)) &&
+            !t.Question.Contains("longe://note/",StringComparison.Ordinal) &&
+            !t.Question.Contains("longe://dengxia/",StringComparison.Ordinal))
+            return SummarizeExternalResource(readRes,outputs);
         if (outputs.Length==0 && t.Messages.LastOrDefault(m=>m.Role=="user" && m.Content.Contains("<referenced_objects>",StringComparison.Ordinal)) is { } refsMsg)
         {
             var block=refsMsg.Content;

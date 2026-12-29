@@ -99,6 +99,8 @@ try
         empty.MapGet("/api/rail/groups", () => Results.Json(new RailGroupView([], 0), HostJsonContext.Strict.RailGroupView));
         empty.MapGet("/api/remote", () => Results.Json(RemoteAccessState.Default, HostJsonContext.Strict.RemoteAccessState));
         empty.MapGet("/api/developer", () => Results.Json(new DeveloperModeView(false, false, [], null), HostJsonContext.Strict.DeveloperModeView));
+        empty.MapGet("/api/network/loopback", () => Results.Json(new LoopbackAllowlistView(false, []), HostJsonContext.Strict.LoopbackAllowlistView));
+        empty.MapGet("/api/accounts", () => Results.Json(new AccountsStateView(true, false, 0, [], []), HostJsonContext.Strict.AccountsStateView));
         empty.MapGet("/api/catalogue", () => Results.Json(Array.Empty<CatalogueEntry>(), HostJsonContext.Strict.CatalogueEntryArray));
         // The desk requests this when it applies preferences, before it learns
         // that this --apps window has no profile. Do not discover local agents.
@@ -125,10 +127,23 @@ try
         try { return settings.Read().Steward; }
         catch (Exception ex) when (ex is HostError or IOException or JsonException or UnauthorizedAccessException) { return null; }
     };
-    await using var center = new ApplicationCenter(home,runtime,services,health,rearview);
+    await using var center = new ApplicationCenter(home,runtime,services,health,rearview)
+    {
+        AccountSecretEntryFactory = PlatformAccountSecret.CreateFactory(productionMode),
+        AccountLoopbackListener = new KestrelOAuthLoopbackListener(),
+        AccountBrowserLauncher = new SystemBrowserLauncher(productionMode)
+    };
     services.RunningApps=center.RunningPackages;
     services.LibrarySource=(key,generation)=>new HostLibrarySource(center,key,generation);
     services.ResourceBridge=(userKey,userGeneration)=>new HostResourceBridge(center,userKey,userGeneration);
+    // M15 #334 (R-56, R-87). Official Dengxia publisher fingerprint is not published yet; in developer mode
+    // bind dengxia pointers to the active local developer fingerprint, otherwise fail closed with "".
+    services.ReferenceRegistryProvider=()=>
+    {
+        var dev = center.DeveloperState();
+        return Longe.Agent.Core.References.ReferenceRegistry.WithStandardExtensions(
+            dev.Enabled && !string.IsNullOrEmpty(dev.Fingerprint) ? dev.Fingerprint : "");
+    };
     center.OnPackageStopped=packageId=>
     {
         var (desk, deskLease) = services.BorrowWorkbenchDesk();
@@ -157,7 +172,7 @@ try
     await using var teams = new Longe.Host.Team.TeamWorkspace(home, new Longe.Host.Team.TeamPrivateDesk(services));
     var rail = new RailSettings(home);
     HostRoutes.MapAll(app, access, center, terminals, settings, rail, health, cleaner, rearview,
-        remoteStore, remoteTunnel, teams);
+        remoteStore, remoteTunnel, teams, borrowDesk: services.BorrowWorkbenchDesk);
 
     if (shellPipe is not null)
     {

@@ -54,6 +54,8 @@ import Formal.Rearview
 import Formal.RearviewVectors
 import Formal.ResourceGrant
 import Formal.ResourceGrantVectors
+import Formal.ResourceWrite
+import Formal.ResourceWriteVectors
 import Formal.References
 import Formal.ReferencesVectors
 import Formal.SessionOrganization
@@ -68,3 +70,9 @@ import Formal.ContextBudget
 import Formal.ContextBudgetVectors
 import Formal.SessionDeletion
 import Formal.SessionDeletionVectors
+import Formal.AppNetwork
+import Formal.AppNetworkVectors
+import Formal.AppAccounts
+import Formal.AppAccountsVectors
+import Formal.ManuscriptProvenance
+import Formal.ManuscriptProvenanceVectors
