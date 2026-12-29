@@ -96,6 +96,7 @@ internal sealed partial class ShiyeStore
         public string CreatedAt { get; set; } = "";
         public string UpdatedAt { get; set; } = "";
         public int NoteCount { get; set; }
+        public int HighlightCount { get; set; }
         public string Digest { get; set; } = "";
     }
 
@@ -121,6 +122,8 @@ internal sealed partial class ShiyeStore
     {
         public string CallerIdentity { get; set; } = "";
         public string DedupeKey { get; set; } = "";
+        // M15 #337 (T-23, R-19): "highlight" vs "qa". Null on pre-#337 notes is inferred from entries/fields.
+        public string? Kind { get; set; }
         public string[]? SourcePointers { get; set; }
         public string? SessionPointer { get; set; }
         public CaptureEntryDoc[]? Entries { get; set; }
@@ -128,6 +131,14 @@ internal sealed partial class ShiyeStore
         public string? ContentVersion { get; set; }
         public bool Deleted { get; set; }
         public bool UserEdited { get; set; }
+        // M15 #337 (T-24, R-19): Personal commentary written in Shiye, stored separately from captured content
+        // so external thought updates and deletion marks NEVER alter or erase it.
+        public string? UserNote { get; set; }
+        public string? UserNoteUpdatedAt { get; set; }
+        // M15 #337 (T-23, R-19): Volume & code-point coordinates extracted from primary sourcePointer for sorting.
+        public string? VolumeId { get; set; }
+        public int? SpanStart { get; set; }
+        public int? SpanEnd { get; set; }
     }
 
     private sealed class NoteDoc
@@ -204,6 +215,12 @@ internal sealed partial class ShiyeStore
                 "rebindSource" => await RebindSourceAsync(RequiredText(input, "bookId"), OptionalText(input, "sourceKey"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
                 "deleteBook" => await DeleteBookAsync(RequiredText(input, "bookId"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
                 "saveNote" => await SaveNoteAsync(input, stop).ConfigureAwait(false),
+                "saveHighlightNote" => await SaveHighlightNoteAsync(
+                    RequiredText(input, "bookId"),
+                    RequiredText(input, "noteId"),
+                    OptionalText(input, "userNote") ?? "",
+                    RequiredLong(input, "revision"),
+                    stop).ConfigureAwait(false),
                 "deleteNote" => await DeleteNoteAsync(RequiredText(input, "bookId"), RequiredText(input, "noteId"), RequiredLong(input, "revision"), stop).ConfigureAwait(false),
                 "dismissMigration" => await DismissMigrationAsync(OptionalBool(input, "dismissed", true), stop).ConfigureAwait(false),
                 "migrateBook" => await MigrateBookAsync(input, stop).ConfigureAwait(false),
@@ -622,8 +639,12 @@ internal sealed partial class ShiyeStore
             if (entries.Count > MaxCaptureEntries)
                 return Wire(new { status = "refused", refused = "bad_input", detail = "条目数量超出上限。" });
         }
-        if (entries.Count == 0 || (!deleted && entries.All(e => string.IsNullOrWhiteSpace(e.Text))))
+        if (!deleted && (entries.Count == 0 || entries.All(e => string.IsNullOrWhiteSpace(e.Text))))
             return Wire(new { status = "refused", refused = "bad_input", detail = "条目列表不能为空。" });
+
+        var isHighlight = !entries.Any(e => e.Role is "question" or "answer");
+        var captureKind = isHighlight ? "highlight" : "qa";
+        var (parsedVolumeId, parsedSpanStart, parsedSpanEnd) = ParseHighlightLocation(sourcePointers);
 
         string? sessionPointer = null;
         if (input.TryGetProperty("sessionPointer", out var sessEl) && sessEl.ValueKind != JsonValueKind.Null)
@@ -668,7 +689,7 @@ internal sealed partial class ShiyeStore
         }
 
         var title = DeriveCaptureTitle(entries);
-        var body = FormatCapturedBody(entries, sourcePointers, pointerLabels, sessionPointer, deleted);
+        var body = FormatCapturedBody(entries, sourcePointers, pointerLabels, sessionPointer, deleted, null);
         if (Encoding.UTF8.GetByteCount(body) > CaptureMaxBytes ||
             Encoding.UTF8.GetByteCount(title) + Encoding.UTF8.GetByteCount(body) > CaptureMaxBytes)
         {
@@ -687,11 +708,96 @@ internal sealed partial class ShiyeStore
             {
                 var (existingBook, existingNote) = found;
                 var pointer = $"longe://note/{existingBook.Id}/{existingNote.Id}";
-                if (existingNote.Capture!.UserEdited)
+                var existingMeta = existingNote.Capture!;
+                var existingIsHighlight = IsHighlightCapture(existingMeta);
+
+                if (existingIsHighlight)
                 {
-                    if (deleted && !existingNote.Capture.Deleted)
+                    // R-19 (#337): Highlights store personal UserNote separately from captured entries/color/version/deleted.
+                    // If the note was directly overwritten via legacy saveNote without a separated UserNote, preserve legacy protection.
+                    if (existingMeta.UserEdited && string.IsNullOrEmpty(existingMeta.UserNote))
                     {
-                        existingNote.Capture.Deleted = true;
+                        if (deleted && !existingMeta.Deleted)
+                        {
+                            existingMeta.Deleted = true;
+                            existingNote.UpdatedAt = NowIso();
+                            WriteBookAtomic(existingBook);
+                            ReplaceMeta(index, existingBook);
+                            index.Revision++;
+                            WriteIndexAtomic(index);
+                            WriteReadableAtomic(index);
+                        }
+                        return Wire(new { status = "existing", pointer });
+                    }
+
+                    // When deleted==true arrives with empty entries/pointers/metadata, keep previously captured quote/thought/metadata
+                    // and only attach the deletion mark (M15-10, R-19).
+                    var effEntries = (deleted && (entries.Count == 0 || entries.All(e => string.IsNullOrWhiteSpace(e.Text))) && existingMeta.Entries is { Length: > 0 })
+                        ? existingMeta.Entries.ToList()
+                        : entries;
+                    var effPointers = sourcePointers.Count > 0
+                        ? sourcePointers
+                        : (existingMeta.SourcePointers?.ToList() ?? []);
+                    var effColor = color ?? existingMeta.Color;
+                    var effVersion = contentVersion ?? existingMeta.ContentVersion;
+                    var (effVol, effStart, effEnd) = ParseHighlightLocation(effPointers);
+                    effVol ??= existingMeta.VolumeId;
+                    effStart ??= existingMeta.SpanStart;
+                    effEnd ??= existingMeta.SpanEnd;
+
+                    var effTitle = DeriveCaptureTitle(effEntries);
+                    var effBody = FormatCapturedBody(effEntries, effPointers, pointerLabels, sessionPointer ?? existingMeta.SessionPointer, deleted, existingMeta.UserNote);
+                    if (Encoding.UTF8.GetByteCount(effBody) > CaptureMaxBytes ||
+                        Encoding.UTF8.GetByteCount(effTitle) + Encoding.UTF8.GetByteCount(effBody) > CaptureMaxBytes)
+                    {
+                        return Wire(new { status = "refused", refused = "too_large", detail = "单条内容超过 64 KiB 上限，已拒绝收进，未做截断。" });
+                    }
+
+                    var pointersChanged = !StringSequenceEqual(existingMeta.SourcePointers, effPointers);
+                    var entriesChanged = !EntriesEqual(existingMeta.Entries, effEntries);
+                    var changed = existingNote.Title != effTitle ||
+                        existingNote.Body != effBody ||
+                        existingMeta.Deleted != deleted ||
+                        existingMeta.Color != effColor ||
+                        existingMeta.ContentVersion != effVersion ||
+                        existingMeta.VolumeId != effVol ||
+                        existingMeta.SpanStart != effStart ||
+                        existingMeta.SpanEnd != effEnd ||
+                        pointersChanged ||
+                        entriesChanged;
+                    if (!changed)
+                        return Wire(new { status = "existing", pointer });
+
+                    // Update ONLY captured fields; NEVER modify or clear existingMeta.UserNote or UserNoteUpdatedAt!
+                    var tsHlUpdate = NowIso();
+                    existingNote.Title = effTitle;
+                    existingNote.Body = effBody;
+                    existingNote.UpdatedAt = tsHlUpdate;
+                    existingMeta.Kind = "highlight";
+                    existingMeta.SourcePointers = effPointers.Count > 0 ? [.. effPointers] : null;
+                    existingMeta.SessionPointer = sessionPointer ?? existingMeta.SessionPointer;
+                    existingMeta.Entries = [.. effEntries];
+                    existingMeta.Color = effColor;
+                    existingMeta.ContentVersion = effVersion;
+                    existingMeta.Deleted = deleted;
+                    existingMeta.VolumeId = effVol;
+                    existingMeta.SpanStart = effStart;
+                    existingMeta.SpanEnd = effEnd;
+                    existingBook.UpdatedAt = tsHlUpdate;
+                    WriteBookAtomic(existingBook);
+                    ReplaceMeta(index, existingBook);
+                    index.Revision++;
+                    WriteIndexAtomic(index);
+                    WriteReadableAtomic(index);
+                    return Wire(new { status = "updated", pointer });
+                }
+
+                // R-12 (#333): Q&A captured notes never overwrite once manually edited by the user.
+                if (existingMeta.UserEdited)
+                {
+                    if (deleted && !existingMeta.Deleted)
+                    {
+                        existingMeta.Deleted = true;
                         existingNote.UpdatedAt = NowIso();
                         WriteBookAtomic(existingBook);
                         ReplaceMeta(index, existingBook);
@@ -702,12 +808,12 @@ internal sealed partial class ShiyeStore
                     return Wire(new { status = "existing", pointer });
                 }
 
-                var changed = existingNote.Title != title ||
+                var qaChanged = existingNote.Title != title ||
                     existingNote.Body != body ||
-                    existingNote.Capture.Deleted != deleted ||
-                    existingNote.Capture.Color != color ||
-                    existingNote.Capture.ContentVersion != contentVersion;
-                if (!changed)
+                    existingMeta.Deleted != deleted ||
+                    existingMeta.Color != color ||
+                    existingMeta.ContentVersion != contentVersion;
+                if (!qaChanged)
                     return Wire(new { status = "existing", pointer });
 
                 // Update ONLY this caller's own previously captured note (never delete even when deleted==true).
@@ -715,12 +821,13 @@ internal sealed partial class ShiyeStore
                 existingNote.Title = title;
                 existingNote.Body = body;
                 existingNote.UpdatedAt = tsUpdate;
-                existingNote.Capture.SourcePointers = sourcePointers.Count > 0 ? [.. sourcePointers] : null;
-                existingNote.Capture.SessionPointer = sessionPointer;
-                existingNote.Capture.Entries = [.. entries];
-                existingNote.Capture.Color = color;
-                existingNote.Capture.ContentVersion = contentVersion;
-                existingNote.Capture.Deleted = deleted;
+                existingMeta.Kind = captureKind;
+                existingMeta.SourcePointers = sourcePointers.Count > 0 ? [.. sourcePointers] : null;
+                existingMeta.SessionPointer = sessionPointer;
+                existingMeta.Entries = [.. entries];
+                existingMeta.Color = color;
+                existingMeta.ContentVersion = contentVersion;
+                existingMeta.Deleted = deleted;
                 existingBook.UpdatedAt = tsUpdate;
                 WriteBookAtomic(existingBook);
                 ReplaceMeta(index, existingBook);
@@ -729,6 +836,9 @@ internal sealed partial class ShiyeStore
                 WriteReadableAtomic(index);
                 return Wire(new { status = "updated", pointer });
             }
+
+            if (entries.Count == 0 || entries.All(e => string.IsNullOrWhiteSpace(e.Text)))
+                return Wire(new { status = "refused", refused = "bad_input", detail = "首次收进的条目列表不能为空。" });
 
             // Route by sourceKey (auto-create book if missing) or fall into 「未归类」.
             var ts = NowIso();
@@ -790,13 +900,19 @@ internal sealed partial class ShiyeStore
                 {
                     CallerIdentity = callerIdentity!,
                     DedupeKey = dedupeKey,
+                    Kind = captureKind,
                     SourcePointers = sourcePointers.Count > 0 ? [.. sourcePointers] : null,
                     SessionPointer = sessionPointer,
                     Entries = [.. entries],
                     Color = color,
                     ContentVersion = contentVersion,
                     Deleted = deleted,
-                    UserEdited = false
+                    UserEdited = false,
+                    UserNote = null,
+                    UserNoteUpdatedAt = null,
+                    VolumeId = isHighlight ? parsedVolumeId : null,
+                    SpanStart = isHighlight ? parsedSpanStart : null,
+                    SpanEnd = isHighlight ? parsedSpanEnd : null
                 }
             };
             targetBook.Notes.Add(note);
@@ -897,12 +1013,135 @@ internal sealed partial class ShiyeStore
         return NormalizeNoteTitle(firstLine.Length > 0 ? ClipChars(firstLine, 60) : "摘录笔记");
     }
 
+    private static bool IsHighlightCapture(CaptureMetaDoc? meta)
+    {
+        if (meta == null) return false;
+        if (string.Equals(meta.Kind, "highlight", StringComparison.Ordinal)) return true;
+        if (string.Equals(meta.Kind, "qa", StringComparison.Ordinal)) return false;
+        var entries = meta.Entries;
+        if (entries is { Length: > 0 } && entries.Any(e => e.Role is "question" or "answer")) return false;
+        return meta.Color != null || meta.ContentVersion != null || meta.Deleted ||
+            (entries is { Length: > 0 } && entries.Any(e => e.Role is "quote" or "thought"));
+    }
+
+    private static (string? VolumeId, int? SpanStart, int? SpanEnd) ParseHighlightLocation(IReadOnlyList<string>? sourcePointers)
+    {
+        if (sourcePointers == null || sourcePointers.Count == 0) return (null, null, null);
+        foreach (var raw in sourcePointers)
+        {
+            if (string.IsNullOrWhiteSpace(raw) || !raw.StartsWith("longe://", StringComparison.Ordinal)) continue;
+            var rest = raw["longe://".Length..];
+            var segs = rest.Split('/');
+            if (segs.Length < 3) continue;
+            var itemPart = segs[2];
+            if (string.IsNullOrEmpty(itemPart)) continue;
+            var colon = itemPart.LastIndexOf(':');
+            if (colon > 0 && colon < itemPart.Length - 1)
+            {
+                var vol = itemPart[..colon];
+                var spanStr = itemPart[(colon + 1)..];
+                var dash = spanStr.IndexOf('-');
+                if (dash > 0 && dash < spanStr.Length - 1 &&
+                    int.TryParse(spanStr[..dash], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var s) &&
+                    int.TryParse(spanStr[(dash + 1)..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var e))
+                {
+                    return (vol, s, e);
+                }
+            }
+            return (itemPart, null, null);
+        }
+        return (null, null, null);
+    }
+
+    private static int CompareNatural(string? a, string? b)
+    {
+        if (a == null && b == null) return 0;
+        if (a == null) return 1;
+        if (b == null) return -1;
+        int ia = 0, ib = 0;
+        while (ia < a.Length && ib < b.Length)
+        {
+            var da = char.IsAsciiDigit(a[ia]);
+            var db = char.IsAsciiDigit(b[ib]);
+            if (da && db)
+            {
+                var sa = ia;
+                while (ia < a.Length && char.IsAsciiDigit(a[ia])) ia++;
+                var sb = ib;
+                while (ib < b.Length && char.IsAsciiDigit(b[ib])) ib++;
+                var na = a[sa..ia].TrimStart('0');
+                var nb = b[sb..ib].TrimStart('0');
+                var cmpLen = na.Length.CompareTo(nb.Length);
+                if (cmpLen != 0) return cmpLen;
+                var cmpDigits = string.CompareOrdinal(na, nb);
+                if (cmpDigits != 0) return cmpDigits;
+                var cmpRawLen = (ia - sa).CompareTo(ib - sb);
+                if (cmpRawLen != 0) return cmpRawLen;
+            }
+            else
+            {
+                var cmp = a[ia].CompareTo(b[ib]);
+                if (cmp != 0) return cmp;
+                ia++;
+                ib++;
+            }
+        }
+        return a.Length.CompareTo(b.Length);
+    }
+
+    private static int CompareHighlights(NoteDoc a, NoteDoc b)
+    {
+        var ma = a.Capture;
+        var mb = b.Capture;
+        var (volA, startA, endA) = ma?.VolumeId != null
+            ? (ma.VolumeId, ma.SpanStart, ma.SpanEnd)
+            : ParseHighlightLocation(ma?.SourcePointers);
+        var (volB, startB, endB) = mb?.VolumeId != null
+            ? (mb.VolumeId, mb.SpanStart, mb.SpanEnd)
+            : ParseHighlightLocation(mb?.SourcePointers);
+        var volCmp = CompareNatural(volA, volB);
+        if (volCmp != 0) return volCmp;
+        var startCmp = (startA ?? int.MaxValue).CompareTo(startB ?? int.MaxValue);
+        if (startCmp != 0) return startCmp;
+        var endCmp = (endA ?? int.MaxValue).CompareTo(endB ?? int.MaxValue);
+        if (endCmp != 0) return endCmp;
+        var createdCmp = string.CompareOrdinal(a.CreatedAt, b.CreatedAt);
+        if (createdCmp != 0) return createdCmp;
+        return string.CompareOrdinal(a.Id, b.Id);
+    }
+
+    private static bool StringSequenceEqual(string[]? a, List<string> b)
+    {
+        var lenA = a?.Length ?? 0;
+        if (lenA != b.Count) return false;
+        for (var i = 0; i < lenA; i++)
+            if (!string.Equals(a![i], b[i], StringComparison.Ordinal)) return false;
+        return true;
+    }
+
+    private static bool EntriesEqual(CaptureEntryDoc[]? a, List<CaptureEntryDoc> b)
+    {
+        var lenA = a?.Length ?? 0;
+        if (lenA != b.Count) return false;
+        for (var i = 0; i < lenA; i++)
+            if (!string.Equals(a![i].Role, b[i].Role, StringComparison.Ordinal) ||
+                !string.Equals(a[i].Text, b[i].Text, StringComparison.Ordinal)) return false;
+        return true;
+    }
+
+    private static string ExtractEntryText(CaptureEntryDoc[]? entries, string role)
+    {
+        if (entries == null || entries.Length == 0) return "";
+        return string.Join("\n\n", entries.Where(e => string.Equals(e.Role, role, StringComparison.Ordinal) && !string.IsNullOrEmpty(e.Text)).Select(e => e.Text));
+    }
+
     private static string FormatCapturedBody(
         List<CaptureEntryDoc> entries,
         List<string> sourcePointers,
         Dictionary<string, string> pointerLabels,
         string? sessionPointer,
-        bool deleted)
+        bool deleted,
+        string? userNote = null)
     {
         var sb = new StringBuilder();
         if (deleted)
@@ -940,6 +1179,12 @@ internal sealed partial class ShiyeStore
         {
             sb.AppendLine();
             sb.Append("来源会话：").AppendLine(sessionPointer);
+        }
+        if (!string.IsNullOrEmpty(userNote))
+        {
+            sb.AppendLine();
+            sb.AppendLine("【拾页个人笔记】");
+            sb.AppendLine(userNote);
         }
         return sb.ToString().TrimEnd();
     }
@@ -1163,7 +1408,9 @@ internal sealed partial class ShiyeStore
                 isUncategorized = b.IsUncategorized ? (bool?)true : null,
                 createdAt = b.CreatedAt,
                 updatedAt = b.UpdatedAt,
-                noteCount = b.NoteCount
+                noteCount = b.NoteCount,
+                highlightCount = b.HighlightCount,
+                regularNoteCount = Math.Max(0, b.NoteCount - b.HighlightCount)
             });
             return Wire(new
             {
@@ -1184,13 +1431,52 @@ internal sealed partial class ShiyeStore
         {
             var index = LoadIndex();
             var book = LoadBookRequired(index, bookId);
-            var (rows, next) = Page(book.Notes, from, n => new
+            var regularNotes = book.Notes.Where(n => !IsHighlightCapture(n.Capture)).ToList();
+            var highlightNotes = book.Notes.Where(n => IsHighlightCapture(n.Capture)).ToList();
+            highlightNotes.Sort(CompareHighlights);
+            var ordered = new List<NoteDoc>(book.Notes.Count);
+            ordered.AddRange(regularNotes);
+            ordered.AddRange(highlightNotes);
+            var (rows, next) = Page(ordered, from, n =>
             {
-                id = n.Id,
-                title = n.Title,
-                createdAt = n.CreatedAt,
-                updatedAt = n.UpdatedAt,
-                length = n.Body.Length
+                var isHl = IsHighlightCapture(n.Capture);
+                if (!isHl)
+                {
+                    return new
+                    {
+                        id = n.Id,
+                        kind = "note",
+                        title = n.Title,
+                        createdAt = n.CreatedAt,
+                        updatedAt = n.UpdatedAt,
+                        length = n.Body.Length
+                    };
+                }
+                var cap = n.Capture!;
+                var (volId, sStart, sEnd) = cap.VolumeId != null
+                    ? (cap.VolumeId, cap.SpanStart, cap.SpanEnd)
+                    : ParseHighlightLocation(cap.SourcePointers);
+                var quoteText = ExtractEntryText(cap.Entries, "quote");
+                var thoughtText = ExtractEntryText(cap.Entries, "thought");
+                return (object)new
+                {
+                    id = n.Id,
+                    kind = "highlight",
+                    title = n.Title,
+                    createdAt = n.CreatedAt,
+                    updatedAt = n.UpdatedAt,
+                    length = n.Body.Length,
+                    color = cap.Color,
+                    contentVersion = cap.ContentVersion,
+                    sourceDeleted = cap.Deleted ? (bool?)true : null,
+                    sourcePointer = cap.SourcePointers?.FirstOrDefault(),
+                    volumeId = volId,
+                    spanStart = sStart,
+                    spanEnd = sEnd,
+                    quotePreview = ClipRunes(quoteText, 80),
+                    thoughtPreview = ClipRunes(thoughtText, 80),
+                    hasUserNote = !string.IsNullOrWhiteSpace(cap.UserNote) ? (bool?)true : null
+                };
             });
             return Wire(new
             {
@@ -1203,7 +1489,9 @@ internal sealed partial class ShiyeStore
                     isUncategorized = book.IsUncategorized ? (bool?)true : null,
                     createdAt = book.CreatedAt,
                     updatedAt = book.UpdatedAt,
-                    noteCount = book.Notes.Count
+                    noteCount = book.Notes.Count,
+                    highlightCount = highlightNotes.Count,
+                    regularNoteCount = regularNotes.Count
                 },
                 notes = rows,
                 next
@@ -1221,22 +1509,44 @@ internal sealed partial class ShiyeStore
             var index = LoadIndex();
             var book = LoadBookRequired(index, bookId);
             var note = book.Notes.FirstOrDefault(n => n.Id == noteId) ?? throw new Refusal("not_found");
-            var (text, next) = Piece(note.Body, Math.Max(from, 0));
+            var isHl = IsHighlightCapture(note.Capture);
+            var cap = note.Capture;
+            var (volId, sStart, sEnd) = cap?.VolumeId != null
+                ? (cap.VolumeId, cap.SpanStart, cap.SpanEnd)
+                : ParseHighlightLocation(cap?.SourcePointers);
+            var hlQuote = isHl && from == 0 ? ExtractEntryText(cap?.Entries, "quote") : null;
+            var hlThought = isHl && from == 0 ? ExtractEntryText(cap?.Entries, "thought") : null;
+            var hlUserNote = isHl && from == 0 ? (cap?.UserNote ?? "") : null;
+            var noteObj = new
+            {
+                id = note.Id,
+                kind = isHl ? "highlight" : "note",
+                title = note.Title,
+                createdAt = note.CreatedAt,
+                updatedAt = note.UpdatedAt,
+                digest = NoteDigest(book.Id, note),
+                sourcePointers = cap?.SourcePointers,
+                sessionPointer = cap?.SessionPointer,
+                userEdited = cap?.UserEdited == true ? (bool?)true : null,
+                sourceDeleted = cap?.Deleted == true ? (bool?)true : null,
+                color = isHl ? cap?.Color : null,
+                contentVersion = isHl ? cap?.ContentVersion : null,
+                volumeId = isHl ? volId : null,
+                spanStart = isHl ? sStart : null,
+                spanEnd = isHl ? sEnd : null,
+                quote = hlQuote,
+                thought = hlThought,
+                userNote = hlUserNote,
+                userNoteUpdatedAt = isHl ? cap?.UserNoteUpdatedAt : null
+            };
+            var textBudget = isHl && from == 0
+                ? Math.Max(1024, Math.Min(TextRoom, 52 * 1024 - Utf8WireBytes(noteObj)))
+                : TextRoom;
+            var (text, next) = Piece(note.Body, Math.Max(from, 0), textBudget);
             return Wire(new
             {
                 revision = index.Revision,
-                note = new
-                {
-                    id = note.Id,
-                    title = note.Title,
-                    createdAt = note.CreatedAt,
-                    updatedAt = note.UpdatedAt,
-                    digest = NoteDigest(book.Id, note),
-                    sourcePointers = note.Capture?.SourcePointers,
-                    sessionPointer = note.Capture?.SessionPointer,
-                    userEdited = note.Capture?.UserEdited == true ? (bool?)true : null,
-                    sourceDeleted = note.Capture?.Deleted == true ? (bool?)true : null
-                },
+                note = noteObj,
                 text,
                 next,
                 totalLength = note.Body.Length
@@ -1448,6 +1758,71 @@ internal sealed partial class ShiyeStore
             {
                 revision = index.Revision,
                 note = new { id = note.Id, title = note.Title, createdAt = note.CreatedAt, updatedAt = note.UpdatedAt, digest = NoteDigest(book.Id, note), length = note.Body.Length }
+            });
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>M15 #337 (T-24, R-19). Saves the user's personal commentary on a captured highlight separately
+    /// from externally captured quote/thought/color/contentVersion/deleted so later external updates or deletion
+    /// marks NEVER alter or erase the user's own words.</summary>
+    private async Task<JsonElement> SaveHighlightNoteAsync(
+        string bookId, string noteId, string rawUserNote, long expectedRevision, CancellationToken stop)
+    {
+        if (!ValidId(bookId) || !ValidId(noteId)) throw new Refusal("bad_id");
+        if (rawUserNote.Contains('\0')) throw new Refusal("bad_input", "userNote");
+        if (Encoding.UTF8.GetByteCount(rawUserNote) > 40 * 1024)
+            throw new Refusal("too_large", "个人补充不能超过 40 KiB。");
+
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            if (index.Revision != expectedRevision) throw new Refusal("stale");
+            var book = LoadBookRequired(index, bookId);
+            var note = book.Notes.FirstOrDefault(n => n.Id == noteId) ?? throw new Refusal("not_found");
+            if (!IsHighlightCapture(note.Capture)) throw new Refusal("not_highlight");
+
+            var cap = note.Capture!;
+            var normalized = string.IsNullOrWhiteSpace(rawUserNote) ? null : rawUserNote.TrimEnd();
+            var effEntries = cap.Entries?.ToList() ?? [];
+            var effPointers = cap.SourcePointers?.ToList() ?? [];
+            var nextBody = FormatCapturedBody(effEntries, effPointers, new Dictionary<string, string>(StringComparer.Ordinal), cap.SessionPointer, cap.Deleted, normalized);
+            if (Encoding.UTF8.GetByteCount(nextBody) > CaptureMaxBytes)
+                throw new Refusal("too_large", "加上个人补充后单条内容超过 64 KiB 上限。");
+
+            var ts = NowIso();
+            cap.Kind = "highlight";
+            cap.UserNote = normalized;
+            cap.UserNoteUpdatedAt = ts;
+            // Intentionally keep cap.UserEdited untouched so future Dengxia thought updates & deletion marks
+            // continue to refresh the captured section without touching cap.UserNote.
+            note.Body = nextBody;
+            note.UpdatedAt = ts;
+            book.UpdatedAt = ts;
+            WriteBookAtomic(book);
+            ReplaceMeta(index, book);
+            index.Revision++;
+            WriteIndexAtomic(index);
+            WriteReadableAtomic(index);
+
+            return Wire(new
+            {
+                revision = index.Revision,
+                note = new
+                {
+                    id = note.Id,
+                    kind = "highlight",
+                    title = note.Title,
+                    createdAt = note.CreatedAt,
+                    updatedAt = note.UpdatedAt,
+                    digest = NoteDigest(book.Id, note),
+                    color = cap.Color,
+                    contentVersion = cap.ContentVersion,
+                    sourceDeleted = cap.Deleted ? (bool?)true : null,
+                    userNote = cap.UserNote ?? "",
+                    userNoteUpdatedAt = cap.UserNoteUpdatedAt
+                }
             });
         }
         finally { gate.Release(); }
@@ -1858,6 +2233,7 @@ internal sealed partial class ShiyeStore
         CreatedAt = book.CreatedAt,
         UpdatedAt = book.UpdatedAt,
         NoteCount = book.Notes.Count,
+        HighlightCount = book.Notes.Count(n => IsHighlightCapture(n.Capture)),
         Digest = BookDigest(book)
     };
 
