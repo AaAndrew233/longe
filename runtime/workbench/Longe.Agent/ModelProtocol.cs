@@ -17,7 +17,9 @@ internal sealed record ModelProfile(string Id,string Label,string Destination,bo
 internal sealed record ToolCall(string Id,string Name,string Arguments);
 internal sealed record Line(string Role,string Content,ToolCall[]? Calls=null,string? Correlation=null,
     [property:System.Text.Json.Serialization.JsonIgnore] string? PrivateReasoning=null,LineFile[]? Files=null,
-    [property:System.Text.Json.Serialization.JsonIgnore] bool CacheBreakpoint=false);
+    [property:System.Text.Json.Serialization.JsonIgnore] bool CacheBreakpoint=false,
+    [property:System.Text.Json.Serialization.JsonIgnore] int AttachmentTextLength=0,
+    [property:System.Text.Json.Serialization.JsonIgnore] RuntimeStamp? HistoricalClock=null);
 internal sealed record Turn(string Session,string Task,string Step,Stage Stage,string Question,Line[] Messages,
     SourceStamp[] Sources,string? Target,string[] Tools,SkillUse? Skill=null,MethodStamp? Method=null,
     string Executor="longe",ExternalToolCapability[]? ExternalResources=null)
@@ -25,6 +27,8 @@ internal sealed record Turn(string Session,string Task,string Step,Stage Stage,s
     // R-9. Transport-only authorization for the optional cache_control retry. Never model input or history.
     [System.Text.Json.Serialization.JsonIgnore]
     internal Longe.Agent.Core.Ports.SensitivityLevel? CacheRetryWatermark { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal int? CurrentInputStart { get; init; }
     // R-8, R-12, D-112 (#302). Transport-only per-attempt sink populated immediately on HTTP response
     // headers so cancellations, revocations, or mid-stream faults retain provider ids. Never model input.
     [System.Text.Json.Serialization.JsonIgnore]
