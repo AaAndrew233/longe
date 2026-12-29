@@ -17,6 +17,7 @@
 ### Host / Terminal
 
 - [001-terminal-dispose-lock-deadlock.md](001-terminal-dispose-lock-deadlock.md) — `TerminalHub` 与核心宿主组件在持锁状态下同步进入异步释放并等待 `ContinueWith` 自旋死锁（PR #193）
+- [014-otty-zsh-keymap.md](014-otty-zsh-keymap.md) — 终端验收继承 vi 键位，Esc 后的尺寸查询只输入了 `ze`（S-45）
 
 ### Host / Storage
 
