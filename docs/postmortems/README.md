@@ -52,6 +52,8 @@
 
 - [003-turn-check-interrupted-exit-zero-and-redraw-error.md](003-turn-check-interrupted-exit-zero-and-redraw-error.md) — 宿主中断后未闭合工具误报「均退出 0」与「只读」，无答复回合重绘核对卡抛 `NotFoundError`（PR #162）
 
+- [007-steer-draft-capacity.md](007-steer-draft-capacity.md) — 多条插话退回时超出草稿容量导致正文和附件被截断（PR #296）
+
 ### Workbench / UI
 
 - [274-advanced-settings-refresh.md](274-advanced-settings-refresh.md) — 后台刷新使高级设置折回（PR #295）

@@ -79,6 +79,8 @@ public sealed partial class AgentDesk
     private sealed record Outcome(Course Course,string Text="",AskReply[]? Replies=null);
 
     private sealed record ToolMessageMeta(string ToolName,string? TargetPath,bool Failed,int Order);
+    // D-109, #278. Accepted in-turn steering input waiting for the next safe boundary.
+    private sealed record QueuedSteer(string Request,string Fingerprint,string Text,AttachmentStamp[] Attachments,long AcceptedSeq);
 
     private sealed partial class Job(Conversation s,string id,AccessGrant grant,IModel model,
         RuntimeCapabilitySnapshot snapshot,string question,bool write,string editor,
@@ -182,6 +184,11 @@ public sealed partial class AgentDesk
         internal bool ReceivedEvidence;
         internal readonly List<MethodFact> HarnessFacts=[];
         internal readonly HashSet<string> PendingTools=new(StringComparer.Ordinal);
+        // D-109, #278. Bounded FIFO queue of accepted steering inputs, streaming state, and stop reason.
+        internal readonly List<QueuedSteer> SteerQueue=[];
+        internal int SteerOrder;
+        internal bool Streaming;
+        internal string? StopReason;
         // R-34 (D-46). Set when 六辔 Agent loads a plain-language task: the case ledger, the move the
         // program allows this round and the readings it was computed from.
         internal LiupeiCase? Case;
@@ -362,6 +369,99 @@ public sealed partial class AgentDesk
         new("LOOP_REPEATED_CALL",settled:false,
             detail:$"模型连续 {hit.ConsecutiveCount} 次用同样的参数调用 {Contracts.PlainName(hit.ToolName)} 并得到同样的结果，已停下。可以换个说法、换模型，或直接点继续。");
 
+    private static SteerTurnPhase TurnPhaseOf(JobState? phase)=>phase switch
+    {
+        null => SteerTurnPhase.Idle,
+        JobState.Accepted => SteerTurnPhase.Accepted,
+        JobState.Running => SteerTurnPhase.Running,
+        JobState.Waiting => SteerTurnPhase.Waiting,
+        JobState.Stopping => SteerTurnPhase.Stopping,
+        JobState.Completed => SteerTurnPhase.Completed,
+        JobState.Declined => SteerTurnPhase.Declined,
+        JobState.Failed => SteerTurnPhase.Failed,
+        JobState.Stopped => SteerTurnPhase.Stopped,
+        JobState.Interrupted => SteerTurnPhase.Interrupted,
+        _ => SteerTurnPhase.Idle
+    };
+
+    private static SteerWaitKind WaitKindOf(Job? job)=>job?.Pending?.Kind switch
+    {
+        null => SteerWaitKind.None,
+        "plan" or ProjectPlan.DecisionKind or ProjectPlan.AmendDecisionKind or "covenant" => SteerWaitKind.PlanConfirm,
+        "action" => SteerWaitKind.ActionApproval,
+        "document" => SteerWaitKind.DocApproval,
+        "question" => SteerWaitKind.Question,
+        _ => SteerWaitKind.DocApproval
+    };
+
+    private static SteerBoundaryFacts BoundaryFactsOf(Job job)
+    {
+        var s=job.Session;
+        var toolsBalanced=job.PendingTools.Count==0 && ContextView.Balanced(
+            s.Events.Where(e=>e.Item.Task==job.Id && e.Item.Kind is "tool" or "toolResult" or "toolInterrupted")
+                .Select(e=>(e.Item.Step,e.Item.Kind=="tool")));
+        var noPendingApproval=job.Pending==null;
+        var noActiveIssuing=s.Document?.State is not (OperationState.Issuing or OperationState.Unknown);
+        var notStreaming=!job.Streaming;
+        var notWaitingPlan=WaitKindOf(job)!=SteerWaitKind.PlanConfirm;
+        return new SteerBoundaryFacts(toolsBalanced,noPendingApproval,noActiveIssuing,notStreaming,notWaitingPlan);
+    }
+
+    // R-3, D-109 (#278). Settle every remaining queued steering input as `steerNotDelivered` before
+    // any terminal turn transition, and restore them to draft ONLY when no newer draft exists (R-16).
+    private QueuedSteer[] SettleUndeliveredSteers(Job job,string reasonCode)
+    {
+        var s=job.Session;
+        var batch=job.SteerQueue.ToArray();
+        if (batch.Length==0) return [];
+        var settled=new List<QueuedSteer>(batch.Length);
+        foreach (var st in batch)
+        {
+            if (s.Steers.TryGetValue(st.Request,out var rec) && rec.Status=="queued")
+            {
+                log.Append(s,new Note("steerNotDelivered",st.Text,job.Id,
+                    Request:st.Request,Code:reasonCode,
+                    Attachments:st.Attachments.Length==0 ? null : st.Attachments,
+                    References:[st.AcceptedSeq],Generation:binding.Generation));
+                settled.Add(st);
+            }
+            job.SteerQueue.Remove(st);
+        }
+        return [..settled];
+    }
+
+    // D-109. Finish with the completed answer when the continuation cannot fit or a queued attachment
+    // can no longer be read. The queued text then returns to the draft with the task's terminal record.
+    // D-83. Shorten can rebuild the turn from job.Messages, so the answer joins them before older tool
+    // output is trimmed. It stays there only when the task continues.
+    private bool CanContinueWithSteers(Job job,Line answer)
+    {
+        job.Messages.Add(answer);
+        var fits=false;
+        try
+        {
+            var candidate=BuildMessagesWithSteers(job,job.SteerQueue);
+            var continuation=job.NextTurn(candidate.ToArray());
+            if (job.Project!=null && !Fits(job,continuation)) continuation=Shorten(job,continuation,candidate);
+            fits=Fits(job,continuation);
+        }
+        catch (Exception e) when (e is DeskError or IOException or UnauthorizedAccessException) { }
+        if (!fits) job.Messages.RemoveAt(job.Messages.Count-1);
+        return fits;
+    }
+
+    private void RestoreReturnedSteersToDraft(Conversation s,QueuedSteer[] returnedSteers)
+    {
+        if (returnedSteers.Length==0 || s.ReadOnly || s.Archived || !binding.Space.AllowsChange) return;
+        // R-16: Never overwrite an existing unsent draft (e.g. typed in another window).
+        if (s.Draft.Length>0 || s.DraftFiles.Length>0) return;
+        var mergedText=string.Join("\n\n",returnedSteers.Select(st=>st.Text).Where(t=>t.Length>0));
+        var mergedFiles=returnedSteers.SelectMany(st=>st.Attachments)
+            .GroupBy(f=>f.Id,StringComparer.Ordinal).Select(g=>g.First()).ToArray();
+        if (mergedText.Length>0 || mergedFiles.Length>0)
+            log.Append(s,new Note("draft",mergedText,Attachments:mergedFiles.Length==0 ? null : mergedFiles));
+    }
+
     private void Move(Job job,JobSignal signal,string kind,string text="",string? code=null,
         DocumentFact? document=null,AuthorizationProvenance? provenance=null,LiupeiCaseRecord? liupei=null,
         ProjectPlanDraft? projectPlanDraft=null,ProjectPlanRecord? projectPlan=null,string? announcedAction=null,
@@ -370,6 +470,19 @@ public sealed partial class AgentDesk
         var s=job.Session;
         if (s.Task!=job.Id || s.Phase==null) throw new DeskError("STALE");
         var next=Decisions.Advance(s.Phase.Value,signal) ?? throw new DeskError("STALE");
+        if (Conversation.IsTerminal(next) && job.SteerQueue.Count>0)
+        {
+            var reasonCode=signal switch
+            {
+                JobSignal.Halted => job.StopReason ?? "USER_STOP",
+                JobSignal.Decline => code ?? "DECLINED",
+                JobSignal.Finish => code ?? "TASK_COMPLETED",
+                _ => code ?? "INTERRUPTED"
+            };
+            // D-109. Keep the task recoverable until the draft write is durable.
+            var returnedSteers=SettleUndeliveredSteers(job,reasonCode);
+            RestoreReturnedSteersToDraft(s,returnedSteers);
+        }
         log.Append(s,new Note(kind,text,job.Id,next,Code:code,Document:document,Step:job.Step,
             Generation:binding.Generation,Provenance:provenance,Liupei:liupei,
             ProjectPlanDraft:projectPlanDraft,ProjectPlan:projectPlan,AnnouncedAction:announcedAction,
@@ -578,6 +691,23 @@ public sealed partial class AgentDesk
                     }
                     else
                     {
+                        // R-3, D-109 (#278). A mid-stream steer does not interrupt the streaming step; once the
+                        // step settles at a safe boundary with remaining budget, continue into the next step so
+                        // queued steers deliver instead of being dropped prematurely.
+                        if (job.Executor=="longe" && LocalAgents.Seat(job.Session.Model)==null &&
+                            job.Stage==Stage.Answer && !unresolved && job.SteerQueue.Count>0 &&
+                            round<rounds && left>0 && binding.Space.AllowsRequest)
+                        {
+                            var answer=new Line("assistant",reply.Text,PrivateReasoning:reply.PrivateReasoning);
+                            if (CanContinueWithSteers(job,answer))
+                            {
+                                // D-109. This answer is complete. Record it before the next request, so a later
+                                // failure, stop or restart cannot take it back from the user or from history.
+                                log.Append(job.Session,new Note("answer",reply.Text,job.Id,Step:job.Step,
+                                    Generation:binding.Generation));
+                                continue;
+                            }
+                        }
                         // R-3, T-94, #277 Tier A. Mark normal tool-less answers that announced a next step
                         // without calling any tool; never trigger automatic follow-up requests.
                         string? answerCode=unresolved ? "NEEDS_INPUT" : null;
@@ -847,7 +977,7 @@ public sealed partial class AgentDesk
             var turnLedger=s.Turns.GetValueOrDefault(job.Id);
             var sourceStart=turnLedger?.AcceptedSeq ?? 1;
             var lastToolSeq=s.OwnEvents.LastOrDefault(e=>e.Item.Task==job.Id && e.Item.Kind=="toolResult")?.Seq ?? baseRevision;
-            var sourceRefs=s.OwnEvents.Where(e=>e.Item.Task==job.Id && e.Item.Kind is "accepted" or "toolResult" or "plan" or "approvedPlan" or "revisePlan" or "answered")
+            var sourceRefs=s.OwnEvents.Where(e=>e.Item.Task==job.Id && e.Item.Kind is "accepted" or "steerDelivered" or "toolResult" or "plan" or "approvedPlan" or "revisePlan" or "answered")
                 .Select(e=>e.Seq).ToArray();
             var openOps=s.UnresolvedFor(job.Id).Select(d=>d.Id).ToArray();
             var artifactIds=job.Artifacts.Select(a=>a.ArtifactId).Distinct(StringComparer.Ordinal).ToArray();
@@ -1084,8 +1214,25 @@ public sealed partial class AgentDesk
             {
                 Check(job);
                 if (isolatedTurn==null) RefreshClock(job);
-                var probe=isolatedTurn?.Invoke() ?? job.NextTurn();
-                if (!Fits(job,probe) && job.Project!=null && isolatedTurn==null) probe=Shorten(job,probe);
+                Turn probe;
+                List<Line>? steerCandidate=null;
+                if (isolatedTurn==null && job.SteerQueue.Count>0)
+                {
+                    try
+                    {
+                        steerCandidate=BuildMessagesWithSteers(job,job.SteerQueue);
+                        probe=job.NextTurn(steerCandidate.ToArray());
+                    }
+                    catch (DeskError)
+                    {
+                        probe=job.NextTurn();
+                    }
+                }
+                else
+                {
+                    probe=isolatedTurn?.Invoke() ?? job.NextTurn();
+                }
+                if (!Fits(job,probe) && job.Project!=null && isolatedTurn==null) probe=Shorten(job,probe,steerCandidate);
                 needsCheckpoint=!Fits(job,probe) && isolatedTurn==null && binding.Space.AllowsChange;
             }
             if (needsCheckpoint)
@@ -1177,14 +1324,36 @@ public sealed partial class AgentDesk
                                     job.GraphInputs is {Count:>0},job.Executor,job.Case!=null,job.ActivePlan!=null,job.MemoryToolsEnabled,job.OfferedResources,job.OffersWeb);
                         }
                         CheckReferences(job);
+                        // R-3, R-10, R-25, R-51, D-109 (#278). Deliver queued steering inputs ONLY at a verified
+                        // safe boundary and ONLY after R-25 materialization, capacity fit, and model preflight pass.
+                        List<Line>? steerProposedMessages=null;
+                        QueuedSteer[]? steerBatch=null;
+                        if (isolatedTurn==null && job.SteerQueue.Count>0)
+                        {
+                            var slot=TurnSteeringCore.SlotOf(TurnPhaseOf(job.Session.Phase),WaitKindOf(job));
+                            var safe=TurnSteeringCore.IsSafeBoundary(slot,BoundaryFactsOf(job));
+                            var validEgress=job.Session.Model==job.Selection &&
+                                View(job.Session).Grant.Revision==job.Grant.Revision &&
+                                (!job.Snapshot.External || View(job.Session).Grant.External);
+                            var deliverDecision=TurnSteeringCore.DecideDeliver(true,safe,validEgress);
+                            if (deliverDecision==SteerDeliverDecision.StaleEgress)
+                                throw new DeskError("REVOKED");
+                            if (deliverDecision==SteerDeliverDecision.Deliver)
+                            {
+                                steerBatch=job.SteerQueue.ToArray();
+                                steerProposedMessages=BuildMessagesWithSteers(job,steerBatch);
+                            }
+                        }
                         job.Step=step;
                         job.Visible.Clear();
                         job.Frame=0;
-                        turn=isolatedTurn?.Invoke() ?? job.NextTurn();
+                        turn=steerProposedMessages!=null
+                            ? job.NextTurn(steerProposedMessages.ToArray())
+                            : isolatedTurn?.Invoke() ?? job.NextTurn();
                         measurement=Meter(job,turn);
                         if (!Fits(job,measurement) && job.Project!=null && isolatedTurn==null)
                         {
-                            turn=Shorten(job,turn);
+                            turn=Shorten(job,turn,steerProposedMessages);
                             measurement=Meter(job,turn);
                         }
                         var estimatedInput=measurement.Reading.Input;
@@ -1202,6 +1371,14 @@ public sealed partial class AgentDesk
                             OnResponseIds=OnResponseIds,
                             EffectiveMaxTokens=job.Snapshot.DynamicOutputCeiling ? budget.EffectiveMaxTokens : null
                         };
+                        if (job.Model is PracticeModel && isolatedTurn==null)
+                        {
+                            var corrections=job.Session.Steers.Values
+                                .Where(st=>st.TaskId==job.Id && (st.Status=="delivered" ||
+                                    (st.Status=="queued" && steerBatch!=null)))
+                                .OrderBy(st=>st.AcceptedSeq).Select(st=>st.Text);
+                            turn=turn with {Question=PracticeModel.CorrectMeetingTime(turn.Question,corrections)};
+                        }
                         job.Model.Preflight(turn);
                         // D-28 / #63 / D-111 (#299). Record configured Reserve separately from actual EffectiveMaxTokens.
                         var s=job.Snapshot;
@@ -1224,14 +1401,32 @@ public sealed partial class AgentDesk
                         started=time.GetTimestamp();
                         CheckResourceDelivery(job, allowStopped: job.ResourceStoppedNotified);
                         CheckReferences(job);
+                        job.Streaming=true;
                         pending=job.Model.BeginAsync(turn,OnText,token);
                         phase=AttemptPhase.Dispatched;
+                        // D-109. A preflight or intent alone cannot acknowledge delivery.
+                        if (steerProposedMessages!=null)
+                        {
+                            foreach (var st in steerBatch!)
+                            {
+                                log.Append(job.Session,new Note("steerDelivered",st.Text,job.Id,
+                                    Request:st.Request,Step:step,
+                                    Attachments:st.Attachments.Length==0 ? null : st.Attachments,
+                                    References:[st.AcceptedSeq],Generation:binding.Generation));
+                            }
+                            job.Messages.Clear();
+                            job.Messages.AddRange(steerProposedMessages);
+                            if (steerBatch!.Any(st=>st.Attachments.Length>0))
+                                job.TurnHadExternalOrToolOutput=true;
+                            job.SteerQueue.Clear();
+                        }
                     }
                 },token).ConfigureAwait(false);
                 reply=await (pending ?? throw new DeskError("DENIED")).ConfigureAwait(false);
                 lock (sync)
                 {
                     observing=false;
+                    job.Streaming=false;
                     Check(job);
                     ObserveReply();
                     CheckReferences(job);
@@ -1336,6 +1531,7 @@ public sealed partial class AgentDesk
                 lock (sync)
                 {
                     observing=false;
+                    job.Streaming=false;
                     // Stop, revocation, a refusal before sending or a fault: still exactly one end
                     // record, and before the task's terminal record. Formal.Harness.react fixed.
                     if (phase is AttemptPhase.IntentLogged or AttemptPhase.Dispatched)

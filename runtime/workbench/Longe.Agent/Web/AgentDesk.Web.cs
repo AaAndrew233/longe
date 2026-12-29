@@ -37,6 +37,8 @@ public sealed partial class AgentDesk
         e.Item.Kind == "accepted" &&
             (e.Item.Sources?.Length > 0 || e.Item.Attachments?.Length > 0 || e.Item.ReferencedUris?.Length > 0 ||
                 e.Item.Segments?.Length > 0) ||
+        // D-109. A file sent with a steering message reaches the model like one sent with the first message.
+        e.Item.Kind == "steerDelivered" && e.Item.Attachments?.Length > 0 ||
         e.Item.Kind == "tool" && ReadsProject(e.Item.Code) || e.Item.Kind == "hostVerifyResult");
 
     // R-5. Every tool that can bring project, app or past-session text into this session counts as a read.

@@ -518,6 +518,19 @@ public sealed class WebTests
         Assert.True(AgentDesk.HasProjectInput(s));
     }
 
+    // D-109, R-5. A file sent in a steering message reaches the model like one in the first message.
+    [Fact]
+    public void DeliveredSteerFileEndsSessionWideApproval()
+    {
+        var s = new Conversation(Wire.Id());
+        s.Events.Add(new(1, DateTimeOffset.UnixEpoch, new("accepted")));
+        s.Events.Add(new(2, DateTimeOffset.UnixEpoch, new("steerDelivered", "只有文字")));
+        Assert.False(AgentDesk.HasProjectInput(s));
+        s.Events.Add(new(3, DateTimeOffset.UnixEpoch, new("steerDelivered",
+            Attachments: [new(Wire.Id(), "名单.txt", "text/plain", 6, "synthetic-digest")])));
+        Assert.True(AgentDesk.HasProjectInput(s));
+    }
+
     [Fact]
     public async Task ChildDoesNotShareParentAuthorization()
     {
