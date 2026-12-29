@@ -331,7 +331,17 @@ async function openPointer(reference) {
   if (busy || hasDirty()) return setStatus('当前有未保存内容，请先保存，再点一次指针', 'error')
   await reloadAll(reference.id, reference.itemId)
   const known = selectedBookId === reference.id && (!reference.itemId || notes.some(n => n.id === reference.itemId))
-  if (!known) setStatus('找不到这条笔记，它可能已被删除', 'error')
+  if (!known) return setStatus('找不到这条笔记，它可能已被删除', 'error')
+  // #336. A range counts Unicode code points; the text field counts UTF-16 units.
+  if (!reference.span || activeNote?.id !== reference.itemId) return
+  const units = (text, points) => {
+    let at = 0
+    for (let n = 0; n < points && at < text.length; n++) at += text.codePointAt(at) > 0xffff ? 2 : 1
+    return at
+  }
+  const text = noteBody.value
+  noteBody.focus()
+  noteBody.setSelectionRange(units(text, reference.span.start), units(text, reference.span.end))
 }
 
 async function selectBook(bookId, preferNoteId = null) {

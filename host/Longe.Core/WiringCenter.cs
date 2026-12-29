@@ -38,10 +38,10 @@ public sealed record WiringRequest(long Id, string Interface, string Operation, 
 /// <summary>R-36, T-45. For a user of several providers: an opaque handle, never who is behind it.</summary>
 public sealed record WiringConnection(string Connection, bool Usable);
 
-/// <summary>M6 #136, R-4, D-105, M15 #332. Wired provider snapshot for <c>longe.resource.read@1</c> on the Host side.</summary>
+/// <summary>M6 #136, R-4, D-105, M15 #332, #336. Wired provider snapshot for <c>longe.resource.read@1</c> on the Host side.</summary>
 public sealed record ResourceProviderInfo(string AppKey, string AppIdentity, string AppName, string Publisher,
     long AppGeneration, string ProviderDigest, string InterfaceId, string StatusCode, bool Usable, bool ProviderUp,
-    bool HasWorker = false, bool IsBundled = false);
+    bool HasWorker = false, bool IsBundled = false, bool SupportsSearch = false, bool SupportsRange = false);
 
 /// <summary>R-31, R-36. One open page of one generation. Ends with the page, its window or its generation.</summary>
 public sealed class WiringPage
@@ -651,6 +651,13 @@ public sealed partial class ApplicationCenter
                 var hasWorker = slots.TryGetValue(providerKey,out var providerSlot) &&
                     providerSlot.Worker.Current(provider.Generation) != null;
                 var isBundled = Included(c.Provider) != null;
+                var provided = interfaceId == Admission.ResourceReadInterface && slots.TryGetValue(providerKey, out var capSlot)
+                    ? capSlot.Service.Provided(interfaceId)
+                    : null;
+                var supportsSearch = provided?.Operations.Any(o => o.Name == "search" && o.Effect == "read") == true;
+                var supportsRange = provided?.Operations.FirstOrDefault(o => o.Name == "readItem" && o.Effect == "read") is { } readItemOp &&
+                    readItemOp.Input.Contains("start", StringComparer.Ordinal) &&
+                    readItemOp.Input.Contains("end", StringComparer.Ordinal);
                 list.Add(new ResourceProviderInfo(
                     providerKey,
                     c.Provider,
@@ -666,21 +673,24 @@ public sealed partial class ApplicationCenter
                     status == WiringStatus.Usable,
                     provider.Up,
                     hasWorker,
-                    isBundled));
+                    isBundled,
+                    supportsSearch,
+                    supportsRange));
             }
             list.Sort(CompareResourceProviders);
             return list.ToArray();
         }
     }
 
-    /// <summary>M6 #136, M15 #332, R-3, R-4, R-6, Host R-39. Host-trusted read-only wiring invocation for
-    /// <c>longe.resource.read@1</c>. Dispatches to the provider's worker when it brings one (window open or closed),
-    /// never auto-launches a closed pure-page provider (returns PROVIDER_STOPPED), and drops any late answer if
-    /// revocation, wiring change or generation change occurred while in flight.</summary>
+    /// <summary>M6 #136, M15 #332, #336, R-3, R-4, R-6, Host R-39. Host-trusted read-only wiring invocation for
+    /// <c>longe.resource.read@1</c> (including M15-4 optional <c>search</c> and ranged <c>readItem</c>).
+    /// Dispatches to the provider's worker when it brings one (window open or closed), never auto-launches a
+    /// closed pure-page provider (returns PROVIDER_STOPPED), rejects unknown fields via manifest shape checks,
+    /// and drops any late answer if revocation, wiring change or generation change occurred while in flight.</summary>
     public async Task<JsonElement> CallResourceWiringAsync(string userKey, long userGeneration, string providerKey,
         string operation, JsonElement input, Func<bool>? stillAllowed = null, CancellationToken token = default)
     {
-        if (operation is not ("listContainers" or "listItems" or "readContainer" or "readItem"))
+        if (operation is not ("listContainers" or "listItems" or "readContainer" or "readItem" or "search"))
             throw new HostError("INTERFACE_NOT_DECLARED",400);
         Flight flight;
         lock (crossApp)
@@ -719,6 +729,7 @@ public sealed partial class ApplicationCenter
                 ?? throw new HostError("INTERFACE_NOT_DECLARED",400);
             if (structure.Effect != "read") throw new HostError("DENIED",403);
             if (!Shaped(input,structure.Input) || (worker != null && !Written(input))) throw new HostError("BAD_INPUT",400);
+            if (!ValidResourceReadInput(operation,input)) throw new HostError("BAD_INPUT",400);
             var call = new WiringCall(consent,userNode.Generation,provider.Generation);
             flight = new Flight(++flightSequence,userNode.Id,null,callee,worker?.Worker,call,Admission.ResourceReadInterface,structure,stillAllowed);
             flights.Add(flight.Id,flight);
@@ -744,6 +755,40 @@ public sealed partial class ApplicationCenter
             lock (crossApp) flights.Remove(flight.Id);
             throw new HostError("REVOKED",403);
         }
+    }
+
+    // M15 #336. Pre-dispatch validation for optional readItem code point range [start, end) and search query/cursor.
+    private static bool ValidResourceReadInput(string operation, JsonElement input)
+    {
+        if (operation == "readItem")
+        {
+            int? start = null;
+            int? end = null;
+            if (input.TryGetProperty("start", out var sEl) && sEl.ValueKind != JsonValueKind.Null)
+            {
+                if (sEl.ValueKind != JsonValueKind.Number || !sEl.TryGetInt32(out var s) || s < 0) return false;
+                start = s;
+            }
+            if (input.TryGetProperty("end", out var eEl) && eEl.ValueKind != JsonValueKind.Null)
+            {
+                if (eEl.ValueKind != JsonValueKind.Number || !eEl.TryGetInt32(out var e) || e < 0) return false;
+                end = e;
+            }
+            if (end is { } eVal && eVal < (start ?? 0)) return false;
+        }
+        else if (operation == "search")
+        {
+            if (!input.TryGetProperty("query", out var qEl) || qEl.ValueKind != JsonValueKind.String) return false;
+            var q = qEl.GetString()?.Trim() ?? "";
+            if (q.Length == 0 || q.EnumerateRunes().Count() > 256 || q.Any(c => c < 0x20 || c == 0x7F)) return false;
+            if (input.TryGetProperty("cursor", out var cEl) && cEl.ValueKind != JsonValueKind.Null)
+            {
+                if (cEl.ValueKind != JsonValueKind.String) return false;
+                var cur = cEl.GetString() ?? "";
+                if (cur.Length > 128 || cur.Any(c => c < 0x20 || c == 0x7F)) return false;
+            }
+        }
+        return true;
     }
 
     /// <summary>M15 #338, Shiye R-14 / R-15, Workbench R-60. Host-trusted write-side resource wiring invocation

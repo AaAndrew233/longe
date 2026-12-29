@@ -141,7 +141,7 @@ public sealed partial class AgentDesk
         var kind = EffectiveReferenceRegistry.All.FirstOrDefault(spec =>
             spec.UsesResourceGrant && spec.Owner != null && spec.MatchesProvider(provider.AppIdentity))?.Kind ?? "note";
         return new NoteList("ok",provider.AppKey,provider.AppName,listed.Container.Id,listed.Container.Name,
-            listed.Items.Select(item=>new NoteSummary(item.Id,item.Title,$"longe://{kind}/{listed.Container.Id}/{item.Id}")).ToArray());
+            listed.Items.Select(item=>new NoteSummary(item.Id,item.Title,ResourceGrantTools.BuildPointer(kind,listed.Container.Id,item.Id))).ToArray());
     }
 
     private async Task<(ReferenceAccessContext Context, ReferenceTargetObject Target)?> ResolveOneResourcePointerAsync(
@@ -201,8 +201,12 @@ public sealed partial class AgentDesk
         ExternalResourceItemResult fetched;
         try
         {
-            fetched = await bridge.ReadItemAsync(provider.AppKey, appGen, containerId, reference.ItemId, stillAllowed, token)
-                .ConfigureAwait(false);
+            // #336. A provider that reads by range is asked for just that range; any other is asked for the item and cut here.
+            fetched = reference.Span is { } want && provider.SupportsRange
+                ? await bridge.ReadItemAsync(provider.AppKey, appGen, containerId, reference.ItemId, want.Start, want.End, stillAllowed, token)
+                    .ConfigureAwait(false)
+                : await bridge.ReadItemAsync(provider.AppKey, appGen, containerId, reference.ItemId, stillAllowed, token)
+                    .ConfigureAwait(false);
         }
         catch (DeskError err) when (err.Code == "PROVIDER_STOPPED")
         {
@@ -229,9 +233,14 @@ public sealed partial class AgentDesk
             return (missingCtx, missingTarget);
 
         var rawBody = fetched.Item.Body ?? "";
-        var effectiveBody = reference.Span is { } span
+        var effectiveBody = reference.Span is { } span && !provider.SupportsRange
             ? ReferenceParser.SliceCodePoints(rawBody, span.Start, span.End)
             : rawBody;
+        // Whole items may be cut by the provider's reply limit, a range by the same limit before its end.
+        var stoppedAt = fetched.NextStart;
+        var cut = reference.Span is { } asked
+            ? provider.SupportsRange && stoppedAt is { } next && next < asked.End
+            : stoppedAt is not null || fetched.Item.Truncated;
         var summary = ClipCardSummary(effectiveBody);
         var fullTitle = reference.Span is { } sp
             ? $"{fetched.Container.Name} / {fetched.Item.Title} ({sp.Start}-{sp.End})"
@@ -245,7 +254,11 @@ public sealed partial class AgentDesk
             ["noteId"] = fetched.Item.Id,
             ["noteTitle"] = fetched.Item.Title,
             ["digest"] = fetched.Digest ?? "",
-            ["content"] = effectiveBody
+            ["content"] = cut
+                ? effectiveBody + (fetched.TotalLength is { } total
+                    ? $"\n\n[正文过长已截断，原文共 {total} 字；可使用 read_resource_item 分段继续读取]"
+                    : "\n\n[正文过长已截断；请缩小范围再读取]")
+                : effectiveBody
         };
         if (reference.Span is { } spanField)
         {
@@ -256,7 +269,7 @@ public sealed partial class AgentDesk
             Exists: true, Kind: reference.Kind, TargetProject: s.Workspace, TargetSession: s.Id,
             TargetIncognito: false, Sensitivity: ResourcePointerSensitivity,
             Title: fullTitle, Summary: summary,
-            NextStepHint: "需要完整正文时请通过 Host 结构化只读 resolve 通道按需获取。",
+            NextStepHint: "需要完整正文时请通过 Host 结构化只读 resolve 通道或分段读取按需获取。",
             Fields: fields);
         return (activeCtx, target);
     }

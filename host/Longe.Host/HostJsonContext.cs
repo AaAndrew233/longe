@@ -118,6 +118,8 @@ internal sealed record NoteCaptureExecuteResponse(string Status, string Pointer,
 [JsonSerializable(typeof(ResourceListInput))]
 [JsonSerializable(typeof(ResourceContainerInput))]
 [JsonSerializable(typeof(ResourceItemInput))]
+[JsonSerializable(typeof(ResourceItemRangeInput))]
+[JsonSerializable(typeof(ResourceSearchInput))]
 [JsonSerializable(typeof(ResourceWriteProposeInput))]
 [JsonSerializable(typeof(ResourceWriteApplyInput))]
 [JsonSerializable(typeof(BuiltinServices.Parcel))]
@@ -317,4 +319,9 @@ internal sealed partial class HostJsonContext : JsonSerializerContext
         Strict.GetTypeInfo(type)
         ?? CoreJsonContext.Strict.GetTypeInfo(type)
         ?? throw new NotSupportedException($"Type '{type.FullName}' is not registered in HostJsonContext or CoreJsonContext.");
+
+    internal static JsonTypeInfo ResolveCompact(Type type) =>
+        Compact.GetTypeInfo(type)
+        ?? CoreJsonContext.Strict.GetTypeInfo(type)
+        ?? throw new NotSupportedException($"Type '{type.FullName}' is not registered in HostJsonContext Compact or CoreJsonContext.");
 }

@@ -246,6 +246,22 @@ test('M6 #229 + M15 #332 / Shiye longe://note pointers: legacy PROVIDER_STOPPED 
     throw new Error('The note a pointer names was not opened')
   })
   await page.screenshot({ path: join(report, 'shiye-pointer-opened.png') })
+  // #336. The same pointer with a range selects just those code points in the note.
+  await wb.locator('button.refLink').first().evaluate(btn => {
+    const uri = btn.dataset.refUri + ':1-4'
+    btn.onclick = () => window.Longe.openReference(uri)
+  })
+  await press(page, wb.locator('button.refLink').first())
+  await assert.doesNotReject(async () => {
+    for (let i = 0; i < 100; i++) {
+      const got = await notes.locator('#noteBody').evaluate(el => ({
+        picked: el.value.slice(el.selectionStart, el.selectionEnd), want: [...el.value].slice(1, 4).join('')
+      }))
+      if (got.want && got.picked === got.want) return
+      await page.waitForTimeout(100)
+    }
+    throw new Error('The range a pointer names was not selected')
+  })
 
   assert.deepEqual(outside, [])
   assert.deepEqual(errors, [])

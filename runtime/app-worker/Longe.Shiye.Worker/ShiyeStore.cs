@@ -29,6 +29,9 @@ internal sealed class ShiyeStore
     private const int RowRoom = 40 * 1024;
     private const int TextRoom = 44 * 1024;
     private const int ResourceRoom = 48 * 1024;
+    private const int MaxSearchHits = 20;
+    private const int MaxSearchQueryCodePoints = 256;
+    private const int MaxSearchCursorLength = 128;
     private const int MaxUploads = 32;
     private const int MaxNoteChars = 8 * 1024 * 1024;
     private const int MaxBookName = 48;
@@ -201,7 +204,7 @@ internal sealed class ShiyeStore
         }
     }
 
-    // ---- longe.resource.read@1 (Host-trusted read-only resource wiring, R-2, R-3, R-6, R-7) ----
+    // ---- longe.resource.read@1 (Host-trusted read-only resource wiring, R-2, R-3, R-6, R-7, M15 #336) ----
 
     private async Task<JsonElement> HandleResourceInterfaceAsync(string operation, JsonElement input, CancellationToken stop)
     {
@@ -214,7 +217,8 @@ internal sealed class ShiyeStore
                 "listContainers" => ListContainers(index),
                 "listItems" => ListItems(index, OptionalText(input, "containerId")),
                 "readContainer" => ReadContainer(index, OptionalText(input, "containerId")),
-                "readItem" => ReadItem(index, OptionalText(input, "containerId"), OptionalText(input, "itemId")),
+                "readItem" => ReadItem(index, input),
+                "search" => SearchResource(index, input),
                 _ => throw new InvalidOperationException(operation)
             };
         }
@@ -251,7 +255,7 @@ internal sealed class ShiyeStore
             room -= size;
             items.Add(row);
         }
-        return Wire(new { container, items });
+        return Wire(new { container, items, sensitivity = "secret" });
     }
 
     private JsonElement ReadContainer(IndexDoc index, string? containerId)
@@ -313,59 +317,163 @@ internal sealed class ShiyeStore
             room -= clippedSize;
             items.Add(clippedEntry);
         }
-        return Wire(new { container, items, digest });
+        return Wire(new { container, items, digest, sensitivity = "secret" });
     }
 
-    private JsonElement ReadItem(IndexDoc index, string? containerId, string? itemId)
+    private JsonElement ReadItem(IndexDoc index, JsonElement input)
     {
+        var containerId = OptionalText(input, "containerId");
+        var itemId = OptionalText(input, "itemId");
+        var start = ParseOptionalNonNegInt(input, "start");
+        var end = ParseOptionalNonNegInt(input, "end");
+        var startCp = start ?? 0;
+        if (end is { } endVal && endVal < startCp)
+            throw new InvalidOperationException("bad_range");
+
         if (!ValidId(containerId) || !ValidId(itemId) || LoadBookOrNull(index, containerId!) is not { } book)
             return Wire(new { container = (object?)null, item = (object?)null, digest = "" });
         var note = book.Notes.FirstOrDefault(n => n.Id == itemId);
         if (note == null)
             return Wire(new { container = (object?)null, item = (object?)null, digest = "" });
+
         var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
         var digest = NoteDigest(book.Id, note);
         var contentDigest = ContentDigest(note.Title, note.Body);
         var excerpt = ClipExcerpt(note.Body);
-        var fullItem = new
-        {
-            id = note.Id,
-            title = note.Title,
-            body = note.Body,
-            excerpt,
-            updatedAt = note.UpdatedAt,
-            digest,
-            contentDigest,
-            truncated = (bool?)null
-        };
-        var budget = ResourceRoom - Utf8WireBytes(container) - 256;
-        if (Utf8WireBytes(fullItem) <= budget)
-            return Wire(new { container, item = fullItem, digest });
-
         var overhead = Utf8WireBytes(new
         {
-            id = note.Id,
-            title = note.Title,
-            body = "",
-            excerpt,
-            updatedAt = note.UpdatedAt,
+            container,
+            item = new
+            {
+                id = note.Id,
+                title = note.Title,
+                body = "",
+                excerpt,
+                updatedAt = note.UpdatedAt,
+                digest,
+                contentDigest,
+                truncated = true
+            },
             digest,
-            contentDigest,
-            truncated = true
-        }) + 256;
-        var truncatedBody = TruncateBodyForWire(note.Body, Math.Max(512, budget - overhead));
-        var clipped = new
+            range = new { start = 0, end = 0 },
+            totalLength = 0,
+            nextStart = 0,
+            sensitivity = "secret"
+        }) + 512;
+        var bodyBudget = Math.Max(512, ResourceRoom - overhead);
+
+        var (slice, actualStart, actualEnd, totalLength, nextStart) =
+            SliceByCodePoints(note.Body, startCp, end, bodyBudget);
+        var truncated = actualStart > 0 || nextStart is not null;
+
+        return Wire(new
         {
-            id = note.Id,
-            title = note.Title,
-            body = truncatedBody,
-            excerpt,
-            updatedAt = note.UpdatedAt,
+            container,
+            item = new
+            {
+                id = note.Id,
+                title = note.Title,
+                body = slice,
+                excerpt,
+                updatedAt = note.UpdatedAt,
+                digest,
+                contentDigest,
+                truncated = truncated ? (bool?)true : null
+            },
             digest,
-            contentDigest,
-            truncated = (bool?)true
-        };
-        return Wire(new { container, item = clipped, digest });
+            range = new { start = actualStart, end = actualEnd },
+            totalLength,
+            nextStart,
+            sensitivity = "secret"
+        });
+    }
+
+    private JsonElement SearchResource(IndexDoc index, JsonElement input)
+    {
+        var containerId = OptionalText(input, "containerId");
+        var rawQuery = OptionalText(input, "query");
+        var query = rawQuery?.Trim() ?? "";
+        if (query.Length == 0 || CountCodePoints(query) > MaxSearchQueryCodePoints || HasControlChars(query))
+            throw new InvalidOperationException("bad_query");
+
+        var rawCursor = OptionalText(input, "cursor");
+        int startNoteIdx = 0;
+        int startCp = 0;
+        if (!string.IsNullOrEmpty(rawCursor))
+        {
+            if (rawCursor.Length > MaxSearchCursorLength || !TryParseSearchCursor(rawCursor, out startNoteIdx, out startCp))
+                throw new InvalidOperationException("bad_cursor");
+        }
+
+        if (!ValidId(containerId) || LoadBookOrNull(index, containerId!) is not { } book)
+            return Wire(new { container = (object?)null, hits = Array.Empty<object>(), nextCursor = (string?)null });
+
+        var container = new { id = book.Id, name = book.Name, itemCount = book.Notes.Count, updatedAt = book.UpdatedAt };
+        var hits = new List<object>();
+        string? nextCursor = null;
+        var room = ResourceRoom - Utf8WireBytes(container) - 512;
+        var queryCpLen = CountCodePoints(query);
+
+        for (var noteIdx = startNoteIdx; noteIdx < book.Notes.Count; noteIdx++)
+        {
+            var note = book.Notes[noteIdx];
+            var body = note.Body;
+            if (string.IsNullOrEmpty(body)) continue;
+
+            var minCp = noteIdx == startNoteIdx ? startCp : 0;
+            // Fast pre-check before walking code points when starting from 0.
+            if (minCp == 0 && body.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+            var cursorUtf16 = 0;
+            var cursorCp = 0;
+            if (!AdvanceToCodePoint(body, minCp, ref cursorUtf16, ref cursorCp)) continue;
+
+            var noteDigest = NoteDigest(book.Id, note);
+            var searchUtf16 = cursorUtf16;
+            while (searchUtf16 < body.Length)
+            {
+                var foundUtf16 = body.IndexOf(query, searchUtf16, StringComparison.OrdinalIgnoreCase);
+                if (foundUtf16 < 0) break;
+
+                // Ensure found position is aligned on a valid code point boundary (never mid-surrogate).
+                if (foundUtf16 > 0 && char.IsLowSurrogate(body[foundUtf16]) && char.IsHighSurrogate(body[foundUtf16 - 1]))
+                {
+                    searchUtf16 = foundUtf16 + 1;
+                    continue;
+                }
+
+                AdvanceUtf16To(body, foundUtf16, ref cursorUtf16, ref cursorCp);
+                var hitStartCp = cursorCp;
+                var foundEndUtf16 = Math.Min(body.Length, foundUtf16 + query.Length);
+                if (foundEndUtf16 < body.Length && char.IsLowSurrogate(body[foundEndUtf16]) && char.IsHighSurrogate(body[foundEndUtf16 - 1]))
+                    foundEndUtf16++;
+                AdvanceUtf16To(body, foundEndUtf16, ref cursorUtf16, ref cursorCp);
+                var hitEndCp = Math.Max(hitStartCp + queryCpLen, cursorCp);
+
+                var snippet = ExtractSentenceSnippet(body, foundUtf16, foundEndUtf16);
+                var row = new
+                {
+                    itemId = note.Id,
+                    itemTitle = note.Title,
+                    start = hitStartCp,
+                    end = hitEndCp,
+                    snippet,
+                    digest = noteDigest
+                };
+                var rowSize = Utf8WireBytes(row) + 1;
+                if (hits.Count >= MaxSearchHits || (room - rowSize < 0 && hits.Count > 0))
+                {
+                    nextCursor = $"{noteIdx}:{hitStartCp}";
+                    return Wire(new { container, hits, nextCursor, sensitivity = "secret" });
+                }
+
+                room -= rowSize;
+                hits.Add(row);
+                searchUtf16 = foundEndUtf16;
+            }
+        }
+
+        return Wire(new { container, hits, nextCursor, sensitivity = "secret" });
     }
 
     // ---- longe.note.capture@1 (M15 #333, Shiye R-11, R-12) ----
@@ -1834,6 +1942,133 @@ internal sealed class ShiyeStore
         var total = 0;
         foreach (var c in text) total += EscapedCharBytes(c);
         return total;
+    }
+
+    // ---- Unicode code point slicing & search helpers (M15 #336, never splits surrogate pairs) ----
+
+    private static int? ParseOptionalNonNegInt(JsonElement input, string field)
+    {
+        if (!input.TryGetProperty(field, out var el) || el.ValueKind == JsonValueKind.Null) return null;
+        if (el.ValueKind != JsonValueKind.Number || !el.TryGetInt32(out var n) || n < 0)
+            throw new InvalidOperationException("bad_" + field);
+        return n;
+    }
+
+    private static int CountCodePoints(string text)
+    {
+        var count = 0;
+        for (var i = 0; i < text.Length;)
+        {
+            var step = char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) ? 2 : 1;
+            i += step;
+            count++;
+        }
+        return count;
+    }
+
+    private static (string Slice, int Start, int End, int TotalLength, int? NextStart) SliceByCodePoints(
+        string body, int startCp, int? endCp, int maxEscapedBytes)
+    {
+        var totalCp = 0;
+        var utf16Start = -1;
+        for (var i = 0; i < body.Length;)
+        {
+            if (totalCp == startCp) utf16Start = i;
+            var step = char.IsHighSurrogate(body[i]) && i + 1 < body.Length && char.IsLowSurrogate(body[i + 1]) ? 2 : 1;
+            i += step;
+            totalCp++;
+        }
+        if (startCp == totalCp) utf16Start = body.Length;
+        if (startCp < 0 || startCp > totalCp || utf16Start < 0)
+            throw new InvalidOperationException("range_out_of_bounds");
+
+        var targetEndCp = endCp is { } e ? Math.Min(e, totalCp) : totalCp;
+        if (targetEndCp < startCp)
+            throw new InvalidOperationException("bad_range");
+
+        var utf16End = utf16Start;
+        var actualEndCp = startCp;
+        var room = maxEscapedBytes;
+        while (actualEndCp < targetEndCp && utf16End < body.Length)
+        {
+            var step = char.IsHighSurrogate(body[utf16End]) && utf16End + 1 < body.Length && char.IsLowSurrogate(body[utf16End + 1]) ? 2 : 1;
+            var bytes = step == 2 ? 4 : EscapedCharBytes(body[utf16End]);
+            if (room - bytes < 0 && actualEndCp > startCp) break;
+            room -= bytes;
+            utf16End += step;
+            actualEndCp++;
+        }
+
+        var slice = body[utf16Start..utf16End];
+        int? nextStart = actualEndCp < totalCp ? actualEndCp : null;
+        return (slice, startCp, actualEndCp, totalCp, nextStart);
+    }
+
+    private static bool TryParseSearchCursor(string cursor, out int noteIdx, out int codePointOffset)
+    {
+        noteIdx = 0;
+        codePointOffset = 0;
+        var colon = cursor.IndexOf(':');
+        if (colon <= 0 || colon == cursor.Length - 1 || cursor.IndexOf(':', colon + 1) >= 0) return false;
+        var a = cursor[..colon];
+        var b = cursor[(colon + 1)..];
+        if (!a.All(char.IsAsciiDigit) || !b.All(char.IsAsciiDigit)) return false;
+        return int.TryParse(a, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out noteIdx) &&
+               int.TryParse(b, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out codePointOffset);
+    }
+
+    private static bool AdvanceToCodePoint(string body, int targetCp, ref int utf16Pos, ref int cpPos)
+    {
+        while (cpPos < targetCp && utf16Pos < body.Length)
+        {
+            var step = char.IsHighSurrogate(body[utf16Pos]) && utf16Pos + 1 < body.Length && char.IsLowSurrogate(body[utf16Pos + 1]) ? 2 : 1;
+            utf16Pos += step;
+            cpPos++;
+        }
+        return cpPos == targetCp;
+    }
+
+    private static void AdvanceUtf16To(string body, int targetUtf16, ref int utf16Pos, ref int cpPos)
+    {
+        while (utf16Pos < targetUtf16 && utf16Pos < body.Length)
+        {
+            var step = char.IsHighSurrogate(body[utf16Pos]) && utf16Pos + 1 < body.Length && char.IsLowSurrogate(body[utf16Pos + 1]) ? 2 : 1;
+            utf16Pos += step;
+            cpPos++;
+        }
+    }
+
+    private static bool IsSentenceBoundary(char c) =>
+        c is '\n' or '\r' or '。' or '！' or '？' or '；' or '.' or '!' or '?' or ';';
+
+    private static string ExtractSentenceSnippet(string body, int hitStartUtf16, int hitEndUtf16)
+    {
+        const int maxSideCodePoints = 40;
+        var left = hitStartUtf16;
+        var leftCps = 0;
+        while (left > 0 && leftCps < maxSideCodePoints)
+        {
+            var prev = left - 1;
+            if (prev > 0 && char.IsLowSurrogate(body[prev]) && char.IsHighSurrogate(body[prev - 1]))
+                prev--;
+            if (IsSentenceBoundary(body[prev])) break;
+            left = prev;
+            leftCps++;
+        }
+        var right = hitEndUtf16;
+        var rightCps = 0;
+        while (right < body.Length && rightCps < maxSideCodePoints)
+        {
+            var ch = body[right];
+            if (ch is '\n' or '\r') break;
+            var step = char.IsHighSurrogate(ch) && right + 1 < body.Length && char.IsLowSurrogate(body[right + 1]) ? 2 : 1;
+            right += step;
+            rightCps++;
+            if (step == 1 && IsSentenceBoundary(ch)) break;
+        }
+        var raw = body[left..right];
+        var collapsed = string.Join(' ', raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return ClipRunes(collapsed, 160);
     }
 
     private static string RequiredText(JsonElement input, string field) =>

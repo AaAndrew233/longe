@@ -163,7 +163,9 @@ def parseVectors : List String :=
     [ -- 原有 note 向量不变
       ("note_book_only", true, "longe://note/n-101"),
       ("note_book_item", true, "longe://note/bk_valley_alpha001/nt_valley_a_0001"),
-      ("note_colon_stays_literal", true, "longe://note/bk_a/nt:1-2"),
+      ("note_item_range", true, "longe://note/bk_a/nt:1-2"),
+      ("note_item_range_empty", true, "longe://note/bk_a/nt:2-2"),
+      ("note_book_colon_stays_literal", true, "longe://note/bk_a:1-2"),
       ("note_item_traversal", true, "longe://note/bk_valley_alpha001/.."),
       ("note_four_segments", true, "longe://note/bk_a/nt_1/extra"),
       ("note_unregistered", false, "longe://note/bk_a/nt_1"),

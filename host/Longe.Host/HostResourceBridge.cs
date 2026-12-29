@@ -16,18 +16,55 @@ internal sealed class HostResourceBridge(ApplicationCenter center, string userKe
     private static ExternalResourceProvider ProjectProvider(ResourceProviderInfo p) => new(
         p.AppKey, p.AppIdentity, p.AppName, p.Publisher, p.AppGeneration,
         p.ProviderDigest, p.InterfaceId, p.StatusCode, p.Usable, p.ProviderUp,
-        p.HasWorker, p.IsBundled);
+        p.HasWorker, p.IsBundled, p.SupportsSearch, p.SupportsRange);
 
     private static string Text(JsonElement obj, string prop, string fallback = "") =>
         obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String
             ? v.GetString() ?? fallback : fallback;
 
+    private static string? OptionalText(JsonElement obj, string prop) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString() : null;
+
     private static int Int(JsonElement obj, string prop) =>
         obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n)
             ? n : 0;
 
+    private static int? OptionalInt(JsonElement obj, string prop) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n)
+            ? n : null;
+
     private static bool Bool(JsonElement obj, string prop) =>
         obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.True;
+
+    private static ExternalResourceRange? ParseRange(JsonElement obj, string prop)
+    {
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(prop, out var v) || v.ValueKind != JsonValueKind.Object)
+            return null;
+        var start = OptionalInt(v, "start");
+        var end = OptionalInt(v, "end");
+        if (start is null or < 0 || end is null || end < start) return null;
+        return new ExternalResourceRange(start.Value, end.Value);
+    }
+
+    private static ExternalResourceSearchHit? ParseSearchHit(JsonElement el)
+    {
+        if (el.ValueKind != JsonValueKind.Object) return null;
+        var itemId = Text(el, "itemId");
+        if (!ResourceGrantTools.ValidResourceId(itemId)) return null;
+        var start = OptionalInt(el, "start");
+        var end = OptionalInt(el, "end");
+        if (start is null or < 0 || end is null || end < start) return null;
+        // #336: Intentionally ignore any provider-supplied pointer/uri/href fields.
+        // Citations are always assembled by Longe from the authorized container and validated range.
+        return new ExternalResourceSearchHit(
+            itemId,
+            Text(el, "itemTitle", "无标题"),
+            start.Value,
+            end.Value,
+            Text(el, "snippet"),
+            Text(el, "digest"));
+    }
 
     private static ExternalResourceContainer? ParseContainer(JsonElement el)
     {
@@ -54,14 +91,20 @@ internal sealed class HostResourceBridge(ApplicationCenter center, string userKe
     }
 
     private async Task<JsonElement> CallAsync(string providerKey, long expectedGeneration, string operation,
-        object input, Func<bool>? stillAllowed, CancellationToken token)
+        object input, Func<bool>? stillAllowed, CancellationToken token, bool compact = false)
     {
         var current = center.ResourceProviders(userKey).FirstOrDefault(p => p.AppKey == providerKey)
             ?? throw new DeskError("WIRING_MISSING");
         if (current.AppGeneration != expectedGeneration) throw new DeskError("STALE");
+        if (operation == "search" && !current.SupportsSearch) throw new DeskError("INTERFACE_NOT_DECLARED");
+        if (operation == "readItem" && input is ResourceItemRangeInput && !current.SupportsRange)
+            throw new DeskError("INTERFACE_NOT_DECLARED");
         try
         {
-            var payload = JsonSerializer.SerializeToElement(input, HostJsonContext.ResolveStrict(input.GetType()));
+            var typeInfo = compact
+                ? HostJsonContext.ResolveCompact(input.GetType())
+                : HostJsonContext.ResolveStrict(input.GetType());
+            var payload = JsonSerializer.SerializeToElement(input, typeInfo);
             return await center.CallResourceWiringAsync(userKey, userGeneration, providerKey, operation,
                 payload, stillAllowed, token).ConfigureAwait(false);
         }
@@ -100,7 +143,7 @@ internal sealed class HostResourceBridge(ApplicationCenter center, string userKe
         var items = raw.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array
             ? arr.EnumerateArray().Select(el => ParseItem(el, false)).OfType<ExternalResourceItem>().ToArray()
             : [];
-        return new ExternalResourceListResult(container, items);
+        return new ExternalResourceListResult(container, items, OptionalText(raw, "sensitivity"));
     }
 
     public async Task<ExternalResourceReadResult> ReadContainerAsync(
@@ -111,16 +154,46 @@ internal sealed class HostResourceBridge(ApplicationCenter center, string userKe
         var items = raw.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array
             ? arr.EnumerateArray().Select(el => ParseItem(el, true)).OfType<ExternalResourceItem>().ToArray()
             : [];
-        return new ExternalResourceReadResult(container, items, Text(raw, "digest"));
+        return new ExternalResourceReadResult(container, items, Text(raw, "digest"), OptionalText(raw, "sensitivity"));
     }
 
+    public Task<ExternalResourceItemResult> ReadItemAsync(
+        string providerKey, long expectedGeneration, string containerId, string itemId, Func<bool>? stillAllowed, CancellationToken token) =>
+        ReadItemAsync(providerKey, expectedGeneration, containerId, itemId, null, null, stillAllowed, token);
+
     public async Task<ExternalResourceItemResult> ReadItemAsync(
-        string providerKey, long expectedGeneration, string containerId, string itemId, Func<bool>? stillAllowed, CancellationToken token)
+        string providerKey, long expectedGeneration, string containerId, string itemId, int? start, int? end,
+        Func<bool>? stillAllowed, CancellationToken token)
     {
-        var raw = await CallAsync(providerKey, expectedGeneration, "readItem", new ResourceItemInput(containerId, itemId), stillAllowed, token).ConfigureAwait(false);
+        object payload = start is null && end is null
+            ? new ResourceItemInput(containerId, itemId)
+            : new ResourceItemRangeInput(containerId, itemId, start, end);
+        var raw = await CallAsync(providerKey, expectedGeneration, "readItem", payload, stillAllowed, token,
+            compact: start is not null || end is not null).ConfigureAwait(false);
         var container = raw.TryGetProperty("container", out var c) ? ParseContainer(c) : null;
         var item = raw.TryGetProperty("item", out var i) ? ParseItem(i, true) : null;
-        return new ExternalResourceItemResult(container, item, Text(raw, "digest"));
+        var range = ParseRange(raw, "range");
+        var totalLength = OptionalInt(raw, "totalLength");
+        var nextStart = OptionalInt(raw, "nextStart");
+        return new ExternalResourceItemResult(container, item, Text(raw, "digest"),
+            range, totalLength, nextStart, OptionalText(raw, "sensitivity"));
+    }
+
+    public async Task<ExternalResourceSearchResult> SearchAsync(
+        string providerKey, long expectedGeneration, string containerId, string query, string? cursor,
+        Func<bool>? stillAllowed, CancellationToken token)
+    {
+        var raw = await CallAsync(providerKey, expectedGeneration, "search",
+            new ResourceSearchInput(containerId, query, cursor), stillAllowed, token, compact: true).ConfigureAwait(false);
+        var container = raw.TryGetProperty("container", out var c) ? ParseContainer(c) : null;
+        var hits = raw.TryGetProperty("hits", out var arr) && arr.ValueKind == JsonValueKind.Array
+            ? arr.EnumerateArray()
+                .Select(ParseSearchHit)
+                .OfType<ExternalResourceSearchHit>()
+                .Take(ResourceGrantPolicy.MaxSearchHits)
+                .ToArray()
+            : [];
+        return new ExternalResourceSearchResult(container, hits, OptionalText(raw, "nextCursor"), OptionalText(raw, "sensitivity"));
     }
 
     public async Task<ExternalResourceWriteProposeResult> ProposeWriteAsync(
@@ -157,6 +230,8 @@ internal sealed class HostResourceBridge(ApplicationCenter center, string userKe
 internal sealed record ResourceListInput;
 internal sealed record ResourceContainerInput(string ContainerId);
 internal sealed record ResourceItemInput(string ContainerId, string ItemId);
+internal sealed record ResourceItemRangeInput(string ContainerId, string ItemId, int? Start = null, int? End = null);
+internal sealed record ResourceSearchInput(string ContainerId, string Query, string? Cursor = null);
 internal sealed record ResourceWriteProposeInput(
     string ContainerId, string ItemId, string Mode, string ExpectedDigest,
     string Title, string ProposedDigest, int ProposedBytes);

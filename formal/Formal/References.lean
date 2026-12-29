@@ -292,7 +292,8 @@ def builtinKindRules : List KindRule :=
     ⟨"rearview", false, false, false⟩,
     ⟨"app", false, false, false⟩ ]
 
-def noteKindRule : KindRule := ⟨"note", true, false, false⟩
+/-- #336。`note` 与 `dengxia` 共用同一个段范围写法；笔记编号本来不含冒号，既有指针含义不变。 -/
+def noteKindRule : KindRule := ⟨"note", true, false, true⟩
 def dengxiaKindRule : KindRule := ⟨"dengxia", true, true, true⟩
 
 def standardKindRules : List KindRule :=
@@ -831,7 +832,7 @@ theorem parseParts_no_span_when_disabled (rules : List KindRule) (raw : String)
               cases hOk; rfl
           | cons _ _ => simp [parseParts] at hOk
 
-/-- R-56 / R-87. 未启用 `allowSpanSuffix` 的种类（如 `note`）经统一内核解析绝不产出段范围。 -/
+/-- R-56 / R-87. 未启用 `allowSpanSuffix` 的种类（如内置七类）经统一内核解析绝不产出段范围。 -/
 theorem parsePointerUri_no_span_when_disabled (rules : List KindRule) (raw : String)
     (ptr : ParsedPointer) (rule : KindRule)
     (hOk : parsePointerUri rules raw = .ok ptr)

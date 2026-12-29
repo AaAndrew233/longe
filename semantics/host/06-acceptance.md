@@ -342,7 +342,7 @@
 
 | 样例 | 场景与规则 | 期望 |
 | --- | --- | --- |
-| A-142 | S-82，R-56、R-87 | 扩展指针种类与 `dengxia` 登记进语义包与 Lean 模型（零 `sorry`、仅标准公理）；`references-vectors.json` 与 `contracts/reference-parser-vectors.json` 在 C# 与 JS 双端回放 100% 一致；合法整卷、段范围与含早冒号卷号（按最后一个冒号切开）均解析成功；起止颠倒、相等、缺一头、负数、非数字、前导零、缺卷号、带 `#`/`?`/`%` 全部被拒；`note` 原有向量与行为不变。 |
+| A-142 | S-82，R-56、R-87 | 扩展指针种类与 `dengxia` 登记进语义包与 Lean 模型（零 `sorry`、仅标准公理）；`references-vectors.json` 与 `contracts/reference-parser-vectors.json` 在 C# 与 JS 双端回放 100% 一致；合法整卷、段范围与含早冒号卷号（按最后一个冒号切开）均解析成功；起止颠倒、相等、缺一头、负数、非数字、前导零、缺卷号、带 `#`/`?`/`%` 全部被拒；不带范围的 `note` 指针行为不变，`note` 二级条目可带同一写法的段范围（#336）。 |
 | A-143 | S-82，R-87 | 另一款自称提供 `dengxia` 指针或冒名不同包 ID / 不同发布者指纹的应用解析 `longe://dengxia/...` 一律被拒（坍缩为不可区分 `(MISSING)`），点击指针绝不打开冒名应用；点击 `longe://dengxia/<书>/<卷>:<起>-<止>` 时打开已登记的 `ai.dengxia.reader` 并定位到对应卷与段范围；卸载或未安装 `ai.dengxia.reader` 时清晰提示缺「灯下」（`ai.dengxia.reader`）。 |
 | A-144 | S-83，R-88 | 片段清洗模块（`web/fragment-sanitizer.js`）按 #329 第 1 项白名单从零重建 DOM；在真实 Chromium 隔离沙箱与最小阅读应用中注入含 `<script>`、`onerror`/`onclick`/`ontoggle`/`onbegin`、`style` 中 `url(`、`<style>`、`javascript:`/`data:` 链接、`<form>`、`<iframe srcdoc>` 的恶意片段：脚本执行数 0、`window.Longe` 页面桥调用数 0、样式篡改数 0。 |
 | A-145 | S-83，R-88 | 本机假灯下服务（三部合成书：两部同名、一部仅分组可见）提供书目、排好片段、按坐标取文与搜索，支持动态隐书、回显、超时与返回恶意片段，并在 README 记录与灯下真接口的差异；`./lg data seed dengxia` 预览不写盘，`--write` 幂等造出最小阅读应用（包 ID `ai.dengxia.reader`，不进随附目录），重跑不重复。 |

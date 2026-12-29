@@ -97,12 +97,27 @@ public sealed partial class AgentDesk
         internal readonly string Selection=model.Selection;
         internal RuntimeCapabilitySnapshot Snapshot=snapshot;
         internal readonly ExternalToolCapability? BoundResource=snapshot.ExternalTools?.FirstOrDefault(t=>t.ToolId==ResourceGrantPolicy.ToolName);
+        internal readonly ExternalToolCapability? BoundSearchResource=snapshot.ExternalTools?.FirstOrDefault(t=>t.ToolId==ResourceGrantPolicy.SearchToolName);
+        internal readonly ExternalToolCapability? BoundRangeResource=snapshot.ExternalTools?.FirstOrDefault(t=>t.ToolId==ResourceGrantPolicy.ReadItemToolName);
         internal readonly ExternalToolCapability? BoundWriteResource=snapshot.ExternalTools?.FirstOrDefault(t=>t.ToolId==ResourceWritePolicy.ToolName);
         internal readonly ExternalToolCapability[]? BoundResources=snapshot.ExternalTools is { Length:>0 } ext ? ext : null;
         internal bool ResourceConsumed;
-        internal ExternalToolCapability[]? OfferedResources=>ResourceConsumed
-            ? (BoundWriteResource != null ? [BoundWriteResource] : null)
-            : BoundResources;
+        internal bool ResourceStoppedNotified;
+        internal string? ActiveResourceTurnGrantId;
+        internal readonly Dictionary<(string AppIdentity, string ContainerId, string ItemId), string> ItemReadDigests = new();
+        internal ExternalToolCapability[]? OfferedResources
+        {
+            get
+            {
+                if (!ResourceConsumed) return BoundResources;
+                if (ActiveResourceTurnGrantId != null)
+                {
+                    var keep = BoundResources?.Where(r => r.ToolId != ResourceGrantPolicy.ToolName).ToArray();
+                    return keep is { Length: > 0 } ? keep : null;
+                }
+                return BoundWriteResource != null ? [BoundWriteResource] : null;
+            }
+        }
         internal readonly string Question=question;
         internal readonly LineFile[]? Files=files is {Length:>0} ? files.Select(f=>new LineFile(f)).ToArray() : null;
         internal readonly IReadOnlyDictionary<string,(SourceStamp Stamp,string Text)>? GraphInputs=graphInputs;
@@ -348,7 +363,10 @@ public sealed partial class AgentDesk
                 return;
             }
             // R-9. Eight steps without the user, and a hard limit however often they answer.
-            var (steps,rounds)=job.Project==null ? (MaxSteps,MaxRounds) : (ProjectSteps,ProjectRounds);
+            // #336. Ranged reading of 300k-char notes / multi-page search may take 20+ chunks in one turn.
+            var (steps,rounds)=job.Project!=null ? (ProjectSteps,ProjectRounds)
+                : (job.BoundSearchResource!=null || job.BoundRangeResource!=null) ? (64,128)
+                : (MaxSteps,MaxRounds);
             int left=steps;
             for (var round=1;round<=rounds && left-->0;round++)
             {
@@ -392,7 +410,8 @@ public sealed partial class AgentDesk
                     if (await WorkAsync(job,turn,reply).ConfigureAwait(false)) left=steps;
                     continue;
                 }
-                if (reply.Calls.Length>0 && reply.Calls.All(c=>c.Name is Contracts.Read or Contracts.Graph or Contracts.Harness or Dialogue.Todo or ResourceGrantPolicy.ToolName or ResourceWritePolicy.ToolName ||
+                if (reply.Calls.Length>0 && reply.Calls.All(c=>c.Name is Contracts.Read or Contracts.Graph or Contracts.Harness or Dialogue.Todo or ResourceWritePolicy.ToolName ||
+                    ResourceGrantPolicy.IsReadTool(c.Name) ||
                     Longe.Agent.Memory.DesktopMemoryTools.Known(c.Name)))
                 {
                     await ReadAsync(job,turn,reply).ConfigureAwait(false);
@@ -1043,7 +1062,7 @@ public sealed partial class AgentDesk
                         Check(job);
                         binding.Space.RequireRequest();
                         ApplyHandover(job);
-                        CheckResourceDelivery(job);
+                        CheckResourceDelivery(job, allowStopped: job.ResourceStoppedNotified);
                         if (job.Project!=null || job.BoundResource!=null)
                         {
                             // D-45. Refresh the tool catalog digest when live access mode switches between Plan and writable modes.
@@ -1099,7 +1118,7 @@ public sealed partial class AgentDesk
                             Generation:binding.Generation,
                             PendingMemoryLevel:projected>job.PreTurnWatermark ? projected : null));
                         started=time.GetTimestamp();
-                        CheckResourceDelivery(job);
+                        CheckResourceDelivery(job, allowStopped: job.ResourceStoppedNotified);
                         CheckReferences(job);
                         pending=job.Model.BeginAsync(turn,OnText,token);
                         phase=AttemptPhase.Dispatched;
@@ -1320,19 +1339,25 @@ public sealed partial class AgentDesk
     {
         var all=reply.Calls.Select((c,i)=>(Call:c,Key:turn.Step+"/"+i+"/"+c.Id)).ToArray();
         var notes=all.Where(c=>c.Call.Name==Dialogue.Todo).Select(c=>(c.Call,c.Key,Items:Dialogue.Todos(c.Call))).ToArray();
-        var externalCalls=all.Where(c=>c.Call.Name==ResourceGrantPolicy.ToolName).ToArray();
+        var externalCalls=all.Where(c=>ResourceGrantPolicy.IsReadTool(c.Call.Name)).ToArray();
         var externalWriteCalls=all.Where(c=>c.Call.Name==ResourceWritePolicy.ToolName).ToArray();
         var memCalls=all.Where(c=>Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).ToArray();
         // Project tools of the same step follow in WorkAsync, under the same assistant message.
-        var calls=all.Where(c=>c.Call.Name!=Dialogue.Todo && c.Call.Name!=ResourceGrantPolicy.ToolName && c.Call.Name!=ResourceWritePolicy.ToolName && !ProjectTools.Known(c.Call.Name) && !Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).Select(c=>(c.Call,Id:Contracts.Parse<Contracts.ReadArgs>(c.Call).MaterialId,
+        var calls=all.Where(c=>c.Call.Name!=Dialogue.Todo && !ResourceGrantPolicy.IsReadTool(c.Call.Name) && c.Call.Name!=ResourceWritePolicy.ToolName && !ProjectTools.Known(c.Call.Name) && !Longe.Agent.Memory.DesktopMemoryTools.Known(c.Call.Name)).Select(c=>(c.Call,Id:Contracts.Parse<Contracts.ReadArgs>(c.Call).MaterialId,
             c.Key,Graph:c.Call.Name==Contracts.Graph,Harness:c.Call.Name==Contracts.Harness)).ToArray();
         lock (sync)
         {
             Check(job);
             foreach (var ext in externalCalls)
             {
-                log.Append(job.Session,new Note("tool","读取外部资料",job.Id,
-                    Step:ext.Key,Code:ResourceGrantPolicy.ToolName,Generation:binding.Generation));
+                var label = ext.Call.Name switch
+                {
+                    ResourceGrantPolicy.SearchToolName => "搜索外部资料",
+                    ResourceGrantPolicy.ReadItemToolName => "分段读取外部资料",
+                    _ => "读取外部资料"
+                };
+                log.Append(job.Session,new Note("tool",label,job.Id,
+                    Step:ext.Key,Code:ext.Call.Name,Generation:binding.Generation));
                 job.PendingTools.Add(ext.Key);
             }
             foreach (var ext in externalCalls)
@@ -1375,10 +1400,15 @@ public sealed partial class AgentDesk
             }
         }
         if (externalCalls.Length>0 || externalWriteCalls.Length>0 || calls.Length>0 || all.Any(c=>ProjectTools.Known(c.Call.Name))) job.TurnHadExternalOrToolOutput=true;
-        // M6 #136. Execute single-resource read-only tool calls with strict pre- & post-await checks.
+        // M6 #136, M15 #336. Execute single-resource read/search/ranged-read tool calls with strict pre- & post-await checks.
         foreach (var ext in externalCalls)
         {
-            var (output,stamps,failed)=await ExecuteResourceReadAsync(job,ext.Call,job.Cancel.Token).ConfigureAwait(false);
+            var (output,stamps,failed,watermark)=ext.Call.Name switch
+            {
+                ResourceGrantPolicy.SearchToolName => await ExecuteResourceSearchAsync(job,ext.Call,job.Cancel.Token).ConfigureAwait(false),
+                ResourceGrantPolicy.ReadItemToolName => await ExecuteResourceReadItemAsync(job,ext.Call,job.Cancel.Token).ConfigureAwait(false),
+                _ => await ExecuteResourceReadAsync(job,ext.Call,job.Cancel.Token).ConfigureAwait(false)
+            };
             lock (sync)
             {
                 var alive=!closed && job.Session.Task==job.Id && !job.Session.ReadOnly &&
@@ -1386,11 +1416,16 @@ public sealed partial class AgentDesk
                     job.Session.Phase==JobState.Running;
                 if (alive && job.PendingTools.Contains(ext.Key))
                 {
-                    CheckResourceDelivery(job);
+                    CheckResourceDelivery(job, allowStopped: failed);
+                    if (failed && output.Contains("PROVIDER_STOPPED", StringComparison.Ordinal))
+                        job.ResourceStoppedNotified = true;
+                    var raised = !failed && watermark is { } w && w > job.Session.WatermarkLevel ? w : (Longe.Agent.Core.Ports.SensitivityLevel?)null;
+                    var raisedRef = !failed && watermark is { } wr && wr > job.Session.ReferenceWatermark ? wr : (Longe.Agent.Core.Ports.SensitivityLevel?)null;
                     log.Append(job.Session,new Note("toolResult",
                         failed ? "外部只读资料读取未通过" : "已读取 "+(stamps.Length>0 ? stamps[0].Name : "外部资料"),
                         job.Id,Sources:stamps.Length>0 ? stamps : null,Step:ext.Key,
-                        Code:failed ? "TOOL_FAILED" : null,Generation:binding.Generation));
+                        Code:failed ? "TOOL_FAILED" : null,Generation:binding.Generation,
+                        Watermark:raised,ReferenceWatermark:raisedRef));
                     job.PendingTools.Remove(ext.Key);
                     job.Messages.Add(new("tool",output,Correlation:ext.Call.Id));
                     if (!failed) job.ReceivedEvidence=true;

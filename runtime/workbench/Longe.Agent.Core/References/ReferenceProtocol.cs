@@ -130,8 +130,8 @@ public sealed class ReferenceRegistry
     /// <c>longe://note/&lt;bookId&gt;/&lt;noteId&gt;</c> using opaque stable IDs.</summary>
     public static readonly ReferenceKindSpec NoteKind = new(
         "note", "笔记", "longe://note/", ReferenceScope.Session,
-        "授权单本笔记指针；longe://note/<bookId>/<noteId> 仅在已授权本会话内按实时授权与纯页面状态解析，严禁脑补未打开内容。",
-        BuiltIn: false, PublicOnly: false, AllowItemPath: true, RequireItemPath: false, AllowSpanSuffix: false,
+        "授权单本笔记指针；longe://note/<bookId>/<noteId>（可带 :<起>-<止> 码点范围，左闭右开）仅在已授权本会话内按实时授权与纯页面状态解析，严禁脑补未打开内容。",
+        BuiltIn: false, PublicOnly: false, AllowItemPath: true, RequireItemPath: false, AllowSpanSuffix: true,
         Owner: null, UsesResourceGrant: true);
 
     /// <summary>M15 #334, R-87, T-96. Registered extension kind for Dengxia pointers

@@ -266,10 +266,10 @@ export const NOTE_KIND = Object.freeze({
   kind: 'note',
   label: '笔记',
   scope: 'session',
-  modelHint: '授权单本笔记指针；longe://note/<bookId>/<noteId> 仅在已授权本会话内按实时授权与纯页面状态解析，严禁脑补未打开内容。',
+  modelHint: '授权单本笔记指针；longe://note/<bookId>/<noteId>（可带 :<起>-<止> 码点范围，左闭右开）仅在已授权本会话内按实时授权与纯页面状态解析，严禁脑补未打开内容。',
   allowItemPath: true,
   requireItemPath: false,
-  allowSpanSuffix: false,
+  allowSpanSuffix: true,
   owner: null,
   usesResourceGrant: true
 })
