@@ -529,7 +529,7 @@ function suggestionKeys(e){
 }
 function initControls(){
   document.querySelectorAll('i[data-icon]').forEach(i=>i.replaceWith(symbol(i.dataset.icon)))
-  initTrace();initPanel();initFiles();initMemory()
+  initTrace();initPanel();initFiles();initMemory();initCollab()
   click('chooseProject',projectMenu);click('agent',agentMenu)
   click('permissions',permissions);click('more',sessionOptions);click('add',addOptions)
   if($('clearResource'))click('clearResource',()=>present('resourceRevoke'))

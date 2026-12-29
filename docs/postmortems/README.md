@@ -59,6 +59,8 @@
 
 ### Workbench / UI
 
+- [313-lead-legion-json.md](313-lead-legion-json.md) — 主干切换 JSON 源生成后，协作请求无法读写（PR #313）
+
 - [274-advanced-settings-refresh.md](274-advanced-settings-refresh.md) — 后台刷新使高级设置折回（PR #295）
 - [147-workbench-focus-scroll.md](147-workbench-focus-scroll.md) — 异步刷新抢走左栏焦点、把阅读位置拉回底部（#147 / PR #324）
 

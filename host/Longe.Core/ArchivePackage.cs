@@ -38,7 +38,10 @@ internal sealed record Examined(PackageFacts Facts, ApplicationManifest? Applica
 
 public sealed partial class VerifiedPackage
 {
-    public const int MaxPayload = 512 * 1024;
+    // R-11, D-69. The page may be larger than the archive that carries it: text compresses, and the archive
+    // is what the install request and the registry have to hold.
+    public const int MaxPayload = 1024 * 1024;
+    public const int MaxArchive = 512 * 1024;
     private const int MaxManifestBytes = 16 * 1024;
     public const string LocalPublisher = "本机开发者";
     public const string TrustFile = "author.spki";
@@ -84,7 +87,7 @@ public sealed partial class VerifiedPackage
             var signature = Convert.FromBase64String(bundle.Signature);
             using var key = ECDsa.Create();
             key.ImportSubjectPublicKeyInfo(trustedKey,out var read);
-            signed = bytes.Length <= MaxPayload && signature.Length == 64 && read == trustedKey.Length &&
+            signed = bytes.Length <= MaxArchive && signature.Length == 64 && read == trustedKey.Length &&
                 key.KeySize == 256 && Convert.ToBase64String(bytes) == bundle.Archive &&
                 Convert.ToBase64String(signature) == bundle.Signature &&
                 key.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(trustedKey) &&

@@ -184,6 +184,12 @@ def workbench():
                  "CA4_ReplyLost_StaysUnknown_And_ReconcilesOnlyByOriginalProof"):
         if not any(name.endswith(".CollaborationPr1Tests." + case) for name in names):
             raise ValueError("Missing collaboration boundary: " + case)
+    for marker in ("CA38_", "CA39_", "CA40_", "CA41_CA43_", "CA42_"):
+        if not any(".LeadCoordinatorTests." + marker in name for name in names):
+            raise ValueError("Missing Lead coordinator case: " + marker)
+    for marker in ("CA44_", "CA45_", "CA46_CA47_", "CA48_", "CA49_"):
+        if not any(".LegionSquadTests." + marker in name for name in names):
+            raise ValueError("Missing Legion squad case: " + marker)
     if sum(".ClassicTests.D28_" in name for name in names) < 8:
         raise ValueError("Missing D-28 session or trajectory cases")
     for case in ("Issue224_SidecarRevokeForkErasedAndExcludedKindsZeroResurrection",
@@ -389,7 +395,8 @@ def formal():
     # D-105 (#71, #67). M9 collaboration work-item ownership, cross-role budget and executable charter gate.
     collab_vectors = {}
     for file, cls, expected in (("work-ownership-vectors.json", "WorkOwnershipFormalVectorTests", 112),
-                                ("charter-gate-vectors.json", "CharterGateFormalVectorTests", 243)):
+                                ("charter-gate-vectors.json", "CharterGateFormalVectorTests", 243),
+                                ("lead-legion-vectors.json", "LeadLegionFormalVectorTests", 221)):
         raw = (ROOT / "formal/vectors" / file).read_bytes()
         rows = json.loads(raw)["vectors"]
         runs = [r.attrib["testName"] for r in cases if f"{cls}.MatchesLean" in r.attrib["testName"]]
@@ -692,6 +699,13 @@ def browser():
     run(["python3","-B","build/check-results.py","taskboard.xml"])
     if len(list(ET.parse(output("taskboard.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing #234 TaskBoard browser check")
+    # M9 07/09 (#232, #233). Lead coordinator & Legion standing squads E2E checks on the prebuilt Host.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "lead-legion.xml"),"tests/browser/lead-legion.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","lead-legion.xml"])
+    if len(list(ET.parse(output("lead-legion.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing M9 Lead/Legion browser checks")
     # Host S-70 to S-72 / R-73 to R-76 (D-104, #247). Personal remote access UI in light/dark themes.
     run(["node","--test","--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "remote-access.xml"),"tests/browser/remote-access.test.mjs"],
@@ -736,6 +750,7 @@ def browser():
     for name in ("agent-skill-blank","agent-skill-narrow","agent-skill-recovered",
                  "session-groups-1024-light","session-groups-1024-dark","session-groups-702-light","session-groups-702-dark",
                  "taskboard-1024-light","taskboard-1024-dark","taskboard-702-light","taskboard-702-dark","taskboard-390-light",
+                 "lead-legion-lead-light-1024","lead-legion-lead-dark-1024","lead-legion-legion-light-1024","lead-legion-legion-dark-390",
                  "agent-liupei-agent-1024","agent-liupei-agent-702",
                  "agent-season-day","agent-season-preview",
                  "agent-rightbar-empty","agent-terminal-start","agent-terminal-sticky","agent-terminal-1360","agent-terminal-702","agent-terminal-suggestion",
