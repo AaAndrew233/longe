@@ -162,6 +162,7 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     // #228, Host R-58. Ordered URI pointers ONLY (never 600-char card summaries) + monotonic sensitivity watermark.
     string[]? ReferencedUris=null,
     SensitivityLevel? ReferenceWatermark=null,
+    bool? ProjectInput=null,
     long? MemoryAnchorSeq=null,
     SensitivityLevel? PendingMemoryLevel=null,
     MemoryDelivery? Delivery=null,
