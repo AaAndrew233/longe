@@ -702,7 +702,8 @@ internal sealed class TaskBoardEngine : IDisposable
 {
     internal const string FileName = "taskboard-v1.json";
     internal const int CurrentVersion = 1;
-    internal const int MaxFileBytes = 4 * 1024 * 1024;
+    // 200 cards × 8,000 scalars × up to 12 JSON escape bytes plus metadata.
+    internal const int MaxFileBytes = 32 * 1024 * 1024;
     internal const int MaxCards = 200;
     internal const int MaxTitleRunes = 160;
     internal const int MaxBodyRunes = 8000;
@@ -1400,7 +1401,9 @@ internal sealed class TaskBoardEngine : IDisposable
         storage.RequireChange();
         var next = board with { BoardRevision = board.BoardRevision + 1 };
         OwnerOnlyPath.EnsureDirectory(directory);
-        Wire.Write(filePath, JsonSerializer.SerializeToUtf8Bytes(next, AgentJsonContext.Strict.PersistedBoard));
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(next, AgentJsonContext.Strict.PersistedBoard);
+        if (bytes.Length > MaxFileBytes) throw new DeskError("LIMIT");
+        Wire.Write(filePath, bytes);
         state = next with { Cards = [.. next.Cards] };
         return next;
     }

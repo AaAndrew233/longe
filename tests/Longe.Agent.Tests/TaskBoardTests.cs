@@ -300,6 +300,23 @@ public sealed class TaskBoardTests : IDisposable
     }
 
     [Fact]
+    public void CA31_LargeBoardReopensWithAllBodies()
+    {
+        var adapter = new FakeAdapter();
+        var body = string.Concat(Enumerable.Repeat("𠀀", TaskBoardEngine.MaxBodyRunes));
+        using (var board = CreateEngine(adapter))
+        {
+            var s = board.ConfigureAuth(LocalAuth(0));
+            for (var i = 0; i < 45; i++)
+                s = board.CreateCard(s.BoardRevision, $"卡片 {i}", body);
+            Assert.True(new FileInfo(board.FilePath).Length > 4 * 1024 * 1024);
+        }
+        using var restored = CreateEngine(adapter);
+        Assert.Equal(45, restored.Snapshot().Cards.Length);
+        Assert.All(restored.Snapshot().Cards, card => Assert.Equal(body, card.Body));
+    }
+
+    [Fact]
     public void CA31_FailedWriteDoesNotPublishUnsavedCards()
     {
         var fail = false;
