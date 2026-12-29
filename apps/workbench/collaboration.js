@@ -208,10 +208,10 @@ function renderLegionPanel(root){
     for(const r of reports){
       const tr=document.createElement('tr')
       tr.append(clbEl('td','',r.squadId+' / '+r.runId))
-      tr.append(clbEl('td','',Object.values(clbFormLabels)[r.formation]||r.formation))
+      tr.append(clbEl('td','',clbFormLabels[r.formation]||r.formation))
       const vtd=document.createElement('td')
-      const vCls=r.verifyVerdict===2?'clbChip danger':
-        r.verifyVerdict===0?'clbChip ok':'clbChip warn'
+      const vCls=r.verifyVerdict==='gateModifiedManualReview'?'clbChip danger':
+        r.verifyVerdict==='objectivePass'?'clbChip ok':'clbChip warn'
       vtd.append(clbEl('span',vCls,r.hostVerifyLabel||'未验证'))
       tr.append(vtd)
       tr.append(clbEl('td','num',`${r.totalRequests} 次 / ${r.totalTokens}`))

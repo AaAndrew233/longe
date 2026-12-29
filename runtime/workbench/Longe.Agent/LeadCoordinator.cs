@@ -46,6 +46,9 @@ internal enum LeadChildState
     CascadeCancelled
 }
 
+internal sealed class LeadCascadeTriggerJson() : JsonStringEnumConverter<LeadCascadeTrigger>(JsonNamingPolicy.CamelCase, false);
+
+[JsonConverter(typeof(LeadCascadeTriggerJson))]
 internal enum LeadCascadeTrigger
 {
     LeadStop,
@@ -53,6 +56,9 @@ internal enum LeadCascadeTrigger
     WatchdogHalt
 }
 
+internal sealed class LegionFormationJson() : JsonStringEnumConverter<LegionFormation>(JsonNamingPolicy.CamelCase, false);
+
+[JsonConverter(typeof(LegionFormationJson))]
 internal enum LegionFormation
 {
     Relay,
@@ -71,6 +77,9 @@ internal enum RaceStartVerdictKind
 
 internal readonly record struct RaceStartVerdict(RaceStartVerdictKind Kind, long ReservedBudget = 0);
 
+internal sealed class GateVerifyVerdictJson() : JsonStringEnumConverter<GateVerifyVerdict>(JsonNamingPolicy.CamelCase, false);
+
+[JsonConverter(typeof(GateVerifyVerdictJson))]
 internal enum GateVerifyVerdict
 {
     ObjectivePass,

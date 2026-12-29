@@ -21,7 +21,7 @@ const chrome = [process.env.CHROME_BIN, process.env.CHROME_PATH, process.env.PLA
 const app = page => page.frameLocator('#surface .appPane[data-slot="main"]:not([hidden]) iframe')
 const ownerDialog = page => page.locator('dialog.ownerSheet[open]')
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
-const shot = (page, name) => page.screenshot({ path: join(report, 'lead-legion-' + name + '.png') })
+const shot = (page, name) => page.screenshot({ animations: 'disabled', path: join(report, 'lead-legion-' + name + '.png') })
 
 async function startHost(t, size = { width: 1024, height: 768 }) {
   assert.ok(chrome, 'A local Chrome installation is required')
