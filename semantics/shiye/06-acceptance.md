@@ -58,9 +58,18 @@
 | A-52 | 打开书稿与切换编辑分卷零自动模型任务、零网络请求（真实浏览器网络监听与模型回环计数均为 0）。 | `tests/browser/manuscript.test.mjs` |
 | A-53 | 书稿容器无缝接入 `#336` 只读接口（`listContainers`、`listItems`、`readContainer`、Unicode 码点分段 `readItem`、`search`）与 `#338` 写入差异接口；`./lg data seed shiye` 补上书稿合成样例。 | `ShiyeManuscriptTests` + `tests/lg.test.mjs` |
 | A-54 | 书稿试排、清洗预览、Host 按文件代发与随附灯下排版技能（`#339` 第 2 部分）。 | 待 `#339` 第 2 个 PR 实现并验收（当前未验证） |
+| A-55 | 划线自动收进语义包（`T-23..T-25`、`F-11`、`S-27..S-29`、`R-19..R-20`、`A-55..A-62` 与界面第 10 节）定稿，复用 `#333` 已定好的 `longe.note.capture@1` 接口结构不变。 | 本目录评审 + `build/check-docs.py` + `board/board.py check` |
+| A-56 | 灯下应用不在随附目录，宿主 R-35 不为其建立默认接线；用户在应用管理确认灯下到拾页的 `longe.note.capture@1` 接线时，确认界面清晰展示「灯下里新划的线和写的笔记会自动写进拾页」及调用方发布者与公钥指纹。 | `NoteCaptureTests` + `tests/browser/highlights-capture.test.mjs` |
+| A-57 | 接线后在灯下划一条线、写一句想法，拾页对应书名笔记本下的独立「划线」一栏多一条（与问答分开、按卷号自然序与码点升序排序）；在灯下修改想法后拾页内同一条原位更新、无重复。 | `NoteCaptureTests` + `tests/browser/highlights-capture.test.mjs` |
+| A-58 | 用户在拾页该条下的「个人补充」区写下自己的话并保存，随后在灯下再改想法、再删划线：拾页保留原条并清晰标注「原划线已删」，外部想法更新生效，用户自己写的话完整无损保留。 | `NoteCaptureTests` + `tests/browser/highlights-capture.test.mjs` |
+| A-59 | 撤回灯下到拾页接线后，在途 `capture` 调用立即作废（`WIRING_ENDED`）且不再写入拾页；撤回后再划线拾页不再新增；接线前已有旧划线或撤回重接后，灯下主动询问一次要不要补收，用户确认前绝不静默写入，确认后补收完成。 | `NoteCaptureTests` + `tests/browser/highlights-capture.test.mjs` |
+| A-60 | 拾页停用期间在灯下依次划三条线，全部留在本地待送队列（不落正文）；重新启用拾页后三条按原次序全部自动到达拾页且无重复（未收答复重送靠去重键不重复）。 | `NoteCaptureTests` + `tests/browser/highlights-capture.test.mjs` |
+| A-61 | 本地待送队列满 200 条时在灯下应用界面明示队列已满且保留原有全部 200 条旧条不丢弃；灯下冒写其他应用来源书目键被拒，且经 `longe.note.capture@1` 读不到拾页任何内容。 | `NoteCaptureTests` + `tests/browser/highlights-capture.test.mjs` |
+| A-62 | 划线自动推送全过程绝不触发模型调用、绝不自动写入记忆；拾页划线栏在亮/暗双主题真实 Chromium 截图排版清晰无溢出；`bash build/verify.sh` 通过。 | `tests/browser/highlights-capture.test.mjs` + `bash build/verify.sh` |
 
-## 明确未覆盖（留给后续 M6 任务）
+## 明确未覆盖（留给后续 M6 / M15 任务）
 
 - 链接安装（替换链接指向的包、用同一链接重装）。
 - 发布者真实换钥证明（D-15）。
 - 第三方商店。
+- 灯下网站与手机端经账户同步过来的划线（属 `xnoetic/dengxia#95`，不在 `#337` 范围）。

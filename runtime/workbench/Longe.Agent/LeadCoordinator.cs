@@ -5,7 +5,7 @@ using Longe.Agent.Core.References;
 
 namespace Longe.Agent;
 
-// Collaboration CR-24..CR-32 · #232 · #233.
+// Collaboration CR-30..CR-38 · #232 · #233.
 // Pure decision core mirrored 1-to-1 by formal/Formal/LeadLegion.lean.
 internal enum LeadTool
 {
@@ -126,16 +126,16 @@ internal static class LeadLegionDecisions
     internal static AccessMode MinTier(AccessMode a, AccessMode b) =>
         TierRank(a) <= TierRank(b) ? a : b;
 
-    // CR-24 (#232): Formal.LeadLegion.leadToolAllowed
+    // CR-30 (#232): Formal.LeadLegion.leadToolAllowed
     internal static bool LeadToolAllowed(LeadTool tool) => tool is
         LeadTool.Decompose or LeadTool.Dispatch or LeadTool.ReadChildStatus or
         LeadTool.FollowUp or LeadTool.Summarize;
 
-    // CR-26 (#232, #71, #230): Formal.LeadLegion.parallelWriteAllowed
+    // CR-32 (#232, #71, #230): Formal.LeadLegion.parallelWriteAllowed
     internal static bool ParallelWriteAllowed(long concurrentWriters, bool hasIsolatedWorktree, bool hasDisjointLease) =>
         concurrentWriters < 2 || hasIsolatedWorktree || hasDisjointLease;
 
-    // CR-25, CR-26 (#232): Formal.LeadLegion.evaluateDispatch
+    // CR-31, CR-32 (#232): Formal.LeadLegion.evaluateDispatch
     internal static DispatchVerdict EvaluateDispatch(
         bool isLead,
         AccessMode ceiling,
@@ -159,7 +159,7 @@ internal static class LeadLegionDecisions
     internal static bool IsInFlight(LeadChildState state) => state is
         LeadChildState.Starting or LeadChildState.Working or LeadChildState.NeedsYou;
 
-    // CR-28 (#232, #231, #71, #72): Formal.LeadLegion.cascadeChild
+    // CR-34 (#232, #231, #71, #72): Formal.LeadLegion.cascadeChild
     internal static (LeadChildState State, bool HasPendingNeedsYou) CascadeChild(
         LeadCascadeTrigger trigger, LeadChildState state, bool hasPendingNeedsYou)
     {
@@ -169,7 +169,7 @@ internal static class LeadLegionDecisions
             : (state, false);
     }
 
-    // CR-30 (#233, #71): Formal.LeadLegion.evaluateRaceStart
+    // CR-36 (#233, #71): Formal.LeadLegion.evaluateRaceStart
     internal static RaceStartVerdict EvaluateRaceStart(
         LegionFormation formation, long lanes, long perLaneBudget, long availableBudget, bool confirmedOrders)
     {
@@ -186,7 +186,7 @@ internal static class LeadLegionDecisions
         return new(RaceStartVerdictKind.Allow, perLaneBudget);
     }
 
-    // CR-31 (#233, #67, #68, D-89): Formal.LeadLegion.evaluateGateDiff
+    // CR-37 (#233, #67, #68, D-89): Formal.LeadLegion.evaluateGateDiff
     internal static GateVerifyVerdict EvaluateGateDiff(
         bool touchedGateScript, bool touchedTestExpectation, bool touchedStandingOrders,
         bool hostExitZero, bool modelClaimedPass)
@@ -197,7 +197,7 @@ internal static class LeadLegionDecisions
         return hostExitZero ? GateVerifyVerdict.ObjectivePass : GateVerifyVerdict.ObjectiveFail;
     }
 
-    // CR-32 (#233): Formal.LeadLegion.evaluateRemotePush
+    // CR-38 (#233): Formal.LeadLegion.evaluateRemotePush
     internal static PushVerdict EvaluateRemotePush(bool autoExecActive, bool isRemoteTarget, bool targetIsProtected)
     {
         if (!isRemoteTarget) return PushVerdict.AllowLocal;
@@ -206,7 +206,7 @@ internal static class LeadLegionDecisions
         return PushVerdict.AllowAfterAdoption;
     }
 
-    // CR-29 (#233, #68, D-85, D-98): Formal.LeadLegion.legionRoleCanRead
+    // CR-35 (#233, #68, D-85, D-98): Formal.LeadLegion.legionRoleCanRead
     internal static bool LegionRoleCanRead(LegionRole role, LegionArtifact artifact) => (role, artifact) switch
     {
         (LegionRole.Cmd, LegionArtifact.AcceptanceCriteria) => true,
@@ -226,7 +226,7 @@ internal static class LeadLegionDecisions
 
 internal static class LeadToolCatalog
 {
-    // CR-24 (#232): Physically stripped catalog — ZERO write/edit/shell/push tools.
+    // CR-30 (#232): Physically stripped catalog — ZERO write/edit/shell/push tools.
     internal static readonly string[] AllowedNames =
         ["decompose", "dispatch", "read_child_status", "follow_up", "summarize"];
 
@@ -313,7 +313,7 @@ internal sealed record LeadCascadeReceipt(
     int[] ReapedProcessIds,
     DateTimeOffset At);
 
-// Compact journal payload attached to existing Journal entries (CR-27: no second log).
+// Compact journal payload attached to existing Journal entries (CR-33: no second log).
 internal sealed record LeadJournalEvent(
     string Action,
     string? ChildSessionId = null,
@@ -396,12 +396,14 @@ internal sealed class LeadCoordinatorService(
     private readonly Dictionary<string, (string ScopeKey, long Epoch)[]> childLeases = new(StringComparer.Ordinal);
     private LeadPreGrant? preGrant;
     private bool stopped;
+    // CR-31. Budget already promised to children under the current grant.
+    private long promisedRequests, promisedTokens;
 
     internal string LeadSessionId => leadSessionId;
     internal LeadPreGrant? PreGrant { get { lock (sync) return preGrant; } }
     internal bool IsStopped { get { lock (sync) return stopped; } }
 
-    // CR-25 (#232): Only trusted owner surface may grant child permission ceilings and destinations.
+    // CR-31 (#232): Only trusted owner surface may grant child permission ceilings and destinations.
     internal LeadPreGrant ConfigurePreGrant(LeadPreGrant grant, bool fromTrustedSurface)
     {
         if (!fromTrustedSurface || !grant.ConfirmedByOwner)
@@ -419,11 +421,14 @@ internal sealed class LeadCoordinatorService(
                     .Distinct(StringComparer.Ordinal)
                     .ToArray()
             };
+            // A fresh owner grant opens a new budget and lets a stopped Lead dispatch again.
+            promisedRequests = promisedTokens = 0;
+            stopped = false;
             return preGrant;
         }
     }
 
-    // CR-24, CR-25, CR-26, CR-27 (#232, #228, #230, #71).
+    // CR-30, CR-31, CR-32, CR-33 (#232, #228, #230, #71).
     internal LeadDispatchResult Dispatch(
         string childSessionId,
         LeadBrief brief,
@@ -513,7 +518,9 @@ internal sealed class LeadCoordinatorService(
                 });
             }
 
-            if (brief.BudgetCapRequests > preGrant.MaxBudgetRequests || brief.BudgetCapTokens > preGrant.MaxBudgetTokens)
+            // The owner grants a total, so children share it.
+            if (brief.BudgetCapRequests > preGrant.MaxBudgetRequests - promisedRequests ||
+                brief.BudgetCapTokens > preGrant.MaxBudgetTokens - promisedTokens)
                 return new(false, "BRIEF_EXCEEDS_BUDGET_CEILING");
 
             // Acquire real #71 scope leases when parallel writing uses disjoint path leases.
@@ -545,6 +552,8 @@ internal sealed class LeadCoordinatorService(
                 WorktreePath: normWt,
                 LeasePaths: normLeases);
             children[childSessionId] = child;
+            promisedRequests += brief.BudgetCapRequests;
+            promisedTokens += brief.BudgetCapTokens;
             return new(true, "OK", child, verdict.EffectiveMode.Value);
         }
     }
@@ -585,7 +594,7 @@ internal sealed class LeadCoordinatorService(
         }
     }
 
-    // CR-27 (#232): Oral completion claims lacking real command + observed output are marked unverified/rejected.
+    // CR-33 (#232): Oral completion claims lacking real command + observed output are marked unverified/rejected.
     internal LeadEvidenceResult VerifyCompletionReport(
         string childSessionId,
         string? commandExecuted,
@@ -619,7 +628,8 @@ internal sealed class LeadCoordinatorService(
 
             var verified = existing with
             {
-                Status = LeadChildState.Done,
+                // Real evidence of a failing command is still a failure.
+                Status = exitCode == 0 ? LeadChildState.Done : LeadChildState.Error,
                 EvidenceVerified = true,
                 EvidenceMissing = false,
                 EvidenceCommand = commandExecuted!.Trim(),
@@ -644,7 +654,7 @@ internal sealed class LeadCoordinatorService(
         }
     }
 
-    // CR-28 (#232, #231, #71, #72): Atomic cascade cancellation of every in-flight child,
+    // CR-34 (#232, #231, #71, #72): Atomic cascade cancellation of every in-flight child,
     // real entire-process-tree reaping, and retraction of all pending needs_you approvals.
     internal LeadCascadeReceipt CascadeCancel(LeadCascadeTrigger trigger, string reason)
     {
@@ -742,18 +752,19 @@ internal sealed class LeadCoordinatorService(
         lock (sync) return children.Values.OrderBy(c => c.ChildSessionId, StringComparer.Ordinal).ToArray();
     }
 
-    // CR-27 (#232): Single live-updating grouped summary card.
+    // CR-33 (#232): Single live-updating grouped summary card.
     internal LeadGroupedSummary BuildGroupedSummary()
     {
         lock (sync)
         {
             var all = children.Values.OrderBy(c => c.ChildSessionId, StringComparer.Ordinal).ToArray();
             return new(
-                NeedsYou: all.Where(c => c.Status == LeadChildState.NeedsYou).ToArray(),
+                NeedsYou: all.Where(c => c.Status is LeadChildState.NeedsYou or LeadChildState.Error or LeadChildState.Missing).ToArray(),
                 Completed: all.Where(c => c.Status == LeadChildState.Done && c.EvidenceVerified).ToArray(),
                 InProgress: all.Where(c => c.Status is LeadChildState.Starting or LeadChildState.Working).ToArray(),
                 CascadeCancelled: all.Where(c => c.Status == LeadChildState.CascadeCancelled).ToArray(),
-                Unverified: all.Where(c => c.EvidenceMissing || (c.Status == LeadChildState.Done && !c.EvidenceVerified)).ToArray());
+                Unverified: all.Where(c => c.EvidenceMissing || c.Status is LeadChildState.Idle or LeadChildState.Stopped ||
+                    (c.Status == LeadChildState.Done && !c.EvidenceVerified)).ToArray());
         }
     }
 }

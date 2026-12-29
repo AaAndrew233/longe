@@ -17,6 +17,7 @@
 ### 拾页笔记
 
 - [354-shiye-mixed-note.md](354-shiye-mixed-note.md) — 两个窗口同时读写时，长笔记混入旧版开头（PR #354）
+- [355-shiye-twin-editor.md](355-shiye-twin-editor.md) — 双窗口验收切换同名笔记时重复读到同一份正文（#320 集成验收）
 
 ### Host / Terminal
 
@@ -36,6 +37,8 @@
 - [359-wiring-late-refresh.md](359-wiring-late-refresh.md) — 旧查询覆盖确认或撤回后的接线列表（PR #359）
 
 ### Host / Storage
+
+- [128-storage-recheck.md](128-storage-recheck.md) — 旧写满重复暂停，检查途中耗尽后回升又误解除暂停（#128）
 
 - [002-storage-cleanup-corrupt-session-and-settings-conflict.md](002-storage-cleanup-corrupt-session-and-settings-conflict.md) — 会话日志受损时清理误删附件与在用练习副本，且后台回收推进偏好修订号打断设置保存（#160 / PR #170）
 
@@ -66,6 +69,10 @@
 - [004-workbench-esc-stop-swallowed-during-submit-settle.md](004-workbench-esc-stop-swallowed-during-submit-settle.md) — 停止按钮已可点但发送收尾标记仍为真时第一次 `Esc` 被吞，需按三次才能停止（PR #201）
 
 - [294-continue-draft-attachments.md](294-continue-draft-attachments.md) — 点击「继续」会带上未发送的草稿附件（PR #294）
+
+### Worker
+
+- [371-worker-a11-script-race.md](371-worker-a11-script-race.md) — A-11 的外部回合抢先取走无效标签工具调用（#294、#295）
 
 ### Memory / AgentCore
 

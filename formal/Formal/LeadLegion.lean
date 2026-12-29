@@ -1,5 +1,5 @@
 /-
-Collaboration CR-24..CR-32 · D-105 · #232 · #233.
+Collaboration CR-30..CR-38 · D-105 · #232 · #233.
 Lead Coordinator (brain/hands separation, child permission ceiling & destination pre-grant,
 parallel write isolation, atomic cascade cancellation) and Legion Standing Squads
 (rev vs #68 blindTester boundary, race N-way budget reservation, host-trusted frozen gate
@@ -40,7 +40,7 @@ inductive LeadTool where
   | gitPush
   deriving DecidableEq
 
-/-- CR-24 (#232). Lead physical tool catalog: coordination tools only, zero write/shell/push. -/
+/-- CR-30 (#232). Lead physical tool catalog: coordination tools only, zero write/shell/push. -/
 def leadToolAllowed : LeadTool → Bool
   | .decompose | .dispatch | .readChildStatus | .followUp | .summarize => true
   | .writeFile | .editFile | .runCommand | .gitPush => false
@@ -70,12 +70,12 @@ inductive DispatchVerdict where
   | denyUnsafeParallelWrite
   deriving DecidableEq
 
-/-- CR-26 (#232, #71, #230). Two or more concurrent writers require isolated worktrees or disjoint leases. -/
+/-- CR-32 (#232, #71, #230). Two or more concurrent writers require isolated worktrees or disjoint leases. -/
 def parallelWriteAllowed (concurrentWriters : Nat) (hasIsolatedWorktree hasDisjointLease : Bool) : Bool :=
   if concurrentWriters < 2 then true
   else hasIsolatedWorktree || hasDisjointLease
 
-/-- CR-25, CR-26 (#232). Child dispatch gate: enforces Lead identity, visible brief, pre-authorized
+/-- CR-31, CR-32 (#232). Child dispatch gate: enforces Lead identity, visible brief, pre-authorized
 destination, strict non-escalation against trusted user ceiling, and parallel write isolation. -/
 def evaluateDispatch
     (isLead : Bool)
@@ -118,7 +118,7 @@ structure ChildEntry where
   hasPendingNeedsYou : Bool
   deriving DecidableEq
 
-/-- CR-28 (#232, #231, #71, #72). Atomic cascade cancel: cancels all in-flight children and retracts
+/-- CR-34 (#232, #231, #71, #72). Atomic cascade cancel: cancels all in-flight children and retracts
 all pending `needs_you` approvals while preserving `done` distinct from `cascadeCancelled`. -/
 def cascadeChild (_trigger : CascadeTrigger) (child : ChildEntry) : ChildEntry :=
   if isInFlight child.state then
@@ -143,7 +143,7 @@ inductive RaceStartVerdict where
   | denyInsufficientBudget
   deriving DecidableEq
 
-/-- CR-30 (#233, #71). Race formation reserves `N * perLaneBudget` upfront before starting. -/
+/-- CR-36 (#233, #71). Race formation reserves `N * perLaneBudget` upfront before starting. -/
 def evaluateRaceStart
     (formation : Formation) (lanes perLaneBudget availableBudget : Nat) (confirmedOrders : Bool)
     : RaceStartVerdict :=
@@ -164,7 +164,7 @@ inductive GateVerifyVerdict where
   | gateModifiedManualReview
   deriving DecidableEq
 
-/-- CR-31 (#233, #67, #68, D-89). Anti-tamper gate diff verification. Model self-report is ignored. -/
+/-- CR-37 (#233, #67, #68, D-89). Anti-tamper gate diff verification. Model self-report is ignored. -/
 def evaluateGateDiff
     (touchedGateScript touchedTestExpectation touchedStandingOrders hostExitZero _modelClaimedPass : Bool)
     : GateVerifyVerdict :=
@@ -179,7 +179,7 @@ inductive PushVerdict where
   | denyRemotePush
   deriving DecidableEq
 
-/-- CR-32 (#233). Automated squad execution deterministically blocks every remote git push. -/
+/-- CR-38 (#233). Automated squad execution deterministically blocks every remote git push. -/
 def evaluateRemotePush (autoExecActive isRemoteTarget targetIsProtected : Bool) : PushVerdict :=
   if !isRemoteTarget then .allowLocal
   else if autoExecActive then .denyRemotePush
@@ -202,7 +202,7 @@ inductive LegionArtifact where
   | executorJustification
   deriving DecidableEq
 
-/-- CR-29 (#233, #68, D-85, D-98). `rev` is zero-history informed code/diff review (strips executor
+/-- CR-35 (#233, #68, D-85, D-98). `rev` is zero-history informed code/diff review (strips executor
 history and self-justification); `#68` `blindTester` never sees diff, history or justification. -/
 def legionRoleCanRead : LegionRole → LegionArtifact → Bool
   | .cmd, .acceptanceCriteria => true

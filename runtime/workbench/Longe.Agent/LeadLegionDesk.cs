@@ -1,6 +1,6 @@
 namespace Longe.Agent;
 
-// Collaboration CR-24..CR-33 · #232 · #233.
+// Collaboration CR-30..CR-39 · #232 · #233.
 // AgentDesk surface wiring for Lead Coordinator mode and Legion Standing Squads.
 // All records persist on the single authoritative Journal (no second log).
 internal sealed record LeadConfigureInput(
@@ -34,11 +34,12 @@ internal sealed record LegionConfirmInput(
 
 internal sealed record LegionVerifyInput(
     string Session,
-    string SquadId,
-    string RunId,
-    string BaseCommit,
+    string? SquadId = null,
+    string? RunId = null,
+    string? BaseCommit = null,
     string[]? Commands = null,
-    string? TargetWorkspace = null);
+    string? TargetWorkspace = null,
+    bool Stop = false);
 
 internal sealed record LegionAdoptInput(
     string Session,
@@ -52,8 +53,10 @@ internal sealed record LeadConfigureReply(string Id, LeadPreGrant PreGrant, stri
 internal sealed record LeadDispatchReply(bool Accepted, string Code, LeadChildRef Child, LeadGroupedSummary Grouped);
 internal sealed record LeadStopReply(LeadCascadeReceipt Receipt, LeadGroupedSummary Grouped);
 internal sealed record LegionStateView(string Session, string RoleBoundaryNote, LegionJournalEvent? Config,
-    LegionSettlementReport[] Reports);
-internal sealed record LegionTarget(string Workspace, string Branch, string Path);
+    LegionSettlementReport[] Reports, bool Verifying);
+internal sealed record LegionVerifyReply(string RunId, bool Verifying);
+internal sealed record LegionTarget(string Workspace, string Branch, string Path,
+    [property: System.Text.Json.Serialization.JsonIgnore] string Parent = "");
 internal sealed record LegionScanReply(LegionScaffoldPreview Preview, string RoleBoundaryNote, LegionTarget[] Targets);
 internal sealed record LegionConfirmReply(LegionSquadConfig Config, string RoleBoundaryNote);
 
@@ -193,7 +196,7 @@ public sealed partial class AgentDesk
         return new LeadStopReply(receipt, svc.BuildGroupedSummary());
     }
 
-    // CR-29. Share only confirmed project configuration, never another session's run receipts.
+    // CR-35. Share only confirmed project configuration, never another session's run receipts.
     internal static LegionJournalEvent? ProjectSquad(Journal journal, Conversation session, string? squadId = null)
     {
         if (session.Workspace.Length == 0) return null;
@@ -233,10 +236,11 @@ public sealed partial class AgentDesk
             var form = Enum.TryParse<LegionFormation>(first.Formation, true, out var f) ? f : LegionFormation.Relay;
             return LegionSquadService.BuildSettlementReport(first.RunId!, first.SquadId!, form, s.OwnEvents);
         }).ToArray();
-        return new LegionStateView(s.Id, LegionRoleRoster.RevRoleBoundaryNote, latestConfig, reports);
+        return new LegionStateView(s.Id, LegionRoleRoster.RevRoleBoundaryNote, latestConfig, reports,
+            activeHostVerifies.ContainsKey(s.Id));
     }
 
-    // CR-31. Resolve owner selections against the live registry, never a client path.
+    // CR-37. Resolve owner selections against the live registry, never a client path.
     internal static IEnumerable<LegionTarget> LegionTargets(IEnumerable<ManagedWorktreeEntry> trees,
         string workspace, string root)
     {
@@ -251,7 +255,7 @@ public sealed partial class AgentDesk
                 !(workspace == tree.ParentWorkspaceId && current == parent)) continue;
             if (WorktreeAutoCleanup.TrustedRoot(parent, tree.ParentWorkspaceId) &&
                 WorktreeAutoCleanup.TrustedRoot(path, target) && WorktreeAutoCleanup.TrustedLink(parent, path))
-                yield return new LegionTarget(target, tree.BranchName, path);
+                yield return new LegionTarget(target, tree.BranchName, path, parent);
         }
     }
 
@@ -288,7 +292,7 @@ public sealed partial class AgentDesk
         return new LegionConfirmReply(config, LegionRoleRoster.RevRoleBoundaryNote);
     }
 
-    // CA-41. A settlement key must never inherit adoption from another worktree.
+    // CA-49. A settlement key must never inherit adoption from another worktree.
     internal static void RequireLegionRunTarget(IEnumerable<Entry> entries, string squadId, string runId, string target)
     {
         if (entries.Any(e => e.Item.LegionEvent is { Action: "verify" } receipt &&
@@ -299,8 +303,16 @@ public sealed partial class AgentDesk
     private object LegionVerify(LegionVerifyInput input)
     {
         var s = log.Read(Wire.RequireId(input.Session));
+        if (input.Stop)
+        {
+            CancelHostVerify(s.Id);
+            return new LegionVerifyReply("", activeHostVerifies.ContainsKey(s.Id));
+        }
         if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
-        // CR-29/31: squad names (especially "default") are reused across projects.
+        if (!projectTools || s.Tutorial) throw new DeskError("DENIED");
+        if (s.Busy || IsSessionBusy(s.Id)) throw new DeskError("BUSY");
+        binding.Space.RequireRequest();
+        // CR-35/31: squad names (especially "default") are reused across projects.
         var saved = ProjectSquad(log, s, input.SquadId ?? throw new DeskError("BAD_INPUT"));
         if (saved?.Orders == null) throw new DeskError("NOT_FOUND");
         if (string.IsNullOrWhiteSpace(input.RunId)) throw new DeskError("BAD_INPUT");
@@ -310,20 +322,66 @@ public sealed partial class AgentDesk
             .FirstOrDefault(t => t.Workspace == (input.TargetWorkspace ?? s.Workspace));
         if (target == null) throw new DeskError("DENIED");
         RequireLegionRunTarget(s.OwnEvents, input.SquadId, input.RunId, target.Workspace);
-        var verdict = legionSquads.RunHostFrozenVerifyAsync(
-            saved.Orders, target.Path, input.BaseCommit, input.Commands).GetAwaiter().GetResult();
-        log.Append(s, new Note(
-            "legionVerify",
-            verdict.Label,
-            LegionEvent: new LegionJournalEvent(
-                "verify",
-                SquadId: input.SquadId,
-                RunId: input.RunId,
-                Workspace: target.Workspace,
-                VerifyVerdict: verdict.Verdict.ToString(),
-                VerifyLabel: verdict.Label,
-                TouchedProtectedPaths: verdict.TouchedProtectedPaths)));
-        return verdict;
+        if (input.Commands != null && !input.Commands.SequenceEqual(saved.Orders.FrozenVerifyCommands, StringComparer.Ordinal))
+            throw new DeskError("DENIED");
+        // CR-37. The suite can take many minutes, so it never runs under the desk lock.
+        var run = new HostVerifyRun(Wire.Id());
+        activeHostVerifies[s.Id] = run;
+        var worker = Task.Run(() => RunLegionVerifyAsync(s, saved.Orders, target, input.SquadId, input.RunId, input.BaseCommit, run));
+        workers.Add(worker);
+        _ = worker.ContinueWith(t => { lock (sync) { workers.Remove(t); } }, CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return new LegionVerifyReply(run.RunId, true);
+    }
+
+    private async Task RunLegionVerifyAsync(Conversation s, LegionStandingOrders orders, LegionTarget target,
+        string squadId, string runId, string? baseCommit, HostVerifyRun run)
+    {
+        var token = run.Cancel.Token;
+        try
+        {
+            LegionHostVerifyVerdict? verdict = null;
+            try
+            {
+                var fork = LegionSquadService.ForkPoint(target.Parent, target.Path);
+                verdict = await legionSquads.RunHostFrozenVerifyAsync(orders, target.Path,
+                    string.IsNullOrWhiteSpace(baseCommit) ? fork : baseCommit.Trim(), forkPoint: fork, ct: token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException or
+                InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            lock (sync)
+            {
+                if (closed || token.IsCancellationRequested) return;
+                // An unfinished rerun must not leave an earlier pass standing.
+                var label = verdict?.Label ?? "宿主客观验收未能完成，请核对基线提交和工作树。";
+                try
+                {
+                    log.Append(s, new Note(
+                        "legionVerify",
+                        label,
+                        LegionEvent: new LegionJournalEvent(
+                            "verify",
+                            SquadId: squadId,
+                            RunId: runId,
+                            Workspace: target.Workspace,
+                            VerifyVerdict: (verdict?.Verdict ?? GateVerifyVerdict.ObjectiveFail).ToString(),
+                            VerifyLabel: label,
+                            TouchedProtectedPaths: verdict?.TouchedProtectedPaths)));
+                }
+                catch (Exception ex) when (ex is DeskError or IOException or UnauthorizedAccessException) { }
+            }
+        }
+        finally
+        {
+            lock (sync)
+            {
+                run.MarkFinished();
+                if (activeHostVerifies.TryGetValue(s.Id, out var live) && ReferenceEquals(live, run))
+                    activeHostVerifies.Remove(s.Id);
+                run.Cancel.Dispose();
+            }
+        }
     }
 
     private object LegionAdopt(LegionAdoptInput input)

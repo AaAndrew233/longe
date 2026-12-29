@@ -70,6 +70,8 @@ import Formal.LeadLegion
 import Formal.LeadLegionVectors
 import Formal.TurnSteering
 import Formal.TurnSteeringVectors
+import Formal.TaskBoard
+import Formal.TaskBoardVectors
 import Formal.LibrarySkill
 import Formal.LibrarySkillVectors
 import Formal.RemoteAccess

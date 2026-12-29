@@ -1,7 +1,7 @@
 // M9 07/09 (#232, #233). Real-Host + real-Chromium E2E acceptance for Lead Coordinator & Legion Standing Squads.
 // - Opens #openCollab in real workbench (1024x768 light/dark, 390x844 dark, zero horizontal overflow)
 // - Verifies Lead stripped physical tool catalog & trusted pre-grant ceiling dialog
-// - Verifies Lead cascade stop trusted dialog
+// - Verifies stop is unavailable while no child is in flight
 // - Verifies Legion explicit rev vs #68 blindTester boundary note, read-only project scan preview,
 //   owner confirm dialog, and Journal-backed settlement table
 import assert from 'node:assert/strict'
@@ -105,7 +105,7 @@ async function setTheme(page, dark) {
   await app(page).locator('html[data-theme="' + (dark ? 'dark' : 'light') + '"]').waitFor()
 }
 
-test('M9 #232/#233: Lead stripped catalog, pre-grant, cascade stop, Legion scan/confirm & role boundary', async t => {
+test('M9 #232/#233: Lead stripped catalog, pre-grant, idle stop, Legion scan/confirm & role boundary', async t => {
   const env = await startHost(t, { width: 1024, height: 768 })
   const page = await env.launch()
   const desk = app(page)
@@ -148,11 +148,9 @@ test('M9 #232/#233: Lead stripped catalog, pre-grant, cascade stop, Legion scan/
   await dlg.waitFor()
   await dlg.getByText('宿主预授上限：允许编辑').waitFor()
   await shot(page, 'lead-dark-1024')
-  await desk.locator('#collabLeadStopBtn').click()
-  await owner.waitFor()
-  await button(owner, '立即级联中止').click()
-  await owner.waitFor({ state: 'hidden' })
-  await dlg.getByRole('button', { name: '已级联中止', disabled: true }).waitFor()
+  // With nothing in flight there is nothing to stop, and stopping must not lock the session.
+  assert.equal(await desk.locator('#collabLeadStopBtn').isDisabled(), true)
+  await dlg.getByText('派发尚未接通。这里会保存权限和预算，还不会启动子线程。').waitFor()
   await dlg.getByRole('tab', { name: 'Lead 协调者' }).press('ArrowRight')
   await dlg.getByRole('tab', { name: 'Legion 常备小队', selected: true }).waitFor()
   await desk.locator('#closeCollabDialog').click()
@@ -178,7 +176,7 @@ test('M9 #232/#233: Lead stripped catalog, pre-grant, cascade stop, Legion scan/
   await owner.waitFor({ state: 'hidden' })
   await dlg.locator('.clbRoleVal').filter({ hasText: 'longe' }).first().waitFor()
 
-  // CA-38. The project has no registered worktree, so execution is unavailable.
+  // CA-46. The project has no registered worktree, so execution is unavailable.
   await desk.locator('#collabLegionVerifyBtn').click()
   await owner.getByText('当前项目没有可用的托管工作树。请先准备隔离工作树。').waitFor()
   assert.equal(await owner.getByRole('button', { name: '执行宿主客观验收' }).count(), 0)

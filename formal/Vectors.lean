@@ -34,6 +34,7 @@ import Formal.SessionOrganizationVectors
 import Formal.TeamHostVectors
 import Formal.LeadLegionVectors
 import Formal.TurnSteeringVectors
+import Formal.TaskBoardVectors
 import Formal.LibrarySkillVectors
 import Formal.RemoteAccessVectors
 import Formal.ContextBudgetVectors
@@ -60,7 +61,7 @@ def manifest : List Formal.VectorFile :=
     Formal.SessionOrganization.vectorFile, Formal.TeamHost.vectorFile, Formal.LeadLegion.vectorFile, Formal.TurnSteering.vectorFile, Formal.LibrarySkill.vectorFile,
     Formal.RemoteAccess.vectorFile, Formal.ContextBudget.vectorFile, Formal.SessionDeletion.vectorFile,
     Formal.AppNetwork.vectorFile, Formal.AppAccounts.vectorFile,
-    Formal.ManuscriptProvenance.vectorFile, Formal.Workbench.MaterialCard.vectorFile ]
+    Formal.ManuscriptProvenance.vectorFile, Formal.Workbench.MaterialCard.vectorFile, Formal.TaskBoard.vectorFile ]
 
 def main (args : List String) : IO Unit :=
   Formal.writeVectorFiles (System.FilePath.mk (args.head?.getD "vectors")) manifest

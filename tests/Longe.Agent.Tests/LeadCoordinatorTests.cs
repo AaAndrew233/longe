@@ -6,7 +6,7 @@ using Xunit;
 
 namespace Longe.Agent.Tests;
 
-// Collaboration CR-24..CR-28 · #232 · #228 · #230 · #231 · #71 · #72.
+// Collaboration CR-30..CR-34 · #232 · #228 · #230 · #231 · #71 · #72.
 // Lead Coordinator mode comprehensive offline tests.
 public sealed class LeadCoordinatorTests : IDisposable
 {
@@ -50,7 +50,7 @@ public sealed class LeadCoordinatorTests : IDisposable
             LeasePaths: leasePaths);
 
     [Fact]
-    public void CA30_LeadToolCatalog_PhysicallyExcludesWriteShellAndPush()
+    public void CA38_LeadToolCatalog_PhysicallyExcludesWriteShellAndPush()
     {
         Assert.Equal(5, LeadToolCatalog.AllowedNames.Length);
         Assert.True(LeadToolCatalog.IsAllowedName("decompose"));
@@ -70,7 +70,7 @@ public sealed class LeadCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public void CA31_PermissionCeiling_And_DestinationPreGrant_BlockEscalationAndUnconfirmedExternal()
+    public void CA39_PermissionCeiling_And_DestinationPreGrant_BlockEscalationAndUnconfirmedExternal()
     {
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 26, 16, 0, 0, TimeSpan.Zero));
         var svc = new LeadCoordinatorService(Wire.Id(), "wi-1", clock);
@@ -127,10 +127,23 @@ public sealed class LeadCoordinatorTests : IDisposable
         var overBudget = svc.Dispatch(Wire.Id(), MakeBrief(isWrite: false) with { BudgetCapTokens = 999_999 });
         Assert.False(overBudget.Accepted);
         Assert.Equal("BRIEF_EXCEEDS_BUDGET_CEILING", overBudget.Code);
+
+        // The grant is a total: each brief fits alone, but the third no longer fits what is left.
+        Assert.True(svc.Dispatch(Wire.Id(), MakeBrief(isWrite: false)).Accepted);
+        Assert.Equal("BRIEF_EXCEEDS_BUDGET_CEILING", svc.Dispatch(Wire.Id(), MakeBrief(isWrite: false)).Code);
+
+        // A fresh owner grant reopens a stopped Lead with a new total.
+        svc.CascadeCancel(LeadCascadeTrigger.LeadStop, "USER_STOP");
+        Assert.Equal("LEAD_STOPPED", svc.Dispatch(Wire.Id(), MakeBrief(isWrite: false)).Code);
+        svc.ConfigurePreGrant(
+            new LeadPreGrant(AccessMode.AcceptEdits, ["longe"], 10, 10000, true, clock.Now),
+            fromTrustedSurface: true);
+        Assert.False(svc.IsStopped);
+        Assert.True(svc.Dispatch(Wire.Id(), MakeBrief(isWrite: false)).Accepted);
     }
 
     [Fact]
-    public void CA32_ParallelWriteIsolation_WorktreeOrDisjointLeases_And_NoSiblingFalsePositive()
+    public void CA40_ParallelWriteIsolation_WorktreeOrDisjointLeases_And_NoSiblingFalsePositive()
     {
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 26, 16, 0, 0, TimeSpan.Zero));
         var ownership = new WorkItemOwnership(Path.Combine(root, "locks"), "owner-lead", clock);
@@ -186,7 +199,7 @@ public sealed class LeadCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public void CA33_CA35_PointerSummaryClip_EvidenceRejection_And_GroupedSummaryCard()
+    public void CA41_CA43_PointerSummaryClip_EvidenceRejection_And_GroupedSummaryCard()
     {
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 26, 16, 0, 0, TimeSpan.Zero));
         var svc = new LeadCoordinatorService(Wire.Id(), "wi-sum", clock);
@@ -226,10 +239,15 @@ public sealed class LeadCoordinatorTests : IDisposable
         Assert.Single(grouped.InProgress);
         Assert.Single(grouped.Unverified);
         Assert.Empty(grouped.CascadeCancelled);
+
+        // Evidence of a failing command is a failure, not a completion.
+        var failed = svc.VerifyCompletionReport(idRun, "dotnet test", "Failed: 1", 1, "已通过");
+        Assert.Equal(LeadChildState.Error, failed.Child.Status);
+        Assert.Contains(svc.BuildGroupedSummary().NeedsYou, c => c.ChildSessionId == idRun);
     }
 
     [Fact]
-    public async Task CA34_CascadeCancel_ReapsProcessTree_RetractsNeedsYou_AndPreservesDone()
+    public async Task CA42_CascadeCancel_ReapsProcessTree_RetractsNeedsYou_AndPreservesDone()
     {
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 26, 16, 0, 0, TimeSpan.Zero));
         var wd = new RoundWatchdog("run-casc", new WatchdogPolicy(), clock);

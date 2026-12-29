@@ -2,7 +2,7 @@ import { showFile } from './files.js'
 
 // W03, W06, W07, W09, D-40. Trusted controls live in the Host document. The sandbox can
 // request a view by name, never supply its wording, checkboxes, credential or decision.
-import { backdropClose, closePopup, entry, icon, iconButton, node, toggle } from './controls.js'
+import { backdropClose, closePopup, entry, icon, iconButton, node, picker, toggle } from './controls.js'
 import { centre, choose } from './models.js'
 const sessions=new WeakMap()
 const accessOptions=[
@@ -49,6 +49,8 @@ const errors={
   PROVIDER_STOPPED:'提供该资料的应用页面尚未打开。请先在案头或应用管理中打开它的页面，再重试。',
   WIRING_MISSING:'尚未接线或接线已作废。请先在应用管理中确认与该应用的接线。',
   WIRING_RECONFIRM:'这条接线需要重新确认。请先在应用管理中处理。',
+  SILENT_FULL_ACCESS_DENIED:'禁止静默赋予完全访问权限，请明确勾选确认后再保存。',
+  PREAUTH_REQUIRED:'请先在受信看板设置中预授权模型目的地与访问权限。',
   WIRING_ENDED:'授权或应用版本在读取期间已变化，结果未交付。',
   PAYLOAD_TOO_LARGE:'单条写入内容超过 64 KiB 上限，未提交。',
   PENDING_LIMIT_EXCEEDED:'单轮待决差异卡已达 10 张上限，请先处理已有差异卡。',
@@ -1358,6 +1360,77 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
       commit('撤回授权','resourceRevoke',()=>({session,grantId:st.grantId}))
     ])
   }
+  async function taskBoardAuth(){
+    resetViewClass()
+    const snap=await snapshot()
+    const auth=snap.auth||{}
+    const available=Array.isArray(snap.availableModels)?snap.availableModels:[]
+    let modelId=auth.modelId||(available.find(m=>m.id!=='practice')?.id||available[0]?.id||'')
+    let accessMode=auth.accessMode||'ask'
+    let externalConfirmed=!!auth.externalConfirmed
+    let allowFullAccess=!!auth.allowFullAccess
+    let parallel=String(auth.requestedParallel||1)
+    let projectRoot=auth.projectRoot||''
+
+    const modelSel=picker('预授权模型',available.length===0
+      ? [{value:'',label:'暂无可用模型',disabled:true}]
+      : available.map(m=>({value:m.id,label:m.label+(m.external?'（外部）':'（本机）')})),{
+      value:modelId,
+      placeholder:'请选择模型',
+      onchange:v=>{if(v!==modelId)extBox.item.checked=false;modelId=v;syncExt()}
+    })
+    const modelWrap=node('label','预授权模型目的地','ownerField')
+    modelWrap.append(modelSel)
+
+    const extBox=toggle('我已确认向所选外部模型发送卡片任务内容',externalConfirmed)
+    const syncExt=()=>{
+      const cur=available.find(m=>m.id===modelId)
+      extBox.box.hidden=!cur?.external
+    }
+    syncExt()
+
+    const modeSel=picker('默认访问权限',accessOptions.map(o=>({value:o.id,label:o.label+' — '+o.description})),{
+      value:accessMode,
+      placeholder:'请选择访问权限',
+      onchange:v=>{if(v!==accessMode)fullBox.item.checked=false;accessMode=v;syncFull()}
+    })
+    const modeWrap=node('label','默认访问权限','ownerField')
+    modeWrap.append(modeSel)
+
+    const fullBox=toggle('我已知晓「完全访问」会直接放行常规修改与命令，明确授权本看板使用完全访问',allowFullAccess)
+    const syncFull=()=>{fullBox.box.hidden=accessMode!=='full'}
+    syncFull()
+
+    const projField=field('关联项目目录（可选，非 Git 写任务将自动退化串行）','/absolute/path/to/repo')
+    projField.item.value=projectRoot
+
+    const parField=field('并发上限（1–8）','1')
+    parField.item.value=parallel
+
+    page('任务看板预授权设置',[
+      node('p','任务转入待验收后，看板会按以下授权自动开始下一张待办卡片。','ownerNote'),
+      modelWrap,
+      extBox.box,
+      modeWrap,
+      fullBox.box,
+      projField.box,
+      parField.box
+    ],[
+      back(),
+      commit('保存预授权','taskBoardAuth',()=>{
+        const parsed=Number(parField.item.value.trim())
+        return {
+          expectedBoardRevision:snap.boardRevision,
+          modelId,
+          externalConfirmed:!extBox.box.hidden&&extBox.item.checked,
+          accessMode,
+          allowFullAccess:fullBox.item.checked,
+          projectRoot:projField.item.value.trim()||null,
+          parallel:Number.isInteger(parsed)?parsed:0
+        }
+      })
+    ])
+  }
   function presetField(label,initialValue='',placeholder='',type='text'){
     const f=field(label,placeholder,type)
     f.item.value=initialValue
@@ -1418,11 +1491,11 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
   }
   async function leadStop(){
     resetViewClass()
-    page('停止全部子线程（原子级联中止）',[
-      node('p','将原子级联取消全部在途子线程（含外部执行者进程树收割）并撤回所有未决「需要你介入」审批；已完工有回执的子线程保持 done 终态。','ownerWarning')
+    page('停止全部子线程',[
+      node('p','将停止所有进行中的子线程，并撤回等待你批准的请求。已完成的子线程不受影响。重新保存预授上限后可以再次派发。','ownerWarning')
     ],[
       back(),
-      commit('立即级联中止','leadStop',()=>({session,trigger:'lead_stop',reason:'USER_STOP'}))
+      commit('全部停止','leadStop',()=>({session,trigger:'lead_stop',reason:'USER_STOP'}))
     ])
   }
   async function legionConfig(){
@@ -1435,7 +1508,7 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
     const revBox=presetField('审查官（rev，默认异构）',p.suggestedRoster.revExecutor,'agent:codex')
     const scoBox=presetField('斥候（sco，只读）',p.suggestedRoster.scoExecutor,'longe')
     const verifyBox=presetField('冻结客观验收命令（每行一条）',(p.detectedVerifyCommands||[]).join('\n'),'bash build/verify.sh','textarea')
-    const confirm=toggle('确认以上小队编制与常备军令（执行期默认禁止一切远端 git push）',false)
+    const confirm=toggle('确认以上小队编制与常备军令（运行验收命令时拦截远端 git push）',false)
     page('Legion 常备小队扫描预览与确认',[
       node('p',scan.roleBoundaryNote,'ownerNote'),
       info('识别目录',(p.detectedDirectories||[]).join('、')||'无'),
@@ -1466,6 +1539,11 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
   }
   async function legionVerify(){
     resetViewClass()
+    if((await snapshot())?.hostVerifying){
+      page('Legion 宿主客观验收',[node('p','验收正在运行。停止后不会记录这次结果。','ownerNote')],
+        [back(),commit('停止验收','legionVerify',()=>({session,stop:true}))])
+      return
+    }
     const {targets}=await call('legionScan',{session})
     if(!targets.length){
       page('Legion 宿主客观验收',[
@@ -1486,7 +1564,7 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
     }
     const squadBox=presetField('小队标识','default','default')
     const runBox=presetField('行动标识','run-1','run-1')
-    const baseBox=presetField('基线提交（baseCommit）','HEAD','HEAD')
+    const baseBox=presetField('基线提交（留空时取工作树的分叉点）','','例如 main 或提交号')
     page('Legion 宿主客观验收',[
       node('p','宿主受信层将在目标工作树直接以 set -o pipefail 独立执行冻结验收命令，并机械核对 diff：凡触碰受保护门禁脚本、测试预期或军令配置者，强制标为「门禁被修改，需人工单审」。','ownerNote'),
       choices,squadBox.box,runBox.box,baseBox.box
@@ -1499,7 +1577,7 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
           session,targetWorkspace:selected.value,
           squadId:squadBox.item.value.trim()||'default',
           runId:runBox.item.value.trim()||'run-1',
-          baseCommit:baseBox.item.value.trim()||'HEAD'
+          baseCommit:baseBox.item.value.trim()
         }
       })
     ])
@@ -1773,6 +1851,6 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
     renderCard(data)
   }
   // Not awaited: a view closed during its first read is over at once, however long that read takes.
-  run(({agent,materials,editor,review,publication,project,material:showMaterial,file:projectFile,export:exportSession,coldReview,hostVerify,normsCheckup,resourceGrant,resourceRevoke,resourceWriteGrant,resourceWriteRevoke,resourceWriteReview,leadConfig,leadStop,legionConfig,legionVerify,legionAdopt})[view],true)
+  run(({agent,materials,editor,review,publication,project,material:showMaterial,file:projectFile,export:exportSession,coldReview,hostVerify,normsCheckup,resourceGrant,resourceRevoke,resourceWriteGrant,resourceWriteRevoke,resourceWriteReview,taskBoardAuth,leadConfig,leadStop,legionConfig,legionVerify,legionAdopt})[view],true)
   return result
 }

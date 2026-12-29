@@ -7,6 +7,7 @@ let collabTab='lead'
 let collabLeadState=null
 let collabLegionState=null
 let collabStatusMsg=''
+let collabVerifying=false
 
 const clbModeLabels={plan:'计划模式',ask:'默认权限',acceptEdits:'允许编辑',full:'完全访问'}
 const clbAdoptLabels={pending:'待采纳',adopted:'已采纳',rejected:'已退回'}
@@ -79,6 +80,7 @@ function renderLeadPanel(root){
   toolsSec.append(clbEl('p','clbMeta',grant
     ?`宿主预授上限：${clbModeLabels[grant.maxChildAccessMode]||grant.maxChildAccessMode} · 允许目的地：${(grant.allowedDestinations||[]).join('、')} · 预算上限：${grant.maxBudgetRequests} 次 / ${grant.maxBudgetTokens} tokens`
     :'派发前，请先配置子线程权限和目的地。'))
+  toolsSec.append(clbEl('p','clbNote','派发尚未接通。这里会保存权限和预算，还不会启动子线程。'))
   root.append(toolsSec)
 
   const sumSec=clbEl('section','clbSection')
@@ -87,7 +89,9 @@ function renderLeadPanel(root){
   const stopBtn=clbEl('button','outline','停止全部（级联中止）')
   stopBtn.id='collabLeadStopBtn'
   stopBtn.type='button'
-  stopBtn.disabled=data.stopped
+  const inFlight=[...(data.grouped?.inProgress||[]),...(data.grouped?.needsYou||[])]
+    .some(child=>['Starting','Working','NeedsYou'].includes(child.status))
+  stopBtn.disabled=data.stopped||!inFlight
   if(data.stopped)stopBtn.textContent='已级联中止'
   stopBtn.onclick=async()=>{
     await present('leadStop')
@@ -146,7 +150,7 @@ function renderLegionPanel(root){
     await refreshCollabState()
     renderCollabBody()
   }
-  const verifyBtn=clbEl('button','outline','宿主客观验收…')
+  const verifyBtn=clbEl('button','outline',data?.verifying?'验收进行中…':'宿主客观验收…')
   verifyBtn.id='collabLegionVerifyBtn'
   verifyBtn.type='button'
   verifyBtn.onclick=async()=>{
@@ -188,7 +192,8 @@ function renderLegionPanel(root){
   const formChips=clbEl('div','clbChips')
   for(const k of ['relay','pincer','race','cover'])formChips.append(clbEl('span','clbChip',clbFormLabels[k]))
   noteSec.append(formChips)
-  noteSec.append(clbEl('p','clbMeta','常备军令：自动执行期确定性禁止一切远端 git push；冻结验收命令由宿主受信层以 set -o pipefail 独立执行，触碰门禁/测试预期/军令配置强制标「门禁被修改，需人工单审」。'))
+  noteSec.append(clbEl('p','clbNote','四种阵型尚未接通执行。现在可以确认编制、在托管工作树上运行宿主验收，并记录采纳状态。'))
+  noteSec.append(clbEl('p','clbMeta','常备军令：运行冻结验收命令时拦截常见的远端 git push 写法，不等同于系统级隔离；冻结验收命令由宿主受信层以 set -o pipefail 独立执行，触碰门禁/测试预期/军令配置强制标「门禁被修改，需人工单审」。'))
   root.append(noteSec)
 
   const repSec=clbEl('section','clbSection')
@@ -250,6 +255,11 @@ async function openCollabDialog(initialTab='lead'){
 function syncCollabHeader(){
   const btn=$('openCollab')
   if(btn)btn.hidden=!!state?.tutorial||!session
+  const running=!!state?.hostVerifying
+  // A short run can start and finish between two polls, so the open panel is compared as well.
+  if(running===collabVerifying&&running===!!collabLegionState?.verifying)return
+  collabVerifying=running
+  if($('collabDialog')?.open)refreshCollabState().then(renderCollabBody)
 }
 
 function initCollab(){

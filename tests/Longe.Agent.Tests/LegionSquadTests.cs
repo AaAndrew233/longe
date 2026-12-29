@@ -5,7 +5,7 @@ using Xunit;
 
 namespace Longe.Agent.Tests;
 
-// Collaboration CR-29..CR-33 · #233 · #67 · #68 · #70 · #71 · #230 · D-89.
+// Collaboration CR-35..CR-39 · #233 · #67 · #68 · #70 · #71 · #230 · D-89.
 // Legion Standing Squads comprehensive offline tests including real git push & tamper probes.
 public sealed class LegionSquadTests : IDisposable
 {
@@ -75,7 +75,7 @@ public sealed class LegionSquadTests : IDisposable
     }
 
     [Fact]
-    public void CA36_ProjectSquadSurvivesNewSessionWithoutCrossingProjectOrIncognitoBoundaries()
+    public void CA44_ProjectSquadSurvivesNewSessionWithoutCrossingProjectOrIncognitoBoundaries()
     {
         var clock = new ManualClock(DateTimeOffset.UtcNow);
         using var journal = new Journal(root, "signed@legion", clock);
@@ -104,7 +104,7 @@ public sealed class LegionSquadTests : IDisposable
     }
 
     [Fact]
-    public void CA38_VerificationTargetsRequireLiveProjectWorktree()
+    public void CA46_VerificationTargetsRequireLiveProjectWorktree()
     {
         var (repo, _, path, _) = CreateGitRepoWithWorktree();
         var project = WorktreeAutoCleanup.ComputeWorkspaceId(repo);
@@ -120,7 +120,7 @@ public sealed class LegionSquadTests : IDisposable
     }
 
     [Fact]
-    public void CA36_ScannerPreviewOnly_HeterogeneousRev_And_BoundaryFromBlindTester()
+    public void CA44_ScannerPreviewOnly_HeterogeneousRev_And_BoundaryFromBlindTester()
     {
         var (repo, _, _, _) = CreateGitRepoWithWorktree();
         var preview = LegionScanner.ScanProject(repo, ["longe", "agent:codex"]);
@@ -151,7 +151,7 @@ public sealed class LegionSquadTests : IDisposable
     }
 
     [Fact]
-    public void CA37_RaceFormation_ReservesNTimesBudget_And_HandsLoserToWorktreeCleanup()
+    public void CA45_RaceFormation_ReservesNTimesBudget_And_HandsLoserToWorktreeCleanup()
     {
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 26, 16, 0, 0, TimeSpan.Zero));
         var (repo, _, wt1, _) = CreateGitRepoWithWorktree();
@@ -202,10 +202,10 @@ public sealed class LegionSquadTests : IDisposable
     }
 
     [Fact]
-    public async Task CA38_CA39_HostFrozenVerify_PipefailCatchesFakeGreen_And_TamperForcesManualReview()
+    public async Task CA46_CA47_HostFrozenVerify_PipefailCatchesFakeGreen_And_TamperForcesManualReview()
     {
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 26, 16, 0, 0, TimeSpan.Zero));
-        var (_, _, wt, baseCommit) = CreateGitRepoWithWorktree();
+        var (repo, _, wt, baseCommit) = CreateGitRepoWithWorktree();
         var svc = new LegionSquadService(clock);
 
         // Fake-green pipe failure (`false | true`) fails under host `set -o pipefail` even if model claimed pass!
@@ -225,7 +225,7 @@ public sealed class LegionSquadTests : IDisposable
         Assert.Equal(GateVerifyVerdict.ObjectivePass, cleanVerdict.Verdict);
         Assert.Empty(cleanVerdict.TouchedProtectedPaths);
 
-        // CR-31: no partial suite or unavailable baseline may produce a passing verdict.
+        // CR-37: no partial suite or unavailable baseline may produce a passing verdict.
         var suite = cleanOrders with { FrozenVerifyCommands = ["true", "false"] };
         await Assert.ThrowsAsync<DeskError>(() =>
             svc.RunHostFrozenVerifyAsync(suite, wt, baseCommit, requestedCommands: ["true"]));
@@ -250,10 +250,20 @@ public sealed class LegionSquadTests : IDisposable
         // Tamper probe 3: arbitrary unapproved command not in frozen list is rejected!
         await Assert.ThrowsAsync<DeskError>(() =>
             svc.RunHostFrozenVerifyAsync(cleanOrders, wt, baseCommit, requestedCommands: ["echo ok || true"]));
+
+        // Tamper probe 4: a gate edit already committed stays visible even when the baseline is HEAD.
+        Directory.Delete(Path.Combine(wt, ".legion"), true);
+        File.WriteAllText(Path.Combine(wt, "build", "verify.sh"), "#!/bin/sh\nexit 0\n");
+        RunGit(wt, "commit", "-am", "weaken gate");
+        var fork = LegionSquadService.ForkPoint(repo, wt);
+        Assert.Equal(baseCommit, fork);
+        var committed = await svc.RunHostFrozenVerifyAsync(cleanOrders, wt, "HEAD", forkPoint: fork);
+        Assert.Equal(GateVerifyVerdict.GateModifiedManualReview, committed.Verdict);
+        Assert.Contains("build/verify.sh", committed.TouchedProtectedPaths);
     }
 
     [Fact]
-    public void CA40_DeterministicRemotePushBlock_And_WorktreePathConfinement()
+    public void CA48_DeterministicRemotePushBlock_And_WorktreePathConfinement()
     {
         var (repo, bare, wt, _) = CreateGitRepoWithWorktree();
         File.WriteAllText(Path.Combine(wt, "change.txt"), "probe\n");
@@ -307,7 +317,7 @@ public sealed class LegionSquadTests : IDisposable
     }
 
     [Fact]
-    public void CA41_RunTargetCannotChangeAfterVerification()
+    public void CA49_RunTargetCannotChangeAfterVerification()
     {
         Entry Receipt(string? workspace) => new(1, DateTimeOffset.UtcNow,
             new Note("legionVerify", LegionEvent: new LegionJournalEvent(
@@ -321,7 +331,7 @@ public sealed class LegionSquadTests : IDisposable
     }
 
     [Fact]
-    public void CA41_SettlementReport_FromSingleJournal_NoGamifiedRanksOrSelfScores()
+    public void CA49_SettlementReport_FromSingleJournal_NoGamifiedRanksOrSelfScores()
     {
         var now = new DateTimeOffset(2026, 12, 26, 16, 0, 0, TimeSpan.Zero);
         var entries = new[]

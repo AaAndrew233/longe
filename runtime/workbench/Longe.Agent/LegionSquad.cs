@@ -4,7 +4,7 @@ using Longe.LocalStorage;
 
 namespace Longe.Agent;
 
-// Collaboration CR-29..CR-33 · #233 · #67 · #68 · #70 · #71 · #230 · D-89.
+// Collaboration CR-35..CR-39 · #233 · #67 · #68 · #70 · #71 · #230 · D-89.
 // Legion Standing Squads: 4-role roster (cmd reusing Lead, eng, heterogeneous zero-history rev
 // distinct from #68 blindTester, sco), 4 formations (relay/pincer/race/cover), read-only scaffold
 // preview, host-trusted frozen verify command runner with mechanical anti-tamper diff verification,
@@ -16,7 +16,7 @@ internal sealed record LegionRoleRoster(
     string RevExecutor,
     string ScoExecutor)
 {
-    // CR-29 (#233, #68): `rev` is zero-history informed code/diff review, NEVER #68 blindTester.
+    // CR-35 (#233, #68): `rev` is zero-history informed code/diff review, NEVER #68 blindTester.
     internal bool RevIsHeterogeneous =>
         !string.Equals(EngExecutor, RevExecutor, StringComparison.OrdinalIgnoreCase);
 
@@ -129,7 +129,7 @@ internal sealed record LegionSettlementReport(
     bool ContainsGamifiedRank = false,
     bool ContainsModelSelfScore = false);
 
-// Journal payload attached to existing Journal entries (CR-33: single authoritative Journal).
+// Journal payload attached to existing Journal entries (CR-39: single authoritative Journal).
 internal sealed record LegionJournalEvent(
     string Action,
     string? SquadId = null,
@@ -196,7 +196,7 @@ internal static class LegionPatternMatcher
     }
 }
 
-// CR-29 (#233): Read-only project scanner. Outputs preview suggestions ONLY; never writes files or activates.
+// CR-35 (#233): Read-only project scanner. Outputs preview suggestions ONLY; never writes files or activates.
 internal static class LegionScanner
 {
     internal static LegionScaffoldPreview ScanProject(string projectRoot, IReadOnlyList<string> availableExecutors)
@@ -224,7 +224,7 @@ internal static class LegionScanner
         var pool = availableExecutors.Where(e => !string.IsNullOrWhiteSpace(e)).Distinct(StringComparer.Ordinal).ToArray();
         var cmd = pool.Length > 0 ? pool[0] : "longe";
         var eng = pool.Length > 0 ? pool[0] : "longe";
-        // CR-29: Default heterogeneous rev executor/model when >= 2 executors are configured.
+        // CR-35: Default heterogeneous rev executor/model when >= 2 executors are configured.
         var rev = pool.FirstOrDefault(e => !string.Equals(e, eng, StringComparison.OrdinalIgnoreCase)) ?? eng;
         var sco = pool.Length > 0 ? pool[0] : "longe";
 
@@ -250,7 +250,7 @@ internal static class LegionScanner
     }
 }
 
-// CR-32 (#233): Execution-end deterministic remote git push blocker & worktree path confinement.
+// CR-38 (#233): Execution-end deterministic remote git push blocker & worktree path confinement.
 // Does NOT rely on fragile command-string blacklisting.
 internal sealed class LegionGitGuard : IDisposable
 {
@@ -315,7 +315,10 @@ internal sealed class LegionGitGuard : IDisposable
     {
         foreach (var candidate in new[] { "/opt/homebrew/bin/git", "/usr/bin/git", "/usr/local/bin/git" })
             if (File.Exists(candidate)) return candidate;
-        return "git";
+        // The shim sits first on PATH, so a bare "git" here would call itself forever.
+        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+            if (Path.IsPathFullyQualified(dir) && File.Exists(Path.Combine(dir, "git"))) return Path.Combine(dir, "git");
+        return "/usr/bin/git";
     }
 
     private static void WriteExecutable(string path, string content)
@@ -326,7 +329,7 @@ internal sealed class LegionGitGuard : IDisposable
                 UnixFileMode.UserRead | UnixFileMode.UserExecute);
     }
 
-    // CR-32: Confine worker writes strictly inside assigned managed worktree; forbid parent repo & .git/config.
+    // CR-38: Confine worker writes strictly inside assigned managed worktree; forbid parent repo & .git/config.
     internal static (bool Allowed, string Reason) ValidateWriteTarget(
         string worktreeRoot, string candidatePath, string? parentRepoRoot = null)
     {
@@ -369,7 +372,7 @@ internal sealed class LegionGitGuard : IDisposable
                candidate.StartsWith(root + Path.DirectorySeparatorChar, comp);
     }
 
-    // CR-32: Apply layered env overrides so even direct `/usr/bin/git push --no-verify` inside a sub-script fails.
+    // CR-38: Apply layered env overrides so even direct `/usr/bin/git push --no-verify` inside a sub-script fails.
     internal void ApplySandboxedGitEnv(IDictionary<string, string?> env, string worktreeRoot, string? existingPath = null)
     {
         var basePath = existingPath ?? Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin";
@@ -428,7 +431,7 @@ internal sealed class LegionSquadService(TimeProvider clock)
     private readonly Dictionary<string, LegionSquadConfig> squads = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LegionRunRecord> runs = new(StringComparer.Ordinal);
 
-    // CR-29 (#233): Preview only takes effect after explicit user confirmation.
+    // CR-35 (#233): Preview only takes effect after explicit user confirmation.
     internal LegionSquadConfig ConfirmSquad(
         string squadId,
         LegionScaffoldPreview preview,
@@ -474,7 +477,7 @@ internal sealed class LegionSquadService(TimeProvider clock)
         lock (sync) return squads.GetValueOrDefault(squadId);
     }
 
-    // CR-29 (#233, #68): Zero-history informed code/diff review brief — structurally excludes executor
+    // CR-35 (#233, #68): Zero-history informed code/diff review brief — structurally excludes executor
     // conversation history and self-justification prose.
     internal static LegionReviewerBrief BuildReviewerBrief(
         string runId,
@@ -490,7 +493,7 @@ internal sealed class LegionSquadService(TimeProvider clock)
             IncludesExecutorHistory: false,
             IncludesExecutorJustification: false);
 
-    // CR-30 (#233, #71): Start formation run. `race` reserves N * perLaneBudget atomically BEFORE starting.
+    // CR-36 (#233, #71): Start formation run. `race` reserves N * perLaneBudget atomically BEFORE starting.
     internal (bool Accepted, string Code, LegionRunRecord? Run) StartRun(
         string squadId,
         string runId,
@@ -574,7 +577,7 @@ internal sealed class LegionSquadService(TimeProvider clock)
         return (true, "OK", record);
     }
 
-    // CR-30 (#233, #230): Settle losing race lane worktrees safely via non-forced WorktreeAutoCleanup.
+    // CR-36 (#233, #230): Settle losing race lane worktrees safely via non-forced WorktreeAutoCleanup.
     internal LegionLaneOutcome[] SettleRaceLanes(
         string winnerLaneId,
         IReadOnlyList<(string LaneId, ManagedWorktreeEntry Entry)> lanes,
@@ -597,7 +600,7 @@ internal sealed class LegionSquadService(TimeProvider clock)
         return [.. outcomes];
     }
 
-    // CR-31 (#233, #67, #68, D-89): Host-trusted independent execution of frozen verify commands
+    // CR-37 (#233, #67, #68, D-89): Host-trusted independent execution of frozen verify commands
     // under `bash set -o pipefail` + mechanical diff comparison against protected gate/test/orders paths.
     internal async Task<LegionHostVerifyVerdict> RunHostFrozenVerifyAsync(
         LegionStandingOrders orders,
@@ -605,6 +608,7 @@ internal sealed class LegionSquadService(TimeProvider clock)
         string baseCommit,
         string[]? requestedCommands = null,
         bool modelClaimedPass = false,
+        string? forkPoint = null,
         CancellationToken ct = default)
     {
         var normWt = WorktreeAutoCleanup.Normalize(worktreePath);
@@ -618,7 +622,12 @@ internal sealed class LegionSquadService(TimeProvider clock)
             throw new DeskError("DENIED");
 
         // 1. Mechanically inspect ALL changed paths relative to baseCommit (committed, staged, unstaged, untracked, renames).
+        // A baseline picked too late (such as HEAD) would hide gate edits the candidate already committed,
+        // so everything since the worktree left its parent is always inspected too.
         var changedPaths = CollectChangedPaths(normWt, baseCommit);
+        if (!string.IsNullOrWhiteSpace(forkPoint))
+            changedPaths = changedPaths.Union(CollectChangedPaths(normWt, forkPoint), StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal).ToArray();
         var tamperedPaths = changedPaths
             .Where(p => LegionPatternMatcher.MatchesAny(p, orders.ProtectedGatePatterns))
             .Order(StringComparer.Ordinal)
@@ -653,6 +662,13 @@ internal sealed class LegionSquadService(TimeProvider clock)
         };
 
         return new(verdict, label, tamperedPaths, changedPaths, [.. results], TrustedHostExecuted: true);
+    }
+
+    // CR-37. Where the candidate branch left the parent repository's current commit.
+    internal static string ForkPoint(string parentRoot, string worktreePath)
+    {
+        var parent = RunSafeGit(parentRoot, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").Trim();
+        return RunSafeGit(worktreePath, "merge-base", parent, "HEAD").Trim();
     }
 
     internal static string[] CollectChangedPaths(string worktreePath, string baseCommit)
@@ -713,6 +729,20 @@ internal sealed class LegionSquadService(TimeProvider clock)
         catch (System.ComponentModel.Win32Exception) { throw new DeskError("DENIED"); }
     }
 
+    // A noisy suite may print far more than is ever kept.
+    private static async Task<string> TailAsync(StreamReader reader, CancellationToken ct)
+    {
+        var tail = new System.Text.StringBuilder();
+        var buffer = new char[4096];
+        int read;
+        while ((read = await reader.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false)) > 0)
+        {
+            tail.Append(buffer, 0, read);
+            if (tail.Length > 16_000) tail.Remove(0, tail.Length - 8_000);
+        }
+        return tail.ToString();
+    }
+
     private static async Task<LegionVerifyCommandResult> RunFrozenCommandAsync(
         string worktreePath, string command, int timeoutSeconds, LegionGitGuard guard, CancellationToken ct)
     {
@@ -744,14 +774,18 @@ internal sealed class LegionSquadService(TimeProvider clock)
             proc = Process.Start(psi);
             if (proc == null) return new(command, -1, false, "bash unavailable", sw.Elapsed);
             proc.StandardInput.Close();
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
-            var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
+            var stdoutTask = TailAsync(proc.StandardOutput, cts.Token);
+            var stderrTask = TailAsync(proc.StandardError, cts.Token);
             await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
             var stdout = await stdoutTask.ConfigureAwait(false);
             var stderr = await stderrTask.ConfigureAwait(false);
             var combined = (stdout + (stderr.Length > 0 ? "\n" + stderr : "")).Trim();
             if (combined.Length > 4000) combined = combined[^4000..];
             return new(command, proc.ExitCode, false, combined, sw.Elapsed);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return new(command, null, false, "bash unavailable", sw.Elapsed);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -771,7 +805,7 @@ internal sealed class LegionSquadService(TimeProvider clock)
         }
     }
 
-    // CR-33 (#233, #70): Build objective settlement report strictly from single authoritative Journal events.
+    // CR-39 (#233, #70): Build objective settlement report strictly from single authoritative Journal events.
     internal static LegionSettlementReport BuildSettlementReport(
         string runId,
         string squadId,

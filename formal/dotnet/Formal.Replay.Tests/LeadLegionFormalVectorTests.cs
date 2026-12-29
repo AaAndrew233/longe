@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Formal.Replay.Tests;
 
-/// <summary>Collaboration CR-24..CR-32 · #232 · #233. Replay of LeadLegion Lean vectors against real decisions.</summary>
+/// <summary>Collaboration CR-30..CR-38 · #232 · #233. Replay of LeadLegion Lean vectors against real decisions.</summary>
 public sealed class LeadLegionFormalVectorTests
 {
     private const string FileName = "lead-legion-vectors.json";

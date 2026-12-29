@@ -1,6 +1,6 @@
 # 313 - 主干切换 JSON 源生成后，协作请求无法读写
 
-日期：2026-12-29 | 来源：#313 / 0bf9ce31 | 模块：Agent 工作台 | 相关规则：CR-25、CR-28、CR-29、CR-31
+日期：2026-12-29 | 来源：#313 / 0bf9ce31 | 模块：Agent 工作台 | 相关规则：CR-31、CR-34、CR-35、CR-37
 
 ## 现象
 
@@ -16,7 +16,7 @@
 
 ## 防再犯
 
-- `tests/Longe.Agent.Tests/LeadCoordinatorTests.cs` 的 CA34 用例覆盖配置、派发、回读和停止的请求与响应。
+- `tests/Longe.Agent.Tests/LeadCoordinatorTests.cs` 的 CA42 用例覆盖配置、派发、回读和停止的请求与响应。
 - `tests/Longe.Host.Tests/JsonContractTests.cs` 的 EveryReachableEnumKeepsItsStringForm 遍历可达枚举，拒绝数字编码。
 - `tests/browser/lead-legion.test.mjs` 通过宿主窗口保存预授权限、停止并确认小队。
 
@@ -24,20 +24,20 @@
 
 普通项目确认小队后，宿主只检查当前目录，导致验收必然被拒。受信窗口现列出本项目的托管工作树，提交时宿主重新核验目录身份与 Git 双向链接。无目标时显示提示。
 
-- `tests/Longe.Agent.Tests/LegionSquadTests.cs` 的 CA38 覆盖父项目、工作树自身、跨项目、已清理和断链。
+- `tests/Longe.Agent.Tests/LegionSquadTests.cs` 的 CA46 覆盖父项目、工作树自身、跨项目、已清理和断链。
 - `tests/browser/lead-legion.test.mjs` 覆盖无目标时没有执行入口。
 
 ## 复核补充：新会话遗失常备编制
 
 状态与复验原本只读取当前会话。两处现在共用项目范围的确认记录查询，行动回执仍由各自会话读取。
 
-- `tests/Longe.Agent.Tests/LegionSquadTests.cs` 的 CA36 覆盖同项目新会话、按小队标识查找、跨项目和隐身隔离。
+- `tests/Longe.Agent.Tests/LegionSquadTests.cs` 的 CA44 覆盖同项目新会话、按小队标识查找、跨项目和隐身隔离。
 
 ## 复核补充：同一行动在不同工作树之间串用采纳状态
 
 复验回执原来没有记录目标。选择另一工作树又沿用原行动标识时，结算会沿用旧目标的采纳结果。现在宿主记录目标身份，执行前拒绝跨目标复用，旧回执缺少目标时也要求另用行动标识。
 
-- `tests/Longe.Agent.Tests/LegionSquadTests.cs` 的 CA41 覆盖同目标复验、换小队或行动、跨目标和旧回执。
+- `tests/Longe.Agent.Tests/LegionSquadTests.cs` 的 CA49 覆盖同目标复验、换小队或行动、跨目标和旧回执。
 
 ## 复核补充：旧工作台会话导出
 
