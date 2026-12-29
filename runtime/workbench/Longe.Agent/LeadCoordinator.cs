@@ -422,7 +422,7 @@ internal sealed class LeadCoordinatorService(
         bool requireManagedWorktree = false,
         IReadOnlySet<string>? registeredWorktreePaths = null)
     {
-        if (!Wire.ValidId(childSessionId))
+        if (!Wire.ValidId(childSessionId) || childSessionId == leadSessionId)
             return new(false, "INVALID_CHILD_SESSION");
         var pointerUri = $"longe://session/{childSessionId}";
         if (!ReferenceParser.ParseUri(pointerUri).Ok)
@@ -431,6 +431,7 @@ internal sealed class LeadCoordinatorService(
         lock (sync)
         {
             if (stopped) return new(false, "LEAD_STOPPED");
+            if (children.ContainsKey(childSessionId)) return new(false, "INVALID_CHILD_SESSION");
             if (preGrant == null || !preGrant.ConfirmedByOwner)
                 return new(false, "PREGRANT_REQUIRED");
 
@@ -474,7 +475,9 @@ internal sealed class LeadCoordinatorService(
                     .Where(w => string.IsNullOrWhiteSpace(w.WorktreePath))
                     .SelectMany(w => w.LeasePaths ?? [])
                     .ToArray();
-                hasDisjointLease = !LeadPathOverlap.AnyOverlap(activeSameDirLeases, normLeases);
+                hasDisjointLease = ownership != null && normWt == null &&
+                    activeWriters.All(w => w.WorktreePath != null || w.LeasePaths is { Length: > 0 }) &&
+                    !LeadPathOverlap.AnyOverlap(activeSameDirLeases, normLeases);
             }
 
             var verdict = LeadLegionDecisions.EvaluateDispatch(

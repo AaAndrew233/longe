@@ -149,7 +149,8 @@ internal sealed record LegionJournalEvent(
     string? AdoptionState = null,
     bool ConfirmedByOwner = false,
     LegionRoleRoster? Roster = null,
-    LegionStandingOrders? Orders = null);
+    LegionStandingOrders? Orders = null,
+    string? Workspace = null);
 
 internal static class LegionPatternMatcher
 {
@@ -610,20 +611,11 @@ internal sealed class LegionSquadService(TimeProvider clock)
         if (!Directory.Exists(normWt))
             throw new DeskError("FOLDER");
 
-        var allowedSet = new HashSet<string>(orders.FrozenVerifyCommands, StringComparer.Ordinal);
-        string[] toRun;
-        if (requestedCommands is { Length: > 0 })
-        {
-            if (requestedCommands.Any(c => !allowedSet.Contains((c ?? "").Trim())))
-                throw new DeskError("DENIED");
-            toRun = requestedCommands.Select(c => c.Trim()).ToArray();
-        }
-        else
-        {
-            toRun = orders.FrozenVerifyCommands;
-        }
-        if (toRun.Length == 0)
+        var toRun = orders.FrozenVerifyCommands;
+        if (toRun is not { Length: > 0 } || toRun.Any(string.IsNullOrWhiteSpace))
             throw new DeskError("BAD_INPUT");
+        if (requestedCommands != null && !requestedCommands.SequenceEqual(toRun, StringComparer.Ordinal))
+            throw new DeskError("DENIED");
 
         // 1. Mechanically inspect ALL changed paths relative to baseCommit (committed, staged, unstaged, untracked, renames).
         var changedPaths = CollectChangedPaths(normWt, baseCommit);
@@ -665,29 +657,19 @@ internal sealed class LegionSquadService(TimeProvider clock)
 
     internal static string[] CollectChangedPaths(string worktreePath, string baseCommit)
     {
-        var paths = new HashSet<string>(StringComparer.Ordinal);
-        if (!string.IsNullOrWhiteSpace(baseCommit))
-        {
-            foreach (var p in SplitNull(RunSafeGit(worktreePath, "diff", "--name-only", "-M", "-z", baseCommit)))
-                paths.Add(p);
-            foreach (var p in SplitNull(RunSafeGit(worktreePath, "diff", "--name-status", "-M", "-z", baseCommit)))
-                if (!IsStatusToken(p)) paths.Add(p);
-            foreach (var p in SplitNull(RunSafeGit(worktreePath, "diff", "--name-only", "-M", "-z", baseCommit + "..HEAD")))
-                paths.Add(p);
-            foreach (var p in SplitNull(RunSafeGit(worktreePath, "diff", "--name-status", "-M", "-z", baseCommit + "..HEAD")))
-                if (!IsStatusToken(p)) paths.Add(p);
-        }
-        foreach (var p in SplitNull(RunSafeGit(worktreePath, "diff", "--cached", "--name-only", "-z")))
-            paths.Add(p);
-        foreach (var p in SplitNull(RunSafeGit(worktreePath, "ls-files", "--others", "--exclude-standard", "-z")))
-            paths.Add(p);
-        return paths.Select(p => p.Replace('\\', '/').TrimStart('/')).Where(p => p.Length > 0)
-            .Order(StringComparer.Ordinal).ToArray();
-    }
+        if (string.IsNullOrWhiteSpace(baseCommit)) throw new DeskError("BAD_INPUT");
+        var baseline = RunSafeGit(worktreePath, "rev-parse", "--verify", "--end-of-options", baseCommit + "^{commit}").Trim();
+        if (baseline.Length is not (40 or 64) || !baseline.All(char.IsAsciiHexDigit))
+            throw new DeskError("BAD_INPUT");
 
-    private static bool IsStatusToken(string token) =>
-        token.Length >= 1 && token[0] is 'A' or 'M' or 'D' or 'R' or 'C' or 'T' or 'U' or 'B' &&
-        (token.Length == 1 || token.Skip(1).All(char.IsAsciiDigit));
+        // Disabling rename detection includes both paths, including a gate renamed out of the protected set.
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var revision in new[] { baseline, baseline + "..HEAD" })
+            paths.UnionWith(SplitNull(RunSafeGit(worktreePath, "diff", "--no-renames", "--name-only", "-z", revision, "--")));
+        paths.UnionWith(SplitNull(RunSafeGit(worktreePath, "diff", "--cached", "--no-renames", "--name-only", "-z")));
+        paths.UnionWith(SplitNull(RunSafeGit(worktreePath, "ls-files", "--others", "--exclude-standard", "-z")));
+        return paths.Order(StringComparer.Ordinal).ToArray();
+    }
 
     private static IEnumerable<string> SplitNull(string text) =>
         text.Split('\0', StringSplitOptions.RemoveEmptyEntries);
@@ -716,19 +698,19 @@ internal sealed class LegionSquadService(TimeProvider clock)
         psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
         try
         {
-            using var proc = Process.Start(psi);
-            if (proc == null) return "";
+            using var proc = Process.Start(psi) ?? throw new DeskError("DENIED");
             var outTask = proc.StandardOutput.ReadToEndAsync();
             var errTask = proc.StandardError.ReadToEndAsync();
             if (!proc.WaitForExit(10_000))
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
-                return "";
+                throw new DeskError("DENIED");
             }
             _ = errTask.GetAwaiter().GetResult();
-            return proc.ExitCode == 0 ? outTask.GetAwaiter().GetResult() : "";
+            if (proc.ExitCode != 0) throw new DeskError("DENIED");
+            return outTask.GetAwaiter().GetResult();
         }
-        catch { return ""; }
+        catch (System.ComponentModel.Win32Exception) { throw new DeskError("DENIED"); }
     }
 
     private static async Task<LegionVerifyCommandResult> RunFrozenCommandAsync(
@@ -804,7 +786,7 @@ internal sealed class LegionSquadService(TimeProvider clock)
         foreach (var entry in journalEntries)
         {
             var ev = entry.Item.LegionEvent;
-            if (ev == null || !string.Equals(ev.RunId, runId, StringComparison.Ordinal)) continue;
+            if (ev == null || ev.SquadId != squadId || !string.Equals(ev.RunId, runId, StringComparison.Ordinal)) continue;
             totalReq += Math.Max(0, ev.UsedRequests);
             totalTok += Math.Max(0, ev.UsedTokens);
             retryReq += Math.Max(0, ev.RetryFailRequests);

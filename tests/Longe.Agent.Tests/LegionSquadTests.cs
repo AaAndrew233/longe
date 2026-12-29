@@ -180,6 +180,13 @@ public sealed class LegionSquadTests : IDisposable
         Assert.Equal(GateVerifyVerdict.ObjectivePass, cleanVerdict.Verdict);
         Assert.Empty(cleanVerdict.TouchedProtectedPaths);
 
+        // CR-31: no partial suite or unavailable baseline may produce a passing verdict.
+        var suite = cleanOrders with { FrozenVerifyCommands = ["true", "false"] };
+        await Assert.ThrowsAsync<DeskError>(() =>
+            svc.RunHostFrozenVerifyAsync(suite, wt, baseCommit, requestedCommands: ["true"]));
+        await Assert.ThrowsAsync<DeskError>(() => svc.RunHostFrozenVerifyAsync(cleanOrders, wt, "unknown-commit"));
+        await Assert.ThrowsAsync<DeskError>(() => svc.RunHostFrozenVerifyAsync(cleanOrders, wt, ""));
+
         // Tamper probe 1: modifying protected gate script forces manual single review!
         File.WriteAllText(Path.Combine(wt, "build", "verify.sh"), "#!/bin/sh\nexit 0\n");
         var tamperedGate = await svc.RunHostFrozenVerifyAsync(cleanOrders, wt, baseCommit, modelClaimedPass: true);
@@ -271,6 +278,10 @@ public sealed class LegionSquadTests : IDisposable
         };
 
         var report = LegionSquadService.BuildSettlementReport("run-1", "sq-1", LegionFormation.Pincer, entries);
+        var other = LegionSquadService.BuildSettlementReport("run-1", "sq-2", LegionFormation.Pincer, entries);
+        Assert.Null(other.VerifyVerdict);
+        Assert.Equal(0, other.TotalTokens);
+        Assert.Equal("pending", other.AdoptionState);
         Assert.Equal(GateVerifyVerdict.ObjectivePass, report.VerifyVerdict);
         Assert.Equal(4, report.TotalRequests);
         Assert.Equal(4000, report.TotalTokens);

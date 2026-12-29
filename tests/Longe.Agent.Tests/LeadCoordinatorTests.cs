@@ -119,6 +119,10 @@ public sealed class LeadCoordinatorTests : IDisposable
         Assert.Equal(AccessMode.Ask, narrowed.EffectiveMode);
         Assert.StartsWith("longe://session/", narrowed.Child!.PointerUri);
 
+        Assert.False(svc.Dispatch(narrowed.Child.ChildSessionId, MakeBrief(isWrite: false)).Accepted);
+        Assert.False(svc.Dispatch(svc.LeadSessionId, MakeBrief(isWrite: false)).Accepted);
+        Assert.False(svc.Dispatch(Wire.Id(), MakeBrief(leasePaths: ["src/b"])).Accepted);
+
         // Budget ceiling violation rejected.
         var overBudget = svc.Dispatch(Wire.Id(), MakeBrief(isWrite: false) with { BudgetCapTokens = 999_999 });
         Assert.False(overBudget.Accepted);
@@ -290,7 +294,7 @@ public sealed class LeadCoordinatorTests : IDisposable
         var journal = new Journal(store, binding.Identity, clock);
         await using var desk = new AgentDesk(binding, [new PracticeModel()], clock, journal: journal);
         var sessionId = Wire.Id();
-        desk.Invoke("create", JsonSerializer.SerializeToElement(new { session = sessionId }, Wire.Json), false);
+        desk.Invoke("create", JsonSerializer.SerializeToElement(new { session = sessionId }, TestWire.Json), false);
         desk.Invoke("leadConfigure", JsonSerializer.SerializeToElement(new
         {
             session = sessionId,
@@ -299,17 +303,17 @@ public sealed class LeadCoordinatorTests : IDisposable
             maxBudgetRequests = 10,
             maxBudgetTokens = 10000,
             confirmedByOwner = true
-        }, Wire.Json), true);
+        }, TestWire.Json), true);
         var childId = Wire.Id();
         desk.Invoke("leadDispatch", JsonSerializer.SerializeToElement(new
         {
             session = sessionId,
             childSession = childId,
             brief = MakeBrief("dogfood")
-        }, Wire.Json), true);
-        var state = (JsonElement)desk.Invoke("leadState", JsonSerializer.SerializeToElement(new { session = sessionId }, Wire.Json), false);
+        }, TestWire.Json), true);
+        var state = (JsonElement)desk.Invoke("leadState", JsonSerializer.SerializeToElement(new { session = sessionId }, TestWire.Json), false);
         Assert.Single(state.GetProperty("children").EnumerateArray());
-        var stopRes = (JsonElement)desk.Invoke("leadStop", JsonSerializer.SerializeToElement(new { session = sessionId, trigger = "watchdog_halt", reason = "STALL" }, Wire.Json), true);
+        var stopRes = (JsonElement)desk.Invoke("leadStop", JsonSerializer.SerializeToElement(new { session = sessionId, trigger = "watchdog_halt", reason = "STALL" }, TestWire.Json), true);
         Assert.Single(stopRes.GetProperty("receipt").GetProperty("cascadeCancelled").EnumerateArray());
     }
 }

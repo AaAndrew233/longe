@@ -1348,7 +1348,7 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
   }
   async function leadConfig(){
     resetViewClass()
-    let selectedMode='acceptEdits'
+    let selectedMode='plan'
     const modeField=node('div',null,'ownerField')
     modeField.append(node('span','子线程最高权限上限'))
     const modeGroup=node('div',null,'ownerRow')
@@ -1375,21 +1375,25 @@ async function show({view,session,task,material,call,snapshot,pageName,onDetach,
     const destBox=presetField('允许派发的模型 / 本机执行者（逗号分隔）','longe','例如 longe, agent:codex')
     const reqBox=presetField('总请求预算上限','20','20')
     const tokBox=presetField('总 Token 预算上限','200000','200000')
-    const confirm=toggle('确认在宿主受信面预授以上子线程权限天花板与目的地',false)
+    const confirm=toggle('允许子线程在以上权限和预算内使用所列目的地',false)
     page('配置 Lead 协调者预授权限',[
-      node('p','Lead 会话本身物理不含写文件与命令工具；子线程实际权限严格取 min(用户上限, 简报收窄档位)，越权传参将被确定性拒绝。','ownerNote'),
+      node('p','子线程可以请求更低权限。超过上限或发往其他目的地的请求会被拒绝。','ownerNote'),
       modeField,destBox.box,reqBox.box,tokBox.box,confirm.box
     ],[
       back(),
       commit('保存预授上限','leadConfigure',()=>{
         const dests=destBox.item.value.split(',').map(x=>x.trim()).filter(Boolean)
         if(!confirm.item.checked||!dests.length)throw {code:'DENIED'}
+        const requests=Number(reqBox.item.value)
+        const tokens=Number(tokBox.item.value)
+        if(!Number.isSafeInteger(requests)||requests<1||requests>2147483647||
+           !Number.isSafeInteger(tokens)||tokens<1)throw {code:'BAD_INPUT'}
         return {
           session,
           maxChildAccessMode:selectedMode,
           allowedDestinations:dests,
-          maxBudgetRequests:Math.max(1,parseInt(reqBox.item.value,10)||20),
-          maxBudgetTokens:Math.max(1,parseInt(tokBox.item.value,10)||200000),
+          maxBudgetRequests:requests,
+          maxBudgetTokens:tokens,
           confirmedByOwner:true
         }
       })

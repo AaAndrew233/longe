@@ -45,6 +45,16 @@ internal sealed record LegionAdoptInput(
     string RunId,
     string AdoptionState);
 
+internal sealed record LeadStateView(string Session, string[] Tools, LeadPreGrant? PreGrant, bool Stopped,
+    LeadGroupedSummary Grouped, LeadChildRef[] Children);
+internal sealed record LeadConfigureReply(string Id, LeadPreGrant PreGrant, string[] Tools);
+internal sealed record LeadDispatchReply(bool Accepted, string Code, LeadChildRef Child, LeadGroupedSummary Grouped);
+internal sealed record LeadStopReply(LeadCascadeReceipt Receipt, LeadGroupedSummary Grouped);
+internal sealed record LegionStateView(string Session, string RoleBoundaryNote, LegionJournalEvent? Config,
+    LegionSettlementReport[] Reports);
+internal sealed record LegionScanReply(LegionScaffoldPreview Preview, string RoleBoundaryNote);
+internal sealed record LegionConfirmReply(LegionSquadConfig Config, string RoleBoundaryNote);
+
 public sealed partial class AgentDesk
 {
     private readonly Dictionary<string, LeadCoordinatorService> leadCoordinators = new(StringComparer.Ordinal);
@@ -96,15 +106,8 @@ public sealed partial class AgentDesk
         var s = log.Read(Wire.RequireId(input.Session));
         var svc = GetOrCreateLead(s.Id);
         var summary = svc.BuildGroupedSummary();
-        return new
-        {
-            session = s.Id,
-            tools = LeadToolCatalog.AllowedNames,
-            preGrant = svc.PreGrant,
-            stopped = svc.IsStopped,
-            grouped = summary,
-            children = svc.ListChildren()
-        };
+        return new LeadStateView(s.Id, LeadToolCatalog.AllowedNames, svc.PreGrant, svc.IsStopped,
+            summary, svc.ListChildren());
     }
 
     private object LeadConfigure(LeadConfigureInput input)
@@ -134,7 +137,7 @@ public sealed partial class AgentDesk
                 MaxBudgetTokens: grant.MaxBudgetTokens,
                 AllowParallelWorktrees: grant.AllowParallelWorktrees,
                 AllowDisjointLeases: grant.AllowDisjointLeases)));
-        return new { s.Id, preGrant = grant, tools = LeadToolCatalog.AllowedNames };
+        return new LeadConfigureReply(s.Id, grant, LeadToolCatalog.AllowedNames);
     }
 
     private object LeadDispatch(LeadDispatchInput input)
@@ -142,7 +145,11 @@ public sealed partial class AgentDesk
         var s = log.Read(Wire.RequireId(input.Session));
         if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
         var svc = GetOrCreateLead(s.Id);
-        var result = svc.Dispatch(input.ChildSession, input.Brief, callerIsLead: true);
+        var registered = managedWorktrees.Load()
+            .Where(w => w.IsManagedByLonge && w.CleanedAt == null && w.ParentWorkspaceId == s.Workspace)
+            .Select(w => WorktreeAutoCleanup.Normalize(w.WorktreePath))
+            .ToHashSet(StringComparer.Ordinal);
+        var result = svc.Dispatch(input.ChildSession, input.Brief, callerIsLead: true, registeredWorktreePaths: registered);
         if (!result.Accepted)
             throw new DeskError(result.Code);
         log.Append(s, new Note(
@@ -155,7 +162,7 @@ public sealed partial class AgentDesk
                 Status: result.Child.Status.ToString(),
                 EffectiveMode: result.EffectiveMode,
                 Brief: input.Brief)));
-        return new { result.Accepted, result.Code, child = result.Child, grouped = svc.BuildGroupedSummary() };
+        return new LeadDispatchReply(result.Accepted, result.Code, result.Child, svc.BuildGroupedSummary());
     }
 
     private object LeadStop(LeadStopInput input)
@@ -181,28 +188,22 @@ public sealed partial class AgentDesk
                 CascadeCancelled: receipt.CascadeCancelled,
                 RetractedApprovalIds: receipt.RetractedApprovalIds,
                 ReapedProcessCount: receipt.ReapedProcessIds.Length)));
-        return new { receipt, grouped = svc.BuildGroupedSummary() };
+        return new LeadStopReply(receipt, svc.BuildGroupedSummary());
     }
 
     private object LegionState(SessionInput input)
     {
         var s = log.Read(Wire.RequireId(input.Session));
         var events = s.OwnEvents.Where(e => e.Item.LegionEvent != null).Select(e => e.Item.LegionEvent!).ToArray();
-        var latestConfig = events.LastOrDefault(e => e.Action == "confirm");
-        var runIds = events.Select(e => e.RunId).Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).ToArray();
-        var reports = runIds.Select(runId =>
+        var latestConfig = events.LastOrDefault(e => e.Action == "confirm" && e.Workspace == s.Workspace);
+        var runs = events.Where(e => !string.IsNullOrEmpty(e.RunId) && !string.IsNullOrEmpty(e.SquadId))
+            .DistinctBy(e => (e.SquadId, e.RunId));
+        var reports = runs.Select(first =>
         {
-            var first = events.First(e => e.RunId == runId);
             var form = Enum.TryParse<LegionFormation>(first.Formation, true, out var f) ? f : LegionFormation.Relay;
-            return LegionSquadService.BuildSettlementReport(runId!, first.SquadId ?? "default", form, s.OwnEvents);
+            return LegionSquadService.BuildSettlementReport(first.RunId!, first.SquadId!, form, s.OwnEvents);
         }).ToArray();
-        return new
-        {
-            session = s.Id,
-            roleBoundaryNote = LegionRoleRoster.RevRoleBoundaryNote,
-            config = latestConfig,
-            reports
-        };
+        return new LegionStateView(s.Id, LegionRoleRoster.RevRoleBoundaryNote, latestConfig, reports);
     }
 
     private object LegionScan(LegionScanInput input)
@@ -213,7 +214,7 @@ public sealed partial class AgentDesk
         var pool = new List<string> { "longe" };
         pool.AddRange(adapters.Values.OfType<LocalAgent>().Where(a => a.Running).Select(a => LocalAgents.Prefix + a.Kind.Id));
         var preview = LegionScanner.ScanProject(root, pool);
-        return new { preview, roleBoundaryNote = LegionRoleRoster.RevRoleBoundaryNote };
+        return new LegionScanReply(preview, LegionRoleRoster.RevRoleBoundaryNote);
     }
 
     private object LegionConfirm(LegionConfirmInput input)
@@ -232,28 +233,29 @@ public sealed partial class AgentDesk
                 SquadId: config.SquadId,
                 ConfirmedByOwner: true,
                 Roster: config.Roster,
+                Workspace: s.Workspace,
                 Orders: config.Orders)));
-        return new { config, roleBoundaryNote = LegionRoleRoster.RevRoleBoundaryNote };
+        return new LegionConfirmReply(config, LegionRoleRoster.RevRoleBoundaryNote);
     }
 
     private object LegionVerify(LegionVerifyInput input)
     {
         var s = log.Read(Wire.RequireId(input.Session));
         if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
-        var config = legionSquads.GetSquad(input.SquadId);
-        if (config == null)
-        {
-            var saved = s.OwnEvents.Select(e => e.Item.LegionEvent)
-                .LastOrDefault(e => e is { Action: "confirm", ConfirmedByOwner: true } && e.SquadId == input.SquadId && e.Roster != null && e.Orders != null);
-            if (saved == null || s.Workspace.Length == 0 || !TryGetPresentWorkspace(s.Workspace, false, out var savedRoot))
-                throw new DeskError("NOT_FOUND");
-            var preview = new LegionScaffoldPreview(savedRoot, [], saved.Orders!.FrozenVerifyCommands, saved.Roster!, saved.Orders);
-            config = legionSquads.ConfirmSquad(input.SquadId, preview, true, saved.Roster, saved.Orders);
-        }
+        // CR-29/31: squad names (especially "default") are reused across projects.
+        var saved = s.OwnEvents.Select(e => e.Item.LegionEvent)
+            .LastOrDefault(e => e is { Action: "confirm", ConfirmedByOwner: true } &&
+                e.SquadId == input.SquadId && e.Workspace == s.Workspace);
+        if (saved?.Orders == null) throw new DeskError("NOT_FOUND");
+        if (string.IsNullOrWhiteSpace(input.RunId)) throw new DeskError("BAD_INPUT");
         if (s.Workspace.Length == 0 || !TryGetPresentWorkspace(s.Workspace, false, out var root))
             throw new DeskError("FOLDER");
+        var tree = managedWorktrees.FindByWorkspace(s.Workspace);
+        if (tree is not { IsManagedByLonge: true, CleanedAt: null } ||
+            WorktreeAutoCleanup.Normalize(tree.WorktreePath) != WorktreeAutoCleanup.Normalize(root))
+            throw new DeskError("DENIED");
         var verdict = legionSquads.RunHostFrozenVerifyAsync(
-            config.Orders, root, input.BaseCommit, input.Commands).GetAwaiter().GetResult();
+            saved.Orders, root, input.BaseCommit, input.Commands).GetAwaiter().GetResult();
         log.Append(s, new Note(
             "legionVerify",
             verdict.Label,
@@ -273,6 +275,9 @@ public sealed partial class AgentDesk
         if (s.ReadOnly || s.Archived) throw new DeskError("READ_ONLY");
         if (input.AdoptionState is not ("adopted" or "rejected" or "pending"))
             throw new DeskError("BAD_INPUT");
+        if (!s.OwnEvents.Any(e => e.Item.LegionEvent is { Action: "verify" } ev &&
+            ev.SquadId == input.SquadId && ev.RunId == input.RunId))
+            throw new DeskError("NOT_FOUND");
         log.Append(s, new Note(
             "legionReport",
             $"小队交付采纳状态：{input.AdoptionState}",

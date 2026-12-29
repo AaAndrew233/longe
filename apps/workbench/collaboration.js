@@ -25,16 +25,21 @@ async function refreshCollabState(){
     collabLegionState=null
     return
   }
+  const requestedSession=session
   try{
     const [lead,legion]=await Promise.all([
-      call('leadState',{session}).catch(()=>null),
-      call('legionState',{session}).catch(()=>null)
+      call('leadState',{session}),
+      call('legionState',{session})
     ])
+    if(session!==requestedSession)return
     collabLeadState=lead
     collabLegionState=legion
     collabStatusMsg=''
   }catch{
-    collabStatusMsg='协作状态暂不可用。'
+    if(session!==requestedSession)return
+    collabLeadState=null
+    collabLegionState=null
+    collabStatusMsg='无法读取协作状态，请关闭后重试。'
   }
 }
 
@@ -54,8 +59,8 @@ function renderLeadPanel(root){
   const data=collabLeadState
   const toolsSec=clbEl('section','clbSection')
   const toolsHead=clbEl('div','clbSectionHead')
-  toolsHead.append(clbEl('h3','','Lead 物理工具目录（大脑与双手分离）'))
-  const cfgBtn=clbEl('button','outline','配置权限天花板…')
+  toolsHead.append(clbEl('h3','','Lead 协调工具清单'))
+  const cfgBtn=clbEl('button','outline','配置子线程权限…')
   cfgBtn.id='collabLeadConfigBtn'
   cfgBtn.type='button'
   cfgBtn.onclick=async()=>{
@@ -66,22 +71,24 @@ function renderLeadPanel(root){
   toolsHead.append(cfgBtn)
   toolsSec.append(toolsHead)
   const chips=clbEl('div','clbChips')
-  const allowed=data?.tools||['decompose','dispatch','read_child_status','follow_up','summarize']
+  const allowed=data.tools
   for(const name of allowed)chips.append(clbEl('span','clbChip ok',name))
   chips.append(clbEl('span','clbChip danger','已剥离：write_file / edit_file / run_command / git_push'))
   toolsSec.append(chips)
   const grant=data?.preGrant
   toolsSec.append(clbEl('p','clbMeta',grant
     ?`宿主预授上限：${clbModeLabels[grant.maxChildAccessMode]||grant.maxChildAccessMode} · 允许目的地：${(grant.allowedDestinations||[]).join('、')} · 预算上限：${grant.maxBudgetRequests} 次 / ${grant.maxBudgetTokens} tokens`
-    :'尚未在宿主受信面预授子线程权限上限与目的地，派发前必须先由用户授予。'))
+    :'派发前，请先配置子线程权限和目的地。'))
   root.append(toolsSec)
 
   const sumSec=clbEl('section','clbSection')
   const sumHead=clbEl('div','clbSectionHead')
-  sumHead.append(clbEl('h3','','实时分组进度摘要（单条真相源 · 指针引用）'))
+  sumHead.append(clbEl('h3','','子线程进度'))
   const stopBtn=clbEl('button','outline','停止全部（级联中止）')
   stopBtn.id='collabLeadStopBtn'
   stopBtn.type='button'
+  stopBtn.disabled=data.stopped
+  if(data.stopped)stopBtn.textContent='已级联中止'
   stopBtn.onclick=async()=>{
     await present('leadStop')
     await refreshCollabState()
@@ -112,7 +119,7 @@ function renderLeadPanel(root){
         const row=clbEl('div','clbChild')
         row.append(clbEl('span','clbPointer',`${ch.pointerUri} · ${clbModeLabels[ch.effectiveMode]||ch.effectiveMode}`))
         if(ch.brief?.goal){
-          row.append(clbEl('p','clbBrief',`简报：${ch.brief.goal}｜判据：${(ch.brief.acceptanceCriteria||[]).join('；')}｜禁碰：${(ch.brief.forbiddenPaths||[]).join('、')||'无'}｜接缝：${(ch.brief.seamInvariants||[]).join('；')}`))
+          row.append(clbEl('p','clbBrief',`简报：${ch.brief.goal}｜判据：${(ch.brief.acceptanceCriteria||[]).join('；')}｜禁碰：${(ch.brief.forbiddenPaths||[]).join('、')||'无'}｜预算：${ch.brief.budgetCapRequests} 次 / ${ch.brief.budgetCapTokens} tokens｜接缝：${(ch.brief.seamInvariants||[]).join('；')}`))
         }
         if(ch.lastReplySummary)row.append(clbEl('p','clbSummary',ch.lastReplySummary))
         card.append(row)
@@ -147,7 +154,18 @@ function renderLegionPanel(root){
     await refreshCollabState()
     renderCollabBody()
   }
+  verifyBtn.disabled=!data?.config
   actions.append(cfgBtn,verifyBtn)
+  if(data?.reports?.length){
+    const adoptBtn=clbEl('button','outline','记录采纳状态…')
+    adoptBtn.type='button'
+    adoptBtn.onclick=async()=>{
+      await present('legionAdopt')
+      await refreshCollabState()
+      renderCollabBody()
+    }
+    actions.append(adoptBtn)
+  }
   head.append(actions)
   noteSec.append(head)
   noteSec.append(clbEl('p','clbNote',boundaryNote))
@@ -189,11 +207,11 @@ function renderLegionPanel(root){
     const tbody=document.createElement('tbody')
     for(const r of reports){
       const tr=document.createElement('tr')
-      tr.append(clbEl('td','',r.runId))
-      tr.append(clbEl('td','',r.formation))
+      tr.append(clbEl('td','',r.squadId+' / '+r.runId))
+      tr.append(clbEl('td','',Object.values(clbFormLabels)[r.formation]||r.formation))
       const vtd=document.createElement('td')
-      const vCls=r.verifyVerdict==='gateModifiedManualReview'?'clbChip danger':
-        r.verifyVerdict==='objectivePass'?'clbChip ok':'clbChip warn'
+      const vCls=r.verifyVerdict===2?'clbChip danger':
+        r.verifyVerdict===0?'clbChip ok':'clbChip warn'
       vtd.append(clbEl('span',vCls,r.hostVerifyLabel||'未验证'))
       tr.append(vtd)
       tr.append(clbEl('td','num',`${r.totalRequests} 次 / ${r.totalTokens}`))
@@ -212,7 +230,10 @@ function renderCollabBody(){
   const body=$('collabDialogBody')
   if(!body)return
   body.textContent=''
-  if(collabStatusMsg)body.append(clbEl('p','clbMeta',collabStatusMsg))
+  if(collabStatusMsg||!collabLeadState||!collabLegionState){
+    body.append(clbEl('p','clbMeta',collabStatusMsg||'请选择会话。'))
+    return
+  }
   if(collabTab==='lead')renderLeadPanel(body)
   else renderLegionPanel(body)
 }
@@ -240,6 +261,16 @@ function initCollab(){
   const legionTab=$('collabTab-legion')
   if(leadTab)leadTab.onclick=()=>setCollabTab('lead')
   if(legionTab)legionTab.onclick=()=>setCollabTab('legion')
+  for(const tab of [leadTab,legionTab]){
+    if(!tab)continue
+    tab.onkeydown=e=>{
+      if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return
+      e.preventDefault()
+      const next=e.key==='Home'?leadTab:e.key==='End'?legionTab:tab===leadTab?legionTab:leadTab
+      next.click()
+      next.focus()
+    }
+  }
   const dlg=$('collabDialog')
   if(dlg)backdropClose(dlg,()=>dlg.close())
 }
