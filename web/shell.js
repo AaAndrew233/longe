@@ -1270,7 +1270,7 @@ const wirings = createWirings({ api, node, button, icon, rows, modal, close, not
   isBusy, isPaused: () => storage.paused, isUnavailable: () => connection.unavailable,
   isEnded: () => connection.ended,
   isFree: () => !connection.ended && !el('modal').open && !isBusy(),
-  announce: () => changes.postMessage('changed'),
+  announce: () => { changes.postMessage('changed'); notifyWiringChanged() },
   onChange() {
     if (current === 'library' && !connection.ended && snapshot) renderWirings()
     settingsPage?.sync({reason:'state'})
@@ -1300,7 +1300,7 @@ function renderWirings() {
 }
 // R-38 to R-43. An application's background program: how it stands, one more try, and its files.
 const appWorkers = createAppWorkers({ api, node, button, icon, notice, report, message, save, refresh,
-  announce: () => changes.postMessage('changed'), isEnded: () => connection.ended, isUnavailable: () => connection.unavailable,
+  announce: () => { changes.postMessage('changed'); notifyWiringChanged() }, isEnded: () => connection.ended, isUnavailable: () => connection.unavailable,
   opened: key => detailView?.key === key && el('modal').open, redraw: () => refreshDetail() })
 // S-26, S-27. Settings, the library and the workbench all show this one snapshot.
 const storage = createStorage({
@@ -2312,12 +2312,12 @@ async function scoped(target,payload,data) {
       settingsPage.open('usage', { trigger: el('openUsage') })
       return true
     }
-    if (!valid || target.pane.hidden || document.querySelector('dialog[open]') ||
-        !['agent','materials','model','models','editor','review','publication','project','access','worktree','material','file','export','coldReview','hostVerify','normsCheckup','resourceGrant','resourceRevoke','resourceWriteGrant','resourceWriteRevoke','resourceWriteReview'].includes(op)) throw failure('DENIED')
+    if ((!valid && op!=='taskBoardAuth') || target.pane.hidden || document.querySelector('dialog[open]') ||
+        !['agent','materials','model','models','editor','review','publication','project','access','worktree','material','file','export','coldReview','hostVerify','normsCheckup','resourceGrant','resourceRevoke','resourceWriteGrant','resourceWriteRevoke','resourceWriteReview','taskBoardAuth'].includes(op)) throw failure('DENIED')
     const workspaceId = target.sessions?.find(r => r.session === session)?.workspace || ''
     const result=await present({view:op,session,task:input.task,material:input.material,anchor:placed(target,input.anchor),owner:target,pageName:target.name,
       openModelsCentre:({focus,register})=>settingsPage.openModelsAuthority({focus,register}),
-      snapshot:(after=0)=>request('service','snapshot',{session,after}),
+      snapshot:op==='taskBoardAuth' ? ()=>request('service','taskBoard',{action:'snapshot'}) : (after=0)=>request('service','snapshot',{session,after}),
       call:(method,args={})=>request(method==='picker'?'picker':'authority',method,args),
       onDetach:op==='review' ? () => detachView({ appKey:target.key, objectKind:'review', objectId:session, workspace:workspaceId, silent:true }) : undefined})
     if (live() && !['export','material','file'].includes(op)) changes.postMessage('sessions')
@@ -2327,10 +2327,10 @@ async function scoped(target,payload,data) {
     }
     return result
   }
-  if (data.operation!=='service' || (!valid && !['list','search','skills','organization','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))) throw failure('DENIED')
+  if (data.operation!=='service' || (!valid && !['list','search','skills','organization','memoryList','memorySave','memoryDelete','memoryMaintain','taskBoard'].includes(op))) throw failure('DENIED')
   const key='longe:request:'+target.key+':'+session
   if (op==='pending') return JSON.parse(sessionStorage.getItem(key)||'null')
-  if (!['list','search','organize','organization','fork','reference','create','snapshot','draft','attach','detach','attachment','erase','lookup','submit','steer','void','stop','answer','output','compress','reconcile','reattach','materialCard','resourceState','resourceWriteState','noteReferences','skills','files','find','coldReviewStop','attributeDeviation','triageColdReview','memoryList','memorySave','memoryDelete','memoryMaintain'].includes(op))
+  if (!['list','search','organize','organization','fork','reference','create','snapshot','draft','attach','detach','attachment','erase','lookup','submit','steer','void','stop','answer','output','compress','reconcile','reattach','materialCard','resourceState','resourceWriteState','noteReferences','skills','files','find','coldReviewStop','attributeDeviation','triageColdReview','memoryList','memorySave','memoryDelete','memoryMaintain','taskBoard'].includes(op))
     throw failure('DENIED')
   if (op==='submit' && typeof input.request==='string') {
     const pending=JSON.parse(sessionStorage.getItem(key)||'null')
@@ -2363,7 +2363,8 @@ async function scoped(target,payload,data) {
       } else if (op==='search' && result.tag===target.searchTag) {
         target.matches=result.matches
         renderNavigation()
-      } else if (['create','draft','attach','detach','erase','submit','steer','fork','organize','organization','answer'].includes(op)) {
+      } else if (['create','draft','attach','detach','erase','submit','steer','fork','organize','organization','answer','taskBoard'].includes(op)) {
+        if (op==='taskBoard' && input?.action==='snapshot') return result
         changes.postMessage('sessions')
       } else if (op==='snapshot') {
         target.tutorial=!!result.tutorial
@@ -2392,7 +2393,7 @@ async function scoped(target,payload,data) {
   }
 }
 
-function applicationDocument(html,nonce,checking,startNew=false,workbench=false) {
+function applicationDocument(html,nonce,checking,startNew=false,workbench=false,identity='') {
   const bridge = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
     <script>(() => {
       document.documentElement.dataset.theme = '${dark ? 'dark' : 'light'}'
@@ -2423,6 +2424,7 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
           port.onmessage = ({data}) => {
             if (data.stopped === true) return stop()
             if (data.accountChanged === true) { window.dispatchEvent(new CustomEvent('longe:account',{detail:{changed:true}})); return }
+            if (data.wiringChanged === true) { window.dispatchEvent(new CustomEvent('longe:wiring',{detail:{changed:true}})); return }
             if (data.preferences?.theme) document.documentElement.dataset.theme = data.preferences.theme
             if (data.selection || data.preferences || data.storage || data.legacyMigration || data.noteCaptured || data.reference) return deliver(data)
             if (data.request) return answer(port,data.request)
@@ -2492,6 +2494,7 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false)
       document.addEventListener('pointerleave',()=>{ lastPointer = 0 },true)
       Object.defineProperty(window,'Longe',{value:Object.freeze({
         signal:lifetime.signal, checking, theme:'${dark?'dark':'light'}', startNew:${startNew}, showTutorial:${!checking && preferences.showTutorial},
+        identity:${JSON.stringify(checking ? '' : (identity || ''))},
         sendShortcut:'${preferences.sendShortcut==='mod-enter'?'mod-enter':'enter'}',
         chatWidth:'${preferences.chatWidth==='wide'?'wide':'standard'}',
         service:(operation,input={})=>call('service',operation,input),
@@ -3180,7 +3183,15 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
         return
       }
       if (target.expired) return
-      const reply = result => { if (pages.has(target) && !target.expired) target.port.postMessage({ id:data.id,...result }) }
+      const reply = result => {
+        if (pages.has(target) && !target.expired) target.port.postMessage({ id:data.id,...result })
+        if (data?.operation === 'wiring' && data?.text?.interface === 'longe.note.capture@1' &&
+            result?.value && (result.value.status === 'created' || result.value.status === 'updated')) {
+          const shiyeApp = snapshot?.applications?.find(a => a.id === 'ai.longe.shiye' && snapshot?.bundled?.some(b => b.key === a.key))
+          const shiyePage = shiyeApp ? [...pages].find(p => p.key === shiyeApp.key && !p.expired) : null
+          shiyePage?.port?.postMessage({ noteCaptured: { pointer: result.value.pointer, passive: true } })
+        }
+      }
       if (data?.operation==='wiring' && data.text?.interface==='ai.longe.workbench.ask@1' &&
           data.text.operation==='offer' && !data.revision && app.id==='ai.dengxia.reader' &&
           (target===active || target===companion) && userActed()) {
@@ -3314,7 +3325,8 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
     target.port?.close()
     target.port = null
   })
-  frame.srcdoc = applicationDocument(payload.html,nonce,false,startNew,app.key===snapshot.home?.key)
+  const selfIdentity = app.id && app.installation?.fingerprint ? app.id + '@' + app.installation.fingerprint : ''
+  frame.srcdoc = applicationDocument(payload.html,nonce,false,startNew,app.key===snapshot.home?.key,selfIdentity)
   pane.append(banner,frame)
   el('surface').append(pane)
   activate(target,side,keepRailFocus && railKeys.held)
@@ -3416,6 +3428,11 @@ el('pagesMenu').addEventListener('toggle',() => {
 })
 // State changes require a fresh read, even if an earlier probe is in flight.
 function refresh() { return connection.refresh(true) }
+function notifyWiringChanged() {
+  for (const page of pages) {
+    if (!page.expired && page.port && page.wiring) page.port.postMessage({ wiringChanged: true })
+  }
+}
 function acceptState(data) {
   snapshot = data
   const live = outstanding()
@@ -3424,6 +3441,7 @@ function acceptState(data) {
   }
   expirePages()
   wirings.outdated()
+  notifyWiringChanged()
   // S-6, R-6. Only the visible accounts tab needs a new projection on each state refresh.
   if (settingsPage?.openState && settingsPage.activeTab === 'accounts') readAccounts().catch(() => {})
   draw()

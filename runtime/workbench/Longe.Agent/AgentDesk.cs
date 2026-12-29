@@ -257,6 +257,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
                     (false,"memorySave")=>MemorySave(input.Input<MemorySaveInput>()),
                     (false,"memoryDelete")=>MemoryDelete(input.Input<MemoryDeleteInput>()),
                     (false,"memoryMaintain")=>MemoryMaintain(input.Input<MemoryMaintainInput>()),
+                    (false,"taskBoard")=>TaskBoardInvoke(input.Input<TaskBoardInput>()),
+                    (true,"taskBoardAuth")=>TaskBoardAuthInvoke(input.Input<TaskBoardAuthInput>()),
                     (true,"review")=>Review(input.Input<StopInput>()),
                     (true,"decide")=>Decide(input.Input<ReviewInput>()),
                     (true,"coldReviewPreview")=>PreviewColdReview(input.Input<ColdReviewPreviewInput>()),
@@ -1033,6 +1035,8 @@ public sealed partial class AgentDesk : IAsyncDisposable
         freshGroups.Remove(s.Id);
         ClearUploadsForSession(s.Id);
         active.Add(s.Id,job);
+        // CR-26 / CR-27 (#234). Cancel pending 4s debounce or rework review -> doing on human follow-up.
+        NotifyTaskBoardFollowUp(s.Id);
         // R-58 §3 & §4. Primary accepted record is already durable; pending intent promotion runs
         // only on initial blank -> first accepted transition (never on Replay) and must never fail Submit.
         SubmitOrgSyncResult? orgSync=null;
@@ -1137,8 +1141,11 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var s=log.Read(request.Session);
         Fresh(s,request.Expected);
         if (active.ContainsKey(s.Id)) throw new DeskError("BUSY");
+        var orphan=s.Busy;
         log.Recover(s);
         documents.Reconcile(log,s);
+        // CR-26 (#234). The interruption is recorded here, not by the driver that was cut off.
+        if (orphan) NotifyTaskBoardPhase(s.Id,JobState.Interrupted,"interrupted",s.Seq);
         return new SeqView(s.Seq);
     }
 
@@ -1201,6 +1208,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
                 lock (sync)
                 {
                     access.Clear();
+                    taskBoard?.Dispose();
                     memoryEngine?.Dispose();
                     log.Dispose();
                     foreach (var adapter in adapters.Values.OfType<IDisposable>()) adapter.Dispose();

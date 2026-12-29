@@ -330,6 +330,15 @@ function renderEvent(entry,replay=false){
     block.append(node('pre',e.text||e.detail||msg(e.code)))
   }
   else if(type==='answer'||type==='plan')block.append(markdown(e.text))
+  else if(e.kind==='accepted'&&e.text&&e.text.includes('\n\n[Board context]\n')){
+    const splitAt=e.text.indexOf('\n\n[Board context]\n')
+    const mainText=e.text.slice(0,splitAt)
+    const metaText=e.text.slice(splitAt+2)
+    if(mainText)block.append(node('pre',mainText))
+    const fold=node('details',null,'boardCtxFold')
+    fold.append(node('summary','看板上下文'),node('pre',metaText))
+    block.append(fold)
+  }
   else if(e.text)block.append(node('pre',e.text))
   else if(!e.attachments)return
   if(e.attachments)block.append(fileList(e.attachments,true))
