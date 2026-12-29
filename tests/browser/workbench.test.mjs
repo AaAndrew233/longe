@@ -171,6 +171,7 @@ async function loopbackModel(t){
       return
     }
     let body=''
+    req.setEncoding('utf8')
     req.on('data',d=>{body+=d})
     req.on('end',()=>{
       bodies.push(JSON.parse(body||'{}'))
@@ -476,7 +477,8 @@ test('S-20 S-21 / a skill belongs to one submission even if its reply is lost',
   await input.fill('请挑出这条规则的漏洞。')
   await input.press('Enter')
   await desk.locator('[data-kind=accepted]').nth(3).waitFor()
-  assert.equal(await chip.isVisible(),false)
+  // The record can be drawn a moment before the composer clears its tag.
+  await chip.waitFor({state:'hidden'})
   assert.deepEqual(submissions,['longe-verify-result',null,null,'longe-find-holes'])
   await desk.locator('[data-kind=answer]').nth(3).waitFor()
   const notes=await desk.locator('#record .skillNote').allTextContents()
@@ -2689,7 +2691,7 @@ test('S-54 S-55 S-56 S-57 / pictures and text files stay with the draft, reach a
   const {launch,down,errors,outside,temp}=await entry(t)
   const page=await launch(),model=await loopbackModel(t)
   await openApp(page)
-  await model.connect(page,[{id:'eyes',name:'看图模型',contextWindow:131072,maxTokens:8192,input:['text','image']}])
+  await model.connect(page,[{id:'eyes',name:'看图模型',contextWindow:131072,maxTokens:8192,input:['text','image'],maxImageDimension:4096}])
   const desk=app(page)
   const rail=desk.locator('#fileRail'),cards=rail.locator('.file:not(.adding)'),notice=desk.locator('#message')
   const draw=(width,height,type)=>page.evaluate(([width,height,type])=>{
@@ -4118,6 +4120,7 @@ test('D-35 S-37 / configure providers, build a route, choose beside the composer
       return
     }
     let text=''
+    req.setEncoding('utf8')
     req.on('data',d=>{text+=d}).on('end',()=>{
       const {model}=JSON.parse(text)
       asked.push(model)
@@ -6400,6 +6403,33 @@ test('#226 / ThreadStateLedger dual-window concurrent streaming, reconnect, Send
   await desk2.locator('body').evaluate((_,sid)=>{void window.choose(sid)},sessionId)
   await desk2.locator('#record > article[data-kind=accepted]').waitFor({timeout:15000})
   await desk2.locator('#phase').filter({hasText:'运行中'}).waitFor({timeout:15000})
+
+  // Reopen the same conversation while one of its own polls is still unanswered. The late answer belongs to the
+  // view that was cleared, so it must not move the cursor of the new one past the history it has yet to draw.
+  await desk2.locator('body').evaluate(async()=>{while(opening)await new Promise(r=>setTimeout(r,20))})
+  const previewSeen=Promise.withResolvers(),previewGate=Promise.withResolvers()
+  const pollSeen=Promise.withResolvers(),pollGate=Promise.withResolvers()
+  let previewing=false
+  await w2.route('**/api/service',async route=>{
+    const body=route.request().postDataJSON()
+    if(body?.operation==='snapshot'&&body.input?.session===sessionId){
+      if(body.input.after===0){previewing=true;previewSeen.resolve();await previewGate.promise}
+      else if(previewing){pollSeen.resolve();await pollGate.promise}
+    }
+    await route.fallback()
+  })
+  await desk2.locator('body').evaluate((_,sid)=>{window.reopened=window.choose(sid)},sessionId)
+  await previewSeen.promise
+  await pollSeen.promise
+  const previewAnswered=w2.waitForResponse(r=>r.url().endsWith('/api/service')&&
+    r.request().postDataJSON()?.operation==='snapshot'&&r.request().postDataJSON().input.after===0)
+  previewGate.resolve()
+  await (await previewAnswered).finished()
+  await w2.waitForTimeout(200)
+  pollGate.resolve()
+  await desk2.locator('body').evaluate(()=>window.reopened)
+  assert.equal(await desk2.locator('[data-kind=accepted]').count(),1)
+  await w2.unroute('**/api/service')
 
   // Simulate one dropped snapshot (disconnect) on Window 1 while streaming, then recover.
   await w1.unroute('**/api/service')

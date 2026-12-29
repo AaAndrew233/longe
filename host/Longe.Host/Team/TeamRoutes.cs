@@ -9,13 +9,13 @@ namespace Longe.Host.Team;
 // arbitrary URL after joining, token endpoint, provider selection by a team or event handler.
 internal static class TeamRoutes
 {
-    private sealed record Decision(string Id, bool Confirm);
-    private sealed record Target(string MemberId);
-    private sealed record Quote(string SlotId, long Version);
-    private sealed record ObjectKey(string Kind, string Id);
-    private sealed record Policy(string Mode, bool AllowOtherMemberRevision,
+    internal sealed record Decision(string Id, bool Confirm);
+    internal sealed record Target(string MemberId);
+    internal sealed record Quote(string SlotId, long Version);
+    internal sealed record ObjectKey(string Kind, string Id);
+    internal sealed record Policy(string Mode, bool AllowOtherMemberRevision,
         int TopicRateLimitPerHour, string[] DesignatedMemberIds);
-    private sealed record Empty;
+    internal sealed record Empty;
 
     private static string Context(HttpRequest request) => request.Headers["X-Longe-Team"].ToString();
 
@@ -33,8 +33,8 @@ internal static class TeamRoutes
                 var status = e.StatusCode is 400 or 401 or 403 or 404 or 409 or 429 or 503 ? e.StatusCode : 502;
                 var code = e.Code is { Length: > 0 and < 64 } && e.Code.All(c => char.IsAsciiLetterUpper(c) || c == '_')
                     ? e.Code : "TEAM_UNAVAILABLE";
-                return Results.Json(new { code, currentSlot = status == 409 && code == "SLOT_VERSION_CONFLICT"
-                    ? e.CurrentSlot : null }, statusCode: status);
+                return Results.Json(new TeamFailure(code, status == 409 && code == "SLOT_VERSION_CONFLICT"
+                    ? e.CurrentSlot : null), HostJsonContext.Strict.TeamFailure, statusCode: status);
             }
             catch (DeskError) { return LocalServer.Error("SECRET_UNAVAILABLE", 503); }
             catch (ArgumentException) { return LocalServer.Error("BAD_INPUT", 400); }
@@ -45,7 +45,7 @@ internal static class TeamRoutes
         });
 
         Task<IResult> Do<T>(HttpRequest r, Func<Task<T>> op) =>
-            workspace.Locked<IResult>(async () => Results.Json(await op()), r.HttpContext.RequestAborted);
+            workspace.Locked<IResult>(async () => LocalServer.JsonValue(await op()), r.HttpContext.RequestAborted);
         Task<IResult> WithTeam<T>(HttpRequest r,
             Func<TeamMemberClient, TeamConnectionMetadata, CancellationToken, Task<T>> perform) =>
             Do(r, () =>
@@ -70,9 +70,9 @@ internal static class TeamRoutes
         group.MapPost("/decision", (Decision input, HttpRequest r, CancellationToken ct) =>
             Do(r, () => workspace.DecideAsync(Context(r), TeamWorkspace.Page(r), input.Id, input.Confirm, ct)));
         group.MapPost("/quote", (Quote input, HttpRequest r) =>
-            Do(r, () => Task.FromResult(new { text = workspace.Wrap(Context(r), input.SlotId, input.Version) })));
+            Do(r, () => Task.FromResult(new TeamLocalText(workspace.Wrap(Context(r), input.SlotId, input.Version)))));
         group.MapPost("/private", async (TeamPrivateTurn input, HttpRequest r, CancellationToken ct) =>
-            Results.Json(await workspace.RunAsync(Context(r), input, ct)));
+            LocalServer.JsonValue(await workspace.RunAsync(Context(r), input, ct)));
         group.MapPost("/invite", (Empty _, HttpRequest r) =>
             WithTeam(r, (c, m, ct) => c.IssueInviteAsync(m, new TeamInviteIssueRequest(), ct)));
         group.MapPost("/revoke", (Target input, HttpRequest r) =>

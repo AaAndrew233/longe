@@ -1,15 +1,18 @@
+using System.Data.Common;
+using Longe.Agent.Core;
 using System.Text.Json;
 using Longe.Agent.Core.Ports;
+using Longe.Agent.Core.Security;
 using Longe.Worker.Policy;
 using Microsoft.Data.Sqlite;
 
 namespace Longe.Worker.Storage;
 
 // F-3, F-4, D-20, D-88, D-90, R-2, R-4, R-5, R-6, R-7, R-8, R-9.
-// SQLite persistence methods for Blind Secret Vault, Unified Skills Catalog, Agent Profiles,
+// Relational persistence methods for Blind Secret Vault, Unified Skills Catalog, Agent Profiles,
 // Model Pool, Enterprise Controlled MCP Tools, and Account Lifecycle/Reconciliation.
 
-public sealed partial class SqliteWorkerStore
+public abstract partial class RelationalWorkerStore
 {
     public async Task<TenantRecord> SetPersonalMcpEnabledAsync(
         string tenantId,
@@ -22,20 +25,20 @@ public sealed partial class SqliteWorkerStore
         {
             var now = clock.GetUtcNow();
             await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
             await using var upsert = conn.CreateCommand();
             upsert.Transaction = tx;
             upsert.CommandText = """
                 INSERT INTO tenants (tenant_id, cross_client_session_read, personal_mcp_enabled, config_revision, updated_at_utc)
-                VALUES ($tid, 0, $enabled, 1, $now)
+                VALUES (@tid, FALSE, @enabled, 1, @now)
                 ON CONFLICT(tenant_id) DO UPDATE SET
                     personal_mcp_enabled = excluded.personal_mcp_enabled,
                     config_revision = tenants.config_revision + 1,
                     updated_at_utc = excluded.updated_at_utc
                 """;
-            upsert.Parameters.AddWithValue("$tid", tenantId);
-            upsert.Parameters.AddWithValue("$enabled", enabled ? 1 : 0);
-            upsert.Parameters.AddWithValue("$now", FormatUtc(now));
+            upsert.Bind("@tid", tenantId);
+            upsert.Bind("@enabled", enabled);
+            upsert.Bind("@now", now);
             await upsert.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             await tx.CommitAsync(ct).ConfigureAwait(false);
             return (await ReadTenantByConnAsync(conn, tenantId, ct).ConfigureAwait(false))!;
@@ -56,15 +59,23 @@ public sealed partial class SqliteWorkerStore
         try
         {
             await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
 
             int deletedSessions;
+            await using (var delActiveWork = conn.CreateCommand())
+            {
+                delActiveWork.Transaction = tx;
+                delActiveWork.CommandText = "DELETE FROM session_active_work WHERE tenant_id = @tid AND account_id = @aid";
+                delActiveWork.Bind("@tid", tenantId);
+                delActiveWork.Bind("@aid", accountId);
+                await delActiveWork.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
             await using (var delSessions = conn.CreateCommand())
             {
                 delSessions.Transaction = tx;
-                delSessions.CommandText = "DELETE FROM sessions WHERE tenant_id = $tid AND account_id = $aid";
-                delSessions.Parameters.AddWithValue("$tid", tenantId);
-                delSessions.Parameters.AddWithValue("$aid", accountId);
+                delSessions.CommandText = "DELETE FROM sessions WHERE tenant_id = @tid AND account_id = @aid";
+                delSessions.Bind("@tid", tenantId);
+                delSessions.Bind("@aid", accountId);
                 deletedSessions = await delSessions.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -73,9 +84,9 @@ public sealed partial class SqliteWorkerStore
             await using (var delVectors = conn.CreateCommand())
             {
                 delVectors.Transaction = tx;
-                delVectors.CommandText = "DELETE FROM memory_vectors WHERE memory_id IN (SELECT memory_id FROM memories WHERE tenant_id = $tid AND account_id = $aid)";
-                delVectors.Parameters.AddWithValue("$tid", tenantId);
-                delVectors.Parameters.AddWithValue("$aid", accountId);
+                delVectors.CommandText = "DELETE FROM memory_vectors WHERE memory_id IN (SELECT memory_id FROM memories WHERE tenant_id = @tid AND account_id = @aid)";
+                delVectors.Bind("@tid", tenantId);
+                delVectors.Bind("@aid", accountId);
                 deletedVectors = await delVectors.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -83,9 +94,9 @@ public sealed partial class SqliteWorkerStore
             await using (var delMemories = conn.CreateCommand())
             {
                 delMemories.Transaction = tx;
-                delMemories.CommandText = "DELETE FROM memories WHERE tenant_id = $tid AND account_id = $aid";
-                delMemories.Parameters.AddWithValue("$tid", tenantId);
-                delMemories.Parameters.AddWithValue("$aid", accountId);
+                delMemories.CommandText = "DELETE FROM memories WHERE tenant_id = @tid AND account_id = @aid";
+                delMemories.Bind("@tid", tenantId);
+                delMemories.Bind("@aid", accountId);
                 deletedMemories = await delMemories.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -93,9 +104,9 @@ public sealed partial class SqliteWorkerStore
             await using (var delCandidates = conn.CreateCommand())
             {
                 delCandidates.Transaction = tx;
-                delCandidates.CommandText = "DELETE FROM memory_candidates WHERE tenant_id = $tid AND account_id = $aid";
-                delCandidates.Parameters.AddWithValue("$tid", tenantId);
-                delCandidates.Parameters.AddWithValue("$aid", accountId);
+                delCandidates.CommandText = "DELETE FROM memory_candidates WHERE tenant_id = @tid AND account_id = @aid";
+                delCandidates.Bind("@tid", tenantId);
+                delCandidates.Bind("@aid", accountId);
                 deletedCandidates = await delCandidates.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -103,9 +114,9 @@ public sealed partial class SqliteWorkerStore
             await using (var delSecrets = conn.CreateCommand())
             {
                 delSecrets.Transaction = tx;
-                delSecrets.CommandText = "DELETE FROM secrets WHERE tenant_id = $tid AND account_id = $aid";
-                delSecrets.Parameters.AddWithValue("$tid", tenantId);
-                delSecrets.Parameters.AddWithValue("$aid", accountId);
+                delSecrets.CommandText = "DELETE FROM secrets WHERE tenant_id = @tid AND account_id = @aid";
+                delSecrets.Bind("@tid", tenantId);
+                delSecrets.Bind("@aid", accountId);
                 deletedSecrets = await delSecrets.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -113,9 +124,9 @@ public sealed partial class SqliteWorkerStore
             await using (var delRoutines = conn.CreateCommand())
             {
                 delRoutines.Transaction = tx;
-                delRoutines.CommandText = "DELETE FROM routines WHERE tenant_id = $tid AND account_id = $aid";
-                delRoutines.Parameters.AddWithValue("$tid", tenantId);
-                delRoutines.Parameters.AddWithValue("$aid", accountId);
+                delRoutines.CommandText = "DELETE FROM routines WHERE tenant_id = @tid AND account_id = @aid";
+                delRoutines.Bind("@tid", tenantId);
+                delRoutines.Bind("@aid", accountId);
                 deletedRoutines = await delRoutines.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -123,9 +134,9 @@ public sealed partial class SqliteWorkerStore
             await using (var delMcp = conn.CreateCommand())
             {
                 delMcp.Transaction = tx;
-                delMcp.CommandText = "DELETE FROM personal_mcp_servers WHERE tenant_id = $tid AND account_id = $aid";
-                delMcp.Parameters.AddWithValue("$tid", tenantId);
-                delMcp.Parameters.AddWithValue("$aid", accountId);
+                delMcp.CommandText = "DELETE FROM personal_mcp_servers WHERE tenant_id = @tid AND account_id = @aid";
+                delMcp.Bind("@tid", tenantId);
+                delMcp.Bind("@aid", accountId);
                 deletedPersonalMcp = await delMcp.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -133,9 +144,9 @@ public sealed partial class SqliteWorkerStore
             await using (var delByok = conn.CreateCommand())
             {
                 delByok.Transaction = tx;
-                delByok.CommandText = "DELETE FROM personal_byok_models WHERE tenant_id = $tid AND account_id = $aid";
-                delByok.Parameters.AddWithValue("$tid", tenantId);
-                delByok.Parameters.AddWithValue("$aid", accountId);
+                delByok.CommandText = "DELETE FROM personal_byok_models WHERE tenant_id = @tid AND account_id = @aid";
+                delByok.Bind("@tid", tenantId);
+                delByok.Bind("@aid", accountId);
                 deletedByok = await delByok.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -150,12 +161,12 @@ public sealed partial class SqliteWorkerStore
                     UPDATE decisions
                     SET payload_json = '{}',
                         late_result_json = CASE WHEN status LIKE 'late\_%' ESCAPE '\' THEN late_result_json ELSE NULL END,
-                        updated_at_utc = $now
-                    WHERE tenant_id = $tid AND account_id = $aid
+                        updated_at_utc = @now
+                    WHERE tenant_id = @tid AND account_id = @aid
                     """;
-                redactDecisions.Parameters.AddWithValue("$now", FormatUtc(clock.GetUtcNow()));
-                redactDecisions.Parameters.AddWithValue("$tid", tenantId);
-                redactDecisions.Parameters.AddWithValue("$aid", accountId);
+                redactDecisions.Bind("@now", clock.GetUtcNow());
+                redactDecisions.Bind("@tid", tenantId);
+                redactDecisions.Bind("@aid", accountId);
                 await redactDecisions.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -164,12 +175,12 @@ public sealed partial class SqliteWorkerStore
                 markRetained.Transaction = tx;
                 markRetained.CommandText = """
                     UPDATE accounts
-                    SET data_retained = 0, updated_at_utc = $now
-                    WHERE tenant_id = $tid AND account_id = $aid
+                    SET data_retained = FALSE, updated_at_utc = @now
+                    WHERE tenant_id = @tid AND account_id = @aid
                     """;
-                markRetained.Parameters.AddWithValue("$now", FormatUtc(clock.GetUtcNow()));
-                markRetained.Parameters.AddWithValue("$tid", tenantId);
-                markRetained.Parameters.AddWithValue("$aid", accountId);
+                markRetained.Bind("@now", clock.GetUtcNow());
+                markRetained.Bind("@tid", tenantId);
+                markRetained.Bind("@aid", accountId);
                 await markRetained.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -191,6 +202,87 @@ public sealed partial class SqliteWorkerStore
         }
     }
 
+    public async Task<string?> GetSessionActiveWorkAsync(
+        string tenantId,
+        string clientAppId,
+        string accountId,
+        string sessionId,
+        CancellationToken ct = default)
+    {
+        await InitializeAsync(ct).ConfigureAwait(false);
+        await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT w.snapshot_json FROM session_active_work w
+            JOIN accounts a ON a.tenant_id = w.tenant_id AND a.account_id = w.account_id
+            JOIN sessions s ON s.session_id = w.session_id AND s.tenant_id = w.tenant_id
+                AND s.origin_client_app_id = w.client_app_id AND s.account_id = w.account_id
+            WHERE w.tenant_id = @tid AND w.client_app_id = @cid AND w.account_id = @aid AND w.session_id = @sid
+              AND a.status = 'active' AND a.data_retained = TRUE AND s.incognito = FALSE
+              AND w.redacted_through_seq = 0
+            """;
+        cmd.Bind("@tid", tenantId);
+        cmd.Bind("@cid", clientAppId);
+        cmd.Bind("@aid", accountId);
+        cmd.Bind("@sid", sessionId);
+        var result = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return result is string json ? json : null;
+    }
+
+    private sealed record CompactionInput(WorkerSessionRecord Expected, long ThroughSeq, long Generation, string SnapshotJson);
+
+    public Task<WorkerTurnCommitResult> CommitCompactionAsync(
+        WorkerSessionRecord expected,
+        long throughSeq,
+        long authGeneration,
+        WorkerEntryDraft summary,
+        SensitivityLevel watermark,
+        string snapshotJson,
+        CancellationToken ct = default)
+    {
+        if (summary is not { Role: "system", Kind: "compaction_summary", RequestId: null, TaskId: null } ||
+            throughSeq < 0 || string.IsNullOrWhiteSpace(snapshotJson))
+            throw new ArgumentException("Invalid compaction");
+        return CommitEntriesAsync(expected.SessionId, expected.Revision, [summary], watermark, null, false, ct,
+            new CompactionInput(expected, throughSeq, authGeneration, snapshotJson));
+    }
+
+    private static async Task WriteActiveWorkAsync(
+        DbConnection conn, DbTransaction tx, WorkerSessionRecord session, CompactionInput compaction,
+        SensitivityLevel watermark, DateTimeOffset now, CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO session_active_work (
+                tenant_id, client_app_id, account_id, session_id,
+                through_seq, redacted_through_seq, watermark_level, snapshot_json, updated_at_utc
+            )
+            VALUES (@tid, @cid, @aid, @sid, @through, 0, @wm, @snap, @now)
+            ON CONFLICT(session_id) DO UPDATE SET
+                through_seq = excluded.through_seq,
+                watermark_level = excluded.watermark_level,
+                snapshot_json = excluded.snapshot_json,
+                updated_at_utc = excluded.updated_at_utc
+            WHERE session_active_work.tenant_id = excluded.tenant_id
+              AND session_active_work.client_app_id = excluded.client_app_id
+              AND session_active_work.account_id = excluded.account_id
+              AND session_active_work.through_seq <= excluded.through_seq
+              AND session_active_work.watermark_level <= excluded.watermark_level
+              AND session_active_work.redacted_through_seq = 0
+            """;
+        cmd.Bind("@tid", session.TenantId);
+        cmd.Bind("@cid", session.OriginClientAppId);
+        cmd.Bind("@aid", session.AccountId);
+        cmd.Bind("@sid", session.SessionId);
+        cmd.Bind("@through", compaction.ThroughSeq);
+        cmd.Bind("@wm", (int)watermark);
+        cmd.Bind("@snap", compaction.SnapshotJson);
+        cmd.Bind("@now", now);
+        if (await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) != 1)
+            throw new AgentCoreException("COMPACTION_CONFLICT", "压缩快照已变化，未保存本次摘要。");
+    }
+
     public async Task<IReadOnlyList<WorkerDecisionRecord>> ListDecisionsForAccountAsync(
         string tenantId,
         string accountId,
@@ -202,13 +294,13 @@ public sealed partial class SqliteWorkerStore
         cmd.CommandText = """
             SELECT decision_id, session_id, tenant_id, origin_client_app_id, account_id,
                    tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc
+                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc, screen_tool_reply
             FROM decisions
-            WHERE tenant_id = $tid AND account_id = $aid
+            WHERE tenant_id = @tid AND account_id = @aid
             ORDER BY created_at_utc DESC, decision_id ASC
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
-        cmd.Parameters.AddWithValue("$aid", accountId);
+        cmd.Bind("@tid", tenantId);
+        cmd.Bind("@aid", accountId);
         var list = new List<WorkerDecisionRecord>();
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -226,12 +318,12 @@ public sealed partial class SqliteWorkerStore
         cmd.CommandText = """
             SELECT decision_id, session_id, tenant_id, origin_client_app_id, account_id,
                    tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc
+                   idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc, screen_tool_reply
             FROM decisions
-            WHERE session_id = $sid
+            WHERE session_id = @sid
             ORDER BY created_at_utc ASC, decision_id ASC
             """;
-        cmd.Parameters.AddWithValue("$sid", sessionId);
+        cmd.Bind("@sid", sessionId);
         var list = new List<WorkerDecisionRecord>();
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -254,13 +346,13 @@ public sealed partial class SqliteWorkerStore
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 UPDATE decisions
-                SET status = $status, late_result_json = $late, updated_at_utc = $now
-                WHERE decision_id = $did
+                SET status = @status, late_result_json = @late, updated_at_utc = @now
+                WHERE decision_id = @did
                 """;
-            cmd.Parameters.AddWithValue("$status", status);
-            cmd.Parameters.AddWithValue("$late", (object?)lateResultJson ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$now", FormatUtc(now));
-            cmd.Parameters.AddWithValue("$did", decisionId);
+            cmd.Bind("@status", status);
+            cmd.Bind("@late", (object?)lateResultJson ?? DBNull.Value);
+            cmd.Bind("@now", now);
+            cmd.Bind("@did", decisionId);
             return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) > 0;
         }
         finally
@@ -290,20 +382,20 @@ public sealed partial class SqliteWorkerStore
             var i = 0;
             foreach (var expected in expectedStatuses)
             {
-                var name = $"$from{i++}";
+                var name = $"@from{i++}";
                 placeholders.Add(name);
-                cmd.Parameters.AddWithValue(name, expected);
+                cmd.Bind(name, expected);
             }
 
             // R-2 §3, R-9 §3: single conditional UPDATE — exactly one concurrent caller wins the claim.
             cmd.CommandText = $"""
                 UPDATE decisions
-                SET status = $status, updated_at_utc = $now
-                WHERE decision_id = $did AND status IN ({string.Join(", ", placeholders)})
+                SET status = @status, updated_at_utc = @now
+                WHERE decision_id = @did AND status IN ({string.Join(", ", placeholders)})
                 """;
-            cmd.Parameters.AddWithValue("$status", newStatus);
-            cmd.Parameters.AddWithValue("$now", FormatUtc(now));
-            cmd.Parameters.AddWithValue("$did", decisionId);
+            cmd.Bind("@status", newStatus);
+            cmd.Bind("@now", now);
+            cmd.Bind("@did", decisionId);
             return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
         }
         finally
@@ -326,12 +418,12 @@ public sealed partial class SqliteWorkerStore
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 UPDATE decisions
-                SET status = 'voided', updated_at_utc = $now
-                WHERE tenant_id = $tid AND account_id = $aid AND status = 'pending'
+                SET status = 'voided', updated_at_utc = @now
+                WHERE tenant_id = @tid AND account_id = @aid AND status = 'pending'
                 """;
-            cmd.Parameters.AddWithValue("$now", FormatUtc(now));
-            cmd.Parameters.AddWithValue("$tid", tenantId);
-            cmd.Parameters.AddWithValue("$aid", accountId);
+            cmd.Bind("@now", now);
+            cmd.Bind("@tid", tenantId);
+            cmd.Bind("@aid", accountId);
             return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
         finally
@@ -351,19 +443,19 @@ public sealed partial class SqliteWorkerStore
         {
             var now = clock.GetUtcNow();
             await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
 
             await using (var update = conn.CreateCommand())
             {
                 update.Transaction = tx;
                 update.CommandText = """
                     UPDATE decisions
-                    SET status = 'unknown', updated_at_utc = $now
-                    WHERE tenant_id = $tid AND account_id = $aid AND status = 'executing'
+                    SET status = 'unknown', updated_at_utc = @now
+                    WHERE tenant_id = @tid AND account_id = @aid AND status = 'executing'
                     """;
-                update.Parameters.AddWithValue("$now", FormatUtc(now));
-                update.Parameters.AddWithValue("$tid", tenantId);
-                update.Parameters.AddWithValue("$aid", accountId);
+                update.Bind("@now", now);
+                update.Bind("@tid", tenantId);
+                update.Bind("@aid", accountId);
                 await update.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -374,13 +466,13 @@ public sealed partial class SqliteWorkerStore
                 select.CommandText = """
                     SELECT decision_id, session_id, tenant_id, origin_client_app_id, account_id,
                            tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                           idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc
+                           idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc, screen_tool_reply
                     FROM decisions
-                    WHERE tenant_id = $tid AND account_id = $aid AND status = 'unknown'
+                    WHERE tenant_id = @tid AND account_id = @aid AND status = 'unknown'
                     ORDER BY created_at_utc ASC, decision_id ASC
                     """;
-                select.Parameters.AddWithValue("$tid", tenantId);
-                select.Parameters.AddWithValue("$aid", accountId);
+                select.Bind("@tid", tenantId);
+                select.Bind("@aid", accountId);
                 await using var reader = await select.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 while (await reader.ReadAsync(ct).ConfigureAwait(false))
                     unknowns.Add(ReadDecision(reader));
@@ -405,13 +497,13 @@ public sealed partial class SqliteWorkerStore
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 UPDATE decisions
-                SET status = 'unknown', updated_at_utc = $now
+                SET status = 'unknown', updated_at_utc = @now
                 WHERE status = 'executing'
                 RETURNING decision_id, session_id, tenant_id, origin_client_app_id, account_id,
                           tool_name, target_ref, expected_version, payload_json, payload_sha256,
-                          idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc
+                          idempotency_key, status, created_at_utc, auth_generation, late_result_json, updated_at_utc, screen_tool_reply
                 """;
-            cmd.Parameters.AddWithValue("$now", FormatUtc(clock.GetUtcNow()));
+            cmd.Bind("@now", clock.GetUtcNow());
             var changed = new List<WorkerDecisionRecord>();
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -434,7 +526,7 @@ public sealed partial class SqliteWorkerStore
         try
         {
             await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
             await EnsureAccountAcceptsWritesAsync(conn, tx, record.TenantId, record.AccountId, ct).ConfigureAwait(false);
             await using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
@@ -443,8 +535,8 @@ public sealed partial class SqliteWorkerStore
                     tenant_id, account_id, slot, wrapped_dek, dek_nonce, dek_tag,
                     ciphertext, payload_nonce, payload_tag, updated_at_utc)
                 VALUES (
-                    $tid, $aid, $slot, $wdek, $dnonce, $dtag,
-                    $ctext, $pnonce, $ptag, $now)
+                    @tid, @aid, @slot, @wdek, @dnonce, @dtag,
+                    @ctext, @pnonce, @ptag, @now)
                 ON CONFLICT(tenant_id, account_id, slot) DO UPDATE SET
                     wrapped_dek = excluded.wrapped_dek,
                     dek_nonce = excluded.dek_nonce,
@@ -454,16 +546,16 @@ public sealed partial class SqliteWorkerStore
                     payload_tag = excluded.payload_tag,
                     updated_at_utc = excluded.updated_at_utc
                 """;
-            cmd.Parameters.AddWithValue("$tid", record.TenantId);
-            cmd.Parameters.AddWithValue("$aid", record.AccountId);
-            cmd.Parameters.AddWithValue("$slot", record.Slot);
-            cmd.Parameters.AddWithValue("$wdek", record.WrappedDek);
-            cmd.Parameters.AddWithValue("$dnonce", record.DekNonce);
-            cmd.Parameters.AddWithValue("$dtag", record.DekTag);
-            cmd.Parameters.AddWithValue("$ctext", record.Ciphertext);
-            cmd.Parameters.AddWithValue("$pnonce", record.PayloadNonce);
-            cmd.Parameters.AddWithValue("$ptag", record.PayloadTag);
-            cmd.Parameters.AddWithValue("$now", FormatUtc(record.UpdatedAtUtc));
+            cmd.Bind("@tid", record.TenantId);
+            cmd.Bind("@aid", record.AccountId);
+            cmd.Bind("@slot", record.Slot);
+            cmd.Bind("@wdek", record.WrappedDek);
+            cmd.Bind("@dnonce", record.DekNonce);
+            cmd.Bind("@dtag", record.DekTag);
+            cmd.Bind("@ctext", record.Ciphertext);
+            cmd.Bind("@pnonce", record.PayloadNonce);
+            cmd.Bind("@ptag", record.PayloadTag);
+            cmd.Bind("@now", record.UpdatedAtUtc);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             await tx.CommitAsync(ct).ConfigureAwait(false);
         }
@@ -486,11 +578,11 @@ public sealed partial class SqliteWorkerStore
             SELECT tenant_id, account_id, slot, wrapped_dek, dek_nonce, dek_tag,
                    ciphertext, payload_nonce, payload_tag, updated_at_utc
             FROM secrets
-            WHERE tenant_id = $tid AND account_id = $aid AND slot = $slot
+            WHERE tenant_id = @tid AND account_id = @aid AND slot = @slot
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
-        cmd.Parameters.AddWithValue("$aid", accountId);
-        cmd.Parameters.AddWithValue("$slot", slot);
+        cmd.Bind("@tid", tenantId);
+        cmd.Bind("@aid", accountId);
+        cmd.Bind("@slot", slot);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         if (!await reader.ReadAsync(ct).ConfigureAwait(false))
             return null;
@@ -505,7 +597,7 @@ public sealed partial class SqliteWorkerStore
             Ciphertext: (byte[])reader.GetValue(6),
             PayloadNonce: (byte[])reader.GetValue(7),
             PayloadTag: (byte[])reader.GetValue(8),
-            UpdatedAtUtc: ParseUtc(reader.GetString(9)));
+            UpdatedAtUtc: ReadUtc(reader, 9));
     }
 
     public async Task<bool> HasEncryptedSecretAsync(
@@ -517,10 +609,10 @@ public sealed partial class SqliteWorkerStore
         await InitializeAsync(ct).ConfigureAwait(false);
         await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT 1 FROM secrets WHERE tenant_id = $tid AND account_id = $aid AND slot = $slot LIMIT 1";
-        cmd.Parameters.AddWithValue("$tid", tenantId);
-        cmd.Parameters.AddWithValue("$aid", accountId);
-        cmd.Parameters.AddWithValue("$slot", slot);
+        cmd.CommandText = "SELECT 1 FROM secrets WHERE tenant_id = @tid AND account_id = @aid AND slot = @slot LIMIT 1";
+        cmd.Bind("@tid", tenantId);
+        cmd.Bind("@aid", accountId);
+        cmd.Bind("@slot", slot);
         return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is not null;
     }
 
@@ -536,10 +628,10 @@ public sealed partial class SqliteWorkerStore
         {
             await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
             await using var cmd = conn.CreateCommand();
-            cmd.CommandText = "DELETE FROM secrets WHERE tenant_id = $tid AND account_id = $aid AND slot = $slot";
-            cmd.Parameters.AddWithValue("$tid", tenantId);
-            cmd.Parameters.AddWithValue("$aid", accountId);
-            cmd.Parameters.AddWithValue("$slot", slot);
+            cmd.CommandText = "DELETE FROM secrets WHERE tenant_id = @tid AND account_id = @aid AND slot = @slot";
+            cmd.Bind("@tid", tenantId);
+            cmd.Bind("@aid", accountId);
+            cmd.Bind("@slot", slot);
             return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) > 0;
         }
         finally
@@ -559,9 +651,9 @@ public sealed partial class SqliteWorkerStore
         {
             await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
             await using var cmd = conn.CreateCommand();
-            cmd.CommandText = "DELETE FROM secrets WHERE tenant_id = $tid AND account_id = $aid";
-            cmd.Parameters.AddWithValue("$tid", tenantId);
-            cmd.Parameters.AddWithValue("$aid", accountId);
+            cmd.CommandText = "DELETE FROM secrets WHERE tenant_id = @tid AND account_id = @aid";
+            cmd.Bind("@tid", tenantId);
+            cmd.Bind("@aid", accountId);
             return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
         finally
@@ -583,10 +675,10 @@ public sealed partial class SqliteWorkerStore
             SELECT tenant_id, skill_id, name, version, description, trigger_mode,
                    content, content_sha256, byte_length, enabled, revision, updated_at_utc
             FROM skill_packages
-            WHERE tenant_id = $tid
+            WHERE tenant_id = @tid
             ORDER BY skill_id ASC
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
+        cmd.Bind("@tid", tenantId);
         var list = new List<WorkerSkillPackageRecord>();
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -606,10 +698,10 @@ public sealed partial class SqliteWorkerStore
             SELECT tenant_id, skill_id, name, version, description, trigger_mode,
                    content, content_sha256, byte_length, enabled, revision, updated_at_utc
             FROM skill_packages
-            WHERE tenant_id = $tid AND skill_id = $sid
+            WHERE tenant_id = @tid AND skill_id = @sid
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
-        cmd.Parameters.AddWithValue("$sid", skillId);
+        cmd.Bind("@tid", tenantId);
+        cmd.Bind("@sid", skillId);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadSkillPackage(reader) : null;
     }
@@ -624,11 +716,11 @@ public sealed partial class SqliteWorkerStore
         cmd.CommandText = """
             SELECT tenant_id, revision, digest, snapshot_json, created_at_utc
             FROM skill_catalog_revisions
-            WHERE tenant_id = $tid
+            WHERE tenant_id = @tid
             ORDER BY revision DESC
             LIMIT 1
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
+        cmd.Bind("@tid", tenantId);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadSkillCatalogRevision(reader) : null;
     }
@@ -644,10 +736,10 @@ public sealed partial class SqliteWorkerStore
         cmd.CommandText = """
             SELECT tenant_id, revision, digest, snapshot_json, created_at_utc
             FROM skill_catalog_revisions
-            WHERE tenant_id = $tid AND revision = $rev
+            WHERE tenant_id = @tid AND revision = @rev
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
-        cmd.Parameters.AddWithValue("$rev", revision);
+        cmd.Bind("@tid", tenantId);
+        cmd.Bind("@rev", revision);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadSkillCatalogRevision(reader) : null;
     }
@@ -662,10 +754,10 @@ public sealed partial class SqliteWorkerStore
         cmd.CommandText = """
             SELECT tenant_id, revision, digest, snapshot_json, created_at_utc
             FROM skill_catalog_revisions
-            WHERE tenant_id = $tid
+            WHERE tenant_id = @tid
             ORDER BY revision DESC
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
+        cmd.Bind("@tid", tenantId);
         var list = new List<WorkerSkillCatalogRevisionRecord>();
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -688,13 +780,13 @@ public sealed partial class SqliteWorkerStore
         {
             var now = clock.GetUtcNow();
             await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
 
             await using (var del = conn.CreateCommand())
             {
                 del.Transaction = tx;
-                del.CommandText = "DELETE FROM skill_packages WHERE tenant_id = $tid";
-                del.Parameters.AddWithValue("$tid", tenantId);
+                del.CommandText = "DELETE FROM skill_packages WHERE tenant_id = @tid";
+                del.Bind("@tid", tenantId);
                 await del.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -707,21 +799,21 @@ public sealed partial class SqliteWorkerStore
                         tenant_id, skill_id, name, version, description, trigger_mode,
                         content, content_sha256, byte_length, enabled, revision, updated_at_utc)
                     VALUES (
-                        $tid, $sid, $name, $ver, $desc, $mode,
-                        $content, $sha, $bytes, $enabled, $rev, $now)
+                        @tid, @sid, @name, @ver, @desc, @mode,
+                        @content, @sha, @bytes, @enabled, @rev, @now)
                     """;
-                ins.Parameters.AddWithValue("$tid", tenantId);
-                ins.Parameters.AddWithValue("$sid", s.SkillId);
-                ins.Parameters.AddWithValue("$name", s.Name);
-                ins.Parameters.AddWithValue("$ver", s.Version);
-                ins.Parameters.AddWithValue("$desc", s.Description);
-                ins.Parameters.AddWithValue("$mode", s.TriggerMode == SkillTriggerMode.AlwaysOn ? "always_on" : "manual");
-                ins.Parameters.AddWithValue("$content", s.Content);
-                ins.Parameters.AddWithValue("$sha", s.ContentSha256);
-                ins.Parameters.AddWithValue("$bytes", s.ByteLength);
-                ins.Parameters.AddWithValue("$enabled", s.Enabled ? 1 : 0);
-                ins.Parameters.AddWithValue("$rev", nextRevision);
-                ins.Parameters.AddWithValue("$now", FormatUtc(now));
+                ins.Bind("@tid", tenantId);
+                ins.Bind("@sid", s.SkillId);
+                ins.Bind("@name", s.Name);
+                ins.Bind("@ver", s.Version);
+                ins.Bind("@desc", s.Description);
+                ins.Bind("@mode", s.TriggerMode == SkillTriggerMode.AlwaysOn ? "always_on" : "manual");
+                ins.Bind("@content", s.Content);
+                ins.Bind("@sha", s.ContentSha256);
+                ins.Bind("@bytes", s.ByteLength);
+                ins.Bind("@enabled", s.Enabled);
+                ins.Bind("@rev", nextRevision);
+                ins.Bind("@now", now);
                 await ins.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -730,13 +822,13 @@ public sealed partial class SqliteWorkerStore
                 insRev.Transaction = tx;
                 insRev.CommandText = """
                     INSERT INTO skill_catalog_revisions (tenant_id, revision, digest, snapshot_json, created_at_utc)
-                    VALUES ($tid, $rev, $digest, $snap, $now)
+                    VALUES (@tid, @rev, @digest, @snap, @now)
                     """;
-                insRev.Parameters.AddWithValue("$tid", tenantId);
-                insRev.Parameters.AddWithValue("$rev", nextRevision);
-                insRev.Parameters.AddWithValue("$digest", digest);
-                insRev.Parameters.AddWithValue("$snap", snapshotJson);
-                insRev.Parameters.AddWithValue("$now", FormatUtc(now));
+                insRev.Bind("@tid", tenantId);
+                insRev.Bind("@rev", nextRevision);
+                insRev.Bind("@digest", digest);
+                insRev.Bind("@snap", snapshotJson);
+                insRev.Bind("@now", now);
                 await insRev.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -758,16 +850,26 @@ public sealed partial class SqliteWorkerStore
     {
         await InitializeAsync(ct).ConfigureAwait(false);
         await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
+        return await ReadProfileAsync(conn, null, tenantId, profileId, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<WorkerAgentProfileRecord?> ReadProfileAsync(
+        DbConnection conn, DbTransaction? tx, string tenantId, string profileId, CancellationToken ct)
+    {
         await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = """
             SELECT tenant_id, profile_id, current_revision, layer1_prompt, white_label_vars_json,
                    always_on_skill_ids_json, allowed_model_aliases_json, enabled_tool_names_json,
-                   content_digest, updated_at_utc
+                   content_digest, updated_at_utc, phishing_defense_mode, external_zero_permission
             FROM agent_profiles
-            WHERE tenant_id = $tid AND profile_id = $pid
+            WHERE tenant_id = @tid AND profile_id = @pid
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
-        cmd.Parameters.AddWithValue("$pid", profileId);
+        // R-14. Another instance may publish a stricter policy meanwhile. Hold the row until this write commits.
+        if (tx is not null && conn is not SqliteConnection)
+            cmd.CommandText += " FOR SHARE";
+        cmd.Bind("@tid", tenantId);
+        cmd.Bind("@pid", profileId);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadAgentProfile(reader) : null;
     }
@@ -782,12 +884,12 @@ public sealed partial class SqliteWorkerStore
         cmd.CommandText = """
             SELECT tenant_id, profile_id, current_revision, layer1_prompt, white_label_vars_json,
                    always_on_skill_ids_json, allowed_model_aliases_json, enabled_tool_names_json,
-                   content_digest, updated_at_utc
+                   content_digest, updated_at_utc, phishing_defense_mode, external_zero_permission
             FROM agent_profiles
-            WHERE tenant_id = $tid
+            WHERE tenant_id = @tid
             ORDER BY profile_id ASC
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
+        cmd.Bind("@tid", tenantId);
         var list = new List<WorkerAgentProfileRecord>();
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -807,13 +909,13 @@ public sealed partial class SqliteWorkerStore
         cmd.CommandText = """
             SELECT tenant_id, profile_id, revision, layer1_prompt, white_label_vars_json,
                    always_on_skill_ids_json, allowed_model_aliases_json, enabled_tool_names_json,
-                   content_digest, created_at_utc
+                   content_digest, created_at_utc, phishing_defense_mode, external_zero_permission
             FROM profile_revisions
-            WHERE tenant_id = $tid AND profile_id = $pid AND revision = $rev
+            WHERE tenant_id = @tid AND profile_id = @pid AND revision = @rev
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
-        cmd.Parameters.AddWithValue("$pid", profileId);
-        cmd.Parameters.AddWithValue("$rev", revision);
+        cmd.Bind("@tid", tenantId);
+        cmd.Bind("@pid", profileId);
+        cmd.Bind("@rev", revision);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadProfileRevision(reader) : null;
     }
@@ -829,13 +931,13 @@ public sealed partial class SqliteWorkerStore
         cmd.CommandText = """
             SELECT tenant_id, profile_id, revision, layer1_prompt, white_label_vars_json,
                    always_on_skill_ids_json, allowed_model_aliases_json, enabled_tool_names_json,
-                   content_digest, created_at_utc
+                   content_digest, created_at_utc, phishing_defense_mode, external_zero_permission
             FROM profile_revisions
-            WHERE tenant_id = $tid AND profile_id = $pid
+            WHERE tenant_id = @tid AND profile_id = @pid
             ORDER BY revision DESC
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
-        cmd.Parameters.AddWithValue("$pid", profileId);
+        cmd.Bind("@tid", tenantId);
+        cmd.Bind("@pid", profileId);
         var list = new List<WorkerProfileRevisionRecord>();
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -860,7 +962,7 @@ public sealed partial class SqliteWorkerStore
             var toolsJson = JsonSerializer.Serialize(profile.EnabledToolNames, CoreDigest.Json);
 
             await using var conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
 
             await using (var insRev = conn.CreateCommand())
             {
@@ -869,21 +971,23 @@ public sealed partial class SqliteWorkerStore
                     INSERT INTO profile_revisions (
                         tenant_id, profile_id, revision, layer1_prompt, white_label_vars_json,
                         always_on_skill_ids_json, allowed_model_aliases_json, enabled_tool_names_json,
-                        content_digest, created_at_utc)
+                        content_digest, phishing_defense_mode, external_zero_permission, created_at_utc)
                     VALUES (
-                        $tid, $pid, $rev, $l1, $vars,
-                        $skills, $aliases, $tools, $digest, $created)
+                        @tid, @pid, @rev, @l1, @vars,
+                        @skills, @aliases, @tools, @digest, @pmode, @extzero, @created)
                     """;
-                insRev.Parameters.AddWithValue("$tid", revisionRecord.TenantId);
-                insRev.Parameters.AddWithValue("$pid", revisionRecord.ProfileId);
-                insRev.Parameters.AddWithValue("$rev", revisionRecord.Revision);
-                insRev.Parameters.AddWithValue("$l1", revisionRecord.Layer1Prompt);
-                insRev.Parameters.AddWithValue("$vars", varsJson);
-                insRev.Parameters.AddWithValue("$skills", skillsJson);
-                insRev.Parameters.AddWithValue("$aliases", aliasesJson);
-                insRev.Parameters.AddWithValue("$tools", toolsJson);
-                insRev.Parameters.AddWithValue("$digest", revisionRecord.ContentDigest);
-                insRev.Parameters.AddWithValue("$created", FormatUtc(revisionRecord.CreatedAtUtc));
+                insRev.Bind("@tid", revisionRecord.TenantId);
+                insRev.Bind("@pid", revisionRecord.ProfileId);
+                insRev.Bind("@rev", revisionRecord.Revision);
+                insRev.Bind("@l1", revisionRecord.Layer1Prompt);
+                insRev.Bind("@vars", varsJson);
+                insRev.Bind("@skills", skillsJson);
+                insRev.Bind("@aliases", aliasesJson);
+                insRev.Bind("@tools", toolsJson);
+                insRev.Bind("@digest", revisionRecord.ContentDigest);
+                insRev.Bind("@pmode", (int)revisionRecord.PhishingDefenseMode);
+                insRev.Bind("@extzero", revisionRecord.ExternalZeroPermission );
+                insRev.Bind("@created", revisionRecord.CreatedAtUtc);
                 await insRev.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -894,10 +998,10 @@ public sealed partial class SqliteWorkerStore
                     INSERT INTO agent_profiles (
                         tenant_id, profile_id, current_revision, layer1_prompt, white_label_vars_json,
                         always_on_skill_ids_json, allowed_model_aliases_json, enabled_tool_names_json,
-                        content_digest, updated_at_utc)
+                        content_digest, phishing_defense_mode, external_zero_permission, updated_at_utc)
                     VALUES (
-                        $tid, $pid, $rev, $l1, $vars,
-                        $skills, $aliases, $tools, $digest, $updated)
+                        @tid, @pid, @rev, @l1, @vars,
+                        @skills, @aliases, @tools, @digest, @pmode, @extzero, @updated)
                     ON CONFLICT(tenant_id, profile_id) DO UPDATE SET
                         current_revision = excluded.current_revision,
                         layer1_prompt = excluded.layer1_prompt,
@@ -906,18 +1010,22 @@ public sealed partial class SqliteWorkerStore
                         allowed_model_aliases_json = excluded.allowed_model_aliases_json,
                         enabled_tool_names_json = excluded.enabled_tool_names_json,
                         content_digest = excluded.content_digest,
+                        phishing_defense_mode = excluded.phishing_defense_mode,
+                        external_zero_permission = excluded.external_zero_permission,
                         updated_at_utc = excluded.updated_at_utc
                     """;
-                upsert.Parameters.AddWithValue("$tid", profile.TenantId);
-                upsert.Parameters.AddWithValue("$pid", profile.ProfileId);
-                upsert.Parameters.AddWithValue("$rev", profile.CurrentRevision);
-                upsert.Parameters.AddWithValue("$l1", profile.Layer1Prompt);
-                upsert.Parameters.AddWithValue("$vars", varsJson);
-                upsert.Parameters.AddWithValue("$skills", skillsJson);
-                upsert.Parameters.AddWithValue("$aliases", aliasesJson);
-                upsert.Parameters.AddWithValue("$tools", toolsJson);
-                upsert.Parameters.AddWithValue("$digest", profile.ContentDigest);
-                upsert.Parameters.AddWithValue("$updated", FormatUtc(profile.UpdatedAtUtc));
+                upsert.Bind("@tid", profile.TenantId);
+                upsert.Bind("@pid", profile.ProfileId);
+                upsert.Bind("@rev", profile.CurrentRevision);
+                upsert.Bind("@l1", profile.Layer1Prompt);
+                upsert.Bind("@vars", varsJson);
+                upsert.Bind("@skills", skillsJson);
+                upsert.Bind("@aliases", aliasesJson);
+                upsert.Bind("@tools", toolsJson);
+                upsert.Bind("@digest", profile.ContentDigest);
+                upsert.Bind("@pmode", (int)profile.PhishingDefenseMode);
+                upsert.Bind("@extzero", profile.ExternalZeroPermission );
+                upsert.Bind("@updated", profile.UpdatedAtUtc);
                 await upsert.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
@@ -946,7 +1054,7 @@ public sealed partial class SqliteWorkerStore
             cmd.CommandText = """
                 INSERT INTO model_providers (
                     tenant_id, provider_id, template_id, display_name, endpoint_url, secret_slot, enabled, updated_at_utc)
-                VALUES ($tid, $pid, $tmpl, $name, $url, $slot, $enabled, $now)
+                VALUES (@tid, @pid, @tmpl, @name, @url, @slot, @enabled, @now)
                 ON CONFLICT(tenant_id, provider_id) DO UPDATE SET
                     template_id = excluded.template_id,
                     display_name = excluded.display_name,
@@ -955,14 +1063,14 @@ public sealed partial class SqliteWorkerStore
                     enabled = excluded.enabled,
                     updated_at_utc = excluded.updated_at_utc
                 """;
-            cmd.Parameters.AddWithValue("$tid", provider.TenantId);
-            cmd.Parameters.AddWithValue("$pid", provider.ProviderId);
-            cmd.Parameters.AddWithValue("$tmpl", provider.TemplateId);
-            cmd.Parameters.AddWithValue("$name", provider.DisplayName);
-            cmd.Parameters.AddWithValue("$url", provider.EndpointUrl);
-            cmd.Parameters.AddWithValue("$slot", provider.SecretSlot);
-            cmd.Parameters.AddWithValue("$enabled", provider.Enabled ? 1 : 0);
-            cmd.Parameters.AddWithValue("$now", FormatUtc(provider.UpdatedAtUtc));
+            cmd.Bind("@tid", provider.TenantId);
+            cmd.Bind("@pid", provider.ProviderId);
+            cmd.Bind("@tmpl", provider.TemplateId);
+            cmd.Bind("@name", provider.DisplayName);
+            cmd.Bind("@url", provider.EndpointUrl);
+            cmd.Bind("@slot", provider.SecretSlot);
+            cmd.Bind("@enabled", provider.Enabled);
+            cmd.Bind("@now", provider.UpdatedAtUtc);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             return provider;
         }
@@ -983,10 +1091,10 @@ public sealed partial class SqliteWorkerStore
         cmd.CommandText = """
             SELECT tenant_id, provider_id, template_id, display_name, endpoint_url, secret_slot, enabled, updated_at_utc
             FROM model_providers
-            WHERE tenant_id = $tid AND provider_id = $pid
+            WHERE tenant_id = @tid AND provider_id = @pid
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
-        cmd.Parameters.AddWithValue("$pid", providerId);
+        cmd.Bind("@tid", tenantId);
+        cmd.Bind("@pid", providerId);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadModelProvider(reader) : null;
     }
@@ -1001,10 +1109,10 @@ public sealed partial class SqliteWorkerStore
         cmd.CommandText = """
             SELECT tenant_id, provider_id, template_id, display_name, endpoint_url, secret_slot, enabled, updated_at_utc
             FROM model_providers
-            WHERE tenant_id = $tid
+            WHERE tenant_id = @tid
             ORDER BY provider_id ASC
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
+        cmd.Bind("@tid", tenantId);
         var list = new List<WorkerModelProviderRecord>();
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -1027,7 +1135,7 @@ public sealed partial class SqliteWorkerStore
                 INSERT INTO model_sources (
                     tenant_id, source_id, provider_id, model_name, egress_trust_level,
                     effective_max_input_bytes, priority, enabled, updated_at_utc)
-                VALUES ($tid, $sid, $pid, $mname, $trust, $maxin, $prio, $enabled, $now)
+                VALUES (@tid, @sid, @pid, @mname, @trust, @maxin, @prio, @enabled, @now)
                 ON CONFLICT(tenant_id, source_id) DO UPDATE SET
                     provider_id = excluded.provider_id,
                     model_name = excluded.model_name,
@@ -1037,15 +1145,15 @@ public sealed partial class SqliteWorkerStore
                     enabled = excluded.enabled,
                     updated_at_utc = excluded.updated_at_utc
                 """;
-            cmd.Parameters.AddWithValue("$tid", source.TenantId);
-            cmd.Parameters.AddWithValue("$sid", source.SourceId);
-            cmd.Parameters.AddWithValue("$pid", source.ProviderId);
-            cmd.Parameters.AddWithValue("$mname", source.ModelName);
-            cmd.Parameters.AddWithValue("$trust", (int)source.EgressTrustLevel);
-            cmd.Parameters.AddWithValue("$maxin", source.EffectiveMaxInputBytes);
-            cmd.Parameters.AddWithValue("$prio", source.Priority);
-            cmd.Parameters.AddWithValue("$enabled", source.Enabled ? 1 : 0);
-            cmd.Parameters.AddWithValue("$now", FormatUtc(source.UpdatedAtUtc));
+            cmd.Bind("@tid", source.TenantId);
+            cmd.Bind("@sid", source.SourceId);
+            cmd.Bind("@pid", source.ProviderId);
+            cmd.Bind("@mname", source.ModelName);
+            cmd.Bind("@trust", (int)source.EgressTrustLevel);
+            cmd.Bind("@maxin", source.EffectiveMaxInputBytes);
+            cmd.Bind("@prio", source.Priority);
+            cmd.Bind("@enabled", source.Enabled);
+            cmd.Bind("@now", source.UpdatedAtUtc);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             return source;
         }
@@ -1067,10 +1175,10 @@ public sealed partial class SqliteWorkerStore
             SELECT tenant_id, source_id, provider_id, model_name, egress_trust_level,
                    effective_max_input_bytes, priority, enabled, updated_at_utc
             FROM model_sources
-            WHERE tenant_id = $tid AND source_id = $sid
+            WHERE tenant_id = @tid AND source_id = @sid
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
-        cmd.Parameters.AddWithValue("$sid", sourceId);
+        cmd.Bind("@tid", tenantId);
+        cmd.Bind("@sid", sourceId);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadModelSource(reader) : null;
     }
@@ -1086,10 +1194,10 @@ public sealed partial class SqliteWorkerStore
             SELECT tenant_id, source_id, provider_id, model_name, egress_trust_level,
                    effective_max_input_bytes, priority, enabled, updated_at_utc
             FROM model_sources
-            WHERE tenant_id = $tid
+            WHERE tenant_id = @tid
             ORDER BY priority ASC, source_id ASC
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
+        cmd.Bind("@tid", tenantId);
         var list = new List<WorkerModelSourceRecord>();
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -1111,19 +1219,19 @@ public sealed partial class SqliteWorkerStore
             cmd.CommandText = """
                 INSERT INTO model_aliases (
                     tenant_id, alias_id, display_name, source_ids_json, enabled, updated_at_utc)
-                VALUES ($tid, $aid, $name, $sids, $enabled, $now)
+                VALUES (@tid, @aid, @name, @sids, @enabled, @now)
                 ON CONFLICT(tenant_id, alias_id) DO UPDATE SET
                     display_name = excluded.display_name,
                     source_ids_json = excluded.source_ids_json,
                     enabled = excluded.enabled,
                     updated_at_utc = excluded.updated_at_utc
                 """;
-            cmd.Parameters.AddWithValue("$tid", alias.TenantId);
-            cmd.Parameters.AddWithValue("$aid", alias.AliasId);
-            cmd.Parameters.AddWithValue("$name", alias.DisplayName);
-            cmd.Parameters.AddWithValue("$sids", JsonSerializer.Serialize(alias.SourceIds, CoreDigest.Json));
-            cmd.Parameters.AddWithValue("$enabled", alias.Enabled ? 1 : 0);
-            cmd.Parameters.AddWithValue("$now", FormatUtc(alias.UpdatedAtUtc));
+            cmd.Bind("@tid", alias.TenantId);
+            cmd.Bind("@aid", alias.AliasId);
+            cmd.Bind("@name", alias.DisplayName);
+            cmd.Bind("@sids", JsonSerializer.Serialize(alias.SourceIds, CoreDigest.Json));
+            cmd.Bind("@enabled", alias.Enabled);
+            cmd.Bind("@now", alias.UpdatedAtUtc);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             return alias;
         }
@@ -1144,10 +1252,10 @@ public sealed partial class SqliteWorkerStore
         cmd.CommandText = """
             SELECT tenant_id, alias_id, display_name, source_ids_json, enabled, updated_at_utc
             FROM model_aliases
-            WHERE tenant_id = $tid AND alias_id = $aid
+            WHERE tenant_id = @tid AND alias_id = @aid
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
-        cmd.Parameters.AddWithValue("$aid", aliasId);
+        cmd.Bind("@tid", tenantId);
+        cmd.Bind("@aid", aliasId);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadModelAlias(reader) : null;
     }
@@ -1162,10 +1270,10 @@ public sealed partial class SqliteWorkerStore
         cmd.CommandText = """
             SELECT tenant_id, alias_id, display_name, source_ids_json, enabled, updated_at_utc
             FROM model_aliases
-            WHERE tenant_id = $tid
+            WHERE tenant_id = @tid
             ORDER BY alias_id ASC
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
+        cmd.Bind("@tid", tenantId);
         var list = new List<WorkerModelAliasRecord>();
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -1190,7 +1298,7 @@ public sealed partial class SqliteWorkerStore
                 INSERT INTO enterprise_mcp_tools (
                     tenant_id, tool_name, endpoint_url, description, is_write, default_sensitivity,
                     requires_expected_version, no_version_applicable, requires_idempotency_key, enabled, updated_at_utc, input_schema_json)
-                VALUES ($tid, $name, $url, $desc, $write, $sens, $reqVer, $noVer, $reqIdem, $enabled, $now, $schema)
+                VALUES (@tid, @name, @url, @desc, @write, @sens, @reqVer, @noVer, @reqIdem, @enabled, @now, @schema)
                 ON CONFLICT(tenant_id, tool_name) DO UPDATE SET
                     endpoint_url = excluded.endpoint_url,
                     description = excluded.description,
@@ -1203,18 +1311,18 @@ public sealed partial class SqliteWorkerStore
                     updated_at_utc = excluded.updated_at_utc,
                     input_schema_json = excluded.input_schema_json
                 """;
-            cmd.Parameters.AddWithValue("$tid", tool.TenantId);
-            cmd.Parameters.AddWithValue("$name", tool.ToolName);
-            cmd.Parameters.AddWithValue("$url", tool.EndpointUrl);
-            cmd.Parameters.AddWithValue("$desc", tool.Description);
-            cmd.Parameters.AddWithValue("$write", tool.IsWrite ? 1 : 0);
-            cmd.Parameters.AddWithValue("$sens", (int)tool.DefaultSensitivity);
-            cmd.Parameters.AddWithValue("$reqVer", tool.RequiresExpectedVersion ? 1 : 0);
-            cmd.Parameters.AddWithValue("$noVer", tool.NoVersionApplicable ? 1 : 0);
-            cmd.Parameters.AddWithValue("$reqIdem", tool.RequiresIdempotencyKey ? 1 : 0);
-            cmd.Parameters.AddWithValue("$enabled", tool.Enabled ? 1 : 0);
-            cmd.Parameters.AddWithValue("$now", FormatUtc(tool.UpdatedAtUtc));
-            cmd.Parameters.AddWithValue("$schema", (object?)tool.InputSchemaJson ?? DBNull.Value);
+            cmd.Bind("@tid", tool.TenantId);
+            cmd.Bind("@name", tool.ToolName);
+            cmd.Bind("@url", tool.EndpointUrl);
+            cmd.Bind("@desc", tool.Description);
+            cmd.Bind("@write", tool.IsWrite);
+            cmd.Bind("@sens", (int)tool.DefaultSensitivity);
+            cmd.Bind("@reqVer", tool.RequiresExpectedVersion);
+            cmd.Bind("@noVer", tool.NoVersionApplicable);
+            cmd.Bind("@reqIdem", tool.RequiresIdempotencyKey);
+            cmd.Bind("@enabled", tool.Enabled);
+            cmd.Bind("@now", tool.UpdatedAtUtc);
+            cmd.Bind("@schema", (object?)tool.InputSchemaJson ?? DBNull.Value);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             return tool;
         }
@@ -1236,10 +1344,10 @@ public sealed partial class SqliteWorkerStore
             SELECT tenant_id, tool_name, endpoint_url, description, is_write, default_sensitivity,
                    requires_expected_version, no_version_applicable, requires_idempotency_key, enabled, updated_at_utc, input_schema_json
             FROM enterprise_mcp_tools
-            WHERE tenant_id = $tid AND tool_name = $name
+            WHERE tenant_id = @tid AND tool_name = @name
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
-        cmd.Parameters.AddWithValue("$name", toolName);
+        cmd.Bind("@tid", tenantId);
+        cmd.Bind("@name", toolName);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadEnterpriseMcpTool(reader) : null;
     }
@@ -1255,10 +1363,10 @@ public sealed partial class SqliteWorkerStore
             SELECT tenant_id, tool_name, endpoint_url, description, is_write, default_sensitivity,
                    requires_expected_version, no_version_applicable, requires_idempotency_key, enabled, updated_at_utc, input_schema_json
             FROM enterprise_mcp_tools
-            WHERE tenant_id = $tid
+            WHERE tenant_id = @tid
             ORDER BY tool_name ASC
             """;
-        cmd.Parameters.AddWithValue("$tid", tenantId);
+        cmd.Bind("@tid", tenantId);
         var list = new List<WorkerEnterpriseMcpToolRecord>();
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -1267,7 +1375,7 @@ public sealed partial class SqliteWorkerStore
     }
 
     // Databases written before tools could be registered with a parameter schema.
-    private static async Task UpgradeEnterpriseMcpToolsAsync(SqliteConnection conn, CancellationToken ct)
+    private protected static async Task UpgradeEnterpriseMcpToolsAsync(DbConnection conn, CancellationToken ct)
     {
         await using var probe = conn.CreateCommand();
         probe.CommandText = "SELECT COUNT(*) FROM pragma_table_info('enterprise_mcp_tools') WHERE name = 'input_schema_json'";
@@ -1278,9 +1386,42 @@ public sealed partial class SqliteWorkerStore
         await upgrade.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
+    // Databases written before #237 (R-14) added profile phishing-defense policy columns.
+    private protected static async Task UpgradeAgentProfilesAsync(DbConnection conn, CancellationToken ct)
+    {
+        await using var cards = conn.CreateCommand();
+        cards.CommandText = "SELECT COUNT(*) FROM pragma_table_info('decisions') WHERE name = 'screen_tool_reply'";
+        if ((long)(await cards.ExecuteScalarAsync(ct).ConfigureAwait(false))! == 0)
+        {
+            cards.CommandText = "ALTER TABLE decisions ADD COLUMN screen_tool_reply INTEGER NOT NULL DEFAULT 1";
+            await cards.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        foreach (var table in new[] { "agent_profiles", "profile_revisions" })
+        {
+            await using var probeMode = conn.CreateCommand();
+            probeMode.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = 'phishing_defense_mode'";
+            if ((long)(await probeMode.ExecuteScalarAsync(ct).ConfigureAwait(false))! == 0)
+            {
+                await using var alter = conn.CreateCommand();
+                alter.CommandText = $"ALTER TABLE {table} ADD COLUMN phishing_defense_mode INTEGER NOT NULL DEFAULT 0";
+                await alter.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+
+            await using var probeExt = conn.CreateCommand();
+            probeExt.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = 'external_zero_permission'";
+            if ((long)(await probeExt.ExecuteScalarAsync(ct).ConfigureAwait(false))! == 0)
+            {
+                await using var alter = conn.CreateCommand();
+                alter.CommandText = $"ALTER TABLE {table} ADD COLUMN external_zero_permission INTEGER NOT NULL DEFAULT 0";
+                await alter.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+        }
+    }
+
     // --- Readers ---
 
-    private static WorkerDecisionRecord ReadDecision(SqliteDataReader reader) =>
+    private static WorkerDecisionRecord ReadDecision(DbDataReader reader) =>
         new(
             DecisionId: reader.GetString(0),
             SessionId: reader.GetString(1),
@@ -1294,12 +1435,13 @@ public sealed partial class SqliteWorkerStore
             PayloadSha256: reader.GetString(9),
             IdempotencyKey: reader.GetString(10),
             Status: reader.GetString(11),
-            CreatedAtUtc: ParseUtc(reader.GetString(12)),
+            CreatedAtUtc: ReadUtc(reader, 12),
             AuthGeneration: reader.GetInt64(13),
             LateResultJson: reader.IsDBNull(14) ? null : reader.GetString(14),
-            UpdatedAtUtc: ParseUtc(reader.GetString(15)));
+            UpdatedAtUtc: ReadUtc(reader, 15))
+        { ScreenToolReply = reader.GetInt64(16) != 0 };
 
-    private static WorkerSkillPackageRecord ReadSkillPackage(SqliteDataReader reader) =>
+    private static WorkerSkillPackageRecord ReadSkillPackage(DbDataReader reader) =>
         new(
             TenantId: reader.GetString(0),
             SkillId: reader.GetString(1),
@@ -1312,19 +1454,19 @@ public sealed partial class SqliteWorkerStore
             Content: reader.GetString(6),
             ContentSha256: reader.GetString(7),
             ByteLength: reader.GetInt32(8),
-            Enabled: reader.GetInt64(9) != 0,
+            Enabled: reader.GetBoolean(9),
             Revision: reader.GetInt64(10),
-            UpdatedAtUtc: ParseUtc(reader.GetString(11)));
+            UpdatedAtUtc: ReadUtc(reader, 11));
 
-    private static WorkerSkillCatalogRevisionRecord ReadSkillCatalogRevision(SqliteDataReader reader) =>
+    private static WorkerSkillCatalogRevisionRecord ReadSkillCatalogRevision(DbDataReader reader) =>
         new(
             TenantId: reader.GetString(0),
             Revision: reader.GetInt64(1),
             Digest: reader.GetString(2),
             SnapshotJson: reader.GetString(3),
-            CreatedAtUtc: ParseUtc(reader.GetString(4)));
+            CreatedAtUtc: ReadUtc(reader, 4));
 
-    private static WorkerAgentProfileRecord ReadAgentProfile(SqliteDataReader reader) =>
+    private static WorkerAgentProfileRecord ReadAgentProfile(DbDataReader reader) =>
         new(
             TenantId: reader.GetString(0),
             ProfileId: reader.GetString(1),
@@ -1336,9 +1478,11 @@ public sealed partial class SqliteWorkerStore
             AllowedModelAliases: JsonSerializer.Deserialize<string[]>(reader.GetString(6), CoreDigest.Json) ?? [],
             EnabledToolNames: JsonSerializer.Deserialize<string[]>(reader.GetString(7), CoreDigest.Json) ?? [],
             ContentDigest: reader.GetString(8),
-            UpdatedAtUtc: ParseUtc(reader.GetString(9)));
+            UpdatedAtUtc: ReadUtc(reader, 9),
+            PhishingDefenseMode: (PhishingDefenseMode)reader.GetInt32(10),
+            ExternalZeroPermission: reader.GetBoolean(11));
 
-    private static WorkerProfileRevisionRecord ReadProfileRevision(SqliteDataReader reader) =>
+    private static WorkerProfileRevisionRecord ReadProfileRevision(DbDataReader reader) =>
         new(
             TenantId: reader.GetString(0),
             ProfileId: reader.GetString(1),
@@ -1350,9 +1494,11 @@ public sealed partial class SqliteWorkerStore
             AllowedModelAliases: JsonSerializer.Deserialize<string[]>(reader.GetString(6), CoreDigest.Json) ?? [],
             EnabledToolNames: JsonSerializer.Deserialize<string[]>(reader.GetString(7), CoreDigest.Json) ?? [],
             ContentDigest: reader.GetString(8),
-            CreatedAtUtc: ParseUtc(reader.GetString(9)));
+            CreatedAtUtc: ReadUtc(reader, 9),
+            PhishingDefenseMode: (PhishingDefenseMode)reader.GetInt32(10),
+            ExternalZeroPermission: reader.GetBoolean(11));
 
-    private static WorkerModelProviderRecord ReadModelProvider(SqliteDataReader reader) =>
+    private static WorkerModelProviderRecord ReadModelProvider(DbDataReader reader) =>
         new(
             TenantId: reader.GetString(0),
             ProviderId: reader.GetString(1),
@@ -1360,10 +1506,10 @@ public sealed partial class SqliteWorkerStore
             DisplayName: reader.GetString(3),
             EndpointUrl: reader.GetString(4),
             SecretSlot: reader.GetString(5),
-            Enabled: reader.GetInt64(6) != 0,
-            UpdatedAtUtc: ParseUtc(reader.GetString(7)));
+            Enabled: reader.GetBoolean(6),
+            UpdatedAtUtc: ReadUtc(reader, 7));
 
-    private static WorkerModelSourceRecord ReadModelSource(SqliteDataReader reader) =>
+    private static WorkerModelSourceRecord ReadModelSource(DbDataReader reader) =>
         new(
             TenantId: reader.GetString(0),
             SourceId: reader.GetString(1),
@@ -1372,30 +1518,30 @@ public sealed partial class SqliteWorkerStore
             EgressTrustLevel: (EgressTrustLevel)reader.GetInt32(4),
             EffectiveMaxInputBytes: reader.GetInt32(5),
             Priority: reader.GetInt32(6),
-            Enabled: reader.GetInt64(7) != 0,
-            UpdatedAtUtc: ParseUtc(reader.GetString(8)));
+            Enabled: reader.GetBoolean(7),
+            UpdatedAtUtc: ReadUtc(reader, 8));
 
-    private static WorkerModelAliasRecord ReadModelAlias(SqliteDataReader reader) =>
+    private static WorkerModelAliasRecord ReadModelAlias(DbDataReader reader) =>
         new(
             TenantId: reader.GetString(0),
             AliasId: reader.GetString(1),
             DisplayName: reader.GetString(2),
             SourceIds: JsonSerializer.Deserialize<string[]>(reader.GetString(3), CoreDigest.Json) ?? [],
-            Enabled: reader.GetInt64(4) != 0,
-            UpdatedAtUtc: ParseUtc(reader.GetString(5)));
+            Enabled: reader.GetBoolean(4),
+            UpdatedAtUtc: ReadUtc(reader, 5));
 
-    private static WorkerEnterpriseMcpToolRecord ReadEnterpriseMcpTool(SqliteDataReader reader) =>
+    private static WorkerEnterpriseMcpToolRecord ReadEnterpriseMcpTool(DbDataReader reader) =>
         new(
             TenantId: reader.GetString(0),
             ToolName: reader.GetString(1),
             EndpointUrl: reader.GetString(2),
             Description: reader.GetString(3),
-            IsWrite: reader.GetInt64(4) != 0,
+            IsWrite: reader.GetBoolean(4),
             DefaultSensitivity: (SensitivityLevel)reader.GetInt32(5),
-            RequiresExpectedVersion: reader.GetInt64(6) != 0,
-            NoVersionApplicable: reader.GetInt64(7) != 0,
-            RequiresIdempotencyKey: reader.GetInt64(8) != 0,
-            Enabled: reader.GetInt64(9) != 0,
-            UpdatedAtUtc: ParseUtc(reader.GetString(10)),
+            RequiresExpectedVersion: reader.GetBoolean(6),
+            NoVersionApplicable: reader.GetBoolean(7),
+            RequiresIdempotencyKey: reader.GetBoolean(8),
+            Enabled: reader.GetBoolean(9),
+            UpdatedAtUtc: ReadUtc(reader, 10),
             InputSchemaJson: reader.IsDBNull(11) ? null : reader.GetString(11));
 }

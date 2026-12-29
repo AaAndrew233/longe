@@ -7,8 +7,9 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { createHmac, randomBytes } from 'node:crypto'
 import { connect, info, root, status, validateEndpoint, tokenFile } from '../tools/lg/client.mjs'
 import { explainCalls, explainWorkers } from '../tools/lg/wiring.mjs'
+import { explainRequests } from '../tools/lg/network.mjs'
 import { standIns } from '../tools/lg/desk.mjs'
-import { shiyeSeedData } from '../tools/lg/shiye.mjs'
+import { shiyeManuscriptSeedData, shiyeSeedData, shiyeSourceKeySeedData } from '../tools/lg/shiye.mjs'
 import { parseLifecycleArgs, parseLifecycleLine, readLifecycle } from '../tools/lg/lifecycle.mjs'
 
 const record = { port: 19231, instance: '9'.repeat(32) }
@@ -330,8 +331,7 @@ test('why call puts every wiring reason into words and never invents one', () =>
   assert.equal(explainCalls({ readable:true,rows:[row({})] },'dev.longe.other').code,'INTERFACE_NOT_DECLARED')
 })
 
-// M6 #136, D-105. ./lg data seed shiye previews without writing and generates the pure-page package + dual same-name books.
-// M6 #136, D-105. ./lg data seed shiye previews without writing and needs a profile to sign; seed data keeps two same-name books distinct by opaque ID.
+// M6 #136, D-105, M15 #332. ./lg data seed shiye previews without writing and seed data keeps two same-name books distinct by opaque ID.
 test('data seed shiye previews without writing and seed data isolates two same-name books', () => {
   const dir = mkdtempSync(join(tmpdir(),'longe-lg-shiye-'))
   try {
@@ -343,6 +343,24 @@ test('data seed shiye previews without writing and seed data isolates two same-n
     assert.equal(sameName.length,2)
     assert.notEqual(sameName[0].id,sameName[1].id)
     assert.ok(sameName[1].notes.some(n => n.body.includes('SHIYEX-UNAUTH-BETA-99142')))
+    // M15 #333: synthetic notebooks with sourceKey distinguish same-name books and keep an uncategorized book.
+    const skData = shiyeSourceKeySeedData()
+    const sameSkBooks = skData.books.filter(b => b.name === '黄帝内经·素问')
+    assert.equal(sameSkBooks.length, 2)
+    assert.notEqual(sameSkBooks[0].sourceKey, sameSkBooks[1].sourceKey)
+    assert.ok(sameSkBooks.every(b => typeof b.sourceKey === 'string' && b.sourceKey.includes('@') && b.sourceKey.includes('/')))
+    const uncat = skData.books.find(b => b.isUncategorized === true)
+    assert.equal(uncat?.name, '未归类')
+    assert.equal(uncat?.sourceKey, null)
+    // M15 #339 Part 1: synthetic manuscript container with 3 volumes, 3 provenance states & lastPublished placeholder.
+    const msData = shiyeManuscriptSeedData()
+    assert.equal(msData.manuscripts.length, 1)
+    const ms = msData.manuscripts[0]
+    assert.ok(ms.id.startsWith('ms_'))
+    assert.equal(ms.volumes.length, 3)
+    assert.equal(ms.lastPublished, null)
+    const provs = new Set(ms.volumes.flatMap(v => v.paragraphs.map(p => p.provenance)))
+    assert.deepEqual([...provs].sort(), ['human', 'model', 'model_edited'])
   } finally {
     rmSync(dir,{ recursive:true,force:true })
   }
@@ -566,4 +584,97 @@ test('rearview CLI supports offline files, enforces dev marker, strips correlati
     ['rearview', 'filter', '--file', fileA, '--since', '2026-02-30T00:00Z'],
     ['rearview', 'last', '--file', fileA, '--limit', '1'],
   ]) assert.equal(cli(dir, args, 2).code, 'USAGE')
+})
+
+// M15 #330 (R-6, R-77..R-81). Network error codes, `lg why request`, and `lg data seed network`.
+test('M15 #330 / lg code, why request and data seed network', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'longe-net-lg-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  // Every network error code is documented in contracts/errors.json and queryable via `./lg code`.
+  for (const code of [
+    'NETWORK_LOOPBACK_NOT_ALLOWED', 'NETWORK_RECONFIRM', 'NETWORK_DESTINATION_UNDECLARED',
+    'NETWORK_PATH_REFUSED', 'NETWORK_METHOD_REFUSED', 'NETWORK_REQUEST_TOO_LARGE',
+    'NETWORK_RATE_LIMITED', 'NETWORK_REDIRECT_REFUSED', 'NETWORK_ADDRESS_REFUSED',
+    'NETWORK_CERT_INVALID', 'NETWORK_PROXY_FAILED', 'NETWORK_CONTENT_TYPE_REFUSED',
+    'NETWORK_RESPONSE_TOO_LARGE', 'NETWORK_TIMEOUT', 'NETWORK_CANCELLED', 'NETWORK_UNREACHABLE'
+  ]) {
+    const out = cli(dir, ['code', code], 0)
+    assert.equal(out.result.code, code)
+    assert.ok(out.result.description.length > 4)
+  }
+
+  // `why request` formatter explains sanitized refusal diagnostics without touching network.
+  const emptyExplain = explainRequests({ recent: [] }, { applications: [] }, 'dev.longe.network.reader')
+  assert.equal(emptyExplain.action, 'request')
+  assert.equal(emptyExplain.count, 0)
+
+  const refusedExplain = explainRequests(
+    {
+      recent: [{
+        timestamp: '2026-12-27T12:00:00Z',
+        appKey: 'a'.repeat(64),
+        appId: 'dev.longe.network.reader',
+        appName: '联网示例',
+        destination: 'dengxia',
+        origin: 'https://dengxia.ai',
+        path: '/open/v1/../admin',
+        method: 'GET',
+        code: 'NETWORK_PATH_REFUSED',
+        route: 'none',
+        detail: 'NETWORK_PATH_REFUSED'
+      }]
+    },
+    {
+      applications: [{
+        id: 'dev.longe.network.reader',
+        name: '联网示例',
+        running: true,
+        installation: { state: 'active' },
+        network: [{ id: 'dengxia', origin: 'https://dengxia.ai', paths: ['/open/v1/'], methods: ['GET'] }]
+      }]
+    },
+    'dev.longe.network.reader',
+    'dengxia'
+  )
+  assert.equal(refusedExplain.allowed, false)
+  assert.equal(refusedExplain.code, 'NETWORK_PATH_REFUSED')
+  assert.equal(refusedExplain.count, 1)
+  assert.equal(refusedExplain.declared[0].destinations.length, 1)
+
+  // `lg data seed network` previews by default without writing files.
+  assert.equal(cli(dir, ['data', 'seed', 'network'], 0).status, 'preview')
+  assert.equal(cli(dir, ['why', 'request'], 3).code, 'OFFLINE')
+  assert.equal(cli(dir, ['why', 'request', 'a', 'b', 'c'], 2).code, 'USAGE')
+})
+
+// M15 #331 (R-82..R-86, D-118, D-119). Remote account slot error codes and `lg data seed accounts`.
+test('M15 #331 / lg code for ACCOUNT_* and data seed accounts', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'longe-acc-lg-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  for (const code of [
+    'ACCOUNT_RECONFIRM', 'ACCOUNT_SLOT_UNDECLARED', 'ACCOUNT_AUDIENCE_MISMATCH',
+    'ACCOUNT_CONSENT_REQUIRED', 'ACCOUNT_SIGNIN_REQUIRED', 'ACCOUNT_TOKEN_ECHO_REFUSED',
+    'ACCOUNT_DISCOVERY_INVALID', 'ACCOUNT_LOGIN_FAILED', 'ACCOUNT_LOGIN_TIMEOUT',
+    'ACCOUNT_LOGIN_CANCELLED', 'ACCOUNT_VAULT_UNAVAILABLE'
+  ]) {
+    const out = cli(dir, ['code', code], 0)
+    assert.equal(out.result.code, code)
+    assert.ok(out.result.description.length > 4)
+  }
+
+  assert.equal(cli(dir, ['data', 'seed', 'accounts'], 0).status, 'preview')
+  assert.equal(cli(dir, ['data', 'seed', 'accounts', 'extra', '--write'], 2).code, 'USAGE')
+})
+
+// M15 #334 (S-82..S-84, A-145, A-147). `lg data seed dengxia` preview, usage, and idempotent write validation.
+test('M15 #334 / lg data seed dengxia previews by default and requires an initialized profile to write', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'longe-dx-lg-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  assert.equal(cli(dir, ['data', 'seed', 'dengxia'], 0).status, 'preview')
+  assert.equal(cli(dir, ['data', 'seed', 'dengxia', 'extra', '--write'], 2).code, 'USAGE')
+  assert.equal(cli(dir, ['data', 'seed', 'dengxia', '--write'], 3).code, 'OFFLINE')
+  assert.deepEqual(readdirSync(dir), [])
 })
