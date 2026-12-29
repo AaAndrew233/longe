@@ -233,6 +233,20 @@ test('M6 #229 + M15 #332 / Shiye longe://note pointers: legacy PROVIDER_STOPPED 
   await wb.locator('#suggestions').getByText('冬季书单').waitFor()
   assert.ok(!(await wb.locator('#suggestions').innerText()).includes('SHIYEX-UNAUTH-BETA-99142'))
 
+  // #334, R-87. Clicking the pointer in an answer opens the bundled application, not the legacy one, at that very note.
+  await wb.locator('#input').fill('')
+  await press(page, wb.locator('button.refLink[data-ref-uri="longe://note/bk_valley_alpha001/nt_valley_a_0001"]').first())
+  const notes = page.locator('#surface .appPane[data-slot="side"]:not([hidden])').frameLocator('iframe')
+  await notes.locator('#noteTitle').waitFor()
+  await assert.doesNotReject(async () => {
+    for (let i = 0; i < 100; i++) {
+      if ((await notes.locator('#noteTitle').inputValue()).includes('冬季书单')) return
+      await page.waitForTimeout(100)
+    }
+    throw new Error('The note a pointer names was not opened')
+  })
+  await page.screenshot({ path: join(report, 'shiye-pointer-opened.png') })
+
   assert.deepEqual(outside, [])
   assert.deepEqual(errors, [])
 })
