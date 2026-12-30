@@ -18,6 +18,7 @@ import {
 import {
   MAX_REQUEST_BYTES,
   checkWorkVolume,
+  createWorksStore,
   getFormatSpec
 } from './works.mjs'
 
@@ -116,6 +117,7 @@ export function startMockDengxiaServer(options = {}) {
   const oidcCodes = new Map()
   const oidcChains = new Map()
   const oidcAccessTokens = new Map()
+  const worksStore = createWorksStore({ groups: options.workGroups })
   const state = {
     mode: options.mode ?? 'normal', // 'normal' | 'malicious' | 'timeout' | 'unavailable'
     timeoutMs: options.timeoutMs ?? 36000,
@@ -256,6 +258,7 @@ export function startMockDengxiaServer(options = {}) {
         books = createSyntheticCorpus()
         hiddenBooks.clear()
         checkWindow.length = 0
+        worksStore.reset()
         state.mode = 'normal'
         state.timeoutMs = options.timeoutMs ?? 36000
         state.checkRateLimit = options.checkRateLimit ?? 60
@@ -263,6 +266,27 @@ export function startMockDengxiaServer(options = {}) {
         state.checkRequestCount = 0
         state.requests.length = 0
         return sendJson(res, 200, { ok: true })
+      }
+      if (pathname === '/__mock/works-state' && req.method === 'GET') {
+        return sendJson(res, 200, worksStore.getState())
+      }
+      if (pathname === '/__mock/works-fault' && req.method === 'POST') {
+        try {
+          const body = JSON.parse(await readBody(req) || '{}')
+          worksStore.setFaults(body)
+          return sendJson(res, 200, { ok: true, faults: worksStore.getState().faults })
+        } catch {
+          return sendJson(res, 400, { error: 'bad_json' })
+        }
+      }
+      if (pathname === '/__mock/works-config' && req.method === 'POST') {
+        try {
+          const body = JSON.parse(await readBody(req) || '{}')
+          worksStore.configure(body)
+          return sendJson(res, 200, { ok: true, groups: worksStore.getState().groups })
+        } catch {
+          return sendJson(res, 400, { error: 'bad_json' })
+        }
       }
       if (pathname === '/__mock/visibility' && req.method === 'POST') {
         try {
@@ -538,6 +562,169 @@ export function startMockDengxiaServer(options = {}) {
       return sendJson(res, 200, checked)
     }
 
+    // M15 #340. Full OpenWorks.cs protocol endpoints under /open/v1/works* and /open/v1/w*.
+    const requireWorksAuth = () => {
+      const authInfo = resolveAuth(req)
+      if (!authInfo) {
+        sendJson(res, 401, { error: 'unauthorized', message: '需要提供访问令牌' }, { 'WWW-Authenticate': 'Bearer' })
+        return null
+      }
+      if (!Array.isArray(authInfo.scopes) || !authInfo.scopes.includes('dengxia:works')) {
+        sendJson(res, 403, { error: 'insufficient_scope', message: '当前令牌未授予 dengxia:works 范围' })
+        return null
+      }
+      return authInfo
+    }
+
+    const readJsonBody = async () => {
+      let rawBody = ''
+      try {
+        rawBody = await readBody(req, MAX_REQUEST_BYTES)
+      } catch {
+        sendJson(res, 413, { error: 'payload_too_large', message: '请求体超过上限' })
+        return undefined
+      }
+      if (!rawBody) return {}
+      try {
+        return JSON.parse(rawBody)
+      } catch {
+        sendJson(res, 400, { error: 'invalid_request', message: 'JSON 格式不对' })
+        return undefined
+      }
+    }
+
+    if (pathname === '/open/v1/works/groups' && req.method === 'GET') {
+      const authInfo = requireWorksAuth()
+      if (!authInfo) return
+      return sendJson(res, 200, worksStore.listGroups())
+    }
+
+    if (pathname === '/open/v1/works' && req.method === 'GET') {
+      const authInfo = requireWorksAuth()
+      if (!authInfo) return
+      return sendJson(res, 200, worksStore.listWorks(authInfo.sub))
+    }
+
+    if (pathname === '/open/v1/works' && req.method === 'POST') {
+      const authInfo = requireWorksAuth()
+      if (!authInfo) return
+      const body = await readJsonBody()
+      if (body === undefined) return
+      if (worksStore.consumeFault('dropBeforeCreate')) {
+        req.socket.destroy()
+        return
+      }
+      const out = worksStore.createWork(authInfo.sub, body)
+      if (worksStore.consumeFault('dropAfterCreate')) {
+        req.socket.destroy()
+        return
+      }
+      return sendJson(res, out.status, out.body)
+    }
+
+    const workSegs = pathname.split('/').filter(Boolean)
+    if (workSegs[0] === 'open' && workSegs[1] === 'v1' && workSegs[2] === 'works' && workSegs.length >= 4) {
+      const workId = workSegs[3]
+      if (workSegs.length === 4 && req.method === 'GET') {
+        const authInfo = requireWorksAuth()
+        if (!authInfo) return
+        const detail = worksStore.getWork(authInfo.sub, workId)
+        return detail ? sendJson(res, 200, detail) : sendJson(res, 404, { error: 'not_found' })
+      }
+      if (workSegs.length === 5 && workSegs[4] === 'versions' && req.method === 'POST') {
+        const authInfo = requireWorksAuth()
+        if (!authInfo) return
+        const body = await readJsonBody()
+        if (body === undefined) return
+        if (worksStore.consumeFault('dropBeforeCreate')) {
+          req.socket.destroy()
+          return
+        }
+        const out = worksStore.createVersion(authInfo.sub, workId, body)
+        if (worksStore.consumeFault('dropAfterCreate')) {
+          req.socket.destroy()
+          return
+        }
+        return sendJson(res, out.status, out.body)
+      }
+      if (workSegs.length === 5 && workSegs[4] === 'groups' && req.method === 'PUT') {
+        const authInfo = requireWorksAuth()
+        if (!authInfo) return
+        const body = await readJsonBody()
+        if (body === undefined) return
+        const out = worksStore.changeGroups(authInfo.sub, workId, body)
+        return sendJson(res, out.status, out.body)
+      }
+      if (workSegs.length === 5 && workSegs[4] === 'withdraw' && req.method === 'POST') {
+        const authInfo = requireWorksAuth()
+        if (!authInfo) return
+        const out = worksStore.withdrawWork(authInfo.sub, workId)
+        return sendJson(res, out.status, out.body)
+      }
+      if (workSegs.length === 8 && workSegs[4] === 'versions' && workSegs[6] === 'volumes' && req.method === 'PUT') {
+        const authInfo = requireWorksAuth()
+        if (!authInfo) return
+        const verNum = Number(workSegs[5])
+        if (!Number.isInteger(verNum) || verNum < 1) return sendJson(res, 400, { error: 'invalid_version' })
+        const body = await readJsonBody()
+        if (body === undefined) return
+        const out = worksStore.uploadVolume(authInfo.sub, workId, verNum, workSegs[7], body)
+        return sendJson(res, out.status, out.body)
+      }
+      if (workSegs.length === 7 && workSegs[4] === 'versions' && workSegs[6] === 'finish' && req.method === 'POST') {
+        const authInfo = requireWorksAuth()
+        if (!authInfo) return
+        const verNum = Number(workSegs[5])
+        if (!Number.isInteger(verNum) || verNum < 1) return sendJson(res, 400, { error: 'invalid_version' })
+        const out = worksStore.finishVersion(authInfo.sub, workId, verNum)
+        if (worksStore.consumeFault('dropAfterFinish')) {
+          req.socket.destroy()
+          return
+        }
+        return sendJson(res, out.status, out.body)
+      }
+      if (workSegs.length === 7 && workSegs[4] === 'versions' && workSegs[6] === 'publish' && req.method === 'POST') {
+        const authInfo = requireWorksAuth()
+        if (!authInfo) return
+        const verNum = Number(workSegs[5])
+        if (!Number.isInteger(verNum) || verNum < 1) return sendJson(res, 400, { error: 'invalid_version' })
+        const body = await readJsonBody()
+        if (body === undefined) return
+        const failStatus = worksStore.consumeFault('failPublishHttp')
+        if (Number.isInteger(failStatus) && failStatus >= 400) {
+          return sendJson(res, failStatus, { error: 'publish_failed', message: '模拟上架失败' })
+        }
+        if (worksStore.consumeFault('dropBeforePublish')) {
+          req.socket.destroy()
+          return
+        }
+        const out = worksStore.publishVersion(authInfo.sub, workId, verNum, body)
+        if (worksStore.consumeFault('dropAfterPublish')) {
+          req.socket.destroy()
+          return
+        }
+        return sendJson(res, out.status, out.body)
+      }
+      if (workSegs.length === 7 && workSegs[4] === 'versions' && workSegs[6] === 'recall' && req.method === 'POST') {
+        const authInfo = requireWorksAuth()
+        if (!authInfo) return
+        const verNum = Number(workSegs[5])
+        if (!Number.isInteger(verNum) || verNum < 1) return sendJson(res, 400, { error: 'invalid_version' })
+        const out = worksStore.recallVersion(authInfo.sub, workId, verNum)
+        return sendJson(res, out.status, out.body)
+      }
+    }
+
+    if (pathname === '/open/v1/w' && req.method === 'GET') {
+      const memberGroups = authed ? worksStore.getState().groups.map(g => g.id) : []
+      return sendJson(res, 200, worksStore.listReadableWorks(memberGroups))
+    }
+    if (workSegs[0] === 'open' && workSegs[1] === 'v1' && workSegs[2] === 'w' && workSegs.length === 4 && req.method === 'GET') {
+      const memberGroups = authed ? worksStore.getState().groups.map(g => g.id) : []
+      const found = worksStore.getReadableWork(workSegs[3], memberGroups)
+      return found ? sendJson(res, 200, found) : sendJson(res, 404, { error: 'not_found' })
+    }
+
     if (pathname === '/open/v1/me' && req.method === 'GET') {
       if (!authed) return sendJson(res, 401, { error: 'unauthorized' })
       return sendJson(res, 200, {
@@ -741,11 +928,21 @@ export function startMockDengxiaServer(options = {}) {
           state.mode = mode
           if (Number.isInteger(timeoutMs) && timeoutMs >= 50) state.timeoutMs = timeoutMs
         },
+        setWorksFaults(patch) {
+          worksStore.setFaults(patch)
+        },
+        configureWorks(patch) {
+          worksStore.configure(patch)
+        },
+        getWorksState() {
+          return worksStore.getState()
+        },
         reset() {
           releaseAllHolds()
           books = createSyntheticCorpus()
           hiddenBooks.clear()
           checkWindow.length = 0
+          worksStore.reset()
           state.mode = 'normal'
           state.timeoutMs = options.timeoutMs ?? 36000
           state.checkRateLimit = options.checkRateLimit ?? 60

@@ -304,10 +304,11 @@ def formal():
     if len(reins_cases) != 1422 or len(reins_replays) != len(reins_cases) or len(set(reins_replays)) != len(reins_cases):
         raise ValueError("Incomplete or duplicate liupei reins replay")
     m4 = {}
-    # Host F-12 (D-99), M15 #330 (R-77..R-81), and M15 #331 (R-82..R-86, D-118, D-119).
-    for file, cls, expected in (("admission-vectors.json", "AdmissionFormalVectorTests", 718),
-                                ("app-network-vectors.json", "AppNetworkFormalVectorTests", 87),
+    # Host F-12 (D-99), M15 #330 (R-77..R-81), M15 #331 (R-82..R-86, D-118, D-119), and M15 #340 (R-95..R-97).
+    for file, cls, expected in (("admission-vectors.json", "AdmissionFormalVectorTests", 727),
+                                ("app-network-vectors.json", "AppNetworkFormalVectorTests", 92),
                                 ("app-accounts-vectors.json", "AppAccountsFormalVectorTests", 51),
+                                ("external-publish-vectors.json", "ExternalPublishFormalVectorTests", 65),
                                 ("memory-selection-vectors.json", "MemorySelectionFormalVectorTests", 40),
                                 ("dependencies-vectors.json", "DependenciesFormalVectorTests", 459),
                                 ("developer-mode-vectors.json", "DeveloperModeFormalVectorTests", 158),
@@ -710,6 +711,13 @@ def browser():
     run(["python3","-B","build/check-results.py","manuscript-typeset.xml"])
     if len(list(ET.parse(output("manuscript-typeset.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing M15 #339 Part 2 manuscript typeset browser check")
+    # M15 #340, Host R-95..R-97, Shiye S-30..S-32 / R-23..R-24, Workbench S-99 / R-66. External publish to Dengxia: login, preflight, trusted confirm, edit-while-open, receipt, idempotency, network drop recovery & Agent refusal E2E.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "manuscript-publish.xml"),"tests/browser/manuscript-publish.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","manuscript-publish.xml"])
+    if len(list(ET.parse(output("manuscript-publish.xml")).iter("testcase"))) < 1:
+        raise ValueError("Missing M15 #340 manuscript publish browser check")
     # D-106 / F-14 / S-91..S-94 (#261). Session groups, custom tags, preferred target, top bar, @ cross-quoting,
     # pending intent, detached window, two-window STALE and broken catalog degradation on the prebuilt Host.
     run(["node","--test","--test-reporter=junit",

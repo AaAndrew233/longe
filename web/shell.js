@@ -2043,17 +2043,28 @@ function networkList(destinations) {
     meta.append('路径前缀 ',node('span',(dest.paths || []).join('、'),'mono'),
       ' · 方法 ',node('span',(dest.methods || []).join('、'),'mono'))
     body.append(head,meta)
+    if (Array.isArray(dest.requiresConfirmation) && dest.requiresConfirmation.length) {
+      head.append(node('span','含要确认路径','tag'))
+      const confMeta = node('div',null,'relationMeta')
+      confMeta.append('需受信确认 ',node('span',dest.requiresConfirmation.map(r => `${(r.methods || []).join('/')} ${r.path}`).join('；'),'mono'))
+      body.append(confMeta)
+    }
+    if (Array.isArray(dest.confirmNotice) && dest.confirmNotice.length) {
+      const noticeMeta = node('div',null,'relationMeta')
+      noticeMeta.append('发布须知：',dest.confirmNotice.join(' '))
+      body.append(noticeMeta)
+    }
     line.append(body)
     list.append(line)
   }
   return list
 }
-// R-78. Prominent upgrade/replace network widening diff requiring explicit user reconfirmation.
+// R-78, R-95. Prominent upgrade/replace network widening diff requiring explicit user reconfirmation.
 function networkWideningNote(widening) {
   const box = node('div',null,'flagNote')
   const copy = node('div')
   copy.append(node('strong','联网范围变宽，需要重新确认'),
-    node('p','新版本扩大了联网目的地、路径前缀或请求方法。取消不会改变正在运行的旧版本。'))
+    node('p','新版本扩大了联网目的地、路径前缀或请求方法，或放宽了需确认路径规则。取消不会改变正在运行的旧版本。'))
   const items = node('ul',null,'points')
   for (const d of widening.addedDestinations || []) {
     items.append(node('li','新增目的地 '+d.origin+'（'+d.id+'；路径 '+(d.paths || []).join('、')+'；方法 '+(d.methods || []).join('、')+'）'))
@@ -2063,6 +2074,9 @@ function networkWideningNote(widening) {
   }
   for (const m of widening.addedMethods || []) {
     items.append(node('li','新增请求方法 '+m.origin+'（'+m.destinationId+'）：'+(m.addedMethods || []).join('、')))
+  }
+  for (const w of widening.weakenedConfirmations || []) {
+    items.append(node('li','移除了需确认路径保护 '+w.origin+'（'+w.destinationId+'）：'+(w.removedOrWeakened || []).map(r => `${(r.methods || []).join('/')} ${r.path}`).join('；')))
   }
   if (items.childNodes.length) copy.append(items)
   box.append(icon('alert'),copy)
@@ -2566,6 +2580,11 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false,
         typesetManuscript:manuscriptId=>call('typesetManuscript',{manuscriptId}),
         revokeTypesetConsent:manuscriptId=>call('revokeTypesetConsent',{manuscriptId}),
         openTypesetSetup:(manuscriptId,mode='all')=>call('typesetSetup',{manuscriptId,mode}),
+        // M15 #340. Host-trusted external publish confirmation, unknown-outcome reconcile, group change & withdraw (never exposed to Agent).
+        publishManuscript:(manuscriptId,action='submit_and_publish')=>call('publishManuscript',{manuscriptId,action}),
+        reconcilePublish:manuscriptId=>call('reconcilePublish',{manuscriptId}),
+        changePublishGroups:manuscriptId=>call('changePublishGroups',{manuscriptId}),
+        withdrawPublish:manuscriptId=>call('withdrawPublish',{manuscriptId}),
         // M15 #333. User-triggered one-click capture of one Workbench Q&A answer into Shiye Notes via trusted Host flow.
         replayMaterial:(session,uri,acceptedSeq,open)=>call('replayMaterial',{session,uri,acceptedSeq,open}),
         captureNote:(session,answerSeq)=>call('noteCapture',{session,answerSeq}),
@@ -3327,6 +3346,29 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
         }
         return
       }
+      if (operation==='publishManuscript' || operation==='reconcilePublish' || operation==='changePublishGroups' || operation==='withdrawPublish') {
+        const isBundledShiye = app.id === 'ai.longe.shiye' && snapshot?.bundled?.some(item => item.key === target.key)
+        if (target.expired || !isBundledShiye) return reply({error:'DENIED'})
+        const manuscriptId = data.text?.manuscriptId
+        if (typeof manuscriptId !== 'string' || !/^ms_[A-Za-z0-9_-]{1,76}$/.test(manuscriptId))
+          return reply({error:'BAD_INPUT'})
+        if ((target !== active && target !== companion) || !userActed()) return reply({error:'DENIED'})
+        try {
+          if (operation === 'publishManuscript') {
+            const action = data.text?.action === 'publish_only' ? 'publish_only' : 'submit_and_publish'
+            reply({value:await handlePublishManuscript(manuscriptId, action)})
+          } else if (operation === 'reconcilePublish') {
+            reply({value:await handleReconcilePublish(manuscriptId)})
+          } else if (operation === 'changePublishGroups') {
+            reply({value:await handleChangePublishGroups(manuscriptId)})
+          } else {
+            reply({value:await handleWithdrawPublish(manuscriptId)})
+          }
+        } catch (e) {
+          reply({error:e.code || 'UNAVAILABLE', detail:typeof e.info === 'string' && e.info ? e.info : message(e.code || 'UNAVAILABLE')})
+        }
+        return
+      }
       if (operation==='openReference') {
         if (target.expired || typeof data.text !== 'string' || !data.text) return reply({error:'BAD_INPUT'})
         // R-87. Navigation follows a user's click on a page they can see; a page alone can neither steal the view nor probe installed applications.
@@ -3894,6 +3936,400 @@ async function handleRevokeTypesetConsent(manuscriptId) {
   const nextStatus = await api('shiye/typeset/revoke', { manuscriptId })
   notifyPagesTypesetChanged(manuscriptId)
   return { ok: true, status: nextStatus }
+}
+
+// M15-12 / M15-13 (#340), Host R-95..R-97, Shiye R-23..R-24. Generic Host-trusted external publish confirmation,
+// live remote group picker, verbatim manifest notice acknowledgement, edit-while-open reconfirm,
+// unknown-outcome read-only reconciliation, group change, and withdraw dialogs.
+function notifyPagesPublishChanged(manuscriptId) {
+  for (const p of pages) {
+    if (!p.expired) p.port?.postMessage({ publishChanged: { manuscriptId } })
+  }
+}
+
+function promptUnknownPublishModal(preflight) {
+  return new Promise(resolve => {
+    let settled = false
+    const finish = result => {
+      if (settled) return
+      settled = true
+      el('modal').removeEventListener('close', dismissed)
+      close()
+      resolve(result)
+    }
+    const dismissed = () => { if (!el('modal').open) finish({ ok: false, cancelled: true }) }
+    const stageText = preflight.unknownStage === 'publish' ? '上架请求' : '提交书稿'
+    const box = node('div', null, 'flagNote')
+    const copy = node('div')
+    copy.append(
+      node('strong', `上次${stageText}没有得到明确答复，结果不明`),
+      node('p', 'Longe 已阻止自动重发，避免产生重复版本。请先查询远端真实状态，再决定继续上架或重新确认。')
+    )
+    box.append(icon('alert'), copy)
+    const statusLine = node('p', '', 'note')
+    const queryBtn = button('查询远端状态', async () => {
+      queryBtn.disabled = true
+      statusLine.textContent = '正在向远端只读查询当前状态…'
+      try {
+        const reconciled = await api('publish/reconcile', { manuscriptId: preflight.manuscriptId })
+        notifyPagesPublishChanged(preflight.manuscriptId)
+        finish({ ok: true, reconciled })
+      } catch (err) {
+        statusLine.textContent = (typeof err.info === 'string' && err.info) || message(err.code) || '查询远端状态失败，请确认网络恢复后再试。'
+        queryBtn.disabled = false
+      }
+    }, 'primary')
+    const cancelBtn = button('关闭', () => finish({ ok: false, cancelled: true }), 'secondary')
+    modal('查询远端发布状态', [box, statusLine], [cancelBtn, queryBtn])
+    el('modal').addEventListener('close', dismissed)
+  })
+}
+
+function promptExternalPublishConfirmModal(preflight) {
+  return new Promise(resolve => {
+    let settled = false
+    let consumedOrSent = false
+    const finish = result => {
+      if (settled) return
+      settled = true
+      el('modal').removeEventListener('close', dismissed)
+      if (!consumedOrSent && preflight.ticketId) {
+        void api('publish/cancel', { ticketId: preflight.ticketId }).catch(() => {})
+      }
+      close()
+      resolve(result)
+    }
+    // Closing the window does not take back a request already sent, and a refusal already shown is not a cancellation.
+    let inFlight = false
+    let failure = ''
+    const dismissal = () => inFlight ? { ok: false, background: true }
+      : failure ? { ok: false, failed: true, detail: failure } : { ok: false, cancelled: true }
+    const dismissed = () => { if (!el('modal').open) finish(dismissal()) }
+
+    const modelTotal = preflight.totalParagraphs || 0
+    const modelInvolved = (preflight.modelParagraphs || 0) + (preflight.modelEditedParagraphs || 0)
+    const ratioPct = Math.round((preflight.modelRatio || 0) * 100)
+    const modelSummary = modelTotal === 0
+      ? '无段落'
+      : `共 ${modelTotal} 段：模型写 ${preflight.modelParagraphs || 0} 段、模型写经人修改 ${preflight.modelEditedParagraphs || 0} 段（模型参与 ${modelInvolved} 段，占比 ${ratioPct}%）`
+
+    const summaryRows = [
+      ['书名', preflight.title || '未命名书稿'],
+      ['署名', preflight.byline || '未填'],
+      ['卷数与字数', `${preflight.volumeCount} 卷 · ${preflight.totalChars} 字`],
+      ['目标站点', `${preflight.destinationOrigin}（${preflight.destinationId}）`],
+      ['登录账户', preflight.accountDisplayName || preflight.accountSubject || preflight.issuer],
+      ['模型写作占比', modelSummary],
+      ['书稿摘要', (preflight.manuscriptDigest || '').slice(0, 16) + '…']
+    ]
+    if (preflight.existingWorkId) {
+      summaryRows.push(['已有远端编号', `${preflight.existingWorkId}（当前第 ${preflight.existingVersion || 1} 版）`])
+    }
+    const detail = rows(summaryRows)
+
+    // Live groups checkboxes (fetched fresh from remote, never cached or inferred directLive)
+    const groupSection = node('fieldset', null, 'publishSection')
+    groupSection.append(node('legend', '发布到以下分组（实时从远端读取，是否需要审核以远端回执为准）'))
+    const groupList = node('div', null, 'publishCheckList')
+    const defaultIds = new Set(
+      (preflight.existingGroupIds && preflight.existingGroupIds.length)
+        ? preflight.existingGroupIds
+        : (preflight.groups && preflight.groups.length ? [preflight.groups[0].id] : [])
+    )
+    const groupBoxes = []
+    for (const g of preflight.groups || []) {
+      const lbl = node('label', null, 'publishCheckRow')
+      const cb = document.createElement('input')
+      cb.type = 'checkbox'
+      cb.value = String(g.id)
+      cb.checked = defaultIds.has(g.id)
+      cb.dataset.groupId = String(g.id)
+      lbl.append(cb, node('span', g.name))
+      groupBoxes.push(cb)
+      groupList.append(lbl)
+    }
+    groupSection.append(groupList)
+
+    // Verbatim manifest confirmNotice
+    const notices = Array.isArray(preflight.notice) ? preflight.notice : []
+    let noticeCb = null
+    const content = [detail, groupSection]
+    if (notices.length > 0) {
+      const noticeBox = node('div', null, 'publishNoticeBox')
+      noticeBox.append(node('strong', '发布须知'))
+      const ul = node('ul', null, 'points')
+      for (const line of notices) ul.append(node('li', line))
+      noticeBox.append(ul)
+      const ackLbl = node('label', null, 'publishCheckRow publishNoticeAck')
+      noticeCb = document.createElement('input')
+      noticeCb.type = 'checkbox'
+      noticeCb.id = 'publishNoticeCheck'
+      ackLbl.append(noticeCb, node('span', '我已阅读并确认以上发布须知'))
+      noticeBox.append(ackLbl)
+      content.push(noticeBox)
+    }
+
+    const feedbackBox = node('div', null, 'publishFeedback')
+    feedbackBox.hidden = true
+    content.push(feedbackBox)
+
+    const isPublishOnly = preflight.action === 'publish_only'
+    const submitBtn = button(isPublishOnly ? '确认补办上架' : '确认发布', async () => {
+      const chosen = groupBoxes.filter(c => c.checked).map(c => Number(c.value))
+      if (!chosen.length) return
+      submitBtn.disabled = true
+      cancelBtn.disabled = true
+      feedbackBox.hidden = false
+      feedbackBox.className = 'publishFeedback'
+      feedbackBox.textContent = isPublishOnly ? '正在向远端发送上架请求…' : '正在将书稿提交并请求上架…'
+      try {
+        consumedOrSent = true
+        inFlight = true
+        const res = await api('publish/execute', {
+          ticketId: preflight.ticketId,
+          groups: chosen,
+          noticeChecked: noticeCb ? noticeCb.checked : true
+        })
+        notifyPagesPublishChanged(preflight.manuscriptId)
+        finish({ ok: true, result: res })
+      } catch (err) {
+        inFlight = false
+        notifyPagesPublishChanged(preflight.manuscriptId)
+        cancelBtn.disabled = false
+        feedbackBox.hidden = false
+        feedbackBox.className = 'publishFeedback error'
+        if (err.code === 'PUBLISH_DRAFT_CHANGED') {
+          feedbackBox.textContent = '确认界面打开期间书稿已被改动，本次确认已作废且未发出任何请求。请点击「重新核对最新稿」重新确认。'
+          submitBtn.hidden = true
+          recheckBtn.hidden = false
+          recheckBtn.disabled = false
+        } else if (err.code === 'PUBLISH_OUTCOME_UNKNOWN') {
+          failure = '提交或上架后没有得到明确答复，结果不明，已阻止自动重发。请先查询远端状态再决定下一步。'
+          feedbackBox.textContent = failure
+          submitBtn.hidden = true
+          reconcileBtn.hidden = false
+          reconcileBtn.disabled = false
+        } else {
+          feedbackBox.textContent = (typeof err.info === 'string' && err.info) || message(err.code) || '发布未完成，请重试。'
+          if (err.code === 'PUBLISH_NOTICE_REQUIRED') {
+            consumedOrSent = false
+            syncSubmitEnabled()
+          } else {
+            failure = feedbackBox.textContent
+          }
+        }
+      }
+    }, 'primary')
+    submitBtn.id = 'publishConfirmSubmitBtn'
+
+    const recheckBtn = button('重新核对最新稿', () => finish({ ok: false, reconfirm: true }), 'primary')
+    recheckBtn.hidden = true
+
+    const reconcileBtn = button('查询远端状态', async () => {
+      reconcileBtn.disabled = true
+      feedbackBox.className = 'publishFeedback'
+      feedbackBox.textContent = '正在向远端只读查询当前状态…'
+      try {
+        const reconciled = await api('publish/reconcile', { manuscriptId: preflight.manuscriptId })
+        notifyPagesPublishChanged(preflight.manuscriptId)
+        finish({ ok: true, reconciled })
+      } catch (err) {
+        feedbackBox.className = 'publishFeedback error'
+        feedbackBox.textContent = (typeof err.info === 'string' && err.info) || message(err.code) || '查询远端状态失败，请稍后再试。'
+        reconcileBtn.disabled = false
+      }
+    }, 'primary')
+    reconcileBtn.hidden = true
+
+    const cancelBtn = button('取消', () => finish(dismissal()), 'secondary')
+
+    const syncSubmitEnabled = () => {
+      const anyGroup = groupBoxes.some(c => c.checked)
+      const noticeOk = !noticeCb || noticeCb.checked
+      submitBtn.disabled = !(anyGroup && noticeOk)
+    }
+    for (const cb of groupBoxes) cb.addEventListener('change', syncSubmitEnabled)
+    if (noticeCb) noticeCb.addEventListener('change', syncSubmitEnabled)
+    syncSubmitEnabled()
+
+    modal(isPublishOnly ? '补办上架确认' : '对外发布确认', content, [cancelBtn, recheckBtn, reconcileBtn, submitBtn])
+    el('modal').addEventListener('close', dismissed)
+  })
+}
+
+async function handlePublishManuscript(manuscriptId, action = 'submit_and_publish') {
+  while (true) {
+    const preflight = await api('publish/preflight', { manuscriptId, action })
+    if (preflight.needsLogin || preflight.needsAccountConsent) {
+      const tsStatus = await api('shiye/typeset/status', { manuscriptId })
+      const loginRes = await promptAccountConnectModal(tsStatus)
+      notifyPagesTypesetChanged(manuscriptId)
+      if (!loginRes.ok) return { ok: false, cancelled: true, status: loginRes.status || tsStatus }
+      // Logged in now: check if typeset already passed so we can continue smoothly, else inform user to typeset first.
+      try {
+        const nextPre = await api('publish/preflight', { manuscriptId, action })
+        if (!nextPre.ready) {
+          if (nextPre.unknownOutcome) return await promptUnknownPublishModal(nextPre)
+          return { ok: false, loggedInNow: true, status: loginRes.status }
+        }
+        const outcome = await promptExternalPublishConfirmModal(nextPre)
+        if (outcome.reconfirm) continue
+        return outcome
+      } catch (err) {
+        return { ok: false, loggedInNow: true, code: err.code, detail: (typeof err.info === 'string' && err.info) || message(err.code), status: loginRes.status }
+      }
+    }
+    if (preflight.unknownOutcome) {
+      return await promptUnknownPublishModal(preflight)
+    }
+    const outcome = await promptExternalPublishConfirmModal(preflight)
+    if (outcome.reconfirm) continue
+    return outcome
+  }
+}
+
+async function handleReconcilePublish(manuscriptId) {
+  const reconciled = await api('publish/reconcile', { manuscriptId })
+  notifyPagesPublishChanged(manuscriptId)
+  return { ok: true, reconciled }
+}
+
+async function handleChangePublishGroups(manuscriptId) {
+  const prep = await api('publish/groups/prepare', { manuscriptId })
+  return new Promise(resolve => {
+    let settled = false
+    let sent = false
+    const finish = result => {
+      if (settled) return
+      settled = true
+      el('modal').removeEventListener('close', dismissed)
+      if (!sent && prep.ticketId) {
+        void api('publish/cancel', { ticketId: prep.ticketId }).catch(() => {})
+      }
+      close()
+      resolve(result)
+    }
+    // Closing the window does not take back a request already sent, and a refusal already shown is not a cancellation.
+    let inFlight = false
+    let failure = ''
+    const dismissal = () => inFlight ? { ok: false, background: true }
+      : failure ? { ok: false, failed: true, detail: failure } : { ok: false, cancelled: true }
+    const dismissed = () => { if (!el('modal').open) finish(dismissal()) }
+
+    const detail = rows([
+      ['书名', prep.title || '未命名书稿'],
+      ['远端编号', prep.workId],
+      ['访问地址', prep.url],
+      ['目标站点', prep.destinationOrigin]
+    ])
+    const groupSection = node('fieldset', null, 'publishSection')
+    groupSection.append(node('legend', '选择调整后的分组（实时从远端读取）'))
+    const groupList = node('div', null, 'publishCheckList')
+    const currentSet = new Set(prep.currentGroupIds || [])
+    const boxes = []
+    for (const g of prep.groups || []) {
+      const lbl = node('label', null, 'publishCheckRow')
+      const cb = document.createElement('input')
+      cb.type = 'checkbox'
+      cb.value = String(g.id)
+      cb.checked = currentSet.has(g.id)
+      lbl.append(cb, node('span', g.name))
+      boxes.push(cb)
+      groupList.append(lbl)
+    }
+    groupSection.append(groupList)
+    const statusLine = node('p', '', 'note')
+    statusLine.hidden = true
+    const okBtn = button('确认修改分组', async () => {
+      const chosen = boxes.filter(c => c.checked).map(c => Number(c.value))
+      if (!chosen.length) return
+      okBtn.disabled = true
+      statusLine.hidden = true
+      try {
+        sent = true
+        inFlight = true
+        const result = await api('publish/groups/execute', { ticketId: prep.ticketId, groups: chosen })
+        notifyPagesPublishChanged(manuscriptId)
+        finish({ ok: true, result })
+      } catch (err) {
+        // This confirmation is spent either way; the owner starts over from the manuscript.
+        inFlight = false
+        notifyPagesPublishChanged(manuscriptId)
+        failure = (typeof err.info === 'string' && err.info) || message(err.code) || '修改分组失败。'
+        statusLine.hidden = false
+        statusLine.textContent = failure
+        cancelBtn.textContent = '关闭'
+      }
+    }, 'primary')
+    const cancelBtn = button('取消', () => finish(dismissal()), 'secondary')
+    const sync = () => { okBtn.disabled = !boxes.some(c => c.checked) }
+    for (const cb of boxes) cb.addEventListener('change', sync)
+    sync()
+    modal('修改发布分组', [detail, groupSection, statusLine], [cancelBtn, okBtn])
+    el('modal').addEventListener('close', dismissed)
+  })
+}
+
+async function handleWithdrawPublish(manuscriptId) {
+  const prep = await api('publish/withdraw/prepare', { manuscriptId })
+  return new Promise(resolve => {
+    let settled = false
+    let sent = false
+    const finish = result => {
+      if (settled) return
+      settled = true
+      el('modal').removeEventListener('close', dismissed)
+      if (!sent && prep.ticketId) {
+        void api('publish/cancel', { ticketId: prep.ticketId }).catch(() => {})
+      }
+      close()
+      resolve(result)
+    }
+    // Closing the window does not take back a request already sent, and a refusal already shown is not a cancellation.
+    let inFlight = false
+    let failure = ''
+    const dismissal = () => inFlight ? { ok: false, background: true }
+      : failure ? { ok: false, failed: true, detail: failure } : { ok: false, cancelled: true }
+    const dismissed = () => { if (!el('modal').open) finish(dismissal()) }
+
+    const detail = rows([
+      ['书名', prep.title || '未命名书稿'],
+      ['远端编号', `${prep.workId}（第 ${prep.version} 版）`],
+      ['访问地址', prep.url],
+      ['目标站点', prep.destinationOrigin]
+    ])
+    const warnBox = node('div', null, 'flagNote')
+    const warnCopy = node('div')
+    warnCopy.append(
+      node('strong', prep.isRecall ? '撤回审核申请' : '撤回已发布书稿'),
+      node('p', prep.warning || '已经被读到的收不回。')
+    )
+    warnBox.append(icon('alert'), warnCopy)
+    const statusLine = node('p', '', 'note')
+    statusLine.hidden = true
+    const okBtn = button(prep.isRecall ? '确认撤回审核' : '确认撤回下架', async () => {
+      okBtn.disabled = true
+      statusLine.hidden = true
+      try {
+        sent = true
+        inFlight = true
+        const result = await api('publish/withdraw/execute', { ticketId: prep.ticketId, confirmed: true })
+        notifyPagesPublishChanged(manuscriptId)
+        finish({ ok: true, result })
+      } catch (err) {
+        // This confirmation is spent either way; the owner starts over from the manuscript.
+        inFlight = false
+        notifyPagesPublishChanged(manuscriptId)
+        failure = (typeof err.info === 'string' && err.info) || message(err.code) || '撤回失败。'
+        statusLine.hidden = false
+        statusLine.textContent = failure
+        cancelBtn.textContent = '关闭'
+      }
+    }, 'danger')
+    const cancelBtn = button('取消', () => finish(dismissal()), 'secondary')
+    modal(prep.isRecall ? '撤回审核申请' : '撤回已发布书稿', [detail, warnBox, statusLine], [cancelBtn, okBtn])
+    el('modal').addEventListener('close', dismissed)
+  })
 }
 
 // The decision to install a bundled copy, from its preview. Null when that is no longer a first install.

@@ -93,3 +93,5 @@ import Formal.WorkbenchModulesVectors
 import Formal.MaterialCard
 import Formal.ManuscriptTypeset
 import Formal.ManuscriptTypesetVectors
+import Formal.ExternalPublish
+import Formal.ExternalPublishVectors

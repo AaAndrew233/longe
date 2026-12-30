@@ -84,11 +84,22 @@ const msIdTag = el('msIdTag')
 const msPublishedTag = el('msPublishedTag')
 const typesetBtn = el('typesetBtn')
 const typesetToggleBtn = el('typesetToggleBtn')
+const publishBtn = el('publishBtn')
 const deleteManuscriptBtn = el('deleteManuscriptBtn')
 const typesetBar = el('typesetBar')
 const typesetStatusText = el('typesetStatusText')
 const typesetLoginBtn = el('typesetLoginBtn')
 const typesetRevokeBtn = el('typesetRevokeBtn')
+const publishReceiptPanel = el('publishReceiptPanel')
+const publishStateBadge = el('publishStateBadge')
+const publishNotCurrentBadge = el('publishNotCurrentBadge')
+const publishReconcileBtn = el('publishReconcileBtn')
+const publishCompleteBtn = el('publishCompleteBtn')
+const publishRefreshBtn = el('publishRefreshBtn')
+const publishGroupsBtn = el('publishGroupsBtn')
+const publishWithdrawBtn = el('publishWithdrawBtn')
+const publishReceiptMeta = el('publishReceiptMeta')
+const publishReceiptReason = el('publishReceiptReason')
 const typesetPanel = el('typesetPanel')
 const typesetSummaryTitle = el('typesetSummaryTitle')
 const typesetStaleBadge = el('typesetStaleBadge')
@@ -135,6 +146,7 @@ let activeTypesetResult = null
 let activePreviewVolumeId = null
 let typesetPanelOpen = false
 let typesetBusy = false
+let publishBusy = false
 let draftSeq = 0
 let armedDelete = null
 
@@ -941,9 +953,114 @@ function isCurrentTypesetStale() {
   return !!(activeTypesetResult?.hasResult && (activeTypesetResult.stale || manuscriptDirty || volumeDirty))
 }
 
+function isCurrentTypesetPassed() {
+  const res = activeTypesetResult
+  return !!(res && res.hasResult && res.ok && (res.issueCount || 0) === 0 && !isCurrentTypesetStale())
+}
+
 function renderTypesetStaleOnly() {
-  if (!activeTypesetResult?.hasResult) return
-  typesetStaleBadge.hidden = !isCurrentTypesetStale()
+  if (activeTypesetResult?.hasResult) {
+    typesetStaleBadge.hidden = !isCurrentTypesetStale()
+  }
+  renderPublishControls()
+}
+
+const PUBLISH_STATE_LABELS = {
+  live: '已上架',
+  review: '审核中',
+  ready: '已提交、未上架',
+  uploading: '未提交完',
+  returned: '已退回',
+  retired: '已有更新的一版',
+  removed: '已被撤下',
+  withdrawn: '已撤回',
+  unknown: '结果不明'
+}
+
+function renderPublishControls() {
+  const ms = activeManuscript
+  if (!ms) {
+    publishBtn.disabled = true
+    publishReceiptPanel.hidden = true
+    return
+  }
+  const st = activeTypesetStatus
+  const pr = ms.publishReceipt || null
+  const loggedInAndConsented = !!(st && st.accountSignedIn && st.accountSlotConsented)
+  const isUnknown = pr?.state === 'unknown'
+
+  // Shiye R-23 / Issue #340:
+  // - If not logged in (or slot unconsented) and has volumes: clicking Publish guides directly to trusted login!
+  // - Once logged in: disabled whenever preflight has issues, is stale/unsaved, never ran, or outcome is unknown.
+  if (busy || typesetBusy || publishBusy || !volumes.length) {
+    publishBtn.disabled = true
+    publishBtn.title = !volumes.length ? '请先添加分卷' : ''
+  } else if (!loggedInAndConsented) {
+    publishBtn.disabled = false
+    publishBtn.title = '点击先登录并连接灯下账户'
+  } else if (isUnknown) {
+    publishBtn.disabled = true
+    publishBtn.title = '上次发布结果不明，请先点击「查询远端状态」'
+  } else if (!isCurrentTypesetPassed()) {
+    publishBtn.disabled = true
+    publishBtn.title = '请先通过当前稿的试排预检（无格式问题且未改动）后再发布'
+  } else {
+    publishBtn.disabled = false
+    publishBtn.title = '经宿主受信确认发布到灯下'
+  }
+  publishBtn.textContent = publishBusy ? '发布中…' : '发布到灯下'
+
+  // Local publish receipt panel (Shiye R-24, zero network calls on render)
+  publishReceiptPanel.hidden = !pr
+  if (!pr) return
+
+  const stateKey = pr.state || 'unknown'
+  publishStateBadge.dataset.state = stateKey
+  publishStateBadge.textContent = PUBLISH_STATE_LABELS[stateKey] || stateKey
+  const notCurrent = !!(pr.notCurrent || manuscriptDirty || volumeDirty)
+  publishNotCurrentBadge.hidden = !notCurrent
+
+  publishReconcileBtn.hidden = stateKey !== 'unknown'
+  publishReconcileBtn.disabled = busy || typesetBusy || publishBusy
+  publishCompleteBtn.hidden = stateKey !== 'ready' || notCurrent
+  publishCompleteBtn.disabled = busy || typesetBusy || publishBusy
+  publishRefreshBtn.hidden = stateKey === 'unknown'
+  publishRefreshBtn.disabled = busy || typesetBusy || publishBusy
+  const canManageRemote = stateKey === 'live' || stateKey === 'review'
+  publishGroupsBtn.hidden = stateKey !== 'live'
+  publishGroupsBtn.disabled = busy || typesetBusy || publishBusy
+  publishWithdrawBtn.hidden = !canManageRemote
+  publishWithdrawBtn.disabled = busy || typesetBusy || publishBusy
+
+  publishReceiptMeta.textContent = ''
+  const addMeta = (label, value, mono = false) => {
+    const item = document.createElement('span')
+    item.append(document.createTextNode(label + ' '))
+    if (mono) {
+      const c = document.createElement('code')
+      c.textContent = value
+      item.append(c)
+    } else {
+      item.append(document.createTextNode(value))
+    }
+    publishReceiptMeta.append(item)
+  }
+  if (pr.workId) addMeta('编号', pr.workId, true)
+  if (pr.version != null) addMeta('版本', `第 ${pr.version} 版`)
+  const grpNames = Array.isArray(pr.groups) && pr.groups.length
+    ? pr.groups.map(g => g.name || `#${g.id}`).join('、')
+    : '无'
+  addMeta('分组', grpNames)
+  if (pr.url) {
+    const fullUrl = pr.destinationOrigin ? `${pr.destinationOrigin}${pr.url}` : pr.url
+    addMeta('地址', fullUrl, true)
+  }
+  if (pr.publishedAt || pr.updatedAt) {
+    addMeta('记录时间', (pr.publishedAt || pr.updatedAt).replace('T', ' ').slice(0, 19))
+  }
+
+  publishReceiptReason.hidden = !pr.reason
+  publishReceiptReason.textContent = pr.reason || ''
 }
 
 function renderTypeset() {
@@ -994,6 +1111,7 @@ function renderTypeset() {
       : (isCurrentTypesetStale() ? '试排结果（不是这一稿的）' : (cnt > 0 ? `试排结果（${cnt} 处问题）` : '试排通过 · 预览'))
   }
   typesetPanel.hidden = !(hasRes && typesetPanelOpen)
+  renderPublishControls()
   if (!hasRes || !typesetPanelOpen) return
 
   const stale = isCurrentTypesetStale()
@@ -1257,8 +1375,11 @@ async function fetchManuscriptDetail(manuscriptId) {
         summary: ms.summary || '',
         coverColor: ms.coverColor || 'qingliu',
         sourceBookId: ms.sourceBookId || null,
+        digest: ms.digest || '',
         hasLastPublished: !!ms.hasLastPublished,
-        lastPublishedVersion: ms.lastPublishedVersion || null
+        lastPublishedVersion: ms.lastPublishedVersion || null,
+        lastTypeset: ms.lastTypeset || null,
+        publishReceipt: ms.publishReceipt || null
       }
       volumes = list
       return
@@ -1834,6 +1955,9 @@ async function saveAll() {
         if (activeManuscript[field] === typed[field]) activeManuscript[field] = updated.manuscript[field]
         else manuscriptDirty = true
       }
+      activeManuscript.digest = updated.manuscript.digest || activeManuscript.digest
+      activeManuscript.publishReceipt = updated.manuscript.publishReceipt || null
+      activeManuscript.lastTypeset = updated.manuscript.lastTypeset || activeManuscript.lastTypeset
       await fetchManuscripts()
     }
     if (volumeDirty && activeVolume && selectedManuscriptId) {
@@ -2201,6 +2325,131 @@ typesetRevokeBtn.onclick = async () => {
   }
 }
 
+async function refreshManuscriptAfterPublish(id) {
+  if (!id || id !== selectedManuscriptId) return
+  try {
+    const data = await ask('manuscript', { manuscriptId: id, from: 0 })
+    if (id !== selectedManuscriptId) return
+    if (data?.manuscript) activeManuscript = data.manuscript
+    await fetchTypesetStatus(id)
+  } catch { /* ignore */ }
+  renderManuscriptEditor()
+}
+
+// The confirmation window may close while the request is still on its way, or after a refusal.
+function explainUnfinished(outcome) {
+  if (outcome?.background) setStatus('窗口已关闭，但请求已经发出，仍在后台进行。稍后请刷新状态查看结果', 'dirty')
+  else if (outcome?.failed) setStatus(outcome.detail, 'error')
+  else return false
+  return true
+}
+
+publishBtn.onclick = async () => {
+  if (!activeManuscript || busy || typesetBusy || publishBusy) return
+  if (!await settled()) return
+  const id = activeManuscript?.id
+  if (!id) return
+  publishBusy = true
+  renderPublishControls()
+  try {
+    const outcome = await window.Longe.publishManuscript(id, 'submit_and_publish')
+    await refreshManuscriptAfterPublish(id)
+    if (outcome?.ok && outcome.result) {
+      setStatus(outcome.result.message || '发布已完成', 'ok')
+    } else if (outcome?.ok && outcome.reconciled) {
+      setStatus(outcome.reconciled.message || '已核对远端状态', 'ok')
+    } else if (outcome?.loggedInNow) {
+      setStatus(outcome.detail || '已登录灯下账户；请先试排通过后再发布', 'dirty')
+    } else if (!explainUnfinished(outcome) && outcome?.cancelled) {
+      setStatus('已取消发布')
+    }
+  } catch (err) {
+    setStatus(explain(err), 'error')
+    await refreshManuscriptAfterPublish(id)
+  } finally {
+    publishBusy = false
+    renderPublishControls()
+  }
+}
+
+publishCompleteBtn.onclick = async () => {
+  if (!activeManuscript || busy || typesetBusy || publishBusy) return
+  if (!await settled()) return
+  const id = activeManuscript?.id
+  if (!id) return
+  publishBusy = true
+  renderPublishControls()
+  try {
+    const outcome = await window.Longe.publishManuscript(id, 'publish_only')
+    await refreshManuscriptAfterPublish(id)
+    if (outcome?.ok && outcome.result) setStatus(outcome.result.message || '补办上架已完成', 'ok')
+    else if (!explainUnfinished(outcome) && outcome?.cancelled) setStatus('已取消补办上架')
+  } catch (err) {
+    setStatus(explain(err), 'error')
+    await refreshManuscriptAfterPublish(id)
+  } finally {
+    publishBusy = false
+    renderPublishControls()
+  }
+}
+
+async function runReconcileClick() {
+  if (!activeManuscript || busy || typesetBusy || publishBusy) return
+  const id = activeManuscript.id
+  publishBusy = true
+  setStatus('正在向灯下只读查询远端状态…')
+  renderPublishControls()
+  try {
+    const res = await window.Longe.reconcilePublish(id)
+    await refreshManuscriptAfterPublish(id)
+    setStatus(res?.reconciled?.message || '已刷新远端状态', 'ok')
+  } catch (err) {
+    setStatus(explain(err), 'error')
+  } finally {
+    publishBusy = false
+    renderPublishControls()
+  }
+}
+
+publishReconcileBtn.onclick = runReconcileClick
+publishRefreshBtn.onclick = runReconcileClick
+
+publishGroupsBtn.onclick = async () => {
+  if (!activeManuscript || busy || typesetBusy || publishBusy) return
+  const id = activeManuscript.id
+  publishBusy = true
+  renderPublishControls()
+  try {
+    const res = await window.Longe.changePublishGroups(id)
+    await refreshManuscriptAfterPublish(id)
+    if (res?.ok) setStatus(res.result?.message || '已更新发布分组', 'ok')
+    else if (!explainUnfinished(res) && res?.cancelled) setStatus('已取消修改分组')
+  } catch (err) {
+    setStatus(explain(err), 'error')
+  } finally {
+    publishBusy = false
+    renderPublishControls()
+  }
+}
+
+publishWithdrawBtn.onclick = async () => {
+  if (!activeManuscript || busy || typesetBusy || publishBusy) return
+  const id = activeManuscript.id
+  publishBusy = true
+  renderPublishControls()
+  try {
+    const res = await window.Longe.withdrawPublish(id)
+    await refreshManuscriptAfterPublish(id)
+    if (res?.ok) setStatus(res.result?.message || '已撤回发布', 'ok')
+    else if (!explainUnfinished(res) && res?.cancelled) setStatus('已取消撤回')
+  } catch (err) {
+    setStatus(explain(err), 'error')
+  } finally {
+    publishBusy = false
+    renderPublishControls()
+  }
+}
+
 newNoteBtn.onclick = async () => {
   if (!currentBook() || !await settled()) return
   bookSubTab = 'notes'
@@ -2389,6 +2638,9 @@ window.addEventListener('longe:workspace', ({ detail }) => {
         renderTypeset()
       })
     }
+  }
+  if (detail?.publishChanged && detail.publishChanged.manuscriptId === selectedManuscriptId) {
+    void refreshManuscriptAfterPublish(selectedManuscriptId)
   }
   if (detail?.reference?.kind === 'note') openPointer(detail.reference)
 })

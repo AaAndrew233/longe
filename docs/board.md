@@ -26,7 +26,7 @@
 | M12 | 原生桌面外壳、二期 NativeAOT 与性能基线 | 进行中 | 9 / 11 |
 | M13 | 团队主机与端到端远程接入 | 进行中 | 17 / 17 |
 | M14 | 选择性对齐 DeepSeek Harness v0.4 | 进行中 | 待拆分 |
-| M15 | 灯下联动：读书、笔记与书稿发布 | 进行中 | 30 / 30 |
+| M15 | 灯下联动：读书、笔记与书稿发布 | 进行中 | 36 / 36 |
 
 ## 主线
 
@@ -734,6 +734,17 @@
 | --- | --- | --- |
 | S-90 工作进程按私有目录普通文件交由宿主核对摘要代发试排 | 完成 | #339 第 2 部分（A-156 至 A-158）：Host 按文件代发（私有目录普通文件/越界/软硬链接/摘要不符一律拒收且零请求发出、发完即删临时文件）、每份书稿一次试排同意绑定 `(书稿, 目的地, 账户)` 且与外发模型授权/发布同意严格隔离、拾页关窗后台照常代发，已在 macOS arm64 通过 Lean 25 条定理/328 向量回放、`ShiyeTypesetTests` 与 `manuscript-typeset.test.mjs` 验收；真实 `dengxia.ai` 联调与 Windows 实机未验证；Linux x86_64 已在本机通过同一批单测、回放与真实 Chromium 验收。 |
 
+### host/F-23　通用对外发布与要确认路径门禁（#340）
+
+**验收通过**　M15、#340：通用对外发布受信确认、清单 `requiresConfirmation` / `confirmNotice` 门禁（阻断普通 `request` 与升级防削弱）、摘要/分组/须知绑定一致、确认开着改字作废、一次性消费与结果不明先查再决定；已通过 Lean 4 形式化门禁（`Admission.lean` 727 向量、`AppNetwork.lean` 92 向量、`ExternalPublish.lean` 16 定理/65 向量，零 `sorry` 与 18,875 条 C# 回放全通）、`ShiyePublishTests`、`RouteContractTests` 与 `manuscript-publish.test.mjs` 真实 Chromium 及亮/暗双主题截图验收（macOS arm64）；真实 `id.xnoetic.com` / 线上 `dengxia.ai` 发布联调（归 `#341` / `dengxia#96`）与 Linux/Windows 实机未验证。
+
+[场景](../semantics/host/02-scenarios.md) · [规则](../semantics/host/03-rules.md) · [进度原文](../semantics/host/progress.md)
+
+| 场景 | 状态 | 当前说明 |
+| --- | --- | --- |
+| S-91 清单标「要确认」阻断普通 `request` 与升级防削弱 | 完成 | #340　A-159、A-163：清单 `requiresConfirmation` / `confirmNotice` 准入与升级防削弱（含安装预检展示）、普通 `request` 访问四类「要确认」路径一律硬拒绝（`NETWORK_CONFIRMATION_REQUIRED` 且零请求发出），已通过 `Admission.lean` / `AppNetwork.lean` 向量回放、`ShiyePublishTests` 与 `manuscript-publish.test.mjs` 验收（macOS arm64）。 |
+| S-92 通用对外发布受信确认、改字作废、一次性消费与结果不明先查再决定 | 完成 | #340　A-160 至 A-162：通用对外发布受信确认（实时拉取分组不缓存不推断直上、展示模型占比与原样发布须知、须勾选放行）、确认开着改字作废零出网、一次性消费与幂等防重、提交后/上架后断网跨重启保留 `unknownOutcome` 零自动重发并先查远端再决定，已通过 `ExternalPublish.lean` 16 定理/65 向量回放、`ShiyePublishTests`、`manuscript-publish.test.mjs` 与亮/暗双主题目检（macOS arm64）；真实 `id.xnoetic.com` / 线上 `dengxia.ai`（归 `#341` / `dengxia#96`）与 Linux/Windows 实机未验证。 |
+
 ### shiye/F-7　收进笔记与按来源书目归类（#333）
 
 **验收通过**　#333（M15 05）收进笔记接口 `longe.note.capture@1`、宿主调用方身份注入（`Wiring.lean` 7 条定理零 `sorry` 与 285 条向量回放）、按来源书目归类、工作台入口、原处补装/补接与无痕保护已在本机 darwin-arm64 通过单测、形式化门禁与真实 Chromium 浏览器验收。
@@ -784,6 +795,18 @@
 | S-28 撤回接线作废在途调用与接线后主动询问补收 | 完成 | #337 撤回接线立即作废在途 `capture` 调用（`WIRING_ENDED`）且不再写入拾页，接线前已有旧划线与撤回重接后均在灯下主动询问一次要不要补收（确认前零静默写入）已通过 `NoteCaptureTests` 与 `highlights-capture.test.mjs` 验收。 |
 | S-29 拾页停用期间离线队列补送、满 200 条明示、身份隔离与自动化红线 | 完成 | #337 拾页停用期间三条划线留本地待送队列（不落正文）、恢复后按原次序补送无重复，满 200 条明示且保留全部旧条不丢弃，冒写他人来源书目键被拒、读不到拾页内容且零自动发模型/零自动写记忆已通过 `NoteCaptureTests` 与 `highlights-capture.test.mjs` 验收；网站/手机同步属 `xnoetic/dengxia#95`，真实线上灯下联调与 Linux/Windows 实机未验证。 |
 
+### shiye/F-12　发布到灯下：登录、预检、受信确认与回执（#340）
+
+**验收通过**　#340（M15 12）发布到灯下：未登录点发布先引导登录、试排预检门禁、普通 `request` 硬拒、通用对外发布受信确认（含 M15-14 模型写作占比与清单原样须知）、本地回执存拾页不写会话轨迹、发布后改稿即标「发布的不是当前稿」、同稿再发幂等防重、提交后/上架后断网零自动重发先查再决定、改分组与撤回（明示「已经被读到的收不回。」），已在 macOS arm64 通过 Lean 形式化门禁、`dengxia-mock.test.mjs`、`ShiyePublishTests`、`manuscript-publish.test.mjs` 与亮/暗双主题截图目检；真实 `id.xnoetic.com` / 线上 `dengxia.ai` 联调（归 `#341` / `dengxia#96`）与 Linux/Windows 实机未验证。
+
+[场景](../semantics/shiye/02-scenarios.md) · [规则](../semantics/shiye/03-rules.md) · [进度原文](../semantics/shiye/progress.md)
+
+| 场景 | 状态 | 当前说明 |
+| --- | --- | --- |
+| S-30 登录引导、预检门禁与对外发布受信确认 | 完成 | #340　A-69 至 A-72：未登录点发布先走登录引导、试排未通过或有预检问题时「发布到灯下」禁用、拾页页面普通 `request` 调四类发布路径均被硬拒、确认弹窗展示书名/署名/卷数字数/实时分组/模型占比与原样发布须知、确认开着改一字作废重确认，已通过 `ShiyePublishTests` 与 `manuscript-publish.test.mjs` 验收（macOS arm64）。 |
+| S-31 发布回执留存拾页、发布后改稿标注、幂等防重与结果不明恢复 | 完成 | #340　A-73 至 A-75：发布回执（编号、版本、状态、分组、`/w/<id>`）仅存拾页并更新 `lastPublished`（不写会话轨迹）、改稿即标「发布的不是当前稿」、同稿再发幂等无重复版本、提交后与上架后断网持久化结果不明且零自动重发并先查远端再补办上架或收尾，已通过 `ShiyePublishTests` 与 `manuscript-publish.test.mjs` 验收（macOS arm64）；真实线上 `dengxia.ai`（归 `#341` / `dengxia#96`）与 Linux/Windows 实机未验证。 |
+| S-32 改分组、撤回与按需刷新远端状态 | 完成 | #340　A-76、A-77：在拾页中经同一套受信确认完成改分组与撤回（弹窗明示「已经被读到的收不回。」）、按需手动刷新远端状态且打开零自动联网，已通过 `ShiyePublishTests`、`manuscript-publish.test.mjs` 与亮/暗双主题截图目检（macOS arm64）。 |
+
 ### skills/F-4　随附库内技能（#339）
 
 **验收通过**　#339 随附库内技能「灯下排版」（`dengxia-typeset`），默认启用、零私有目录预写、不硬编码灯下格式规则、可开关、重名保留并已在工作台 `/` 与真实浏览器流程中通过验收（macOS arm64）。
@@ -813,6 +836,16 @@
 | 场景 | 状态 | 当前说明 |
 | --- | --- | --- |
 | S-98 Agent 使用灯下排版技能试排书稿、原处补齐同意与登录并在依据中留痕格式版本 | 完成 | #339 第 2 部分 / F-17　工作台 `typeset_manuscript` 工具、书稿写入授权 + 试排同意双重门禁、一轮 20 次上限与停止响应、差异卡接受后自动复试、缺条件原处补齐按钮与格式版本依据记录均已通过 `ManuscriptTypesetAgentTests` 与 `manuscript-typeset.test.mjs` 真实 Chromium 验收；真实 `dengxia.ai` 与真实在线模型未验证。 |
+
+### workbench/F-18　书稿发布红线（M15-13，#340）
+
+**验收通过**　M15、#340：书稿发布红线（M15-13），Agent 绝无对外发布工具也无一次性发布许可，即便完全访问档位叠加读写授权与试排同意、已通过试排的书稿同样发不出去，回执仅存拾页不写会话轨迹；已通过 `ExternalPublish.lean` 形式化证明、`ManuscriptTypesetAgentTests` 与 `manuscript-publish.test.mjs` 真实 Chromium 验收（macOS arm64；真实在线模型与 Linux/Windows 实机未验证）。
+
+[场景](../semantics/workbench/02-scenarios.md) · [规则](../semantics/workbench/03-rules.md) · [进度原文](../semantics/workbench/progress.md)
+
+| 场景 | 状态 | 当前说明 |
+| --- | --- | --- |
+| S-99 Agent 绝无发布工具，已同意试排的书稿同样发不出去 | 完成 | #340 / F-18：Agent 绝无发布/改分组/撤回工具与无一次性发布许可（M15-13），完全访问档位 + 书稿读写授权 + 已同意并试排通过的书稿下伪造发布工具调用被拒且零出网请求，回执只存拾页不写会话轨迹，已通过 `ExternalPublish.lean`、`ManuscriptTypesetAgentTests` 与 `manuscript-publish.test.mjs` 验收（macOS arm64）。 |
 
 ## M1 的 GitHub 任务
 

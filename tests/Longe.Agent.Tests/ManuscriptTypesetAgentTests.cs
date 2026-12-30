@@ -80,10 +80,10 @@ public sealed class ManuscriptTypesetAgentTests : IDisposable
         }
     }
 
-    private sealed class SwitchableModel : IModel
+    private sealed class SwitchableModel(bool dialogue = false) : IModel
     {
         public Func<Turn, Completion> Respond { get; set; } = _ => Comp("ok");
-        public ModelProfile Profile { get; } = new("practice", "测试模型", "本机", false, 262144, 16384, true, 200 * 1024);
+        public ModelProfile Profile { get; } = new("practice", "测试模型", "本机", false, 262144, 16384, true, 200 * 1024, Dialogue: dialogue);
         public Task<Completion> BeginAsync(Turn turn, Action<string> onText, CancellationToken token)
         {
             var c = Respond(turn);
@@ -97,7 +97,7 @@ public sealed class ManuscriptTypesetAgentTests : IDisposable
         Elem(desk.Invoke(operation, Elem(input), trusted));
     private static Completion Comp(string text, params ToolCall[] calls) => new(text, calls, new(10, 5));
 
-    private AgentDesk CreateDesk(MockBridge bridge, IModel model)
+    private AgentDesk CreateDesk(MockBridge bridge, IModel model, bool workspaceTools = false)
     {
         var binding = new DeskBinding(
             "ai.longe.workbench@" + new string('1', 64),
@@ -107,7 +107,7 @@ public sealed class ManuscriptTypesetAgentTests : IDisposable
         {
             ExternalResources = bridge
         };
-        return new AgentDesk(binding, [model], workspaceTools: false);
+        return new AgentDesk(binding, [model], workspaceTools: workspaceTools);
     }
 
     private static string CreateSession(AgentDesk desk)
@@ -183,7 +183,7 @@ public sealed class ManuscriptTypesetAgentTests : IDisposable
     {
         var bridge = new MockBridge();
         var model = new SwitchableModel();
-        await using var desk = CreateDesk(bridge, model);
+        await using var desk = CreateDesk(bridge, model, workspaceTools: true);
         var session = CreateSession(desk);
 
         // Read-only grant ONLY: typeset_manuscript must NOT be offered and must be rejected if invoked.
@@ -243,7 +243,7 @@ public sealed class ManuscriptTypesetAgentTests : IDisposable
                 ErrorMessage: "未登录灯下账户，请先登录。"))
         };
         var model = new SwitchableModel();
-        await using var desk = CreateDesk(bridge, model);
+        await using var desk = CreateDesk(bridge, model, workspaceTools: true);
         var session = CreateSession(desk);
         await GrantWriteAsync(desk, bridge, session, "ms_demo_01");
 
@@ -292,5 +292,68 @@ public sealed class ManuscriptTypesetAgentTests : IDisposable
         Call(desk, "stop", new { session, task = runningSnap.GetProperty("task").GetString()! });
         await WaitIdleAsync(desk, session);
         Assert.Equal(callsBeforeWait, bridge.TypesetCalls);
+    }
+
+    /// <summary>M15-13 (#340), Workbench R-66. Even when a manuscript has full read+write grants, typeset consent,
+    /// and a passing typeset check, the Agent is NEVER exposed any publish/groups/withdraw tool and any forged
+    /// publish tool call is refused with zero side effects.</summary>
+    [Fact]
+    public async Task R66_AgentNeverHasPublishToolEvenWithWriteGrantAndPassedTypeset()
+    {
+        var bridge = new MockBridge
+        {
+            OnTypeset = (msId, _, _, _) => Task.FromResult(new ExternalManuscriptTypesetResult(
+                Ok: true, ManuscriptId: msId, ManuscriptDigest: "msd1",
+                FormatVersion: "fmt-2026-12-30", FormatMarkdown: "# 格式说明",
+                CheckedAt: "2026-12-30T00:00:00Z", DestinationOrigin: "https://dengxia.ai",
+                Issues: []))
+        };
+        var model = new SwitchableModel(dialogue: true);
+        await using var desk = CreateDesk(bridge, model, workspaceTools: true);
+        var session = CreateSession(desk);
+        await GrantReadAsync(desk, bridge, session, "ms_demo_01");
+        await GrantWriteAsync(desk, bridge, session, "ms_demo_01");
+
+        // Switch session access mode to full ("完全访问") to prove even highest access mode exposes ZERO publish tools!
+        var snap = Call(desk, "snapshot", new { session, after = 0 });
+        Call(desk, "access", new { session, expected = snap.GetProperty("seq").GetInt64(), mode = "full" }, true);
+
+        var step = 0;
+        var forgedOutputs = new List<string>();
+        model.Respond = turn =>
+        {
+            step++;
+            // Assert NO tool name contains publish, withdraw, or change_groups!
+            Assert.DoesNotContain(turn.Tools, t =>
+                t.Contains("publish", StringComparison.OrdinalIgnoreCase) ||
+                t.Contains("withdraw", StringComparison.OrdinalIgnoreCase) ||
+                t.Contains("groups", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains("typeset_manuscript", turn.Tools);
+
+            if (step == 1)
+                return Comp("", new ToolCall("ts_ok", "typeset_manuscript", "{\"manuscriptId\":\"ms_demo_01\"}"));
+            if (step == 2)
+                return Comp("", new ToolCall("forged_pub", "publish_manuscript", "{\"manuscriptId\":\"ms_demo_01\",\"groups\":[1]}"));
+            if (step == 3)
+            {
+                forgedOutputs.Add(turn.Messages.Last(m => m.Role == "tool").Content);
+                return Comp("", new ToolCall("forged_wdr", "withdraw_manuscript", "{\"manuscriptId\":\"ms_demo_01\"}"));
+            }
+            forgedOutputs.Add(turn.Messages.Last(m => m.Role == "tool").Content);
+            return Comp("试排已通过，可以由你在拾页界面手动点击「发布到灯下」完成确认与发布。");
+        };
+
+        Submit(desk, session, "帮我把这份书稿直接发布到灯下");
+        await WaitIdleAsync(desk, session);
+
+        Assert.Equal(1, bridge.TypesetCalls);
+        Assert.Equal(2, forgedOutputs.Count);
+        Assert.All(forgedOutputs, msg => Assert.True(
+            msg.Contains("未知", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("unknown", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("不可用", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("DENIED", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("不允许", StringComparison.OrdinalIgnoreCase),
+            "Unexpected forged publish tool reply: " + msg));
     }
 }

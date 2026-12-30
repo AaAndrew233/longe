@@ -249,6 +249,8 @@ import Formal
 #print axioms Formal.Admission.added_dest_is_widened
 #print axioms Formal.Admission.added_method_is_widened
 #print axioms Formal.Admission.widened_path_is_widened
+#print axioms Formal.Admission.accepted_confirm_rules_valid
+#print axioms Formal.Admission.weakened_confirm_rule_is_widened
 #print axioms Formal.Admission.accepted_accounts_formed
 #print axioms Formal.Admission.accepted_account_audience_matches_dest
 #print axioms Formal.Admission.bundled_never_account_loopback
@@ -1046,3 +1048,22 @@ import Formal
 #print axioms Formal.ManuscriptTypeset.inactive_app_never_sends
 #print axioms Formal.ManuscriptTypeset.allow_iff_all_guards_hold
 #print axioms Formal.ManuscriptTypeset.edit_marks_old_result_stale
+
+-- M15-12 / M15-13 (#340) External Publish Confirmation Gate, Binding Consistency, One-Time Consume & Unknown-Outcome Query-First Recovery (Host R-95, R-96, R-97, Shiye R-23, R-24, Workbench R-66)
+#print axioms Formal.AppNetwork.confirmation_required_never_admitted
+#print axioms Formal.ExternalPublish.ordinary_request_never_sends_confirmed
+#print axioms Formal.ExternalPublish.agent_tool_never_sends
+#print axioms Formal.ExternalPublish.typeset_consent_never_sends_confirmed
+#print axioms Formal.ExternalPublish.no_confirmation_never_sends
+#print axioms Formal.ExternalPublish.unconfirmed_pending_never_sends
+#print axioms Formal.ExternalPublish.unchecked_notice_never_sends
+#print axioms Formal.ExternalPublish.allow_implies_exact_confirmed_binding
+#print axioms Formal.ExternalPublish.edit_while_open_invalidates_confirmation
+#print axioms Formal.ExternalPublish.confirm_with_changed_digest_rejects_and_invalidates
+#print axioms Formal.ExternalPublish.step2_publish_matches_confirmed_digest_and_groups
+#print axioms Formal.ExternalPublish.step_preserves_wellFormed
+#print axioms Formal.ExternalPublish.run_preserves_wellFormed
+#print axioms Formal.ExternalPublish.consumed_ticket_never_resubmits
+#print axioms Formal.ExternalPublish.unknown_outcome_blocks_all_sends
+#print axioms Formal.ExternalPublish.query_remote_is_readonly_and_settles
+#print axioms Formal.ExternalPublish.edit_after_confirm_preserves_ticket_and_marks_not_current

@@ -72,6 +72,15 @@
 | A-66 | 试排通过或列出问题后，改动书稿任意一个字（正文、分卷标题或书稿头信息），旧试排结果立即标明「不是这一稿的」。 | `ShiyeTypesetTests` + `tests/browser/manuscript-typeset.test.mjs` |
 | A-67 | 试排预览片段与假灯下服务阅读片段里的同一段正文逐字一致（明注对着本机假服务，真实 `dengxia.ai` 标「未验证」）；向假服务开启恶意片段模式时，拾页预览区经 `web/fragment-sanitizer.js` 白名单清洗后零脚本执行、零 `window.Longe` 桥调用、零样式篡改。 | `tests/dengxia-mock.test.mjs` + `tests/browser/manuscript-typeset.test.mjs` |
 | A-68 | 未登录灯下账户时能新建与编辑书稿但不能试排，界面与 Agent 均清晰说明缺什么并给出原处登录入口；真实浏览器网络监听证实打开书稿、切换分卷与编辑全程零外部请求、零自动模型任务；试排同意永远不能触发发布。 | `ShiyeTypesetTests` + `tests/browser/manuscript-typeset.test.mjs` |
+| A-69 | 语义包（宿主 `T-102..T-104`、`F-23`、`S-91..S-92`、`R-95..R-97`、`A-159..A-163`，拾页 `T-27..T-28`、`F-12`、`S-30..S-32`、`R-23..R-24`、`A-69..A-77`，工作台 `F-18`、`S-99`、`R-66`）、Lean 模型（`Admission`、`AppNetwork`、`ExternalPublish` 零 `sorry`、过公理审计）与全量 C# 向量回放齐备通过。 | `formal/gate/formal-gate.sh` + `ExternalPublishFormalVectorTests` |
+| A-70 | 未登录点「发布到灯下」先进入宿主受信登录界面；登录后预检有问题（未试排、试排未通过或改字后试排过时）时「发布到灯下」按钮不可用且宿主预检拒绝；打开已发布书稿全程零网络请求。 | `ShiyePublishTests` + `tests/browser/manuscript-publish.test.mjs` |
+| A-71 | 拾页页面直接经 `window.Longe.request` 调用提交、上架、改分组、撤回任一标了「要确认」的路径均被宿主硬拒绝（`NETWORK_CONFIRMATION_REQUIRED`），假灯下服务收到请求数为 0；令牌严格由宿主盲注入，不经应用页。 | `ShiyePublishTests` + `AppNetworkTests` + `tests/browser/manuscript-publish.test.mjs` |
+| A-72 | 确认界面展示书名、署名、卷数、字数、实时查得的分组（不缓存不推断）、模型写作段落数/比例（M15-14）与清单原样发布须知（未勾选不可发布）；确认界面开着时改动书稿任一字，点发布被拒（`PUBLISH_DRAFT_CHANGED`）并要求重新确认，零出站请求。 | `ShiyePublishTests` + `tests/browser/manuscript-publish.test.mjs` |
+| A-73 | 发布成功后拾页本地留有回执（编号、版本、摘要、状态、分组、地址 `/w/<id>` 与日期）并更新 `lastPublished`，工作台会话轨迹不另记；确认以后改稿不影响已发版本且拾页标明「发布的不是当前稿」；同一份内容再发一次，假服务没有多出一版；整份超 1 MiB 拒绝不拆分。 | `ShiyePublishTests` + `tests/dengxia-mock.test.mjs` + `tests/browser/manuscript-publish.test.mjs` |
+| A-74 | 分别在新建书稿提交后、既有书稿提交后与请求上架后断网（故障注入）：宿主记录结果不明（`PUBLISH_OUTCOME_UNKNOWN`）且绝不自动重发；对方答复 5xx、确认后关窗同样如此，换了账户时不查也不清这条记录；恢复后点「查询远端状态」先查灯下书稿/版本再决定收尾、补办第二步上架或重新确认，假服务无重复提交。 | `ShiyePublishTests` + `tests/browser/manuscript-publish.test.mjs` |
+| A-75 | 已上架书稿可经宿主受信确认完成「改分组」（实时查分组）与「撤回」（确认界面写明「已经被读到的收不回」），并支持按需「刷新状态」更新退回/被撤下理由与状态；亮/暗双主题真实浏览器截图目检无重叠溢出。 | `ShiyePublishTests` + `tests/browser/manuscript-publish.test.mjs` |
+| A-76 | 让工作台 Agent「帮我发布」（包括已获写入授权且已同意试排、试排通过的书稿），Agent 无发布工具也无一次性发布许可，发不出去且假灯下服务收到发布请求数为 0（M15-13）。 | `ManuscriptTypesetAgentTests` + `ShiyePublishTests` + `tests/browser/manuscript-publish.test.mjs` |
+| A-77 | 对着真实 `id.xnoetic.com` 与线上灯下开放接口发布（分组内读者看得到、组外读者得到和不存在一样的页面）：本机无线上联调环境时诚实标「未验证」，归 `#341` / `dengxia#96`。 | 实机线上联调（本机标「未验证」） |
 
 ## 明确未覆盖（留给后续 M6 / M15 任务）
 

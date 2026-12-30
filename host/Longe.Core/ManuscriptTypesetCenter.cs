@@ -260,6 +260,7 @@ public sealed partial class ApplicationCenter
 
     internal void InvalidateManuscriptTypesetConsentsByApp(string appKey, string? slotId = null)
     {
+        InvalidatePendingPublishTicketsByApp(appKey);
         lock (typesetConsentGate)
         {
             if (!typesetConsentsReadable) return;
@@ -274,6 +275,7 @@ public sealed partial class ApplicationCenter
 
     internal void InvalidateManuscriptTypesetConsentsByAccount(string issuer, string clientId)
     {
+        InvalidatePendingPublishTicketsByAccount(issuer, clientId);
         lock (typesetConsentGate)
         {
             if (!typesetConsentsReadable) return;

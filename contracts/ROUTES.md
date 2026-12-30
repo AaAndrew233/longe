@@ -6,8 +6,8 @@
 
 | 指标 | 数量 |
 | --- | ---: |
-| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 189 |
-| 已配 `// route:` 契约注解 | 189 |
+| 运行时自省实时路由总数（HTTP / 静态资源 / NDJSON / WebSocket） | 197 |
+| 已配 `// route:` 契约注解 | 197 |
 | 未覆盖实时路由 | 0 |
 | 过期注解（代码已移除） | 0 |
 | `/api/wiring/follow` WebSocket 帧协议条目 | 12 |
@@ -82,6 +82,14 @@
 | `POST` | `/api/preferences/instructions-folder` | Preferences & Rail | `covered` |
 | `POST` | `/api/preview` | Host & Apps | `covered` |
 | `GET` | `/api/previous` | Host & Apps | `covered` |
+| `POST` | `/api/publish/cancel` | External Publish (R-95..R-97) | `covered` |
+| `POST` | `/api/publish/execute` | External Publish (R-95..R-97) | `covered` |
+| `POST` | `/api/publish/groups/execute` | External Publish (R-95..R-97) | `covered` |
+| `POST` | `/api/publish/groups/prepare` | External Publish (R-95..R-97) | `covered` |
+| `POST` | `/api/publish/preflight` | External Publish (R-95..R-97) | `covered` |
+| `POST` | `/api/publish/reconcile` | External Publish (R-95..R-97) | `covered` |
+| `POST` | `/api/publish/withdraw/execute` | External Publish (R-95..R-97) | `covered` |
+| `POST` | `/api/publish/withdraw/prepare` | External Publish (R-95..R-97) | `covered` |
 | `GET` | `/api/rail` | Preferences & Rail | `covered` |
 | `POST` | `/api/rail` | Preferences & Rail | `covered` |
 | `GET` | `/api/rail/groups` | Preferences & Rail | `covered` |
