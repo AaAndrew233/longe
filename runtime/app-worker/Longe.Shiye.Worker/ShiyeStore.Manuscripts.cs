@@ -1619,7 +1619,11 @@ internal sealed partial class ShiyeStore
             var ms = LoadManuscriptRequired(index, manuscriptId);
             var currentDigest = ManuscriptDigest(ms);
             ms.PublishReceipt = clear ? null : incoming;
-            if (updateLastPublished && incoming != null)
+            // Only the text in hand is known. If it was edited after this submission, an earlier snapshot of that very
+            // submission stays, and the new text must not be filed under the published digest.
+            if (updateLastPublished && incoming != null &&
+                (string.IsNullOrEmpty(incoming.ManuscriptDigest) ||
+                 string.Equals(incoming.ManuscriptDigest, currentDigest, StringComparison.Ordinal)))
             {
                 ms.LastPublished = new PublishedManuscriptDoc
                 {

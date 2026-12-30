@@ -55,7 +55,13 @@ public sealed class ShiyePublishTests : IDisposable
         public bool DropAfterFinish { get; set; }
         public bool DropAfterCreate { get; set; }
         public bool DropAfterPublish { get; set; }
+        public bool DropBeforeCreate { get; set; }
         public int? FailPublishStatus { get; set; }
+        public int? FailCreateStatus { get; set; }
+        public int? FailUploadStatus { get; set; }
+        public TaskCompletionSource? HoldUpload { get; set; }
+        public TaskCompletionSource UploadReached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public string Subject { get; set; } = "pub-author-1";
 
         private readonly Dictionary<string, (string ClientId, string RedirectUri, string Challenge)> codes = new(StringComparer.Ordinal);
         private readonly HashSet<string> validTokens = new(StringComparer.Ordinal);
@@ -69,6 +75,7 @@ public sealed class ShiyePublishTests : IDisposable
         {
             public required string Id { get; init; }
             public required string ClientKey { get; init; }
+            public string CreatedAt { get; } = DateTimeOffset.UtcNow.ToString("O");
             public List<long> Groups { get; set; } = [];
             public int? LiveVersion { get; set; }
             public int? ReviewVersion { get; set; }
@@ -81,10 +88,11 @@ public sealed class ShiyePublishTests : IDisposable
             public required string Digest { get; init; }
             public required string Title { get; init; }
             public required string Byline { get; init; }
-            public string State { get; set; } = "draft";
+            public string State { get; set; } = "uploading";
             public Dictionary<string, string> ManifestVols { get; } = new(StringComparer.Ordinal);
             public Dictionary<string, string> UploadedVols { get; } = new(StringComparer.Ordinal);
             public long[] AskedGroups { get; set; } = [];
+            public string Note { get; set; } = "";
         }
 
         public List<WorkRecord> Works { get; } = [];
@@ -117,6 +125,28 @@ public sealed class ShiyePublishTests : IDisposable
                 .Select(v => $"{v.GetProperty("volume").GetString()}:{v.GetProperty("title").GetString()}:{v.GetProperty("digest").GetString()}")
                 .ToArray();
             return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{title}|{byline}|{string.Join(",", vols)}")));
+        }
+
+        private static Task RefuseAsync(HttpContext ctx, int status, string error, string message)
+        {
+            ctx.Response.StatusCode = status;
+            return ctx.Response.WriteAsJsonAsync(new { error, message });
+        }
+
+        private static async Task<bool> RefuseManifestAsync(HttpContext ctx, JsonElement root)
+        {
+            // The real service only takes the subject of an existing classic, or none.
+            if ((root.TryGetProperty("subject", out var s) ? s.GetString() : "") is { Length: > 0 })
+            {
+                await RefuseAsync(ctx, 400, "invalid_subject", "没有这个分类");
+                return true;
+            }
+            if (root.TryGetProperty("clientKey", out var ck) && !Guid.TryParse(ck.GetString(), out _))
+            {
+                await RefuseAsync(ctx, 400, "invalid_client_key", "clientKey 必须是 GUID");
+                return true;
+            }
+            return false;
         }
 
         private void MapRoutes(WebApplication app)
@@ -160,7 +190,7 @@ public sealed class ShiyePublishTests : IDisposable
                         token_type = "Bearer",
                         expires_in = 600,
                         scope = "openid offline_access dengxia:works",
-                        sub = "pub-author-1",
+                        sub = Subject,
                         name = "测试著者",
                         approved_resources = new[] { "https://dengxia.ai" }
                     });
@@ -175,7 +205,7 @@ public sealed class ShiyePublishTests : IDisposable
                         token_type = "Bearer",
                         expires_in = 600,
                         scope = "dengxia:works",
-                        sub = "pub-author-1",
+                        sub = Subject,
                         name = "测试著者",
                         approved_resources = new[] { "https://dengxia.ai" }
                     });
@@ -231,7 +261,6 @@ public sealed class ShiyePublishTests : IDisposable
                         {
                             id = w.Id,
                             url = "/w/" + w.Id,
-                            clientKey = w.ClientKey,
                             title = latest.Title,
                             byline = latest.Byline,
                             liveVersion = w.LiveVersion,
@@ -239,7 +268,8 @@ public sealed class ShiyePublishTests : IDisposable
                             latestVersion = latest.Version,
                             latestState = latest.State,
                             latestDigest = latest.Digest,
-                            groups = w.Groups.Select(gid => new { id = gid, name = groups.First(x => x.Id == gid).Name }).ToArray()
+                            groups = w.Groups.Select(gid => new { id = gid, name = groups.First(x => x.Id == gid).Name }).ToArray(),
+                            createdAt = w.CreatedAt
                         };
                     }).ToArray()
                 });
@@ -255,17 +285,18 @@ public sealed class ShiyePublishTests : IDisposable
                 {
                     id = w.Id,
                     url = "/w/" + w.Id,
-                    clientKey = w.ClientKey,
                     liveVersion = w.LiveVersion,
                     reviewVersion = w.ReviewVersion,
                     groups = w.Groups.Select(gid => new { id = gid, name = groups.First(x => x.Id == gid).Name }).ToArray(),
-                    versions = w.Versions.Select(v => new
+                    // Newest first, like the real service.
+                    versions = w.Versions.AsEnumerable().Reverse().Select(v => new
                     {
                         version = v.Version,
                         digest = v.Digest,
                         title = v.Title,
                         byline = v.Byline,
                         state = v.State,
+                        note = v.Note,
                         askedGroups = v.AskedGroups
                     }).ToArray()
                 });
@@ -275,15 +306,24 @@ public sealed class ShiyePublishTests : IDisposable
             {
                 if (!IsAuth(ctx.Request)) { ctx.Response.StatusCode = 401; return; }
                 CreateWorkCalls++;
+                if (FailCreateStatus is { } createStatus)
+                {
+                    FailCreateStatus = null;
+                    ctx.Response.StatusCode = createStatus;
+                    await ctx.Response.WriteAsJsonAsync(new { error = "refused", message = "测试用的明确说明" });
+                    return;
+                }
+                if (DropBeforeCreate) { DropBeforeCreate = false; ctx.Abort(); return; }
                 using var doc = await JsonDocument.ParseAsync(ctx.Request.Body);
                 var root = doc.RootElement;
+                if (await RefuseManifestAsync(ctx, root)) return;
                 if (root.TryGetProperty("model", out var mEl)) LastModelDecl = mEl.Clone();
                 var ck = root.GetProperty("clientKey").GetString() ?? "";
                 var digest = ComputeDigest(root);
                 var existing = Works.FirstOrDefault(x => x.ClientKey == ck);
                 if (existing != null)
                 {
-                    var v = existing.Versions.FirstOrDefault(x => x.Digest == digest) ?? existing.Versions[^1];
+                    var v = existing.Versions.First(x => x.Version == 1);
                     var miss = v.ManifestVols.Keys.Where(k => !v.UploadedVols.ContainsKey(k)).ToArray();
                     if (DropAfterCreate) { DropAfterCreate = false; ctx.Abort(); return; }
                     await ctx.Response.WriteAsJsonAsync(new { work = existing.Id, version = v.Version, digest = v.Digest, state = v.State, missing = miss, url = "/w/" + existing.Id });
@@ -303,18 +343,19 @@ public sealed class ShiyePublishTests : IDisposable
                 rec.Versions.Add(ver);
                 Works.Add(rec);
                 if (DropAfterCreate) { DropAfterCreate = false; ctx.Abort(); return; }
-                ctx.Response.StatusCode = 201;
-                await ctx.Response.WriteAsJsonAsync(new { work = wid, version = 1, digest, state = "draft", missing = ver.ManifestVols.Keys.ToArray(), url = "/w/" + wid });
+                await ctx.Response.WriteAsJsonAsync(new { work = wid, version = 1, digest, state = "uploading", missing = ver.ManifestVols.Keys.ToArray(), url = "/w/" + wid });
             });
 
             app.MapPost("/open/v1/works/{work}/versions", async (string work, HttpContext ctx) =>
             {
                 if (!IsAuth(ctx.Request)) { ctx.Response.StatusCode = 401; return; }
                 CreateVersionCalls++;
+                if (DropBeforeCreate) { DropBeforeCreate = false; ctx.Abort(); return; }
                 var w = Works.FirstOrDefault(x => x.Id == work);
                 if (w == null) { ctx.Response.StatusCode = 404; return; }
                 using var doc = await JsonDocument.ParseAsync(ctx.Request.Body);
                 var root = doc.RootElement;
+                if (await RefuseManifestAsync(ctx, root)) return;
                 if (root.TryGetProperty("model", out var mEl)) LastModelDecl = mEl.Clone();
                 var digest = ComputeDigest(root);
                 var existing = w.Versions.FirstOrDefault(v => v.Digest == digest);
@@ -324,9 +365,16 @@ public sealed class ShiyePublishTests : IDisposable
                     await ctx.Response.WriteAsJsonAsync(new { work = w.Id, version = existing.Version, digest = existing.Digest, state = existing.State, missing = miss, url = "/w/" + w.Id });
                     return;
                 }
+                var latest = w.Versions.LastOrDefault();
+                if (latest != null && (root.TryGetProperty("base", out var b) ? b.GetString() : null) != latest.Digest)
+                {
+                    await RefuseAsync(ctx, 409, "conflict", "base 摘要不是最新一版");
+                    return;
+                }
+                w.Versions.RemoveAll(v => v.State == "uploading");
                 var ver = new VersionRecord
                 {
-                    Version = w.Versions.Count + 1,
+                    Version = (latest?.Version ?? 0) + 1,
                     Digest = digest,
                     Title = root.GetProperty("title").GetString() ?? "",
                     Byline = root.GetProperty("byline").GetString() ?? ""
@@ -334,14 +382,20 @@ public sealed class ShiyePublishTests : IDisposable
                 foreach (var v in root.GetProperty("volumes").EnumerateArray())
                     ver.ManifestVols[v.GetProperty("volume").GetString()!] = v.GetProperty("digest").GetString()!;
                 w.Versions.Add(ver);
-                ctx.Response.StatusCode = 201;
-                await ctx.Response.WriteAsJsonAsync(new { work = w.Id, version = ver.Version, digest, state = "draft", missing = ver.ManifestVols.Keys.ToArray(), url = "/w/" + w.Id });
+                if (DropAfterCreate) { DropAfterCreate = false; ctx.Abort(); return; }
+                await ctx.Response.WriteAsJsonAsync(new { work = w.Id, version = ver.Version, digest, state = "uploading", missing = ver.ManifestVols.Keys.ToArray(), url = "/w/" + w.Id });
             });
 
             app.MapPut("/open/v1/works/{work}/versions/{verNum:int}/volumes/{slug}", async (string work, int verNum, string slug, HttpRequest req) =>
             {
                 if (!IsAuth(req)) return Results.Unauthorized();
                 UploadVolumeCalls++;
+                if (HoldUpload is { } hold) { UploadReached.TrySetResult(); await hold.Task; }
+                if (FailUploadStatus is { } uploadStatus)
+                {
+                    FailUploadStatus = null;
+                    return Results.Json(new { error = "invalid_format", message = "分卷没有通过格式检查" }, statusCode: uploadStatus);
+                }
                 var w = Works.FirstOrDefault(x => x.Id == work);
                 var v = w?.Versions.FirstOrDefault(x => x.Version == verNum);
                 if (v == null || !v.ManifestVols.TryGetValue(slug, out var expectedDigest)) return Results.NotFound();
@@ -349,7 +403,7 @@ public sealed class ShiyePublishTests : IDisposable
                 var body = doc.RootElement.GetProperty("body").GetString() ?? "";
                 var actual = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
                 if (!string.Equals(actual, expectedDigest, StringComparison.Ordinal))
-                    return Results.BadRequest(new { error = "digest_mismatch" });
+                    return Results.UnprocessableEntity(new { error = "digest_mismatch", message = "卷摘要不匹配" });
                 v.UploadedVols[slug] = body;
                 return Results.Json(new { ok = true, work = w!.Id, version = v.Version, volume = slug, chars = body.Length, digest = actual });
             });
@@ -361,7 +415,7 @@ public sealed class ShiyePublishTests : IDisposable
                 var w = Works.FirstOrDefault(x => x.Id == work);
                 var v = w?.Versions.FirstOrDefault(x => x.Version == verNum);
                 if (v == null) { ctx.Response.StatusCode = 404; return; }
-                if (v.State == "draft") v.State = "ready";
+                if (v.State == "uploading") v.State = "ready";
                 if (DropAfterFinish) { DropAfterFinish = false; ctx.Abort(); return; }
                 await ctx.Response.WriteAsJsonAsync(new { work = w!.Id, version = v.Version, digest = v.Digest, state = v.State, chars = v.UploadedVols.Values.Sum(s => s.Length) });
             });
@@ -393,11 +447,18 @@ public sealed class ShiyePublishTests : IDisposable
                     return;
                 }
                 var chosen = root.GetProperty("groups").EnumerateArray().Select(x => x.GetInt64()).ToArray();
+                if (w!.Versions.Any(x => x.State == "review")) { await RefuseAsync(ctx, 409, "review_exists", "已有一版在等待审核"); return; }
+                if (v.State is not ("ready" or "retired" or "withdrawn")) { await RefuseAsync(ctx, 409, "invalid_state", "这一版当前状态不能上架"); return; }
                 var directLive = chosen.All(gid => groups.First(g => g.Id == gid).DirectLive);
                 v.AskedGroups = chosen;
                 v.State = directLive ? "live" : "review";
-                if (directLive) { w!.LiveVersion = v.Version; w.Groups = [.. chosen]; }
-                else w!.ReviewVersion = v.Version;
+                if (directLive)
+                {
+                    foreach (var old in w.Versions.Where(x => x != v && x.State == "live")) old.State = "retired";
+                    w.LiveVersion = v.Version;
+                    w.Groups = [.. chosen];
+                }
+                else w.ReviewVersion = v.Version;
                 if (DropAfterPublish) { DropAfterPublish = false; ctx.Abort(); return; }
                 await ctx.Response.WriteAsJsonAsync(new { work = w.Id, version = v.Version, state = v.State, url = "/w/" + w.Id });
             });
@@ -410,12 +471,9 @@ public sealed class ShiyePublishTests : IDisposable
                 if (w == null) return Results.NotFound();
                 using var doc = await JsonDocument.ParseAsync(req.Body);
                 var chosen = doc.RootElement.GetProperty("groups").EnumerateArray().Select(x => x.GetInt64()).ToArray();
+                if (w.LiveVersion == null) return Results.Conflict(new { error = "invalid_state", message = "没有上架的版本" });
                 w.Groups = [.. chosen];
-                return Results.Json(new
-                {
-                    work = w.Id,
-                    groups = chosen.Select(gid => new { id = gid, name = groups.First(g => g.Id == gid).Name }).ToArray()
-                });
+                return Results.Json(new { work = w.Id, groups = chosen });
             });
 
             app.MapPost("/open/v1/works/{work}/withdraw", (string work, HttpRequest req) =>
@@ -424,10 +482,10 @@ public sealed class ShiyePublishTests : IDisposable
                 WithdrawCalls++;
                 var w = Works.FirstOrDefault(x => x.Id == work);
                 if (w == null) return Results.NotFound();
-                var v = w.Versions[^1];
+                if (w.LiveVersion == null) return Results.Conflict(new { error = "invalid_state", message = "没有上架的版本" });
+                var v = w.Versions.First(x => x.Version == w.LiveVersion);
                 v.State = "withdrawn";
                 w.LiveVersion = null;
-                w.ReviewVersion = null;
                 return Results.Json(new { work = w.Id, version = v.Version, state = "withdrawn" });
             });
         }
@@ -928,7 +986,7 @@ public sealed class ShiyePublishTests : IDisposable
             Assert.Equal(2, rec2.Receipt!.Version);
             Assert.Equal(2, mock.PublishCalls); // Still 2!
 
-            // Now edit -> version 3 -> Step 1 ok, Step 2 clean HTTP 500 -> receipt kept as `ready` (NOT unknown), allowing publish_only!
+            // Now edit -> version 3 -> Step 1 ok, Step 2 answered refusal (409) -> receipt kept as `ready` (NOT unknown), allowing publish_only!
             var v3Chunk = JsonSerializer.Serialize(new { paragraphs = new[] { new { text = "第三版正文，测第二步明确报错。", originOp = "new", userEdited = false } } });
             await WorkerCallAsync(center2, shiyeKey, "saveVolume", new
             {
@@ -943,7 +1001,7 @@ public sealed class ShiyePublishTests : IDisposable
             });
             Assert.True((await center2.TypesetManuscriptAsync(msId, TypesetInitiator.User, false, 0)).Ok);
             var preV3 = await center2.PreflightPublishAsync(new PublishPreflightInput(msId));
-            mock.FailPublishStatus = 500;
+            mock.FailPublishStatus = 409;
             var step2Err = await Assert.ThrowsAsync<HostError>(() =>
                 center2.ExecutePublishAsync(new PublishExecuteInput(preV3.TicketId!, [1], NoticeChecked: true)));
             Assert.Equal("PUBLISH_UPSTREAM_FAILED", step2Err.Code);
@@ -952,4 +1010,212 @@ public sealed class ShiyePublishTests : IDisposable
             Assert.Equal("ready", msV3.GetProperty("manuscript").GetProperty("publishReceipt").GetProperty("state").GetString());
         }
     }
+
+    private async Task<(string MsId, string VolId, long Rev)> ReadyManuscriptAsync(
+        ApplicationCenter center, string wbKey, string shiyeKey, string title, string text)
+    {
+        var made = await CreateManuscriptAsync(center, wbKey, shiyeKey, title, "著者", text);
+        Assert.True((await center.TypesetManuscriptAsync(made.MsId, TypesetInitiator.User, false, 0, confirmConsentFromTrustedUi: true)).Ok);
+        return made;
+    }
+
+    private static async Task<long> RewriteAsync(
+        ApplicationCenter center, string shiyeKey, string msId, string volId, string text, bool typeset = true)
+    {
+        var rev = (await WorkerCallAsync(center, shiyeKey, "manuscript", new { manuscriptId = msId, from = 0 })).GetProperty("revision").GetInt64();
+        var chunk = JsonSerializer.Serialize(new { paragraphs = new[] { new { text, originOp = "new", userEdited = false } } });
+        var saved = await WorkerCallAsync(center, shiyeKey, "saveVolume", new
+        {
+            manuscriptId = msId, volumeId = volId, title = "第一卷", chunk, offset = 0, total = chunk.Length, commit = true, revision = rev
+        });
+        if (typeset) Assert.True((await center.TypesetManuscriptAsync(msId, TypesetInitiator.User, false, 0)).Ok);
+        return saved.GetProperty("revision").GetInt64();
+    }
+
+    private static async Task<PublishExecuteResult> PublishAsync(ApplicationCenter center, string msId, long group = 1, CancellationToken cancel = default)
+    {
+        var pre = await center.PreflightPublishAsync(new PublishPreflightInput(msId));
+        Assert.True(pre.Ready);
+        return await center.ExecutePublishAsync(new PublishExecuteInput(pre.TicketId!, [group], NoticeChecked: true), cancel);
+    }
+
+    private static async Task<JsonElement> ManuscriptAsync(ApplicationCenter center, string shiyeKey, string msId) =>
+        (await WorkerCallAsync(center, shiyeKey, "manuscript", new { manuscriptId = msId, from = 0 })).GetProperty("manuscript");
+
+    private string PublishedSnapshot(string msId)
+    {
+        foreach (var file in Directory.EnumerateFiles(home, "*" + msId + "*.json", SearchOption.AllDirectories))
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(file));
+            foreach (var p in doc.RootElement.EnumerateObject())
+                if (string.Equals(p.Name, "lastPublished", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.Object)
+                    return p.Value.GetProperty("digest").GetString() + p.Value.GetProperty("volumes").GetRawText();
+        }
+        throw new InvalidOperationException("no published snapshot on disk");
+    }
+
+    private async Task WithReadyAsync(Func<ApplicationCenter, MockOpenWorksServer, string, string, string, Task> body)
+    {
+        await using var mock = await MockOpenWorksServer.StartAsync();
+        var services = new BuiltinServices(home);
+        await using var center = await StartCenterAsync(services, mock, new InMemoryAccountSecretVault());
+        var (wbKey, shiyeKey) = await InstallBundledAsync(center, services);
+        await LoginShiyeAsync(center, shiyeKey);
+        var (msId, volId, _) = await ReadyManuscriptAsync(center, wbKey, shiyeKey, "同名书稿", "第一版正文。");
+        await body(center, mock, shiyeKey, msId, volId);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task R97_NewWorkDroppedAtCreate_MatchesOnlyAWorkThatWasNotThereBefore(bool committed) => WithReadyAsync(async (center, mock, _, msId, _) =>
+    {
+        // The account already owns a live work with the very same title and byline, made elsewhere.
+        var old = new MockOpenWorksServer.WorkRecord { Id = "wold", ClientKey = Guid.NewGuid().ToString(), LiveVersion = 1, Groups = [1] };
+        old.Versions.Add(new MockOpenWorksServer.VersionRecord { Version = 1, Digest = new string('a', 64), Title = "同名书稿", Byline = "著者", State = "live" });
+        mock.Works.Add(old);
+
+        mock.DropAfterCreate = committed;
+        mock.DropBeforeCreate = !committed;
+        var err = await Assert.ThrowsAsync<HostError>(() => PublishAsync(center, msId));
+        Assert.Equal("PUBLISH_OUTCOME_UNKNOWN", err.Code);
+
+        var rec = await center.ReconcilePublishAsync(new PublishReconcileInput(msId));
+        Assert.True(rec.WasUnknown);
+        Assert.Equal(committed, rec.Found);
+        Assert.Equal(committed ? "uploading" : "not_found", rec.RemoteState);
+        if (committed) Assert.NotEqual("wold", rec.Receipt!.WorkId);
+        else Assert.Null(rec.Receipt);
+
+        var done = await PublishAsync(center, msId);
+        Assert.Equal("live", done.State);
+        Assert.Equal(2, mock.Works.Count);
+        Assert.Equal(committed ? 1 : 2, mock.CreateWorkCalls);
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task R97_NewVersionDroppedAtCreate_NeverMistakesTheOldLiveVersionForIt(bool committed) => WithReadyAsync(async (center, mock, shiyeKey, msId, volId) =>
+    {
+        Assert.Equal("live", (await PublishAsync(center, msId)).State);
+        await RewriteAsync(center, shiyeKey, msId, volId, "第二版正文。");
+        mock.DropAfterCreate = committed;
+        mock.DropBeforeCreate = !committed;
+        Assert.Equal("PUBLISH_OUTCOME_UNKNOWN", (await Assert.ThrowsAsync<HostError>(() => PublishAsync(center, msId))).Code);
+
+        var rec = await center.ReconcilePublishAsync(new PublishReconcileInput(msId));
+        Assert.Equal(committed, rec.Found);
+        // Not received: version 1 is still the truth, and its receipt is back.
+        Assert.Equal(committed ? 2 : 1, rec.Receipt!.Version);
+        Assert.Equal(committed ? "uploading" : "live", rec.Receipt.State);
+        Assert.True(committed || rec.Receipt.NotCurrent);
+
+        var done = await PublishAsync(center, msId);
+        Assert.Equal(2, done.Version);
+        Assert.Equal("live", done.State);
+        Assert.Equal(["retired", "live"], mock.Works[0].Versions.Select(v => v.State));
+    });
+
+    [Fact]
+    public Task R97_ServerErrorIsNotARefusal_KeepsUnknownUntilAsked() => WithReadyAsync(async (center, mock, _, msId, _) =>
+    {
+        mock.FailPublishStatus = 503;
+        Assert.Equal("PUBLISH_OUTCOME_UNKNOWN", (await Assert.ThrowsAsync<HostError>(() => PublishAsync(center, msId))).Code);
+        Assert.True((await center.PreflightPublishAsync(new PublishPreflightInput(msId))).UnknownOutcome);
+        var rec = await center.ReconcilePublishAsync(new PublishReconcileInput(msId));
+        Assert.Equal("ready", rec.RemoteState);
+        Assert.Equal("complete_publish", rec.NextAction);
+        Assert.Equal(1, mock.PublishCalls);
+    });
+
+    [Fact]
+    public Task R97_ClosingTheWindowMidSend_NeitherStopsNorForgetsTheSubmission_AndNothingElseMayRunMeanwhile() => WithReadyAsync(async (center, mock, shiyeKey, msId, _) =>
+    {
+        mock.HoldUpload = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var window = new CancellationTokenSource();
+        var running = PublishAsync(center, msId, cancel: window.Token);
+        await mock.UploadReached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        window.Cancel();
+
+        Assert.Equal("PUBLISH_IN_PROGRESS", (await Assert.ThrowsAsync<HostError>(() =>
+            center.ReconcilePublishAsync(new PublishReconcileInput(msId)))).Code);
+        Assert.Equal("PUBLISH_IN_PROGRESS", (await Assert.ThrowsAsync<HostError>(() =>
+            center.PreflightPublishAsync(new PublishPreflightInput(msId)))).Code);
+        // Already on disk while the outcome is open, so even a crash right here is remembered.
+        Assert.Contains(Directory.EnumerateFiles(home, "external-publish-ledger.json", SearchOption.AllDirectories),
+            f => File.ReadAllText(f).Contains(msId, StringComparison.Ordinal));
+
+        mock.HoldUpload.SetResult();
+        Assert.Equal("live", (await running).State);
+        Assert.Equal("live", (await ManuscriptAsync(center, shiyeKey, msId)).GetProperty("publishReceipt").GetProperty("state").GetString());
+        Assert.False((await center.PreflightPublishAsync(new PublishPreflightInput(msId))).UnknownOutcome);
+    });
+
+    [Fact]
+    public Task R97_RefusedVolume_ThenEdited_ContinuesTheSameWork() => WithReadyAsync(async (center, mock, shiyeKey, msId, volId) =>
+    {
+        mock.FailUploadStatus = 422;
+        var refused = await Assert.ThrowsAsync<HostError>(() => PublishAsync(center, msId));
+        Assert.Equal("PUBLISH_UPSTREAM_FAILED", refused.Code);
+        Assert.Contains("分卷没有通过格式检查", Assert.IsType<string>(refused.Detail));
+        Assert.Equal("uploading", (await ManuscriptAsync(center, shiyeKey, msId)).GetProperty("publishReceipt").GetProperty("state").GetString());
+
+        await RewriteAsync(center, shiyeKey, msId, volId, "改好之后的正文。");
+        var done = await PublishAsync(center, msId);
+        Assert.Equal("live", done.State);
+        Assert.Single(mock.Works);
+        Assert.Equal(1, mock.CreateWorkCalls);
+    });
+
+    [Fact]
+    public Task R97_OnlyTheAccountThatSentItMaySettleAnUnknownOutcome() => WithReadyAsync(async (center, mock, shiyeKey, msId, _) =>
+    {
+        mock.DropAfterCreate = true;
+        Assert.Equal("PUBLISH_OUTCOME_UNKNOWN", (await Assert.ThrowsAsync<HostError>(() => PublishAsync(center, msId))).Code);
+        var slot = center.AccountsState().Groups[0];
+        await center.SignOutAccountAsync(new AccountSignOutRequest(slot.Issuer, slot.ClientId));
+        mock.Subject = "pub-author-2";
+        await LoginShiyeAsync(center, shiyeKey);
+        var err = await Assert.ThrowsAsync<HostError>(() => center.ReconcilePublishAsync(new PublishReconcileInput(msId)));
+        Assert.Equal("ACCOUNT_SIGNIN_REQUIRED", err.Code);
+        Assert.True((await center.PreflightPublishAsync(new PublishPreflightInput(msId))).UnknownOutcome);
+    });
+
+    [Fact]
+    public Task R97_VersionSubmittedOnTheWebsite_BecomesTheBaseOfTheNextOne_AndAWaitingReviewBlocksIt() => WithReadyAsync(async (center, mock, shiyeKey, msId, volId) =>
+    {
+        await PublishAsync(center, msId);
+        mock.Works[0].Versions.Add(new MockOpenWorksServer.VersionRecord { Version = 2, Digest = new string('b', 64), Title = "同名书稿", Byline = "著者", State = "review" });
+        mock.Works[0].ReviewVersion = 2;
+        await RewriteAsync(center, shiyeKey, msId, volId, "本机的新一版。");
+        var waiting = await Assert.ThrowsAsync<HostError>(() => PublishAsync(center, msId));
+        Assert.Equal("PUBLISH_PREFLIGHT_FAILED", waiting.Code);
+        Assert.Contains("等待审核", Assert.IsType<string>(waiting.Detail));
+
+        mock.Works[0].Versions[1].State = "ready";
+        mock.Works[0].ReviewVersion = null;
+        var done = await PublishAsync(center, msId);
+        Assert.Equal(3, done.Version);
+        Assert.Equal("live", done.State);
+    });
+
+    [Fact]
+    public Task R24_RefreshAfterEditing_KeepsThePublishedSnapshot_AndReportsAReturn() => WithReadyAsync(async (center, mock, shiyeKey, msId, volId) =>
+    {
+        Assert.Equal("review", (await PublishAsync(center, msId, group: 2)).State);
+        var before = PublishedSnapshot(msId);
+        await RewriteAsync(center, shiyeKey, msId, volId, "上架之后又改的正文。", typeset: false);
+        Assert.Equal("review", (await center.ReconcilePublishAsync(new PublishReconcileInput(msId))).RemoteState);
+        Assert.Equal(before, PublishedSnapshot(msId));
+
+        // Groups cannot change while a version waits for review.
+        Assert.Equal("PUBLISH_PREFLIGHT_FAILED", (await Assert.ThrowsAsync<HostError>(() =>
+            center.PrepareChangeGroupsAsync(new PublishGroupsPrepareInput(msId)))).Code);
+        mock.Works[0].Versions[0].State = "returned";
+        mock.Works[0].Versions[0].Note = "请补出处";
+        var rec = await center.ReconcilePublishAsync(new PublishReconcileInput(msId));
+        Assert.Equal("returned", rec.RemoteState);
+        Assert.Contains("请补出处", rec.Message);
+    });
 }

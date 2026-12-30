@@ -16,8 +16,9 @@ namespace Longe.Core;
 // - Re-verifies live manuscript digest right before consuming a confirmation ticket (edit-while-open ->
 //   invalidate ticket + PUBLISH_DRAFT_CHANGED + zero outbound requests).
 // - Atomically consumes confirmation ticket (at most one submit / one publish per confirmation).
-// - On network drop / transport failure during submit or publish: persists `unknownOutcome` in
-//   `external-publish-ledger.json` + Shiye receipt, NEVER auto-retries, blocks further writes until
+// - Writes the `unknownOutcome` ledger entry BEFORE the first remote write and removes it only on a definite
+//   outcome (answered success + saved receipt, or a 4xx refusal). A drop, a 5xx, an unreadable answer, a closed
+//   window or a Host crash therefore all leave it in place: NEVER auto-retries, blocks further writes until
 //   read-only remote reconciliation (`GET /open/v1/works/{work}` or `GET /open/v1/works`) succeeds.
 // - Saves publish receipt ONLY in Shiye's local store (NEVER in Workbench conversation trajectory).
 
@@ -200,7 +201,11 @@ public sealed record PersistedUnknownPublish(
     string Byline,
     long[] Groups,
     string[] GroupNames,
-    string OccurredAt);
+    string OccurredAt,
+    // What the account already had before the first write, so reconciliation can tell this submission apart.
+    int? BaselineVersion = null,
+    string[]? BaselineWorkIds = null,
+    PublishReceiptView? PriorReceipt = null);
 
 public sealed record ExternalPublishLedger(
     int Schema,
@@ -318,6 +323,7 @@ public sealed partial class ApplicationCenter
     public const string PublishWorksBasePath = "/open/v1/works";
     public const string PublishGroupsPath = "/open/v1/works/groups";
     private const string ExternalPublishLedgerFile = "external-publish-ledger.json";
+    private const string PublishMaybeAppliedText = "没有收到灯下的明确答复，这次改动可能已经生效。请先刷新状态，再决定要不要重做。";
     private const string WithdrawWarningText = "已经被读到的收不回。";
 
     private sealed record PreparedVolumeBody(string Slug, string Title, string NormalizedMarkdown, string Sha256Digest);
@@ -350,6 +356,8 @@ public sealed partial class ApplicationCenter
         internal string? ExistingRemoteVersionDigest { get; init; }
         internal string? ExistingState { get; init; }
         internal string? ExistingUrl { get; init; }
+        internal string? ExistingPublishedAt { get; init; }
+        internal PublishReceiptView? PriorReceipt { get; init; }
         internal bool IsRecall { get; init; }
         internal PreparedVolumeBody[] Volumes { get; init; } = [];
         internal PublishModelDeclaration? ModelDecl { get; init; }
@@ -369,6 +377,23 @@ public sealed partial class ApplicationCenter
     private ExternalPublishLedger publishLedger = ExternalPublishLedger.Empty;
     private readonly Dictionary<string, PendingPublishTicket> pendingPublishTickets = new(StringComparer.Ordinal);
     private long nextNumericPublishTicketId = 1;
+    private readonly HashSet<string> publishInFlight = new(StringComparer.Ordinal);
+
+    /// <summary>The remote may or may not have acted: keep the ledger entry and ask before writing again.</summary>
+    private sealed class PublishAmbiguousException(Exception? inner = null) : Exception("publish outcome ambiguous", inner);
+
+    private static string PublishFlightKey(string appKey, string manuscriptId) => appKey + "\0" + manuscriptId;
+
+    private void RequireNoPublishInFlightLocked(string appKey, string manuscriptId)
+    {
+        if (publishInFlight.Contains(PublishFlightKey(appKey, manuscriptId)))
+            throw new HostError("PUBLISH_IN_PROGRESS", 409);
+    }
+
+    private void EndPublishFlight(string appKey, string manuscriptId)
+    {
+        lock (publishGate) publishInFlight.Remove(PublishFlightKey(appKey, manuscriptId));
+    }
 
     /// <summary>Internal test-only seam to simulate a misbehaving worker returning an outside path,
     /// traversal, symlink, hardlink, oversized file, or tampered digest during <c>stageManuscriptPublish</c>.</summary>
@@ -619,11 +644,8 @@ public sealed partial class ApplicationCenter
             throw new HostError(err.Code, StatusForNetworkError(err.Code));
         }
 
-        if (sent.Response.Status == 401) throw new HostError("ACCOUNT_SIGNIN_REQUIRED", 401);
-        if (sent.Response.Status == 403) throw new HostError("ACCOUNT_CONSENT_REQUIRED", 403);
-        if (sent.Response.Status == 429) throw new HostError("NETWORK_RATE_LIMITED", 429);
         if (sent.Response.Status < 200 || sent.Response.Status >= 300)
-            throw new HostError("PUBLISH_UPSTREAM_FAILED", 502);
+            throw MapPublishReadError(sent);
 
         try
         {
@@ -777,6 +799,7 @@ public sealed partial class ApplicationCenter
         lock (publishGate)
         {
             if (!publishLedgerReadable) throw new HostError("READ_ONLY");
+            RequireNoPublishInFlightLocked(target.AppKey, input.ManuscriptId);
             if (FindUnknownPublishLocked(target.AppKey, input.ManuscriptId) is { } pendingUnknown)
             {
                 return new PublishPreflightView(
@@ -785,8 +808,8 @@ public sealed partial class ApplicationCenter
                     NeedsAccountConsent: false,
                     BlockingCode: "PUBLISH_OUTCOME_UNKNOWN",
                     BlockingMessage: pendingUnknown.Stage == "publish"
-                        ? "上次上架途中网络中断，结果不明。请先查询远端状态再决定下一步。"
-                        : "上次提交途中网络中断，结果不明。请先查询远端状态再决定下一步。",
+                        ? "上次请求上架没有得到明确答复，结果不明。请先查询远端状态再决定下一步。"
+                        : "上次提交没有得到明确答复，结果不明。请先查询远端状态再决定下一步。",
                     UnknownOutcome: true,
                     UnknownStage: pendingUnknown.Stage,
                     TicketId: null,
@@ -973,7 +996,7 @@ public sealed partial class ApplicationCenter
                 Title: safeTitle,
                 Byline: staged.Author ?? "",
                 About: staged.Summary ?? "",
-                Subject: "笔记",
+                Subject: "",
                 Palette: palette,
                 Original: "zh-Hans",
                 NotesInline: false,
@@ -992,6 +1015,38 @@ public sealed partial class ApplicationCenter
             .ConfigureAwait(false);
         if (liveGroups.Length == 0)
             throw new HostError("PUBLISH_PREFLIGHT_FAILED", 409, "当前账户在灯下没有可发布的分组。");
+
+        // A new version builds on what the remote holds right now, not on what this receipt last saw: the author
+        // may have submitted from the website since, and the remote refuses a stale base.
+        var priorReceipt = PriorReceiptView(staged.PublishReceipt, staged.ManuscriptDigest);
+        var existingWorkId = staged.PublishReceipt?.WorkId;
+        var existingVersion = staged.PublishReceipt?.Version;
+        var existingRemoteDigest = staged.PublishReceipt?.RemoteVersionDigest;
+        if (action == ExternalPublishAction.SubmitAndPublish && !string.IsNullOrEmpty(existingWorkId))
+        {
+            var remote = await FetchRemoteWorkAsync(target, authTriple, authConsent, existingWorkId, cancellationToken)
+                .ConfigureAwait(false);
+            if (remote == null)
+            {
+                // An unfinished upload is cleaned up by the remote after a while; nothing else ever disappears for its owner.
+                if (priorReceipt?.State != "uploading")
+                    throw new HostError("PUBLISH_PREFLIGHT_FAILED", 409,
+                        "当前登录的账户名下没有这份书稿的发布记录。请换回当时发布的账户再试。");
+                existingWorkId = null;
+                existingVersion = null;
+                existingRemoteDigest = null;
+                priorReceipt = null;
+            }
+            else
+            {
+                if (remote.ReviewVersion != null)
+                    throw new HostError("PUBLISH_PREFLIGHT_FAILED", 409,
+                        "这份书稿有一版正在等待审核。请先撤回审核，或等结果出来后再发布新的一版。");
+                var newest = remote.Versions.MaxBy(v => v.Version);
+                existingVersion = newest?.Version;
+                existingRemoteDigest = newest?.Digest;
+            }
+        }
 
         var notice = target.Destination.ConfirmNotice ?? [];
         var noticeHash = HashNotice(notice);
@@ -1044,11 +1099,12 @@ public sealed partial class ApplicationCenter
                 Byline = staged.Author ?? "",
                 Summary = staged.Summary ?? "",
                 Palette = palette,
-                ExistingWorkId = staged.PublishReceipt?.WorkId,
-                ExistingVersion = staged.PublishReceipt?.Version,
-                ExistingRemoteVersionDigest = staged.PublishReceipt?.RemoteVersionDigest,
+                ExistingWorkId = existingWorkId,
+                ExistingVersion = existingVersion,
+                ExistingRemoteVersionDigest = existingRemoteDigest,
                 ExistingState = staged.PublishReceipt?.State,
-                ExistingUrl = staged.PublishReceipt?.Url,
+                ExistingUrl = existingWorkId == null ? null : staged.PublishReceipt?.Url,
+                PriorReceipt = priorReceipt,
                 Volumes = preparedVolumes.ToArray(),
                 ModelDecl = modelDecl,
                 Machine = openedState,
@@ -1101,10 +1157,10 @@ public sealed partial class ApplicationCenter
             Issuer: target.AccountSlot.Issuer,
             AccountDisplayName: target.AccountDisplayName,
             AccountSubject: target.AccountSubject,
-            ExistingWorkId: staged.PublishReceipt?.WorkId,
-            ExistingVersion: staged.PublishReceipt?.Version,
-            ExistingState: staged.PublishReceipt?.State,
-            ExistingUrl: staged.PublishReceipt?.Url,
+            ExistingWorkId: existingWorkId,
+            ExistingVersion: existingVersion,
+            ExistingState: existingWorkId == null ? null : staged.PublishReceipt?.State,
+            ExistingUrl: existingWorkId == null ? null : staged.PublishReceipt?.Url,
             ExistingGroupIds: existingGroupIds,
             Groups: liveGroups,
             Notice: notice,
@@ -1246,7 +1302,29 @@ public sealed partial class ApplicationCenter
             }
             // Ticket is now atomically Consumed (submitCount == 1 or publishCount == 1); remove from pending map so it can NEVER be reused!
             pendingPublishTickets.Remove(input.TicketId);
+            RequireNoPublishInFlightLocked(ticket.AppKey, ticket.ManuscriptId);
+            publishInFlight.Add(PublishFlightKey(ticket.AppKey, ticket.ManuscriptId));
         }
+
+        try
+        {
+            return await SendConfirmedPublishAsync(
+                ticket, target, confirmedBinding, normalizedGroups, resolvedGroupObjs, cancellationToken).ConfigureAwait(false);
+        }
+        finally { EndPublishFlight(ticket.AppKey, ticket.ManuscriptId); }
+    }
+
+    /// <summary>Host R-97. The remote half of one consumed confirmation. <paramref name="beforeSending"/> only covers
+    /// the read before the first write: once something may have been sent, closing the window no longer stops it, so
+    /// the outcome is always recorded. Timeouts and the application's own stop still apply.</summary>
+    private async Task<PublishExecuteResult> SendConfirmedPublishAsync(
+        PendingPublishTicket ticket,
+        ResolvedShiyeTypesetTarget target,
+        ExternalPublishBinding confirmedBinding,
+        long[] normalizedGroups,
+        PublishReceiptGroup[] resolvedGroupObjs,
+        CancellationToken beforeSending)
+    {
 
         // Phase 4: Execute Dengxia OpenWorks.cs 2-step flow (or step 2 only for publish_only).
         var (authTriple, authConsent) = RequireAuthenticatedSlot(
@@ -1260,12 +1338,21 @@ public sealed partial class ApplicationCenter
         string remoteVersionDigest = ticket.ExistingRemoteVersionDigest ?? "";
         string workUrl = ticket.ExistingUrl ?? (workId != null ? $"/w/{workId}" : "");
         string currentStage = ticket.Action == ExternalPublishAction.PublishOnly ? "publish" : "submit";
-        string remoteState = ticket.ExistingState ?? "draft";
-
-        async Task MarkUnknownAndThrowAsync(string stage)
+        string remoteState = ticket.ExistingState ?? "";
+        // The version this confirmation is about; for a submission it is unknown until the remote names it.
+        var submittedVersion = ticket.Action == ExternalPublishAction.PublishOnly ? versionNum : null;
+        var submittedDigest = ticket.Action == ExternalPublishAction.PublishOnly ? remoteVersionDigest : "";
+        string[]? baselineWorkIds = null;
+        if (ticket.Action == ExternalPublishAction.SubmitAndPublish && string.IsNullOrEmpty(workId))
         {
-            var ts = NetworkClock.GetUtcNow().ToString("O");
-            var unknownEntry = new PersistedUnknownPublish(
+            // The list does not carry our idempotency key, so remember which works existed before this one.
+            baselineWorkIds = (await FetchRemoteWorkListAsync(target, authTriple, authConsent, beforeSending).ConfigureAwait(false))
+                .Select(w => w.Id).ToArray();
+        }
+
+        void Remember(string stage)
+        {
+            var entry = new PersistedUnknownPublish(
                 AppKey: ticket.AppKey,
                 ManuscriptId: ticket.ManuscriptId,
                 DestinationId: ticket.DestinationId,
@@ -1279,32 +1366,61 @@ public sealed partial class ApplicationCenter
                 ManuscriptDigest: ticket.ManuscriptDigest,
                 ClientKey: clientKey,
                 WorkId: workId,
-                Version: versionNum,
-                RemoteVersionDigest: string.IsNullOrEmpty(remoteVersionDigest) ? null : remoteVersionDigest,
+                Version: submittedVersion,
+                RemoteVersionDigest: string.IsNullOrEmpty(submittedDigest) ? null : submittedDigest,
                 Title: ticket.Title,
                 Byline: ticket.Byline,
                 Groups: normalizedGroups,
                 GroupNames: resolvedGroupObjs.Select(g => g.Name).ToArray(),
-                OccurredAt: ts);
+                OccurredAt: NetworkClock.GetUtcNow().ToString("O"),
+                BaselineVersion: ticket.ExistingVersion,
+                BaselineWorkIds: baselineWorkIds,
+                PriorReceipt: ticket.PriorReceipt);
+            lock (publishGate) RecordUnknownPublishLocked(entry);
+            currentStage = stage;
+        }
 
+        void Forget()
+        {
+            lock (publishGate) ClearUnknownPublishLocked(ticket.AppKey, ticket.ManuscriptId);
+        }
+
+        async Task<PublishReceiptView?> SaveReceiptAsync(StagedPublishReceiptWire receipt, bool updateLastPublished)
+        {
+            try
+            {
+                return await SavePublishReceiptToWorkerAsync(
+                    target.AppKey, target.Generation, ticket.ManuscriptId,
+                    receipt, clear: false, updateLastPublished, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // The remote moved on but this machine could not write it down: ask the remote again later.
+                throw new PublishAmbiguousException(ex);
+            }
+        }
+
+        async Task<HostError> MarkUnknownAsync()
+        {
+            var ts = NetworkClock.GetUtcNow().ToString("O");
             lock (publishGate)
             {
                 (ticket.Machine, _) = ExternalPublishPolicy.Step(
                     ticket.Machine,
-                    new ExternalPublishEvent.NetworkDropped(stage == "publish" ? ExternalPublishDropStage.Publish : ExternalPublishDropStage.Submit));
-                RecordUnknownPublishLocked(unknownEntry);
+                    new ExternalPublishEvent.NetworkDropped(currentStage == "publish" ? ExternalPublishDropStage.Publish : ExternalPublishDropStage.Submit));
             }
-
             try
             {
                 var unknownReceipt = new StagedPublishReceiptWire(
                     WorkId: workId,
-                    Version: versionNum,
-                    RemoteVersionDigest: remoteVersionDigest,
+                    Version: submittedVersion,
+                    RemoteVersionDigest: submittedDigest,
                     ManuscriptDigest: ticket.ManuscriptDigest,
                     State: "unknown",
-                    UnknownStage: stage,
-                    Reason: stage == "publish" ? "上架途中网络中断，结果不明，请先查询远端状态。" : "提交途中网络中断，结果不明，请先查询远端状态。",
+                    UnknownStage: currentStage,
+                    Reason: currentStage == "publish"
+                        ? "请求上架后没有得到明确答复，结果不明，请先查询远端状态。"
+                        : "提交后没有得到明确答复，结果不明，请先查询远端状态。",
                     Groups: resolvedGroupObjs,
                     Url: workUrl,
                     DestinationOrigin: ticket.DestinationOrigin,
@@ -1314,12 +1430,13 @@ public sealed partial class ApplicationCenter
                     target.AppKey, target.Generation, ticket.ManuscriptId,
                     unknownReceipt, clear: false, updateLastPublished: false, CancellationToken.None).ConfigureAwait(false);
             }
-            catch { /* Best-effort UI mirror; authoritative unknownOutcome is already persisted in external-publish-ledger.json */ }
+            catch { /* Best-effort UI mirror; the authoritative entry is already in external-publish-ledger.json. */ }
 
-            throw new HostError("PUBLISH_OUTCOME_UNKNOWN", 502,
-                new PublishUnknownDetail(stage, ticket.ManuscriptId, workId, versionNum));
+            return new HostError("PUBLISH_OUTCOME_UNKNOWN", 502,
+                new PublishUnknownDetail(currentStage, ticket.ManuscriptId, workId, submittedVersion));
         }
 
+        Remember(currentStage);
         try
         {
             if (ticket.Action == ExternalPublishAction.SubmitAndPublish)
@@ -1339,7 +1456,7 @@ public sealed partial class ApplicationCenter
                             Title: ticket.SafeTitle,
                             Byline: ticket.Byline,
                             About: ticket.Summary,
-                            Subject: "笔记",
+                            Subject: "",
                             Palette: ticket.Palette,
                             Original: "zh-Hans",
                             NotesInline: false,
@@ -1357,7 +1474,7 @@ public sealed partial class ApplicationCenter
                             Title: ticket.SafeTitle,
                             Byline: ticket.Byline,
                             About: ticket.Summary,
-                            Subject: "笔记",
+                            Subject: "",
                             Palette: ticket.Palette,
                             Original: "zh-Hans",
                             NotesInline: false,
@@ -1369,19 +1486,19 @@ public sealed partial class ApplicationCenter
 
                 var createSent = await SendPublishHttpAsync(
                     target, authTriple, authConsent, step1Path, "POST", step1Body,
-                    requireConfirmRule: true, cancellationToken).ConfigureAwait(false);
+                    requireConfirmRule: true, CancellationToken.None).ConfigureAwait(false);
                 if (createSent.Response.Status < 200 || createSent.Response.Status >= 300)
-                    throw MapPublishHttpStatusError(createSent.Response.Status);
+                    throw MapPublishHttpStatusError(createSent);
 
                 var missingVols = new List<string>();
                 using (var doc = JsonDocument.Parse(createSent.Response.Body))
                 {
                     var root = doc.RootElement;
-                    workId = root.GetProperty("work").GetString() ?? throw new HostError("PUBLISH_UPSTREAM_FAILED", 502);
+                    workId = root.GetProperty("work").GetString() is { Length: > 0 } wid ? wid : throw new PublishAmbiguousException();
                     versionNum = root.GetProperty("version").GetInt32();
                     remoteVersionDigest = root.GetProperty("digest").GetString() ?? "";
                     remoteState = root.TryGetProperty("state", out var stEl) && stEl.ValueKind == JsonValueKind.String
-                        ? stEl.GetString() ?? "draft" : "draft";
+                        ? stEl.GetString() ?? "" : "";
                     workUrl = root.TryGetProperty("url", out var uEl) && uEl.ValueKind == JsonValueKind.String
                         ? uEl.GetString() ?? $"/w/{workId}" : $"/w/{workId}";
                     if (root.TryGetProperty("missing", out var mArr) && mArr.ValueKind == JsonValueKind.Array)
@@ -1392,9 +1509,30 @@ public sealed partial class ApplicationCenter
                     }
                 }
 
+                if (string.IsNullOrEmpty(remoteState) || string.IsNullOrEmpty(remoteVersionDigest)) throw new PublishAmbiguousException();
+                submittedVersion = versionNum;
+                submittedDigest = remoteVersionDigest;
+                Remember("submit");
+
                 // Step 1b: Upload ONLY missing volumes (skipped automatically on idempotent hits where missing == []).
-                if (remoteState == "draft")
+                if (remoteState == "uploading")
                 {
+                    // A brand-new work is only known by this number. Save it now: if a volume is refused and the
+                    // manuscript is then edited, the next attempt must continue this work instead of opening another.
+                    if (string.IsNullOrEmpty(ticket.ExistingWorkId))
+                    {
+                        await SaveReceiptAsync(new StagedPublishReceiptWire(
+                            WorkId: workId,
+                            Version: versionNum,
+                            RemoteVersionDigest: remoteVersionDigest,
+                            ManuscriptDigest: ticket.ManuscriptDigest,
+                            State: "uploading",
+                            Groups: resolvedGroupObjs,
+                            Url: workUrl,
+                            DestinationOrigin: ticket.DestinationOrigin,
+                            UpdatedAt: nowIso), updateLastPublished: false).ConfigureAwait(false);
+                    }
+
                     var bySlug = ticket.Volumes.ToDictionary(v => v.Slug, StringComparer.Ordinal);
                     foreach (var slug in missingVols)
                     {
@@ -1405,18 +1543,18 @@ public sealed partial class ApplicationCenter
                             CoreJsonContext.Strict.DengxiaUploadVolumeRequest);
                         var upSent = await SendPublishHttpAsync(
                             target, authTriple, authConsent, uploadPath, "PUT", uploadBytes,
-                            requireConfirmRule: true, cancellationToken).ConfigureAwait(false);
+                            requireConfirmRule: true, CancellationToken.None).ConfigureAwait(false);
                         if (upSent.Response.Status < 200 || upSent.Response.Status >= 300)
-                            throw MapPublishHttpStatusError(upSent.Response.Status);
+                            throw MapPublishHttpStatusError(upSent);
                     }
 
                     // Step 1c: POST /open/v1/works/{work}/versions/{n}/finish -> ready.
                     var finishPath = $"{PublishWorksBasePath}/{workId}/versions/{versionNum}/finish";
                     var finSent = await SendPublishHttpAsync(
                         target, authTriple, authConsent, finishPath, "POST", Encoding.UTF8.GetBytes("{}"),
-                        requireConfirmRule: true, cancellationToken).ConfigureAwait(false);
+                        requireConfirmRule: true, CancellationToken.None).ConfigureAwait(false);
                     if (finSent.Response.Status < 200 || finSent.Response.Status >= 300)
-                        throw MapPublishHttpStatusError(finSent.Response.Status);
+                        throw MapPublishHttpStatusError(finSent);
                     using (var fDoc = JsonDocument.Parse(finSent.Response.Body))
                     {
                         if (fDoc.RootElement.TryGetProperty("state", out var fst) && fst.ValueKind == JsonValueKind.String)
@@ -1429,41 +1567,55 @@ public sealed partial class ApplicationCenter
                 // Transition policy state machine: step1Succeeded.
                 (ticket.Machine, _) = ExternalPublishPolicy.Step(ticket.Machine, new ExternalPublishEvent.Step1Succeeded());
 
+                // Idempotent submit returned a version ALREADY live or in review: settle on what the remote really has,
+                // without re-publishing. The groups picked just now were not applied, so do not claim they were.
+                if (remoteState is "live" or "review")
+                {
+                    RemoteWork? held;
+                    try { held = await FetchRemoteWorkAsync(target, authTriple, authConsent, workId, CancellationToken.None).ConfigureAwait(false); }
+                    catch (HostError err) { throw new PublishAmbiguousException(err); }
+                    if (held == null) throw new PublishAmbiguousException();
+                    var heldVersion = held.Versions.FirstOrDefault(v => v.Version == versionNum) ?? throw new PublishAmbiguousException();
+                    var savedHeld = await SaveReceiptAsync(new StagedPublishReceiptWire(
+                        WorkId: workId,
+                        Version: versionNum,
+                        RemoteVersionDigest: remoteVersionDigest,
+                        ManuscriptDigest: ticket.ManuscriptDigest,
+                        State: heldVersion.State,
+                        Reason: heldVersion.Note,
+                        Groups: GroupsOf(held, heldVersion, ticket.AvailableGroups.Select(g => new PublishReceiptGroup(g.Id, g.Name))),
+                        Url: workUrl,
+                        DestinationOrigin: ticket.DestinationOrigin,
+                        PublishedAt: heldVersion.At ?? nowIso,
+                        UpdatedAt: nowIso), updateLastPublished: true).ConfigureAwait(false);
+                    Forget();
+                    return new PublishExecuteResult(
+                        Ok: true,
+                        Outcome: heldVersion.State,
+                        UnknownStage: null,
+                        WorkId: workId,
+                        Version: versionNum,
+                        State: heldVersion.State,
+                        Url: workUrl,
+                        Reason: null,
+                        Message: heldVersion.State == "live"
+                            ? "这一版已在线上，没有重复提交。要换分组请用「改分组」。"
+                            : "这一版已在审核中，没有重复提交。",
+                        Receipt: savedHeld);
+                }
+
                 // Persist intermediate receipt immediately BEFORE Step 2 so even if Step 2 fails cleanly,
                 // Shiye accurately shows "已提交、未上架" (ready) and lets the user complete Step 2!
-                var step1Receipt = new StagedPublishReceiptWire(
+                await SaveReceiptAsync(new StagedPublishReceiptWire(
                     WorkId: workId,
                     Version: versionNum,
                     RemoteVersionDigest: remoteVersionDigest,
                     ManuscriptDigest: ticket.ManuscriptDigest,
                     State: remoteState,
-                    UnknownStage: null,
-                    Reason: null,
                     Groups: resolvedGroupObjs,
                     Url: workUrl,
                     DestinationOrigin: ticket.DestinationOrigin,
-                    PublishedAt: remoteState is "live" or "review" ? nowIso : "",
-                    UpdatedAt: nowIso);
-                var savedStep1 = await SavePublishReceiptToWorkerAsync(
-                    target.AppKey, target.Generation, ticket.ManuscriptId,
-                    step1Receipt, clear: false, updateLastPublished: remoteState is "live" or "review", cancellationToken)
-                    .ConfigureAwait(false);
-
-                // If idempotent submit returned a version ALREADY live or in review, settle without creating a duplicate or re-publishing!
-                if (remoteState is "live" or "review")
-                {
-                    return new PublishExecuteResult(
-                        Ok: true,
-                        Outcome: remoteState,
-                        UnknownStage: null,
-                        WorkId: workId,
-                        Version: versionNum,
-                        State: remoteState,
-                        Url: workUrl,
-                        Reason: null,
-                        Message: remoteState == "live" ? "该版本已在线上，未产生重复版本。" : "该版本已在审核中，未产生重复版本。",
-                        Receipt: savedStep1);
-                }
+                    UpdatedAt: nowIso), updateLastPublished: false).ConfigureAwait(false);
 
                 // Step 2 guard via Lean-mirrored policy state machine (ensures exact confirmed digest & groups).
                 var (afterStep2Gate, step2Out) = ExternalPublishPolicy.Step(
@@ -1475,7 +1627,8 @@ public sealed partial class ApplicationCenter
             }
 
             // Step 2: POST /open/v1/works/{work}/versions/{n}/publish with EXACT confirmed groups, digest & notice flags.
-            currentStage = "publish";
+            submittedDigest = remoteVersionDigest;
+            Remember("publish");
             var publishPath = $"{PublishWorksBasePath}/{workId}/versions/{versionNum}/publish";
             var publishBody = JsonSerializer.SerializeToUtf8Bytes(
                 new DengxiaPublishVersionRequest(
@@ -1487,15 +1640,15 @@ public sealed partial class ApplicationCenter
 
             var pubSent = await SendPublishHttpAsync(
                 target, authTriple, authConsent, publishPath, "POST", publishBody,
-                requireConfirmRule: true, cancellationToken).ConfigureAwait(false);
+                requireConfirmRule: true, CancellationToken.None).ConfigureAwait(false);
             if (pubSent.Response.Status < 200 || pubSent.Response.Status >= 300)
-                throw MapPublishHttpStatusError(pubSent.Response.Status);
+                throw MapPublishHttpStatusError(pubSent);
 
             using (var pDoc = JsonDocument.Parse(pubSent.Response.Body))
             {
                 var root = pDoc.RootElement;
-                remoteState = root.TryGetProperty("state", out var stEl) && stEl.ValueKind == JsonValueKind.String
-                    ? stEl.GetString() ?? "review" : "review";
+                remoteState = root.GetProperty("state").GetString() is "live" or "review"
+                    ? root.GetProperty("state").GetString()! : throw new PublishAmbiguousException();
                 if (root.TryGetProperty("url", out var uEl) && uEl.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(uEl.GetString()))
                     workUrl = uEl.GetString()!;
             }
@@ -1520,9 +1673,8 @@ public sealed partial class ApplicationCenter
                 DestinationOrigin: ticket.DestinationOrigin,
                 PublishedAt: doneTs,
                 UpdatedAt: doneTs);
-            var savedFinal = await SavePublishReceiptToWorkerAsync(
-                target.AppKey, target.Generation, ticket.ManuscriptId,
-                finalReceipt, clear: false, updateLastPublished: true, cancellationToken).ConfigureAwait(false);
+            var savedFinal = await SaveReceiptAsync(finalReceipt, updateLastPublished: true).ConfigureAwait(false);
+            Forget();
 
             return new PublishExecuteResult(
                 Ok: true,
@@ -1536,21 +1688,133 @@ public sealed partial class ApplicationCenter
                 Message: remoteState == "live" ? "已发布到灯下并上线。" : "已提交到灯下，正在等待审核。",
                 Receipt: savedFinal);
         }
-        catch (AppNetworkTransportException)
+        catch (HostError err) when (err.Code is not "NETWORK_CANCELLED")
         {
-            await MarkUnknownAndThrowAsync(currentStage).ConfigureAwait(false);
-            throw; // unreachable
+            // Nothing left this machine, or the remote refused outright: the next step is up to the user.
+            Forget();
+            throw;
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception)
         {
-            await MarkUnknownAndThrowAsync(currentStage).ConfigureAwait(false);
-            throw; // unreachable
+            throw await MarkUnknownAsync().ConfigureAwait(false);
+        }
+    }
+
+    private sealed record RemoteWorkVersion(
+        int Version, string Digest, string Title, string Byline, string State, string? Note, string? At, long[] AskedGroups);
+
+    private sealed record RemoteWork(
+        string Id, string Url, int? ReviewVersion, PublishReceiptGroup[] Groups, RemoteWorkVersion[] Versions);
+
+    private sealed record RemoteWorkSummary(string Id, string? ClientKey, string Title, string Byline, string CreatedAt);
+
+    private static string? TextOf(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static int? NumberOf(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : null;
+
+    /// <summary>Reads one of the account's own works; null when the remote says this account has no such work.</summary>
+    private async Task<RemoteWork?> FetchRemoteWorkAsync(
+        ResolvedShiyeTypesetTarget target,
+        AccountTriple authTriple,
+        PersistedAccountConsent authConsent,
+        string workId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var sent = await SendPublishHttpAsync(
+                target, authTriple, authConsent, $"{PublishWorksBasePath}/{workId}", "GET", null,
+                requireConfirmRule: false, cancellationToken).ConfigureAwait(false);
+            if (sent.Response.Status == 404) return null;
+            if (sent.Response.Status != 200) throw MapPublishReadError(sent);
+            using var doc = JsonDocument.Parse(sent.Response.Body);
+            var root = doc.RootElement;
+            var id = TextOf(root, "id");
+            if (string.IsNullOrEmpty(id) || !root.TryGetProperty("versions", out var vArr) || vArr.ValueKind != JsonValueKind.Array)
+                throw new HostError("PUBLISH_UPSTREAM_FAILED", 502);
+            var groups = new List<PublishReceiptGroup>();
+            if (root.TryGetProperty("groups", out var gArr) && gArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var g in gArr.EnumerateArray())
+                    if (g.ValueKind == JsonValueKind.Object && g.TryGetProperty("id", out var gi) &&
+                        gi.ValueKind == JsonValueKind.Number && gi.TryGetInt64(out var gid))
+                        groups.Add(new PublishReceiptGroup(gid, TextOf(g, "name") ?? ""));
+            }
+            var versions = new List<RemoteWorkVersion>();
+            foreach (var v in vArr.EnumerateArray())
+            {
+                if (v.ValueKind != JsonValueKind.Object || NumberOf(v, "version") is not { } n) continue;
+                var asked = v.TryGetProperty("askedGroups", out var aArr) && aArr.ValueKind == JsonValueKind.Array
+                    ? aArr.EnumerateArray().Where(a => a.ValueKind == JsonValueKind.Number && a.TryGetInt64(out _)).Select(a => a.GetInt64()).ToArray()
+                    : [];
+                versions.Add(new RemoteWorkVersion(
+                    n, TextOf(v, "digest") ?? "", TextOf(v, "title") ?? "", TextOf(v, "byline") ?? "", TextOf(v, "state") ?? "",
+                    TextOf(v, "note") is { Length: > 0 } note ? note : null, TextOf(v, "decidedAt") ?? TextOf(v, "askedAt"), asked));
+            }
+            return new RemoteWork(id, TextOf(root, "url") ?? $"/w/{id}", NumberOf(root, "reviewVersion"), groups.ToArray(), versions.ToArray());
+        }
+        catch (AppNetworkTransportException err)
+        {
+            throw new HostError(err.Code, StatusForNetworkError(err.Code));
         }
         catch (JsonException)
         {
             throw new HostError("PUBLISH_UPSTREAM_FAILED", 502);
         }
     }
+
+    private async Task<RemoteWorkSummary[]> FetchRemoteWorkListAsync(
+        ResolvedShiyeTypesetTarget target,
+        AccountTriple authTriple,
+        PersistedAccountConsent authConsent,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var sent = await SendPublishHttpAsync(
+                target, authTriple, authConsent, PublishWorksBasePath, "GET", null,
+                requireConfirmRule: false, cancellationToken).ConfigureAwait(false);
+            if (sent.Response.Status != 200) throw MapPublishReadError(sent);
+            using var doc = JsonDocument.Parse(sent.Response.Body);
+            if (!doc.RootElement.TryGetProperty("works", out var arr) || arr.ValueKind != JsonValueKind.Array)
+                throw new HostError("PUBLISH_UPSTREAM_FAILED", 502);
+            return arr.EnumerateArray()
+                .Where(w => w.ValueKind == JsonValueKind.Object && !string.IsNullOrEmpty(TextOf(w, "id")))
+                .Select(w => new RemoteWorkSummary(
+                    TextOf(w, "id")!, TextOf(w, "clientKey"), TextOf(w, "title") ?? "", TextOf(w, "byline") ?? "", TextOf(w, "createdAt") ?? ""))
+                .ToArray();
+        }
+        catch (AppNetworkTransportException err)
+        {
+            throw new HostError(err.Code, StatusForNetworkError(err.Code));
+        }
+        catch (JsonException)
+        {
+            throw new HostError("PUBLISH_UPSTREAM_FAILED", 502);
+        }
+    }
+
+    /// <summary>A live version is open to the work's groups; one still waiting only has the groups it asked for.</summary>
+    private static PublishReceiptGroup[] GroupsOf(RemoteWork work, RemoteWorkVersion version, IEnumerable<PublishReceiptGroup> known)
+    {
+        if (version.State == "live" && work.Groups.Length > 0) return work.Groups;
+        var names = new Dictionary<long, string>();
+        foreach (var g in known.Concat(work.Groups))
+            if (!string.IsNullOrEmpty(g.Name)) names[g.Id] = g.Name;
+        return version.AskedGroups.Select(id => new PublishReceiptGroup(id, names.GetValueOrDefault(id, ""))).ToArray();
+    }
+
+    private static PublishReceiptView? PriorReceiptView(StagedPublishReceiptWire? r, string currentDigest) =>
+        r == null ? null : new PublishReceiptView(
+            r.WorkId, r.Version, r.RemoteVersionDigest, r.ManuscriptDigest,
+            NotCurrent: !string.Equals(r.ManuscriptDigest, currentDigest, StringComparison.Ordinal),
+            r.State, r.UnknownStage, r.Reason, r.Groups ?? [], r.Url, r.DestinationOrigin, r.PublishedAt, r.UpdatedAt);
+
+    private static StagedPublishReceiptWire ReceiptWire(PublishReceiptView r) => new(
+        r.WorkId, r.Version, r.RemoteVersionDigest, r.ManuscriptDigest, r.State, r.UnknownStage, r.Reason,
+        r.Groups, r.Url, r.DestinationOrigin, r.PublishedAt, r.UpdatedAt);
 
     /// <summary>Host R-97, Shiye R-24. Trusted UI only. Strictly READ-ONLY remote query
     /// (<c>GET /open/v1/works/{work}</c> or <c>GET /open/v1/works</c>). Resolves unknown outcomes after network
@@ -1572,7 +1836,16 @@ public sealed partial class ApplicationCenter
         lock (publishGate)
         {
             if (!publishLedgerReadable) throw new HostError("READ_ONLY");
+            RequireNoPublishInFlightLocked(target.AppKey, input.ManuscriptId);
             unknown = FindUnknownPublishLocked(target.AppKey, input.ManuscriptId);
+        }
+        // Another account cannot see the submission; its "not found" would wrongly allow a second one.
+        if (unknown != null &&
+            (!string.Equals(unknown.AccountSubject, target.AccountSubject ?? "", StringComparison.Ordinal) ||
+             !string.Equals(unknown.Issuer, target.AccountSlot.Issuer, StringComparison.Ordinal) ||
+             !string.Equals(unknown.DestinationOrigin, target.Destination.Origin, StringComparison.Ordinal)))
+        {
+            throw new HostError("ACCOUNT_SIGNIN_REQUIRED", 401, "这次发布是用另一个账户发出的。请换回当时的账户，再查询远端状态。");
         }
 
         // Read current local manuscript digest & receipt from Shiye worker.
@@ -1595,125 +1868,85 @@ public sealed partial class ApplicationCenter
             target.AppKey, target.AppIdentity, target.KeyFingerprint, target.Lease.Accounts,
             target.AccountSlot.Id, target.Destination, PublishWorksBasePath, "GET");
 
-        string? foundWorkId = null;
-        int? foundVersion = null;
-        string foundDigest = "";
-        string foundState = "";
-        string? foundNote = null;
-        string foundUrl = "";
-        PublishReceiptGroup[] foundGroups = [];
-        string foundPublishedAt = existingReceipt?.PublishedAt ?? "";
+        if (unknown == null && string.IsNullOrEmpty(targetWorkId))
+            return new PublishReconcileResult(false, false, "not_found", "none", "尚无已发布记录。", existingReceipt);
 
-        try
+        if (unknown != null && string.IsNullOrEmpty(targetWorkId))
         {
-            if (!string.IsNullOrEmpty(targetWorkId))
+            // Brand-new work dropped before Longe received its number: it is the one that was not there before.
+            var safeTitle = SafeDengxiaBookTitle(unknown.Title);
+            var before = (unknown.BaselineWorkIds ?? []).ToHashSet(StringComparer.Ordinal);
+            var works = await FetchRemoteWorkListAsync(target, authTriple, authConsent, cancellationToken).ConfigureAwait(false);
+            targetWorkId = (works.FirstOrDefault(w => string.Equals(w.ClientKey, unknown.ClientKey, StringComparison.Ordinal))
+                ?? works.Where(w => !before.Contains(w.Id) &&
+                        string.Equals(w.Title, safeTitle, StringComparison.Ordinal) &&
+                        (string.IsNullOrWhiteSpace(unknown.Byline) || string.Equals(w.Byline, unknown.Byline.Trim(), StringComparison.Ordinal)))
+                    .OrderBy(w => w.CreatedAt, StringComparer.Ordinal).FirstOrDefault())?.Id;
+        }
+
+        var remote = string.IsNullOrEmpty(targetWorkId)
+            ? null
+            : await FetchRemoteWorkAsync(target, authTriple, authConsent, targetWorkId, cancellationToken).ConfigureAwait(false);
+
+        // Never fall back to "whatever version is there": an older live version must not pass for this submission.
+        RemoteWorkVersion? found = null;
+        if (remote != null)
+        {
+            var wantedVersion = unknown != null ? unknown.Version : existingReceipt?.Version;
+            var wantedDigest = unknown != null ? unknown.RemoteVersionDigest : existingReceipt?.RemoteVersionDigest;
+            if (wantedVersion is { } wv)
             {
-                var detailSent = await SendPublishHttpAsync(
-                    target, authTriple, authConsent, $"{PublishWorksBasePath}/{targetWorkId}", "GET", null,
-                    requireConfirmRule: false, cancellationToken).ConfigureAwait(false);
-                if (detailSent.Response.Status == 200)
-                {
-                    using var doc = JsonDocument.Parse(detailSent.Response.Body);
-                    ExtractWorkDetail(doc.RootElement, unknown?.Version ?? existingReceipt?.Version,
-                        unknown?.RemoteVersionDigest ?? existingReceipt?.RemoteVersionDigest,
-                        out foundWorkId, out foundVersion, out foundDigest, out foundState, out foundNote, out foundUrl, out foundGroups, out var decidedAt);
-                    if (!string.IsNullOrEmpty(decidedAt)) foundPublishedAt = decidedAt;
-                }
-                else if (detailSent.Response.Status != 404)
-                {
-                    throw MapPublishHttpStatusError(detailSent.Response.Status);
-                }
+                found = remote.Versions.FirstOrDefault(v => v.Version == wv &&
+                    (string.IsNullOrEmpty(wantedDigest) || string.Equals(v.Digest, wantedDigest, StringComparison.Ordinal)));
             }
             else if (unknown != null)
             {
-                // Brand-new work dropped before Longe received workId: query GET /open/v1/works read-only!
-                var listSent = await SendPublishHttpAsync(
-                    target, authTriple, authConsent, PublishWorksBasePath, "GET", null,
-                    requireConfirmRule: false, cancellationToken).ConfigureAwait(false);
-                if (listSent.Response.Status < 200 || listSent.Response.Status >= 300)
-                    throw MapPublishHttpStatusError(listSent.Response.Status);
-
-                using var listDoc = JsonDocument.Parse(listSent.Response.Body);
-                if (listDoc.RootElement.TryGetProperty("works", out var worksArr) && worksArr.ValueKind == JsonValueKind.Array)
-                {
-                    string? matchedId = null;
-                    foreach (var w in worksArr.EnumerateArray())
-                    {
-                        if (w.ValueKind != JsonValueKind.Object) continue;
-                        var wid = w.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : null;
-                        var ck = w.TryGetProperty("clientKey", out var ckEl) && ckEl.ValueKind == JsonValueKind.String ? ckEl.GetString() : null;
-                        var wTitle = w.TryGetProperty("title", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() : null;
-                        var wByline = w.TryGetProperty("byline", out var bEl) && bEl.ValueKind == JsonValueKind.String ? bEl.GetString() : null;
-                        if (wid != null &&
-                            ((!string.IsNullOrEmpty(ck) && string.Equals(ck, unknown.ClientKey, StringComparison.Ordinal)) ||
-                             (string.Equals(wTitle, SafeDengxiaBookTitle(unknown.Title), StringComparison.Ordinal) &&
-                              string.Equals(wByline ?? "", unknown.Byline ?? "", StringComparison.Ordinal))))
-                        {
-                            matchedId = wid;
-                            break;
-                        }
-                    }
-
-                    if (!string.IsNullOrEmpty(matchedId))
-                    {
-                        var detailSent = await SendPublishHttpAsync(
-                            target, authTriple, authConsent, $"{PublishWorksBasePath}/{matchedId}", "GET", null,
-                            requireConfirmRule: false, cancellationToken).ConfigureAwait(false);
-                        if (detailSent.Response.Status == 200)
-                        {
-                            using var dDoc = JsonDocument.Parse(detailSent.Response.Body);
-                            ExtractWorkDetail(dDoc.RootElement, null, null,
-                                out foundWorkId, out foundVersion, out foundDigest, out foundState, out foundNote, out foundUrl, out foundGroups, out var decidedAt);
-                            if (!string.IsNullOrEmpty(decidedAt)) foundPublishedAt = decidedAt;
-                        }
-                    }
-                }
-            }
-            else
-            {
-                return new PublishReconcileResult(false, false, "not_found", "none", "尚无已发布记录。", existingReceipt);
+                var safeTitle = SafeDengxiaBookTitle(unknown.Title);
+                found = remote.Versions
+                    .Where(v => v.Version > (unknown.BaselineVersion ?? 0) &&
+                        string.Equals(v.Title, safeTitle, StringComparison.Ordinal) &&
+                        (string.IsNullOrWhiteSpace(unknown.Byline) || string.Equals(v.Byline, unknown.Byline.Trim(), StringComparison.Ordinal)))
+                    .MinBy(v => v.Version);
             }
         }
-        catch (AppNetworkTransportException err)
-        {
-            throw new HostError(err.Code, StatusForNetworkError(err.Code));
-        }
-        catch (JsonException)
-        {
-            throw new HostError("PUBLISH_UPSTREAM_FAILED", 502);
-        }
 
-        // Authoritative remote state confirmed -> clear unknownOutcome in ledger!
         var wasUnknown = unknown != null;
-        if (wasUnknown)
-        {
-            lock (publishGate) ClearUnknownPublishLocked(target.AppKey, input.ManuscriptId);
-        }
-
         var nowTs = NetworkClock.GetUtcNow().ToString("O");
-        if (string.IsNullOrEmpty(foundWorkId))
+        if (remote == null || found == null)
         {
-            // Remote confirmed the work was NOT created. Clear the unknown receipt so user can reconfirm and publish.
-            if (wasUnknown)
+            // The remote does not have this submission. Put back what was true before it and let the user decide again.
+            var kept = existingReceipt;
+            if (unknown != null)
             {
-                await SavePublishReceiptToWorkerAsync(
+                kept = await SavePublishReceiptToWorkerAsync(
                     target.AppKey, target.Generation, input.ManuscriptId,
-                    null, clear: true, updateLastPublished: false, cancellationToken).ConfigureAwait(false);
+                    unknown.PriorReceipt == null ? null : ReceiptWire(unknown.PriorReceipt),
+                    clear: unknown.PriorReceipt == null, updateLastPublished: false, cancellationToken).ConfigureAwait(false);
+                lock (publishGate) ClearUnknownPublishLocked(target.AppKey, input.ManuscriptId);
             }
             return new PublishReconcileResult(
                 Found: false,
                 WasUnknown: wasUnknown,
                 RemoteState: "not_found",
                 NextAction: "reconfirm_and_submit",
-                Message: "远端未查到本次提交，请重新确认后再决定是否发布。",
-                Receipt: null);
+                Message: unknown != null
+                    ? "远端没有收到这次提交，请重新确认后再决定是否发布。"
+                    : "当前登录的账户名下没有查到这一版。",
+                Receipt: kept);
         }
 
+        var foundState = found.State;
+        var foundNote = found.Note;
+        var known = (existingReceipt?.Groups ?? [])
+            .Concat(unknown == null ? [] : unknown.Groups.Zip(unknown.GroupNames, (id, name) => new PublishReceiptGroup(id, name)));
+        var foundGroups = GroupsOf(remote, found, known);
+        var foundPublishedAt = found.At ??
+            (existingReceipt?.Version == found.Version ? existingReceipt.PublishedAt : "");
         var receiptMsDigest = unknown?.ManuscriptDigest ?? existingReceipt?.ManuscriptDigest ?? currentMsDigest;
         var nextAction = foundState switch
         {
             "ready" => "complete_publish",
-            "draft" => "reconfirm_and_submit",
+            "uploading" => "reconfirm_and_submit",
             _ => "none"
         };
         var msg = foundState switch
@@ -1721,22 +1954,24 @@ public sealed partial class ApplicationCenter
             "live" => "远端已确认上架（已收尾，无需重发）。",
             "review" => "远端已确认进入审核中（无需重发）。",
             "ready" => "远端已收到这一版但尚未上架，可直接补办上架，无需重复提交。",
-            "rejected" => string.IsNullOrEmpty(foundNote) ? "远端已退回这一版。" : $"远端已退回：{foundNote}",
+            "returned" => string.IsNullOrEmpty(foundNote) ? "远端已退回这一版。" : $"远端已退回：{foundNote}",
             "withdrawn" => "该书稿已撤回下架。",
-            "draft" => "远端仅建了草稿版本且尚未收口，请重新确认发布以续传剩余分卷。",
+            "removed" => string.IsNullOrEmpty(foundNote) ? "这一版已被灯下撤下。" : $"这一版已被灯下撤下：{foundNote}",
+            "retired" => "这一版已被更新的一版取代。",
+            "uploading" => "远端只收到一部分，还没有提交完。请重新确认发布，会接着传剩下的分卷。",
             _ => $"远端当前状态：{foundState}"
         };
 
         var updatedReceipt = new StagedPublishReceiptWire(
-            WorkId: foundWorkId,
-            Version: foundVersion,
-            RemoteVersionDigest: foundDigest,
+            WorkId: remote.Id,
+            Version: found.Version,
+            RemoteVersionDigest: found.Digest,
             ManuscriptDigest: receiptMsDigest,
             State: foundState,
             UnknownStage: null,
             Reason: foundNote,
             Groups: foundGroups.Length > 0 ? foundGroups : (existingReceipt?.Groups ?? []),
-            Url: foundUrl,
+            Url: remote.Url,
             DestinationOrigin: target.Destination.Origin,
             PublishedAt: !string.IsNullOrEmpty(foundPublishedAt) ? foundPublishedAt : (foundState is "live" or "review" ? nowTs : ""),
             UpdatedAt: nowTs);
@@ -1745,6 +1980,10 @@ public sealed partial class ApplicationCenter
             target.AppKey, target.Generation, input.ManuscriptId,
             updatedReceipt, clear: false, updateLastPublished: foundState is "live" or "review", cancellationToken)
             .ConfigureAwait(false);
+        if (wasUnknown)
+        {
+            lock (publishGate) ClearUnknownPublishLocked(target.AppKey, input.ManuscriptId);
+        }
 
         return new PublishReconcileResult(
             Found: true,
@@ -1753,71 +1992,6 @@ public sealed partial class ApplicationCenter
             NextAction: nextAction,
             Message: msg,
             Receipt: saved);
-    }
-
-    private static void ExtractWorkDetail(
-        JsonElement root,
-        int? preferredVersion,
-        string? preferredDigest,
-        out string workId,
-        out int? version,
-        out string digest,
-        out string state,
-        out string? note,
-        out string url,
-        out PublishReceiptGroup[] groups,
-        out string? decidedAt)
-    {
-        workId = root.GetProperty("id").GetString() ?? "";
-        url = root.TryGetProperty("url", out var uEl) && uEl.ValueKind == JsonValueKind.String
-            ? uEl.GetString() ?? $"/w/{workId}" : $"/w/{workId}";
-        var groupList = new List<PublishReceiptGroup>();
-        if (root.TryGetProperty("groups", out var gArr) && gArr.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var g in gArr.EnumerateArray())
-            {
-                if (g.ValueKind == JsonValueKind.Object &&
-                    g.TryGetProperty("id", out var gi) && gi.TryGetInt64(out var gid))
-                {
-                    var gn = g.TryGetProperty("name", out var gnEl) && gnEl.ValueKind == JsonValueKind.String ? gnEl.GetString() ?? "" : "";
-                    groupList.Add(new PublishReceiptGroup(gid, gn));
-                }
-            }
-        }
-        groups = groupList.ToArray();
-
-        version = null;
-        digest = "";
-        state = "";
-        note = null;
-        decidedAt = null;
-        if (root.TryGetProperty("versions", out var vArr) && vArr.ValueKind == JsonValueKind.Array)
-        {
-            JsonElement? chosen = null;
-            JsonElement? latest = null;
-            foreach (var v in vArr.EnumerateArray())
-            {
-                if (v.ValueKind != JsonValueKind.Object) continue;
-                latest = v;
-                var vNum = v.TryGetProperty("version", out var vn) && vn.TryGetInt32(out var n) ? n : 0;
-                var vDig = v.TryGetProperty("digest", out var vd) && vd.ValueKind == JsonValueKind.String ? vd.GetString() ?? "" : "";
-                if (!string.IsNullOrEmpty(preferredDigest) && string.Equals(vDig, preferredDigest, StringComparison.Ordinal))
-                    chosen = v;
-                else if (chosen == null && preferredVersion is { } pv && vNum == pv)
-                    chosen = v;
-            }
-            var target = chosen ?? latest;
-            if (target is { } tv)
-            {
-                version = tv.TryGetProperty("version", out var vn) && vn.TryGetInt32(out var n) ? n : null;
-                digest = tv.TryGetProperty("digest", out var vd) && vd.ValueKind == JsonValueKind.String ? vd.GetString() ?? "" : "";
-                state = tv.TryGetProperty("state", out var vs) && vs.ValueKind == JsonValueKind.String ? vs.GetString() ?? "" : "";
-                note = tv.TryGetProperty("note", out var vnote) && vnote.ValueKind == JsonValueKind.String ? vnote.GetString() : null;
-                decidedAt = tv.TryGetProperty("decidedAt", out var vdec) && vdec.ValueKind == JsonValueKind.String
-                    ? vdec.GetString()
-                    : (tv.TryGetProperty("askedAt", out var vask) && vask.ValueKind == JsonValueKind.String ? vask.GetString() : null);
-            }
-        }
     }
 
     /// <summary>Host R-96. Trusted UI only. Explicitly cancels/invalidates an open confirmation ticket.</summary>
@@ -1852,6 +2026,7 @@ public sealed partial class ApplicationCenter
         lock (publishGate)
         {
             if (!publishLedgerReadable) throw new HostError("READ_ONLY");
+            RequireNoPublishInFlightLocked(target.AppKey, input.ManuscriptId);
             if (FindUnknownPublishLocked(target.AppKey, input.ManuscriptId) != null)
                 throw new HostError("PUBLISH_OUTCOME_UNKNOWN", 409);
         }
@@ -1870,6 +2045,8 @@ public sealed partial class ApplicationCenter
             ? ParsePublishReceiptView(prEl) : null;
         if (receipt == null || string.IsNullOrEmpty(receipt.WorkId))
             throw new HostError("PUBLISH_PREFLIGHT_FAILED", 409, "这份书稿尚未发布到灯下，不能修改分组。");
+        if (receipt.State != "live")
+            throw new HostError("PUBLISH_PREFLIGHT_FAILED", 409, "只有已上架的书稿才能改分组。审核中的请先撤回审核，再重新选择分组。");
 
         var (authTriple, authConsent) = RequireAuthenticatedSlot(
             target.AppKey, target.AppIdentity, target.KeyFingerprint, target.Lease.Accounts,
@@ -1925,6 +2102,7 @@ public sealed partial class ApplicationCenter
                 ExistingRemoteVersionDigest = receipt.RemoteVersionDigest,
                 ExistingState = receipt.State,
                 ExistingUrl = receipt.Url,
+                ExistingPublishedAt = receipt.PublishedAt,
                 Machine = openedState,
                 PolicyBinding = binding,
                 PolicyDigestId = pDig,
@@ -2003,8 +2181,9 @@ public sealed partial class ApplicationCenter
         }
 
         var target = TryResolveShiyeTypesetTarget(ticket.ManuscriptId, ticket.DestinationId, ticket.AccountSlotId, out _, out _);
-        if (target == null || target.Generation != ticket.Generation) throw new HostError("NO_APP", 409);
-        if (!target.AccountSignedIn) throw new HostError("ACCOUNT_SIGNIN_REQUIRED", 401);
+        if (target == null || target.Generation != ticket.Generation || target.AppKey != ticket.AppKey) throw new HostError("NO_APP", 409);
+        if (!target.AccountSignedIn || !string.Equals(target.AccountSubject ?? "", ticket.AccountSubject, StringComparison.Ordinal))
+            throw new HostError("ACCOUNT_SIGNIN_REQUIRED", 401);
         if (!target.AccountSlotConsented) throw new HostError("ACCOUNT_CONSENT_REQUIRED", 403);
 
         var workId = ticket.ExistingWorkId!;
@@ -2022,15 +2201,15 @@ public sealed partial class ApplicationCenter
         {
             sent = await SendPublishHttpAsync(
                 target, authTriple, authConsent, path, "PUT", bodyBytes,
-                requireConfirmRule: true, cancellationToken).ConfigureAwait(false);
+                requireConfirmRule: true, CancellationToken.None).ConfigureAwait(false);
         }
         catch (AppNetworkTransportException err)
         {
-            throw new HostError(err.Code, StatusForNetworkError(err.Code));
+            throw new HostError(err.Code, StatusForNetworkError(err.Code), PublishMaybeAppliedText);
         }
 
         if (sent.Response.Status < 200 || sent.Response.Status >= 300)
-            throw MapPublishHttpStatusError(sent.Response.Status);
+            throw MapPublishReadError(sent, PublishMaybeAppliedText);
 
         // Parse returned groups (fallback to resolvedGroupObjs).
         var returnedGroups = resolvedGroupObjs;
@@ -2062,12 +2241,12 @@ public sealed partial class ApplicationCenter
             Groups: returnedGroups,
             Url: ticket.ExistingUrl ?? $"/w/{workId}",
             DestinationOrigin: ticket.DestinationOrigin,
-            PublishedAt: nowTs,
+            PublishedAt: ticket.ExistingPublishedAt ?? "",
             UpdatedAt: nowTs);
 
         var saved = await SavePublishReceiptToWorkerAsync(
             target.AppKey, target.Generation, ticket.ManuscriptId,
-            updated, clear: false, updateLastPublished: false, cancellationToken).ConfigureAwait(false);
+            updated, clear: false, updateLastPublished: false, CancellationToken.None).ConfigureAwait(false);
 
         return new PublishActionResult(
             Ok: true,
@@ -2097,6 +2276,7 @@ public sealed partial class ApplicationCenter
         lock (publishGate)
         {
             if (!publishLedgerReadable) throw new HostError("READ_ONLY");
+            RequireNoPublishInFlightLocked(target.AppKey, input.ManuscriptId);
             if (FindUnknownPublishLocked(target.AppKey, input.ManuscriptId) != null)
                 throw new HostError("PUBLISH_OUTCOME_UNKNOWN", 409);
         }
@@ -2117,6 +2297,8 @@ public sealed partial class ApplicationCenter
             throw new HostError("PUBLISH_PREFLIGHT_FAILED", 409, "这份书稿尚未发布到灯下，不能撤回。");
         if (receipt.State is "withdrawn")
             throw new HostError("PUBLISH_PREFLIGHT_FAILED", 409, "这份书稿已经撤回。");
+        if (receipt.State is not ("live" or "review"))
+            throw new HostError("PUBLISH_PREFLIGHT_FAILED", 409, "这一版没有上架，也不在审核中，没有可撤回的内容。");
 
         var isRecall = receipt.State == "review";
         var ticketId = "wdr_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
@@ -2165,6 +2347,7 @@ public sealed partial class ApplicationCenter
                 ExistingRemoteVersionDigest = receipt.RemoteVersionDigest,
                 ExistingState = receipt.State,
                 ExistingUrl = receipt.Url,
+                ExistingPublishedAt = receipt.PublishedAt,
                 IsRecall = isRecall,
                 Machine = openedState,
                 PolicyBinding = binding,
@@ -2231,8 +2414,9 @@ public sealed partial class ApplicationCenter
         }
 
         var target = TryResolveShiyeTypesetTarget(ticket.ManuscriptId, ticket.DestinationId, ticket.AccountSlotId, out _, out _);
-        if (target == null || target.Generation != ticket.Generation) throw new HostError("NO_APP", 409);
-        if (!target.AccountSignedIn) throw new HostError("ACCOUNT_SIGNIN_REQUIRED", 401);
+        if (target == null || target.Generation != ticket.Generation || target.AppKey != ticket.AppKey) throw new HostError("NO_APP", 409);
+        if (!target.AccountSignedIn || !string.Equals(target.AccountSubject ?? "", ticket.AccountSubject, StringComparison.Ordinal))
+            throw new HostError("ACCOUNT_SIGNIN_REQUIRED", 401);
         if (!target.AccountSlotConsented) throw new HostError("ACCOUNT_CONSENT_REQUIRED", 403);
 
         var workId = ticket.ExistingWorkId!;
@@ -2250,15 +2434,15 @@ public sealed partial class ApplicationCenter
         {
             sent = await SendPublishHttpAsync(
                 target, authTriple, authConsent, path, "POST", Encoding.UTF8.GetBytes("{}"),
-                requireConfirmRule: true, cancellationToken).ConfigureAwait(false);
+                requireConfirmRule: true, CancellationToken.None).ConfigureAwait(false);
         }
         catch (AppNetworkTransportException err)
         {
-            throw new HostError(err.Code, StatusForNetworkError(err.Code));
+            throw new HostError(err.Code, StatusForNetworkError(err.Code), PublishMaybeAppliedText);
         }
 
         if (sent.Response.Status < 200 || sent.Response.Status >= 300)
-            throw MapPublishHttpStatusError(sent.Response.Status);
+            throw MapPublishReadError(sent, PublishMaybeAppliedText);
 
         var nextState = ticket.IsRecall ? "ready" : "withdrawn";
         try
@@ -2281,12 +2465,12 @@ public sealed partial class ApplicationCenter
             Groups: ticket.AvailableGroups.Select(g => new PublishReceiptGroup(g.Id, g.Name)).ToArray(),
             Url: ticket.ExistingUrl ?? $"/w/{workId}",
             DestinationOrigin: ticket.DestinationOrigin,
-            PublishedAt: "",
+            PublishedAt: ticket.ExistingPublishedAt ?? "",
             UpdatedAt: nowTs);
 
         var saved = await SavePublishReceiptToWorkerAsync(
             target.AppKey, target.Generation, ticket.ManuscriptId,
-            updated, clear: false, updateLastPublished: false, cancellationToken).ConfigureAwait(false);
+            updated, clear: false, updateLastPublished: false, CancellationToken.None).ConfigureAwait(false);
 
         return new PublishActionResult(
             Ok: true,
@@ -2310,12 +2494,40 @@ public sealed partial class ApplicationCenter
         return count;
     }
 
-    private static HostError MapPublishHttpStatusError(int status) => status switch
+    /// <summary>Same mapping for requests whose failure needs no reconciliation entry of its own.</summary>
+    private static HostError MapPublishReadError(AppNetworkSendResult sent, string? onServerError = null) =>
+        MapPublishHttpStatusError(sent) as HostError ?? new HostError("PUBLISH_UPSTREAM_FAILED", 502, onServerError);
+
+    /// <summary>A refusal the remote answered, in the remote's own words where it gave any. A 5xx is not a refusal:
+    /// the remote may have acted before failing, so writes treat it as an unknown outcome.</summary>
+    private static Exception MapPublishHttpStatusError(AppNetworkSendResult sent)
     {
-        401 => new HostError("ACCOUNT_SIGNIN_REQUIRED", 401),
-        403 => new HostError("ACCOUNT_CONSENT_REQUIRED", 403),
-        413 => new HostError("PUBLISH_TOO_LARGE", 413),
-        429 => new HostError("NETWORK_RATE_LIMITED", 429),
-        _ => new HostError("PUBLISH_UPSTREAM_FAILED", 502)
-    };
+        var status = sent.Response.Status;
+        string? error = null, said = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(sent.Response.Body);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                error = TextOf(doc.RootElement, "error");
+                said = TextOf(doc.RootElement, "message");
+                if (doc.RootElement.TryGetProperty("issues", out var issues) && issues.ValueKind == JsonValueKind.Array &&
+                    issues.GetArrayLength() > 0 && issues[0].ValueKind == JsonValueKind.Object && TextOf(issues[0], "message") is { Length: > 0 } first)
+                    said = string.IsNullOrEmpty(said) ? first : $"{said}：{first}";
+            }
+        }
+        catch (JsonException) { }
+        said = said == null ? null : new string(said.Where(c => !char.IsControl(c)).Take(200).ToArray()).Trim();
+        var detail = string.IsNullOrEmpty(said) ? null : "灯下没有接受：" + said;
+        return status switch
+        {
+            >= 500 => new PublishAmbiguousException(),
+            401 => new HostError("ACCOUNT_SIGNIN_REQUIRED", 401),
+            403 when error is null or "insufficient_scope" => new HostError("ACCOUNT_CONSENT_REQUIRED", 403),
+            404 => new HostError("PUBLISH_UPSTREAM_FAILED", 502, "当前登录的账户名下找不到这份书稿。请换回当时发布的账户，或刷新状态。"),
+            413 => new HostError("PUBLISH_TOO_LARGE", 413, detail),
+            429 => new HostError("NETWORK_RATE_LIMITED", 429, detail),
+            _ => new HostError("PUBLISH_UPSTREAM_FAILED", 502, detail)
+        };
+    }
 }

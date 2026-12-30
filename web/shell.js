@@ -3962,7 +3962,7 @@ function promptUnknownPublishModal(preflight) {
     const box = node('div', null, 'flagNote')
     const copy = node('div')
     copy.append(
-      node('strong', `上次${stageText}途中网络中断，结果不明`),
+      node('strong', `上次${stageText}没有得到明确答复，结果不明`),
       node('p', 'Longe 已阻止自动重发，避免产生重复版本。请先查询远端真实状态，再决定继续上架或重新确认。')
     )
     box.append(icon('alert'), copy)
@@ -3975,7 +3975,7 @@ function promptUnknownPublishModal(preflight) {
         notifyPagesPublishChanged(preflight.manuscriptId)
         finish({ ok: true, reconciled })
       } catch (err) {
-        statusLine.textContent = message(err.code) || '查询远端状态失败，请确认网络恢复后再试。'
+        statusLine.textContent = (typeof err.info === 'string' && err.info) || message(err.code) || '查询远端状态失败，请确认网络恢复后再试。'
         queryBtn.disabled = false
       }
     }, 'primary')
@@ -3999,7 +3999,12 @@ function promptExternalPublishConfirmModal(preflight) {
       close()
       resolve(result)
     }
-    const dismissed = () => { if (!el('modal').open) finish({ ok: false, cancelled: true }) }
+    // Closing the window does not take back a request already sent, and a refusal already shown is not a cancellation.
+    let inFlight = false
+    let failure = ''
+    const dismissal = () => inFlight ? { ok: false, background: true }
+      : failure ? { ok: false, failed: true, detail: failure } : { ok: false, cancelled: true }
+    const dismissed = () => { if (!el('modal').open) finish(dismissal()) }
 
     const modelTotal = preflight.totalParagraphs || 0
     const modelInvolved = (preflight.modelParagraphs || 0) + (preflight.modelEditedParagraphs || 0)
@@ -4079,6 +4084,7 @@ function promptExternalPublishConfirmModal(preflight) {
       feedbackBox.textContent = isPublishOnly ? '正在向远端发送上架请求…' : '正在将书稿提交并请求上架…'
       try {
         consumedOrSent = true
+        inFlight = true
         const res = await api('publish/execute', {
           ticketId: preflight.ticketId,
           groups: chosen,
@@ -4087,6 +4093,8 @@ function promptExternalPublishConfirmModal(preflight) {
         notifyPagesPublishChanged(preflight.manuscriptId)
         finish({ ok: true, result: res })
       } catch (err) {
+        inFlight = false
+        notifyPagesPublishChanged(preflight.manuscriptId)
         cancelBtn.disabled = false
         feedbackBox.hidden = false
         feedbackBox.className = 'publishFeedback error'
@@ -4096,8 +4104,8 @@ function promptExternalPublishConfirmModal(preflight) {
           recheckBtn.hidden = false
           recheckBtn.disabled = false
         } else if (err.code === 'PUBLISH_OUTCOME_UNKNOWN') {
-          notifyPagesPublishChanged(preflight.manuscriptId)
-          feedbackBox.textContent = '提交或上架途中网络中断，结果不明，已阻止自动重发。请先查询远端状态再决定下一步。'
+          failure = '提交或上架后没有得到明确答复，结果不明，已阻止自动重发。请先查询远端状态再决定下一步。'
+          feedbackBox.textContent = failure
           submitBtn.hidden = true
           reconcileBtn.hidden = false
           reconcileBtn.disabled = false
@@ -4106,6 +4114,8 @@ function promptExternalPublishConfirmModal(preflight) {
           if (err.code === 'PUBLISH_NOTICE_REQUIRED') {
             consumedOrSent = false
             syncSubmitEnabled()
+          } else {
+            failure = feedbackBox.textContent
           }
         }
       }
@@ -4125,13 +4135,13 @@ function promptExternalPublishConfirmModal(preflight) {
         finish({ ok: true, reconciled })
       } catch (err) {
         feedbackBox.className = 'publishFeedback error'
-        feedbackBox.textContent = message(err.code) || '查询远端状态失败，请稍后再试。'
+        feedbackBox.textContent = (typeof err.info === 'string' && err.info) || message(err.code) || '查询远端状态失败，请稍后再试。'
         reconcileBtn.disabled = false
       }
     }, 'primary')
     reconcileBtn.hidden = true
 
-    const cancelBtn = button('取消', () => finish({ ok: false, cancelled: true }), 'secondary')
+    const cancelBtn = button('取消', () => finish(dismissal()), 'secondary')
 
     const syncSubmitEnabled = () => {
       const anyGroup = groupBoxes.some(c => c.checked)
@@ -4199,7 +4209,12 @@ async function handleChangePublishGroups(manuscriptId) {
       close()
       resolve(result)
     }
-    const dismissed = () => { if (!el('modal').open) finish({ ok: false, cancelled: true }) }
+    // Closing the window does not take back a request already sent, and a refusal already shown is not a cancellation.
+    let inFlight = false
+    let failure = ''
+    const dismissal = () => inFlight ? { ok: false, background: true }
+      : failure ? { ok: false, failed: true, detail: failure } : { ok: false, cancelled: true }
+    const dismissed = () => { if (!el('modal').open) finish(dismissal()) }
 
     const detail = rows([
       ['书名', prep.title || '未命名书稿'],
@@ -4232,16 +4247,21 @@ async function handleChangePublishGroups(manuscriptId) {
       statusLine.hidden = true
       try {
         sent = true
+        inFlight = true
         const result = await api('publish/groups/execute', { ticketId: prep.ticketId, groups: chosen })
         notifyPagesPublishChanged(manuscriptId)
         finish({ ok: true, result })
       } catch (err) {
+        // This confirmation is spent either way; the owner starts over from the manuscript.
+        inFlight = false
+        notifyPagesPublishChanged(manuscriptId)
+        failure = (typeof err.info === 'string' && err.info) || message(err.code) || '修改分组失败。'
         statusLine.hidden = false
-        statusLine.textContent = message(err.code) || '修改分组失败。'
-        okBtn.disabled = false
+        statusLine.textContent = failure
+        cancelBtn.textContent = '关闭'
       }
     }, 'primary')
-    const cancelBtn = button('取消', () => finish({ ok: false, cancelled: true }), 'secondary')
+    const cancelBtn = button('取消', () => finish(dismissal()), 'secondary')
     const sync = () => { okBtn.disabled = !boxes.some(c => c.checked) }
     for (const cb of boxes) cb.addEventListener('change', sync)
     sync()
@@ -4265,7 +4285,12 @@ async function handleWithdrawPublish(manuscriptId) {
       close()
       resolve(result)
     }
-    const dismissed = () => { if (!el('modal').open) finish({ ok: false, cancelled: true }) }
+    // Closing the window does not take back a request already sent, and a refusal already shown is not a cancellation.
+    let inFlight = false
+    let failure = ''
+    const dismissal = () => inFlight ? { ok: false, background: true }
+      : failure ? { ok: false, failed: true, detail: failure } : { ok: false, cancelled: true }
+    const dismissed = () => { if (!el('modal').open) finish(dismissal()) }
 
     const detail = rows([
       ['书名', prep.title || '未命名书稿'],
@@ -4287,16 +4312,21 @@ async function handleWithdrawPublish(manuscriptId) {
       statusLine.hidden = true
       try {
         sent = true
+        inFlight = true
         const result = await api('publish/withdraw/execute', { ticketId: prep.ticketId, confirmed: true })
         notifyPagesPublishChanged(manuscriptId)
         finish({ ok: true, result })
       } catch (err) {
+        // This confirmation is spent either way; the owner starts over from the manuscript.
+        inFlight = false
+        notifyPagesPublishChanged(manuscriptId)
+        failure = (typeof err.info === 'string' && err.info) || message(err.code) || '撤回失败。'
         statusLine.hidden = false
-        statusLine.textContent = message(err.code) || '撤回失败。'
-        okBtn.disabled = false
+        statusLine.textContent = failure
+        cancelBtn.textContent = '关闭'
       }
     }, 'danger')
-    const cancelBtn = button('取消', () => finish({ ok: false, cancelled: true }), 'secondary')
+    const cancelBtn = button('取消', () => finish(dismissal()), 'secondary')
     modal(prep.isRecall ? '撤回审核申请' : '撤回已发布书稿', [detail, warnBox, statusLine], [cancelBtn, okBtn])
     el('modal').addEventListener('close', dismissed)
   })

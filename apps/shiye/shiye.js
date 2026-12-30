@@ -969,7 +969,10 @@ const PUBLISH_STATE_LABELS = {
   live: '已上架',
   review: '审核中',
   ready: '已提交、未上架',
-  rejected: '已退回',
+  uploading: '未提交完',
+  returned: '已退回',
+  retired: '已有更新的一版',
+  removed: '已被撤下',
   withdrawn: '已撤回',
   unknown: '结果不明'
 }
@@ -1024,7 +1027,7 @@ function renderPublishControls() {
   publishRefreshBtn.hidden = stateKey === 'unknown'
   publishRefreshBtn.disabled = busy || typesetBusy || publishBusy
   const canManageRemote = stateKey === 'live' || stateKey === 'review'
-  publishGroupsBtn.hidden = !canManageRemote
+  publishGroupsBtn.hidden = stateKey !== 'live'
   publishGroupsBtn.disabled = busy || typesetBusy || publishBusy
   publishWithdrawBtn.hidden = !canManageRemote
   publishWithdrawBtn.disabled = busy || typesetBusy || publishBusy
@@ -2333,6 +2336,14 @@ async function refreshManuscriptAfterPublish(id) {
   renderManuscriptEditor()
 }
 
+// The confirmation window may close while the request is still on its way, or after a refusal.
+function explainUnfinished(outcome) {
+  if (outcome?.background) setStatus('窗口已关闭，但请求已经发出，仍在后台进行。稍后请刷新状态查看结果', 'dirty')
+  else if (outcome?.failed) setStatus(outcome.detail, 'error')
+  else return false
+  return true
+}
+
 publishBtn.onclick = async () => {
   if (!activeManuscript || busy || typesetBusy || publishBusy) return
   if (!await settled()) return
@@ -2349,7 +2360,7 @@ publishBtn.onclick = async () => {
       setStatus(outcome.reconciled.message || '已核对远端状态', 'ok')
     } else if (outcome?.loggedInNow) {
       setStatus(outcome.detail || '已登录灯下账户；请先试排通过后再发布', 'dirty')
-    } else if (outcome?.cancelled) {
+    } else if (!explainUnfinished(outcome) && outcome?.cancelled) {
       setStatus('已取消发布')
     }
   } catch (err) {
@@ -2372,7 +2383,7 @@ publishCompleteBtn.onclick = async () => {
     const outcome = await window.Longe.publishManuscript(id, 'publish_only')
     await refreshManuscriptAfterPublish(id)
     if (outcome?.ok && outcome.result) setStatus(outcome.result.message || '补办上架已完成', 'ok')
-    else if (outcome?.cancelled) setStatus('已取消补办上架')
+    else if (!explainUnfinished(outcome) && outcome?.cancelled) setStatus('已取消补办上架')
   } catch (err) {
     setStatus(explain(err), 'error')
     await refreshManuscriptAfterPublish(id)
@@ -2412,7 +2423,7 @@ publishGroupsBtn.onclick = async () => {
     const res = await window.Longe.changePublishGroups(id)
     await refreshManuscriptAfterPublish(id)
     if (res?.ok) setStatus(res.result?.message || '已更新发布分组', 'ok')
-    else if (res?.cancelled) setStatus('已取消修改分组')
+    else if (!explainUnfinished(res) && res?.cancelled) setStatus('已取消修改分组')
   } catch (err) {
     setStatus(explain(err), 'error')
   } finally {
@@ -2430,7 +2441,7 @@ publishWithdrawBtn.onclick = async () => {
     const res = await window.Longe.withdrawPublish(id)
     await refreshManuscriptAfterPublish(id)
     if (res?.ok) setStatus(res.result?.message || '已撤回发布', 'ok')
-    else if (res?.cancelled) setStatus('已取消撤回')
+    else if (!explainUnfinished(res) && res?.cancelled) setStatus('已取消撤回')
   } catch (err) {
     setStatus(explain(err), 'error')
   } finally {

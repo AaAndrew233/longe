@@ -21,6 +21,7 @@ export const WORK_PALETTES = [
 ]
 
 export const WORK_PALETTE_IDS = new Set(WORK_PALETTES.map(p => p.id))
+export const WORK_SUBJECTS = ['子平', '命理']
 export const NOTICE_VERSION = '2026-12-27'
 
 export const NOTICE_STATEMENTS = [
@@ -63,7 +64,7 @@ export function getFormatSpec() {
     version: FORMAT_VERSION,
     markdown: FORMAT_MARKDOWN,
     palettes: WORK_PALETTES,
-    subjects: ['笔记', '考据', '札记'],
+    subjects: WORK_SUBJECTS,
     limits: {
       maxVolumeChars: MAX_VOLUME_CHARS,
       maxWorkVolumes: MAX_WORK_VOLUMES,
@@ -418,6 +419,7 @@ export function checkWorkVolume({ volume = '01', title = '', markdown = '', scri
 
 const VOLUME_SLUG_RE = /^[0-9]{2,3}$/
 const SHA256_RE = /^[0-9a-f]{64}$/
+const GUID_RE = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i
 
 export function computeWorkVersionDigest({ title, byline, about, subject, palette, original, notesInline, volumes }) {
   const canonical = JSON.stringify({
@@ -489,10 +491,14 @@ export function createWorksStore(options = {}) {
   function validateManifest(body) {
     if (!body || typeof body !== 'object') return { error: 'invalid_request', message: '请求体不能为空' }
     const title = String(body.title ?? '').trim()
-    if (!title || title.length > 80) return { error: 'invalid_title', message: '书名不能为空且不超过 80 字' }
+    if (!title || [...title].length > 60) return { error: 'invalid_title', message: '书名不能为空且不超过 60 字' }
     const byline = String(body.byline ?? '').trim()
+    if ([...byline].length > 40) return { error: 'invalid_byline', message: '署名不超过 40 字' }
     const about = String(body.about ?? '').trim()
-    const subject = String(body.subject ?? '笔记').trim() || '笔记'
+    if ([...about].length > 500) return { error: 'invalid_about', message: '简介不超过 500 字' }
+    // The real service only takes the subject of an existing classic, or none.
+    const subject = String(body.subject ?? '').trim()
+    if (subject && !WORK_SUBJECTS.includes(subject)) return { error: 'invalid_subject', message: `没有「${subject}」这个分类` }
     const palette = String(body.palette ?? 'xuan').trim() || 'xuan'
     if (!WORK_PALETTE_IDS.has(palette)) return { error: 'invalid_palette', message: `不支持的封面配色 ${palette}` }
     const original = body.original === 'zh-Hant' ? 'zh-Hant' : 'zh-Hans'
@@ -532,7 +538,6 @@ export function createWorksStore(options = {}) {
     return {
       id: w.id,
       url: w.url,
-      clientKey: w.clientKey,
       title: latest.title,
       byline: latest.byline,
       liveVersion: w.liveVersion,
@@ -550,11 +555,11 @@ export function createWorksStore(options = {}) {
     return {
       id: w.id,
       url: w.url,
-      clientKey: w.clientKey,
       liveVersion: w.liveVersion,
       reviewVersion: w.reviewVersion,
       groups: resolveGroupsList(w.groups),
-      versions: w.versions.map(v => ({
+      // Newest first, and no clientKey anywhere, exactly like the real service.
+      versions: [...w.versions].reverse().map(v => ({
         version: v.version,
         digest: v.digest,
         title: v.title,
@@ -596,8 +601,8 @@ export function createWorksStore(options = {}) {
     createWork(ownerSub, body) {
       stats.createWorkCalls++
       const clientKey = String(body?.clientKey ?? '').trim()
-      if (!clientKey || clientKey.length > 128) {
-        return { status: 400, body: { error: 'invalid_client_key', message: 'clientKey 必填' } }
+      if (!GUID_RE.test(clientKey)) {
+        return { status: 400, body: { error: 'invalid_client_key', message: 'clientKey 必须是 GUID' } }
       }
       const parsed = validateManifest(body)
       if (!parsed.ok) return { status: 400, body: parsed }
@@ -606,7 +611,7 @@ export function createWorksStore(options = {}) {
       // OpenWorks.cs idempotency on (ownerSub, clientKey)
       for (const existing of works.values()) {
         if (existing.ownerSub === ownerSub && existing.clientKey === clientKey) {
-          const matched = existing.versions.find(v => v.digest === digest) || existing.versions[existing.versions.length - 1]
+          const matched = existing.versions.find(v => v.version === 1)
           return {
             status: 200,
             body: {
@@ -639,7 +644,7 @@ export function createWorksStore(options = {}) {
         references: parsed.references,
         volumes: parsed.volumes,
         uploaded: new Map(),
-        state: 'draft',
+        state: 'uploading',
         note: null,
         askedGroups: [],
         createdAt: now,
@@ -659,12 +664,12 @@ export function createWorksStore(options = {}) {
       }
       works.set(workId, work)
       return {
-        status: 201,
+        status: 200,
         body: {
           work: workId,
           version: 1,
           digest,
-          state: 'draft',
+          state: 'uploading',
           missing: missingVolumes(ver),
           url: work.url
         }
@@ -695,7 +700,12 @@ export function createWorksStore(options = {}) {
         }
       }
 
-      const nextNum = w.versions.length + 1
+      const latest = w.versions[w.versions.length - 1]
+      if (latest && String(body?.base ?? '').trim().toLowerCase() !== latest.digest) {
+        return { status: 409, body: { error: 'conflict', message: 'base 摘要不是最新一版，请先读取最新状态后再提交' } }
+      }
+      const nextNum = (latest?.version ?? 0) + 1
+      w.versions = w.versions.filter(v => v.state !== 'uploading')
       const now = new Date().toISOString()
       const ver = {
         version: nextNum,
@@ -711,7 +721,7 @@ export function createWorksStore(options = {}) {
         references: parsed.references,
         volumes: parsed.volumes,
         uploaded: new Map(),
-        state: 'draft',
+        state: 'uploading',
         note: null,
         askedGroups: [],
         createdAt: now,
@@ -720,12 +730,12 @@ export function createWorksStore(options = {}) {
       }
       w.versions.push(ver)
       return {
-        status: 201,
+        status: 200,
         body: {
           work: w.id,
           version: nextNum,
           digest,
-          state: 'draft',
+          state: 'uploading',
           missing: missingVolumes(ver),
           url: w.url
         }
@@ -737,18 +747,18 @@ export function createWorksStore(options = {}) {
       if (!w || w.ownerSub !== ownerSub) return { status: 404, body: { error: 'not_found' } }
       const ver = w.versions.find(v => v.version === versionNum)
       if (!ver) return { status: 404, body: { error: 'version_not_found' } }
-      if (ver.state !== 'draft') return { status: 409, body: { error: 'not_draft', message: '该版本已收口，不能再改卷内容' } }
+      if (ver.state !== 'uploading') return { status: 409, body: { error: 'invalid_state', message: '该版本已收口，不能再改卷内容' } }
       const entry = ver.volumes.find(v => v.volume === volSlug)
       if (!entry) return { status: 404, body: { error: 'volume_not_found' } }
       if (typeof body?.body !== 'string') return { status: 400, body: { error: 'missing_body' } }
       const normalized = body.body.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
       const actualDigest = sha256Hex(normalized)
       if (actualDigest !== entry.digest) {
-        return { status: 400, body: { error: 'digest_mismatch', message: `卷 ${volSlug} 摘要不匹配` } }
+        return { status: 422, body: { error: 'digest_mismatch', message: `卷 ${volSlug} 摘要不匹配` } }
       }
       const checked = checkWorkVolume({ volume: volSlug, title: ver.title, markdown: normalized })
       if (!checked.ok) {
-        return { status: 400, body: { error: 'invalid_format', issues: checked.issues } }
+        return { status: 422, body: { error: 'invalid_format', message: `卷 ${volSlug} 未通过格式检查`, issues: checked.issues } }
       }
       const chars = codePointLength(normalized)
       ver.uploaded.set(volSlug, { body: normalized, digest: actualDigest, chars, preview: checked.preview })
@@ -769,7 +779,7 @@ export function createWorksStore(options = {}) {
       }
       let chars = 0
       for (const u of ver.uploaded.values()) chars += u.chars
-      if (ver.state === 'draft') ver.state = 'ready'
+      if (ver.state === 'uploading') ver.state = 'ready'
       return {
         status: 200,
         body: { work: w.id, version: ver.version, digest: ver.digest, state: ver.state, chars }
@@ -790,13 +800,11 @@ export function createWorksStore(options = {}) {
       }
       const groupIds = validateGroupIds(body?.groups)
       if (!groupIds) return { status: 400, body: { error: 'invalid_groups', message: '分组无效' } }
-      if (ver.state === 'draft') return { status: 409, body: { error: 'not_ready', message: '请先完成版本收口' } }
-
-      // Idempotent if already published with matching groups
-      if ((ver.state === 'live' || ver.state === 'review') &&
-          ver.askedGroups.length === groupIds.length &&
-          ver.askedGroups.every((g, i) => g === groupIds[i])) {
-        return { status: 200, body: { work: w.id, version: ver.version, state: ver.state, url: w.url } }
+      if (w.versions.some(v => v.state === 'review')) {
+        return { status: 409, body: { error: 'review_exists', message: '已有一版在等待审核，请先撤回审核' } }
+      }
+      if (!['ready', 'retired', 'withdrawn'].includes(ver.state)) {
+        return { status: 409, body: { error: 'invalid_state', message: '这一版当前状态不能上架' } }
       }
 
       const now = new Date().toISOString()
@@ -805,6 +813,7 @@ export function createWorksStore(options = {}) {
       ver.askedGroups = groupIds
       ver.askedAt = now
       if (canDirectLive) {
+        for (const v of w.versions) if (v.state === 'live') v.state = 'retired'
         ver.state = 'live'
         ver.decidedAt = now
         ver.note = null
@@ -824,7 +833,7 @@ export function createWorksStore(options = {}) {
       if (!w || w.ownerSub !== ownerSub) return { status: 404, body: { error: 'not_found' } }
       const ver = w.versions.find(v => v.version === versionNum)
       if (!ver) return { status: 404, body: { error: 'version_not_found' } }
-      if (ver.state !== 'review') return { status: 409, body: { error: 'not_in_review', message: '当前版本不在审核中' } }
+      if (ver.state !== 'review') return { status: 409, body: { error: 'invalid_state', message: '当前版本不在审核中' } }
       ver.state = 'ready'
       if (w.reviewVersion === ver.version) w.reviewVersion = null
       return { status: 200, body: { work: w.id, version: ver.version, state: 'ready' } }
@@ -835,22 +844,19 @@ export function createWorksStore(options = {}) {
       if (!w || w.ownerSub !== ownerSub) return { status: 404, body: { error: 'not_found' } }
       const groupIds = validateGroupIds(body?.groups)
       if (!groupIds) return { status: 400, body: { error: 'invalid_groups', message: '分组无效' } }
+      if (w.liveVersion == null) return { status: 409, body: { error: 'invalid_state', message: '没有上架的版本，不能改分组' } }
       w.groups = groupIds
-      const activeVer = w.versions.find(v => v.version === (w.liveVersion || w.reviewVersion)) || w.versions[w.versions.length - 1]
-      if (activeVer) activeVer.askedGroups = groupIds
-      return { status: 200, body: { work: w.id, groups: resolveGroupsList(w.groups) } }
+      return { status: 200, body: { work: w.id, groups: groupIds } }
     },
     withdrawWork(ownerSub, workId) {
       stats.withdrawCalls++
       const w = works.get(workId)
       if (!w || w.ownerSub !== ownerSub) return { status: 404, body: { error: 'not_found' } }
-      const targetNum = w.liveVersion || w.reviewVersion || w.versions[w.versions.length - 1]?.version
-      const ver = w.versions.find(v => v.version === targetNum)
-      if (!ver) return { status: 404, body: { error: 'version_not_found' } }
+      if (w.liveVersion == null) return { status: 409, body: { error: 'invalid_state', message: '没有上架的版本可撤回' } }
+      const ver = w.versions.find(v => v.version === w.liveVersion)
       ver.state = 'withdrawn'
       ver.decidedAt = new Date().toISOString()
       w.liveVersion = null
-      w.reviewVersion = null
       return { status: 200, body: { work: w.id, version: ver.version, state: 'withdrawn' } }
     },
     listReadableWorks(memberGroupIds) {
@@ -888,7 +894,8 @@ export function createWorksStore(options = {}) {
         if (w) {
           const v = w.versions.find(x => x.version === (patch.decide.version || w.reviewVersion || w.versions[w.versions.length - 1].version))
           if (v) {
-            v.state = patch.decide.state === 'live' ? 'live' : 'rejected'
+            if (patch.decide.state === 'live') for (const o of w.versions) if (o.state === 'live') o.state = 'retired'
+            v.state = patch.decide.state === 'live' ? 'live' : 'returned'
             v.note = patch.decide.note ?? null
             v.decidedAt = new Date().toISOString()
             if (v.state === 'live') {

@@ -842,7 +842,9 @@ svg.ico { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColo
   border-color: var(--warn-line, rgba(202, 138, 4, 0.35));
 }
 .publishStateBadge[data-state="unknown"],
-.publishStateBadge[data-state="rejected"] {
+.publishStateBadge[data-state="returned"],
+.publishStateBadge[data-state="removed"],
+.publishStateBadge[data-state="uploading"] {
   background: rgba(184, 58, 45, 0.12);
   color: var(--danger, #b83a2d);
   border-color: rgba(184, 58, 45, 0.35);

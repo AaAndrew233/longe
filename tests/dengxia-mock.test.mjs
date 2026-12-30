@@ -265,11 +265,11 @@ test('dengxia-mock implements full OpenWorks.cs publish lifecycle, idempotency, 
     const crypto = await import('node:crypto')
     const volDigest = crypto.createHash('sha256').update(volBody, 'utf8').digest('hex')
     const createPayload = {
-      clientKey: 'ck-publish-test-1',
+      clientKey: '11111111-1111-4111-8111-111111111111',
       title: '松风清话',
       byline: '青衣客',
       about: '一卷合成测试书稿',
-      subject: '笔记',
+      subject: '',
       palette: 'mo',
       original: 'zh-Hans',
       notesInline: false,
@@ -278,7 +278,11 @@ test('dengxia-mock implements full OpenWorks.cs publish lifecycle, idempotency, 
       volumes: [{ volume: '01', title: '第一卷', digest: volDigest }]
     }
     const c1 = await reqJson('POST', '/open/v1/works', createPayload)
-    assert.equal(c1.status, 201)
+    assert.equal(c1.status, 200)
+    assert.equal(c1.data.state, 'uploading')
+    assert.equal((await reqJson('POST', '/open/v1/works', { ...createPayload, subject: '笔记' })).data.error, 'invalid_subject')
+    assert.equal((await reqJson('POST', '/open/v1/works', { ...createPayload, clientKey: 'not-a-guid' })).data.error, 'invalid_client_key')
+    assert.equal('clientKey' in (await reqJson('GET', '/open/v1/works')).data.works[0], false)
     assert.equal(c1.data.version, 1)
     assert.deepEqual(c1.data.missing, ['01'])
     const workId = c1.data.work
@@ -290,7 +294,7 @@ test('dengxia-mock implements full OpenWorks.cs publish lifecycle, idempotency, 
 
     // 3. Upload volume (rejects digest mismatch, accepts exact match) + finish -> ready.
     const badUp = await reqJson('PUT', `/open/v1/works/${workId}/versions/1/volumes/01`, { body: volBody + '改' })
-    assert.equal(badUp.status, 400)
+    assert.equal(badUp.status, 422)
     assert.equal(badUp.data.error, 'digest_mismatch')
     const okUp = await reqJson('PUT', `/open/v1/works/${workId}/versions/1/volumes/01`, { body: volBody })
     assert.equal(okUp.status, 200)
@@ -331,16 +335,25 @@ test('dengxia-mock implements full OpenWorks.cs publish lifecycle, idempotency, 
     // 6. Change groups & withdraw -> /open/v1/w/{work} returns 404 after withdraw.
     const cg = await reqJson('PUT', `/open/v1/works/${workId}/groups`, { groups: [1, 2] })
     assert.equal(cg.status, 200)
-    assert.equal(cg.data.groups.length, 2)
+    assert.deepEqual(cg.data.groups, [1, 2])
     const wdr = await reqJson('POST', `/open/v1/works/${workId}/withdraw`, {})
     assert.equal(wdr.status, 200)
     assert.equal(wdr.data.state, 'withdrawn')
     const wGone = await reqJson('GET', `/open/v1/w/${workId}`)
     assert.equal(wGone.status, 404)
 
+    assert.equal((await reqJson('PUT', `/open/v1/works/${workId}/groups`, { groups: [1] })).status, 409)
+    assert.equal((await reqJson('POST', `/open/v1/works/${workId}/withdraw`, {})).status, 409)
+
+    // 6b. A new version must build on the latest digest; versions are listed newest first.
+    const v2 = { ...createPayload, title: '松风清话', byline: '青衣客二' }
+    assert.equal((await reqJson('POST', `/open/v1/works/${workId}/versions`, { ...v2, base: '0'.repeat(64) })).data.error, 'conflict')
+    assert.equal((await reqJson('POST', `/open/v1/works/${workId}/versions`, { ...v2, base: c1.data.digest })).data.version, 2)
+    assert.deepEqual((await reqJson('GET', `/open/v1/works/${workId}`)).data.versions.map(v => v.version), [2, 1])
+
     // 7. Fault hook dropAfterCreate writes on server then resets socket (one-shot).
     srv.setWorksFaults({ dropAfterCreate: true })
-    await assert.rejects(() => reqJson('POST', '/open/v1/works', { ...createPayload, clientKey: 'ck-drop-after-1' }))
+    await assert.rejects(() => reqJson('POST', '/open/v1/works', { ...createPayload, clientKey: '22222222-2222-4222-8222-222222222222' }))
     assert.equal(srv.getWorksState().works.length, 2)
   } finally {
     await srv.close()

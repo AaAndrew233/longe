@@ -112,7 +112,8 @@
   "PUBLISH_TOO_LARGE": "整份书稿超过单次 1 MiB 发布上限，未做拆分，已拒绝发送。",
   "PUBLISH_DRAFT_CHANGED": "确认界面打开期间书稿已被改动，本次确认已作废，请核对最新内容后重新确认。",
   "PUBLISH_NOTICE_REQUIRED": "请先阅读并勾选发布须知后再确认发布。",
-  "PUBLISH_OUTCOME_UNKNOWN": "提交或上架途中网络中断，结果不明；已阻止自动重发，请恢复后先查询远端状态。",
+  "PUBLISH_OUTCOME_UNKNOWN": "提交或上架后没有得到明确答复，结果不明；已阻止自动重发，请先查询远端状态。",
+  "PUBLISH_IN_PROGRESS": "这份书稿的上一次发布还在进行，请等它结束后再操作。",
   "PUBLISH_CONSUMED": "本次发布确认已使用、已作废或已过期，请重新发起确认。",
   "PUBLISH_UPSTREAM_FAILED": "远端发布接口返回错误，未完成本次操作。"
 }

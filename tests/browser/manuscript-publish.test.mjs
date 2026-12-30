@@ -455,6 +455,13 @@ test('M15-12 / M15-13 (#340) / External publish to Dengxia: login, preflight, tr
   await shFrame.locator('#publishStateBadge').filter({ hasText: '审核中' }).waitFor()
   assert.equal(mock.getWorksState().works[0].versions.length, versBeforeComplete)
 
+  // A version waiting for review blocks the next one: recall it first (recall route, not withdraw).
+  await press(page, shFrame.locator('#publishWithdrawBtn'))
+  await modal(page).waitFor()
+  await btn(modal(page), '确认撤回审核').click()
+  await modal(page).waitFor({ state: 'hidden' })
+  await shFrame.locator('#publishStateBadge').filter({ hasText: '已提交、未上架' }).waitFor()
+
   // 10. Acceptance #7b: Network drop AFTER publish -> unknownOutcome, 0 auto-retries -> reconcile settles as「已上架」!
   await shFrame.locator('.paraInput').first().fill('第三版清雅文稿，验收上架后断网先查收尾。')
   await press(page, shFrame.locator('#saveBtn'))
