@@ -1022,7 +1022,7 @@ def typography():
 
 def workspace():
     run(["bash","build/check-workspace.sh"])
-    names = ["lg.xml","docs.json","docs-tests.xml","docs-browser.xml","board.json"]
+    names = ["lg.xml","longe-cli.xml","docs.json","docs-tests.xml","docs-browser.xml","board.json"]
     for name in names:
         output(name)
     run(["python3","-B","build/check-results.py",*names])

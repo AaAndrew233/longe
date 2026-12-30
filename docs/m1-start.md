@@ -1,8 +1,22 @@
 # 第一次运行 Longe
 
-[从启动到卸载的截图](m1-experience.md) · [进度看板](board.md) · [本机包契约](local-package.md) · [调试命令](../tools/lg/README.md) · [验证记录](m1-verification.md)
+[从启动到卸载的截图](m1-experience.md) · [进度看板](board.md) · [本机包契约](local-package.md) · [常驻服务与 longe CLI](../tools/longe/README.md) · [调试命令](../tools/lg/README.md) · [验证记录](m1-verification.md)
 
 本文对应当前分支的多应用开发版。当前验证范围见[验收证据](m1-verification.md)。M1 使用本机回环服务和浏览器。安装器、系统菜单与远程安装另行验收。
+
+## 安装为常驻服务（推荐日常使用）
+
+在仓库根目录执行一次安装，即可将 Longe Host 注册为系统用户级常驻服务（macOS 为 `launchd`，Linux 为 `systemd --user`），并安装全局 `longe` 命令到 `~/.local/bin/longe`（固定监听 `http://127.0.0.1:17310`）：
+
+```sh
+bash tools/longe/install.sh
+```
+
+安装后：
+
+- 运行 `longe`（或 `longe --apps`）直接签发一次性票据打开浏览器界面，**不重启正在运行的服务**；服务未运行时会自动拉起。
+- 运行 `longe update` 自动从主干拉取最新代码、独立构建并原子切换版本、重启常驻服务后打开最新 Web UI。
+- 重装和更新均保留 `~/.local/share/longe-host/development` 中的所有会话、模型配置与应用数据；如检测到档案或应用不兼容，`longe update` 会先提示并支持完整备份、二次确认后清理或回滚到更新前版本。详参阅 [longe CLI 说明](../tools/longe/README.md)。
 
 ## 启动和退出
 
