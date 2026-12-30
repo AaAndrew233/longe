@@ -721,7 +721,7 @@
 | 场景 | 状态 | 当前说明 |
 | --- | --- | --- |
 | S-82 登记表分派扩展指针种类、归属校验与点击定位 | 完成 | #334　A-142、A-143。扩展指针种类登记表分派与 `dengxia` 种类（`References.lean` +14 定理 / 374 向量，C# `ReferenceProtocol`/`ReferenceAccess`/`NoteReferences` 与 JS `web/references.js` 双端回放全通），冒名包 ID 与错指纹均坍缩为 `(MISSING)`，点击定位至 `ai.dengxia.reader` 对应卷与段范围，卸载后清晰提示缺「灯下」（`ai.dengxia.reader`）。 |
-| S-83 远端片段白名单清洗、最小阅读应用与本机假灯下服务 | 完成 | #334　A-144、A-145、A-146。`web/fragment-sanitizer.js` 按 #329 白名单重建 DOM（恶意片段零脚本执行、零桥调用、零样式篡改）；本机假灯下服务（3 部合成书：2 同名、1 仅分组可见，含动态隐书/回显/超时/恶意模式与差异 README）、最小阅读应用（两卷阅读、搜索、仅存坐标/颜色/想法/版本、满 24,000 字符拒写不丢旧划线、交给 Agent 占位、断网提示不白屏）与幂等 `./lg data seed dengxia` 已在 macOS arm64 真实 Chromium 验收通过；正式包与真实服务联调（A-148）未验证。 |
+| S-83 远端片段白名单清洗、最小阅读应用与本机假灯下服务 | 完成 | #334、#341　A-144、A-145、A-146。`web/fragment-sanitizer.js` 按 #329 白名单重建 DOM（恶意片段零脚本执行、零桥调用、零样式篡改）；本机假灯下服务（3 部合成书：2 同名、1 仅分组可见，含动态隐书/回显/超时/恶意模式与差异 README）、最小阅读应用（两卷阅读、搜索、仅存坐标/颜色/想法/版本、满 24,000 字符拒写不丢旧划线、交给 Agent 占位、断网提示不白屏）与统一幂等 `./lg data seed`（含 `dengxia` 子命令）已在 macOS arm64 真实 Chromium 验收通过，并对本地构建的真实 `Dengxia.Web` + 真实 `xnoetic/dengxia/apps/longe` 包（`b4d255a5`）完成不登录阅读、搜索、清洗与断网联调；线上真实 `dengxia.ai` / `id.xnoetic.com` 真账户联调（A-148）与 Linux/Windows 实机未验证。 |
 | S-84 安装预检全量展示发布者指纹、联网、账户与接口 | 完成 | #334　A-147。安装预检同屏直出发布者名称与公钥指纹、声明联网目的地、账户槽位、开放接口（`provides`）与使用接口（`consumes`），已在 macOS arm64 真实浏览器验收通过；灯下仓库正式签名包预检（A-148）未验证。 |
 
 ### host/F-22　书稿按文件代发试排与同意门禁（#339）
@@ -736,14 +736,14 @@
 
 ### host/F-23　通用对外发布与要确认路径门禁（#340）
 
-**验收通过**　M15、#340：通用对外发布受信确认、清单 `requiresConfirmation` / `confirmNotice` 门禁（阻断普通 `request` 与升级防削弱）、摘要/分组/须知绑定一致、确认开着改字作废、一次性消费与结果不明先查再决定；已通过 Lean 4 形式化门禁（`Admission.lean` 727 向量、`AppNetwork.lean` 92 向量、`ExternalPublish.lean` 16 定理/65 向量，零 `sorry` 与 18,875 条 C# 回放全通）、`ShiyePublishTests`、`RouteContractTests` 与 `manuscript-publish.test.mjs` 真实 Chromium 及亮/暗双主题截图验收（macOS arm64）；真实 `id.xnoetic.com` / 线上 `dengxia.ai` 发布联调（归 `#341` / `dengxia#96`）与 Linux/Windows 实机未验证。
+**验收通过**　M15、#340、#341：通用对外发布受信确认、清单 `requiresConfirmation` / `confirmNotice` 门禁（阻断普通 `request` 与升级防削弱）、摘要/分组/须知绑定一致、确认开着改字作废、一次性消费与结果不明先查再决定；已通过 Lean 4 形式化门禁（`Admission.lean` 727 向量、`AppNetwork.lean` 92 向量、`ExternalPublish.lean` 16 定理/65 向量，零 `sorry` 与 18,875 条 C# 回放全通）、`ShiyePublishTests`、`RouteContractTests`、`manuscript-publish.test.mjs` 与 `#341` 甲乙丙丁全链路端到端验收（`m15-e2e-linkage.test.mjs`）及亮/暗双主题截图验收（macOS arm64）；真实 `id.xnoetic.com` / 线上 `dengxia.ai` 发布联调（待所有者与 `xnoetic/dengxia#96` 共同实测）与 Linux/Windows 实机未验证。
 
 [场景](../semantics/host/02-scenarios.md) · [规则](../semantics/host/03-rules.md) · [进度原文](../semantics/host/progress.md)
 
 | 场景 | 状态 | 当前说明 |
 | --- | --- | --- |
 | S-91 清单标「要确认」阻断普通 `request` 与升级防削弱 | 完成 | #340　A-159、A-163：清单 `requiresConfirmation` / `confirmNotice` 准入与升级防削弱（含安装预检展示）、普通 `request` 访问四类「要确认」路径一律硬拒绝（`NETWORK_CONFIRMATION_REQUIRED` 且零请求发出），已通过 `Admission.lean` / `AppNetwork.lean` 向量回放、`ShiyePublishTests` 与 `manuscript-publish.test.mjs` 验收（macOS arm64）。 |
-| S-92 通用对外发布受信确认、改字作废、一次性消费与结果不明先查再决定 | 完成 | #340　A-160 至 A-162：通用对外发布受信确认（实时拉取分组不缓存不推断直上、展示模型占比与原样发布须知、须勾选放行）、确认开着改字作废零出网、一次性消费与幂等防重、提交后/上架后断网跨重启保留 `unknownOutcome` 零自动重发并先查远端再决定，已通过 `ExternalPublish.lean` 16 定理/65 向量回放、`ShiyePublishTests`、`manuscript-publish.test.mjs` 与亮/暗双主题目检（macOS arm64）；真实 `id.xnoetic.com` / 线上 `dengxia.ai`（归 `#341` / `dengxia#96`）与 Linux/Windows 实机未验证。 |
+| S-92 通用对外发布受信确认、改字作废、一次性消费与结果不明先查再决定 | 完成 | #340　A-160 至 A-162：通用对外发布受信确认（实时拉取分组不缓存不推断直上、展示模型占比与原样发布须知、须勾选放行）、确认开着改字作废零出网、一次性消费与幂等防重、提交后/上架后断网跨重启保留 `unknownOutcome` 零自动重发并先查远端再决定，已通过 `ExternalPublish.lean` 16 定理/65 向量回放、`ShiyePublishTests`、`manuscript-publish.test.mjs` 与亮/暗双主题目检（macOS arm64）；真实 `id.xnoetic.com` / 线上 `dengxia.ai`（归 `#341` / `dengxia#96`）未验证。 审查时照真实灯下的接口行为重写了对账，并在 Linux x64 上跑过宿主、应用进程与真实 Chromium 测试；Windows 未验证。 |
 
 ### shiye/F-7　收进笔记与按来源书目归类（#333）
 
@@ -797,19 +797,19 @@
 
 ### shiye/F-12　发布到灯下：登录、预检、受信确认与回执（#340）
 
-**验收通过**　#340（M15 12）发布到灯下：未登录点发布先引导登录、试排预检门禁、普通 `request` 硬拒、通用对外发布受信确认（含 M15-14 模型写作占比与清单原样须知）、本地回执存拾页不写会话轨迹、发布后改稿即标「发布的不是当前稿」、同稿再发幂等防重、提交后/上架后断网零自动重发先查再决定、改分组与撤回（明示「已经被读到的收不回。」），已在 macOS arm64 通过 Lean 形式化门禁、`dengxia-mock.test.mjs`、`ShiyePublishTests`、`manuscript-publish.test.mjs` 与亮/暗双主题截图目检；真实 `id.xnoetic.com` / 线上 `dengxia.ai` 联调（归 `#341` / `dengxia#96`）与 Linux/Windows 实机未验证。
+**验收通过**　#340、#341（M15 12–13）发布到灯下与甲乙丙丁全链路端到端验收：未登录点发布先引导登录、试排预检门禁、普通 `request` 硬拒、通用对外发布受信确认（含 M15-14 模型写作占比与清单原样须知）、本地回执存拾页不写会话轨迹、发布后改稿即标「发布的不是当前稿」、同稿再发幂等防重、提交后/上架后断网零自动重发先查再决定、改分组与撤回（明示「已经被读到的收不回。」），以及统一幂等 `./lg data seed` 合成数据与 `m15-e2e-linkage.test.mjs` 连贯全链路验收，已在 macOS arm64 通过 Lean 形式化门禁、`dengxia-mock.test.mjs`、`ShiyePublishTests`、`manuscript-publish.test.mjs`、`m15-e2e-linkage.test.mjs` 与亮/暗双主题截图目检；真实线上 `id.xnoetic.com` / `dengxia.ai` 联调（待所有者与 `xnoetic/dengxia#96` 共同实测）与 Linux/Windows 实机未验证。
 
 [场景](../semantics/shiye/02-scenarios.md) · [规则](../semantics/shiye/03-rules.md) · [进度原文](../semantics/shiye/progress.md)
 
 | 场景 | 状态 | 当前说明 |
 | --- | --- | --- |
 | S-30 登录引导、预检门禁与对外发布受信确认 | 完成 | #340　A-69 至 A-72：未登录点发布先走登录引导、试排未通过或有预检问题时「发布到灯下」禁用、拾页页面普通 `request` 调四类发布路径均被硬拒、确认弹窗展示书名/署名/卷数字数/实时分组/模型占比与原样发布须知、确认开着改一字作废重确认，已通过 `ShiyePublishTests` 与 `manuscript-publish.test.mjs` 验收（macOS arm64）。 |
-| S-31 发布回执留存拾页、发布后改稿标注、幂等防重与结果不明恢复 | 完成 | #340　A-73 至 A-75：发布回执（编号、版本、状态、分组、`/w/<id>`）仅存拾页并更新 `lastPublished`（不写会话轨迹）、改稿即标「发布的不是当前稿」、同稿再发幂等无重复版本、提交后与上架后断网持久化结果不明且零自动重发并先查远端再补办上架或收尾，已通过 `ShiyePublishTests` 与 `manuscript-publish.test.mjs` 验收（macOS arm64）；真实线上 `dengxia.ai`（归 `#341` / `dengxia#96`）与 Linux/Windows 实机未验证。 |
+| S-31 发布回执留存拾页、发布后改稿标注、幂等防重与结果不明恢复 | 完成 | #340　A-73 至 A-75：发布回执（编号、版本、状态、分组、`/w/<id>`）仅存拾页并更新 `lastPublished`（不写会话轨迹）、改稿即标「发布的不是当前稿」、同稿再发幂等无重复版本、提交后与上架后断网持久化结果不明且零自动重发并先查远端再补办上架或收尾，已通过 `ShiyePublishTests` 与 `manuscript-publish.test.mjs` 验收（macOS arm64）；真实线上 `dengxia.ai`（归 `#341` / `dengxia#96`）未验证。 审查时补上「对方答复 5xx、关窗、换账户」三种情形，在 Linux x64 上跑过；Windows 未验证。 |
 | S-32 改分组、撤回与按需刷新远端状态 | 完成 | #340　A-76、A-77：在拾页中经同一套受信确认完成改分组与撤回（弹窗明示「已经被读到的收不回。」）、按需手动刷新远端状态且打开零自动联网，已通过 `ShiyePublishTests`、`manuscript-publish.test.mjs` 与亮/暗双主题截图目检（macOS arm64）。 |
 
 ### skills/F-4　随附库内技能（#339）
 
-**验收通过**　#339 随附库内技能「灯下排版」（`dengxia-typeset`），默认启用、零私有目录预写、不硬编码灯下格式规则、可开关、重名保留并已在工作台 `/` 与真实浏览器流程中通过验收（macOS arm64）。
+**验收通过**　#339、#341 随附库内技能「灯下排版」（`dengxia-typeset`），默认启用、零私有目录预写、不硬编码灯下格式规则、可开关、重名保留并已在工作台 `/`、`manuscript-typeset.test.mjs` 与 `#341` 甲乙丙丁全链路端到端验收（`m15-e2e-linkage.test.mjs`）中通过验收（macOS arm64）。
 
 [场景](../semantics/skills/02-scenarios.md) · [规则](../semantics/skills/03-rules.md) · [进度原文](../semantics/skills/progress.md)
 
@@ -839,7 +839,7 @@
 
 ### workbench/F-18　书稿发布红线（M15-13，#340）
 
-**验收通过**　M15、#340：书稿发布红线（M15-13），Agent 绝无对外发布工具也无一次性发布许可，即便完全访问档位叠加读写授权与试排同意、已通过试排的书稿同样发不出去，回执仅存拾页不写会话轨迹；已通过 `ExternalPublish.lean` 形式化证明、`ManuscriptTypesetAgentTests` 与 `manuscript-publish.test.mjs` 真实 Chromium 验收（macOS arm64；真实在线模型与 Linux/Windows 实机未验证）。
+**验收通过**　M15、#340、#341：书稿发布红线（M15-13），Agent 绝无对外发布工具也无一次性发布许可，即便完全访问档位叠加读写授权与试排同意、已通过试排的书稿同样发不出去，回执仅存拾页不写会话轨迹；已通过 `ExternalPublish.lean` 形式化证明、`ManuscriptTypesetAgentTests`、`manuscript-publish.test.mjs` 与 `#341` 甲乙丙丁全链路端到端验收（`m15-e2e-linkage.test.mjs`，macOS arm64；真实在线模型、线上 `dengxia.ai` 与 Linux/Windows 实机未验证）。
 
 [场景](../semantics/workbench/02-scenarios.md) · [规则](../semantics/workbench/03-rules.md) · [进度原文](../semantics/workbench/progress.md)
 
