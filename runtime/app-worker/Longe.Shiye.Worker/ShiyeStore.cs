@@ -242,6 +242,9 @@ internal sealed partial class ShiyeStore
                 "stageManuscriptTypeset" => await StageManuscriptTypesetAsync(RequiredText(input, "manuscriptId"), stop).ConfigureAwait(false),
                 "saveTypesetResult" => await SaveTypesetResultAsync(input, stop).ConfigureAwait(false),
                 "typesetResult" => await TypesetResultAsync(RequiredText(input, "manuscriptId"), OptionalText(input, "volumeId"), OptionalInt(input, "from", 0), stop).ConfigureAwait(false),
+                "stageManuscriptPublish" => await StageManuscriptPublishAsync(RequiredText(input, "manuscriptId"), stop).ConfigureAwait(false),
+                "manuscriptPublishDigest" => await ManuscriptPublishDigestAsync(RequiredText(input, "manuscriptId"), stop).ConfigureAwait(false),
+                "savePublishReceipt" => await SavePublishReceiptAsync(input, stop).ConfigureAwait(false),
                 _ => throw new InvalidOperationException(request.Operation)
             };
         }

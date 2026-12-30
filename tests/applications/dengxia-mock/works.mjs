@@ -12,13 +12,16 @@ export const MAX_WORK_CHARS = 2_000_000
 export const MAX_CHECK_ISSUES = 200
 
 export const WORK_PALETTES = [
-  { id: 'qingliu', name: '青琉', paper: '#f4f6f4', ink: '#274c47' },
-  { id: 'zhusha', name: '朱砂', paper: '#f8f4f2', ink: '#8e352e' },
-  { id: 'mosong', name: '墨松', paper: '#f3f5f3', ink: '#2d4034' },
-  { id: 'zheshi', name: '赭石', paper: '#f7f4ef', ink: '#6b472b' },
-  { id: 'ganqing', name: '绀青', paper: '#f2f4f8', ink: '#2a3b59' },
-  { id: 'suxuan', name: '素宣', paper: '#f7f5f0', ink: '#3b3834' }
+  { id: 'xuan', name: '素宣', paper: '#f7f5f0', ink: '#3b3834' },
+  { id: 'dai', name: '绀青', paper: '#f2f4f8', ink: '#2a3b59' },
+  { id: 'song', name: '墨松', paper: '#f3f5f3', ink: '#2d4034' },
+  { id: 'zhe', name: '赭石', paper: '#f7f4ef', ink: '#6b472b' },
+  { id: 'zhu', name: '朱砂', paper: '#f8f4f2', ink: '#8e352e' },
+  { id: 'mo', name: '青琉', paper: '#f4f6f4', ink: '#274c47' }
 ]
+
+export const WORK_PALETTE_IDS = new Set(WORK_PALETTES.map(p => p.id))
+export const NOTICE_VERSION = '2026-12-27'
 
 export const NOTICE_STATEMENTS = [
   '内容是自己写的或有权发布。',
@@ -71,7 +74,7 @@ export function getFormatSpec() {
       maxRequestBytes: MAX_REQUEST_BYTES
     },
     notice: {
-      version: 1,
+      version: NOTICE_VERSION,
       statements: NOTICE_STATEMENTS
     }
   }
@@ -406,6 +409,528 @@ export function checkWorkVolume({ volume = '01', title = '', markdown = '', scri
       pages: 1,
       html: htmlParts.join('\n'),
       segments
+    }
+  }
+}
+
+// M15 #340. Full stateful Dengxia OpenWorks.cs protocol store (groups, works, versions, volumes, finish,
+// publish, recall, change groups, withdraw, reader visibility /open/v1/w, idempotency & fault injection).
+
+const VOLUME_SLUG_RE = /^[0-9]{2,3}$/
+const SHA256_RE = /^[0-9a-f]{64}$/
+
+export function computeWorkVersionDigest({ title, byline, about, subject, palette, original, notesInline, volumes }) {
+  const canonical = JSON.stringify({
+    title: String(title || '').trim(),
+    byline: String(byline || '').trim(),
+    about: String(about || '').trim(),
+    subject: String(subject || '').trim(),
+    palette: String(palette || 'xuan').trim(),
+    original: String(original || 'zh-Hans').trim(),
+    notesInline: Boolean(notesInline),
+    volumes: (volumes || []).map(v => ({
+      volume: String(v.volume || ''),
+      title: String(v.title || '').trim(),
+      digest: String(v.digest || '').toLowerCase()
+    }))
+  })
+  return sha256Hex(canonical)
+}
+
+export function createWorksStore(options = {}) {
+  const defaultGroups = () => (options.groups || [
+    { id: 1, name: '研习组', directLive: true },
+    { id: 2, name: '公开书库', directLive: false }
+  ]).map(g => ({ id: Number(g.id), name: String(g.name), directLive: Boolean(g.directLive) }))
+
+  let groups = defaultGroups()
+  const works = new Map()
+  let seq = 0
+  const stats = {
+    createWorkCalls: 0,
+    createVersionCalls: 0,
+    uploadVolumeCalls: 0,
+    finishCalls: 0,
+    publishCalls: 0,
+    recallCalls: 0,
+    changeGroupsCalls: 0,
+    withdrawCalls: 0,
+    groupsQueries: 0,
+    workQueries: 0
+  }
+  let faults = {
+    dropBeforeCreate: false,
+    dropAfterCreate: false,
+    dropAfterFinish: false,
+    dropBeforePublish: false,
+    dropAfterPublish: false,
+    failPublishHttp: null
+  }
+
+  function resolveGroupsList(ids) {
+    const map = new Map(groups.map(g => [g.id, { id: g.id, name: g.name }]))
+    return (ids || []).map(id => map.get(Number(id))).filter(Boolean)
+  }
+
+  function validateGroupIds(raw) {
+    if (!Array.isArray(raw) || raw.length === 0) return null
+    const seen = new Set()
+    const valid = new Set(groups.map(g => g.id))
+    const out = []
+    for (const item of raw) {
+      const n = Number(item)
+      if (!Number.isInteger(n) || !valid.has(n) || seen.has(n)) return null
+      seen.add(n)
+      out.push(n)
+    }
+    return out
+  }
+
+  function validateManifest(body) {
+    if (!body || typeof body !== 'object') return { error: 'invalid_request', message: '请求体不能为空' }
+    const title = String(body.title ?? '').trim()
+    if (!title || title.length > 80) return { error: 'invalid_title', message: '书名不能为空且不超过 80 字' }
+    const byline = String(body.byline ?? '').trim()
+    const about = String(body.about ?? '').trim()
+    const subject = String(body.subject ?? '笔记').trim() || '笔记'
+    const palette = String(body.palette ?? 'xuan').trim() || 'xuan'
+    if (!WORK_PALETTE_IDS.has(palette)) return { error: 'invalid_palette', message: `不支持的封面配色 ${palette}` }
+    const original = body.original === 'zh-Hant' ? 'zh-Hant' : 'zh-Hans'
+    const notesInline = Boolean(body.notesInline)
+    if (!Array.isArray(body.volumes) || body.volumes.length === 0 || body.volumes.length > MAX_WORK_VOLUMES) {
+      return { error: 'invalid_volumes', message: '书稿必须包含 1 至 100 卷' }
+    }
+    const seenVol = new Set()
+    const volumes = []
+    for (const v of body.volumes) {
+      const slug = String(v?.volume ?? '').trim()
+      const vTitle = String(v?.title ?? '').trim()
+      const digest = String(v?.digest ?? '').trim().toLowerCase()
+      if (!VOLUME_SLUG_RE.test(slug) || seenVol.has(slug)) {
+        return { error: 'invalid_volume_slug', message: `无效或重复的卷代号 ${slug}` }
+      }
+      if (!vTitle || vTitle.length > 120) {
+        return { error: 'invalid_volume_title', message: `卷 ${slug} 标题无效` }
+      }
+      if (!SHA256_RE.test(digest)) {
+        return { error: 'invalid_volume_digest', message: `卷 ${slug} 摘要不是合法 SHA-256` }
+      }
+      seenVol.add(slug)
+      volumes.push({ volume: slug, title: vTitle, digest })
+    }
+    const model = body.model && typeof body.model === 'object' ? body.model : { used: false }
+    const references = Array.isArray(body.references) ? body.references : []
+    return { ok: true, title, byline, about, subject, palette, original, notesInline, model, references, volumes }
+  }
+
+  function missingVolumes(ver) {
+    return ver.volumes.filter(v => !ver.uploaded.has(v.volume)).map(v => v.volume)
+  }
+
+  function summarizeWork(w) {
+    const latest = w.versions[w.versions.length - 1]
+    return {
+      id: w.id,
+      url: w.url,
+      clientKey: w.clientKey,
+      title: latest.title,
+      byline: latest.byline,
+      liveVersion: w.liveVersion,
+      reviewVersion: w.reviewVersion,
+      latestVersion: latest.version,
+      latestState: latest.state,
+      latestDigest: latest.digest,
+      note: latest.note,
+      groups: resolveGroupsList(w.groups),
+      createdAt: w.createdAt
+    }
+  }
+
+  function detailWork(w) {
+    return {
+      id: w.id,
+      url: w.url,
+      clientKey: w.clientKey,
+      liveVersion: w.liveVersion,
+      reviewVersion: w.reviewVersion,
+      groups: resolveGroupsList(w.groups),
+      versions: w.versions.map(v => ({
+        version: v.version,
+        digest: v.digest,
+        title: v.title,
+        byline: v.byline,
+        about: v.about,
+        subject: v.subject,
+        palette: v.palette,
+        original: v.original,
+        notesInline: v.notesInline,
+        state: v.state,
+        note: v.note,
+        askedGroups: v.askedGroups,
+        model: v.model,
+        missing: missingVolumes(v),
+        createdAt: v.createdAt,
+        askedAt: v.askedAt,
+        decidedAt: v.decidedAt
+      }))
+    }
+  }
+
+  return {
+    listGroups() {
+      stats.groupsQueries++
+      // Mirrors real Dengxia OpenWorks.cs: never expose directLive to clients!
+      return { groups: groups.map(({ id, name }) => ({ id, name })) }
+    },
+    listWorks(ownerSub) {
+      stats.workQueries++
+      const owned = [...works.values()].filter(w => w.ownerSub === ownerSub).map(summarizeWork)
+      return { works: owned }
+    },
+    getWork(ownerSub, workId) {
+      stats.workQueries++
+      const w = works.get(workId)
+      if (!w || w.ownerSub !== ownerSub) return null
+      return detailWork(w)
+    },
+    createWork(ownerSub, body) {
+      stats.createWorkCalls++
+      const clientKey = String(body?.clientKey ?? '').trim()
+      if (!clientKey || clientKey.length > 128) {
+        return { status: 400, body: { error: 'invalid_client_key', message: 'clientKey 必填' } }
+      }
+      const parsed = validateManifest(body)
+      if (!parsed.ok) return { status: 400, body: parsed }
+      const digest = computeWorkVersionDigest(parsed)
+
+      // OpenWorks.cs idempotency on (ownerSub, clientKey)
+      for (const existing of works.values()) {
+        if (existing.ownerSub === ownerSub && existing.clientKey === clientKey) {
+          const matched = existing.versions.find(v => v.digest === digest) || existing.versions[existing.versions.length - 1]
+          return {
+            status: 200,
+            body: {
+              work: existing.id,
+              version: matched.version,
+              digest: matched.digest,
+              state: matched.state,
+              missing: missingVolumes(matched),
+              url: existing.url,
+              idempotent: true
+            }
+          }
+        }
+      }
+
+      seq++
+      const workId = `w${String(seq).padStart(4, '0')}${sha256Hex(clientKey).slice(0, 8)}`
+      const now = new Date().toISOString()
+      const ver = {
+        version: 1,
+        digest,
+        title: parsed.title,
+        byline: parsed.byline,
+        about: parsed.about,
+        subject: parsed.subject,
+        palette: parsed.palette,
+        original: parsed.original,
+        notesInline: parsed.notesInline,
+        model: parsed.model,
+        references: parsed.references,
+        volumes: parsed.volumes,
+        uploaded: new Map(),
+        state: 'draft',
+        note: null,
+        askedGroups: [],
+        createdAt: now,
+        askedAt: null,
+        decidedAt: null
+      }
+      const work = {
+        id: workId,
+        url: `/w/${workId}`,
+        ownerSub,
+        clientKey,
+        groups: [],
+        liveVersion: null,
+        reviewVersion: null,
+        createdAt: now,
+        versions: [ver]
+      }
+      works.set(workId, work)
+      return {
+        status: 201,
+        body: {
+          work: workId,
+          version: 1,
+          digest,
+          state: 'draft',
+          missing: missingVolumes(ver),
+          url: work.url
+        }
+      }
+    },
+    createVersion(ownerSub, workId, body) {
+      stats.createVersionCalls++
+      const w = works.get(workId)
+      if (!w || w.ownerSub !== ownerSub) return { status: 404, body: { error: 'not_found' } }
+      const parsed = validateManifest(body)
+      if (!parsed.ok) return { status: 400, body: parsed }
+      const digest = computeWorkVersionDigest(parsed)
+
+      // OpenWorks.cs idempotency: same digest returns existing version without creating a duplicate!
+      const existing = w.versions.find(v => v.digest === digest)
+      if (existing) {
+        return {
+          status: 200,
+          body: {
+            work: w.id,
+            version: existing.version,
+            digest: existing.digest,
+            state: existing.state,
+            missing: missingVolumes(existing),
+            url: w.url,
+            idempotent: true
+          }
+        }
+      }
+
+      const nextNum = w.versions.length + 1
+      const now = new Date().toISOString()
+      const ver = {
+        version: nextNum,
+        digest,
+        title: parsed.title,
+        byline: parsed.byline,
+        about: parsed.about,
+        subject: parsed.subject,
+        palette: parsed.palette,
+        original: parsed.original,
+        notesInline: parsed.notesInline,
+        model: parsed.model,
+        references: parsed.references,
+        volumes: parsed.volumes,
+        uploaded: new Map(),
+        state: 'draft',
+        note: null,
+        askedGroups: [],
+        createdAt: now,
+        askedAt: null,
+        decidedAt: null
+      }
+      w.versions.push(ver)
+      return {
+        status: 201,
+        body: {
+          work: w.id,
+          version: nextNum,
+          digest,
+          state: 'draft',
+          missing: missingVolumes(ver),
+          url: w.url
+        }
+      }
+    },
+    uploadVolume(ownerSub, workId, versionNum, volSlug, body) {
+      stats.uploadVolumeCalls++
+      const w = works.get(workId)
+      if (!w || w.ownerSub !== ownerSub) return { status: 404, body: { error: 'not_found' } }
+      const ver = w.versions.find(v => v.version === versionNum)
+      if (!ver) return { status: 404, body: { error: 'version_not_found' } }
+      if (ver.state !== 'draft') return { status: 409, body: { error: 'not_draft', message: '该版本已收口，不能再改卷内容' } }
+      const entry = ver.volumes.find(v => v.volume === volSlug)
+      if (!entry) return { status: 404, body: { error: 'volume_not_found' } }
+      if (typeof body?.body !== 'string') return { status: 400, body: { error: 'missing_body' } }
+      const normalized = body.body.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+      const actualDigest = sha256Hex(normalized)
+      if (actualDigest !== entry.digest) {
+        return { status: 400, body: { error: 'digest_mismatch', message: `卷 ${volSlug} 摘要不匹配` } }
+      }
+      const checked = checkWorkVolume({ volume: volSlug, title: ver.title, markdown: normalized })
+      if (!checked.ok) {
+        return { status: 400, body: { error: 'invalid_format', issues: checked.issues } }
+      }
+      const chars = codePointLength(normalized)
+      ver.uploaded.set(volSlug, { body: normalized, digest: actualDigest, chars, preview: checked.preview })
+      return {
+        status: 200,
+        body: { ok: true, work: w.id, version: ver.version, volume: volSlug, title: entry.title, chars, digest: actualDigest }
+      }
+    },
+    finishVersion(ownerSub, workId, versionNum) {
+      stats.finishCalls++
+      const w = works.get(workId)
+      if (!w || w.ownerSub !== ownerSub) return { status: 404, body: { error: 'not_found' } }
+      const ver = w.versions.find(v => v.version === versionNum)
+      if (!ver) return { status: 404, body: { error: 'version_not_found' } }
+      const missing = missingVolumes(ver)
+      if (missing.length > 0) {
+        return { status: 409, body: { error: 'missing_volumes', missing, message: '尚有分卷未上传' } }
+      }
+      let chars = 0
+      for (const u of ver.uploaded.values()) chars += u.chars
+      if (ver.state === 'draft') ver.state = 'ready'
+      return {
+        status: 200,
+        body: { work: w.id, version: ver.version, digest: ver.digest, state: ver.state, chars }
+      }
+    },
+    publishVersion(ownerSub, workId, versionNum, body) {
+      stats.publishCalls++
+      const w = works.get(workId)
+      if (!w || w.ownerSub !== ownerSub) return { status: 404, body: { error: 'not_found' } }
+      const ver = w.versions.find(v => v.version === versionNum)
+      if (!ver) return { status: 404, body: { error: 'version_not_found' } }
+      if (body?.confirmOriginal !== true || body?.confirmNoAdvice !== true) {
+        return { status: 400, body: { error: 'notice_required', message: '请先确认发布须知' } }
+      }
+      const reqDigest = String(body?.digest ?? '').trim().toLowerCase()
+      if (reqDigest !== ver.digest) {
+        return { status: 409, body: { error: 'digest_mismatch', message: '版本摘要不一致' } }
+      }
+      const groupIds = validateGroupIds(body?.groups)
+      if (!groupIds) return { status: 400, body: { error: 'invalid_groups', message: '分组无效' } }
+      if (ver.state === 'draft') return { status: 409, body: { error: 'not_ready', message: '请先完成版本收口' } }
+
+      // Idempotent if already published with matching groups
+      if ((ver.state === 'live' || ver.state === 'review') &&
+          ver.askedGroups.length === groupIds.length &&
+          ver.askedGroups.every((g, i) => g === groupIds[i])) {
+        return { status: 200, body: { work: w.id, version: ver.version, state: ver.state, url: w.url } }
+      }
+
+      const now = new Date().toISOString()
+      const groupMap = new Map(groups.map(g => [g.id, g]))
+      const canDirectLive = groupIds.every(id => groupMap.get(id)?.directLive)
+      ver.askedGroups = groupIds
+      ver.askedAt = now
+      if (canDirectLive) {
+        ver.state = 'live'
+        ver.decidedAt = now
+        ver.note = null
+        w.liveVersion = ver.version
+        if (w.reviewVersion === ver.version) w.reviewVersion = null
+        w.groups = groupIds
+      } else {
+        ver.state = 'review'
+        ver.note = null
+        w.reviewVersion = ver.version
+      }
+      return { status: 200, body: { work: w.id, version: ver.version, state: ver.state, url: w.url } }
+    },
+    recallVersion(ownerSub, workId, versionNum) {
+      stats.recallCalls++
+      const w = works.get(workId)
+      if (!w || w.ownerSub !== ownerSub) return { status: 404, body: { error: 'not_found' } }
+      const ver = w.versions.find(v => v.version === versionNum)
+      if (!ver) return { status: 404, body: { error: 'version_not_found' } }
+      if (ver.state !== 'review') return { status: 409, body: { error: 'not_in_review', message: '当前版本不在审核中' } }
+      ver.state = 'ready'
+      if (w.reviewVersion === ver.version) w.reviewVersion = null
+      return { status: 200, body: { work: w.id, version: ver.version, state: 'ready' } }
+    },
+    changeGroups(ownerSub, workId, body) {
+      stats.changeGroupsCalls++
+      const w = works.get(workId)
+      if (!w || w.ownerSub !== ownerSub) return { status: 404, body: { error: 'not_found' } }
+      const groupIds = validateGroupIds(body?.groups)
+      if (!groupIds) return { status: 400, body: { error: 'invalid_groups', message: '分组无效' } }
+      w.groups = groupIds
+      const activeVer = w.versions.find(v => v.version === (w.liveVersion || w.reviewVersion)) || w.versions[w.versions.length - 1]
+      if (activeVer) activeVer.askedGroups = groupIds
+      return { status: 200, body: { work: w.id, groups: resolveGroupsList(w.groups) } }
+    },
+    withdrawWork(ownerSub, workId) {
+      stats.withdrawCalls++
+      const w = works.get(workId)
+      if (!w || w.ownerSub !== ownerSub) return { status: 404, body: { error: 'not_found' } }
+      const targetNum = w.liveVersion || w.reviewVersion || w.versions[w.versions.length - 1]?.version
+      const ver = w.versions.find(v => v.version === targetNum)
+      if (!ver) return { status: 404, body: { error: 'version_not_found' } }
+      ver.state = 'withdrawn'
+      ver.decidedAt = new Date().toISOString()
+      w.liveVersion = null
+      w.reviewVersion = null
+      return { status: 200, body: { work: w.id, version: ver.version, state: 'withdrawn' } }
+    },
+    listReadableWorks(memberGroupIds) {
+      const allowed = new Set(memberGroupIds || [])
+      return {
+        works: [...works.values()]
+          .filter(w => w.liveVersion != null && w.groups.some(g => allowed.has(g)))
+          .map(w => {
+            const ver = w.versions.find(v => v.version === w.liveVersion)
+            return { id: w.id, url: w.url, title: ver.title, byline: ver.byline, version: ver.version, groups: resolveGroupsList(w.groups) }
+          })
+      }
+    },
+    getReadableWork(workId, memberGroupIds) {
+      const allowed = new Set(memberGroupIds || [])
+      const w = works.get(workId)
+      if (!w || w.liveVersion == null || !w.groups.some(g => allowed.has(g))) return null
+      const ver = w.versions.find(v => v.version === w.liveVersion)
+      return {
+        id: w.id,
+        url: w.url,
+        title: ver.title,
+        byline: ver.byline,
+        version: ver.version,
+        groups: resolveGroupsList(w.groups),
+        volumes: ver.volumes.map(v => ({ volume: v.volume, title: v.title, digest: v.digest }))
+      }
+    },
+    configure(patch = {}) {
+      if (Array.isArray(patch.groups)) {
+        groups = patch.groups.map(g => ({ id: Number(g.id), name: String(g.name), directLive: Boolean(g.directLive) }))
+      }
+      if (patch.decide && patch.decide.workId) {
+        const w = works.get(patch.decide.workId)
+        if (w) {
+          const v = w.versions.find(x => x.version === (patch.decide.version || w.reviewVersion || w.versions[w.versions.length - 1].version))
+          if (v) {
+            v.state = patch.decide.state === 'live' ? 'live' : 'rejected'
+            v.note = patch.decide.note ?? null
+            v.decidedAt = new Date().toISOString()
+            if (v.state === 'live') {
+              w.liveVersion = v.version
+              w.reviewVersion = null
+              w.groups = [...v.askedGroups]
+            } else {
+              if (w.reviewVersion === v.version) w.reviewVersion = null
+            }
+          }
+        }
+      }
+    },
+    setFaults(patch = {}) {
+      faults = { ...faults, ...patch }
+    },
+    consumeFault(name) {
+      const val = faults[name]
+      if (val) faults[name] = name === 'failPublishHttp' ? null : false
+      return val
+    },
+    getState() {
+      return {
+        groups: groups.map(g => ({ ...g })),
+        stats: { ...stats },
+        faults: { ...faults },
+        works: [...works.values()].map(detailWork)
+      }
+    },
+    reset() {
+      groups = defaultGroups()
+      works.clear()
+      seq = 0
+      for (const k of Object.keys(stats)) stats[k] = 0
+      faults = {
+        dropBeforeCreate: false,
+        dropAfterCreate: false,
+        dropAfterFinish: false,
+        dropBeforePublish: false,
+        dropAfterPublish: false,
+        failPublishHttp: null
+      }
     }
   }
 }

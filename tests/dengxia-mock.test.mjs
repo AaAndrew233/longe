@@ -234,3 +234,115 @@ test('dengxia-mock serves /open/v1/format and /open/v1/works/check aligned with 
     await srv.close()
   }
 })
+
+// M15 #340. Full OpenWorks.cs publish protocol parity in dengxia-mock: live groups (no directLive leak),
+// idempotent POST /open/v1/works & POST /versions, volume upload + digest verification, finish, publish (live vs review),
+// recall, changeGroups, withdraw, /open/v1/w visibility, and deterministic fault-injection hooks.
+test('dengxia-mock implements full OpenWorks.cs publish lifecycle, idempotency, visibility and fault hooks (#340)', async () => {
+  const srv = await startMockDengxiaServer()
+  try {
+    const auth = { Authorization: `Bearer ${srv.validToken}`, 'Content-Type': 'application/json' }
+    const roAuth = { Authorization: `Bearer ${srv.readOnlyToken}`, 'Content-Type': 'application/json' }
+    const reqJson = async (method, path, body, headers = auth) => {
+      const res = await fetch(srv.origin + path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body)
+      })
+      return { status: res.status, data: await res.json().catch(() => ({})) }
+    }
+
+    // 1. Groups endpoint enforces auth + dengxia:works scope and NEVER leaks directLive.
+    assert.equal((await reqJson('GET', '/open/v1/works/groups', undefined, {})).status, 401)
+    assert.equal((await reqJson('GET', '/open/v1/works/groups', undefined, roAuth)).status, 403)
+    const grpRes = await reqJson('GET', '/open/v1/works/groups')
+    assert.equal(grpRes.status, 200)
+    assert.equal(grpRes.data.groups.length, 2)
+    assert.equal('directLive' in grpRes.data.groups[0], false)
+
+    // 2. Create work -> idempotent repeat on same clientKey produces zero duplicate works/versions.
+    const volBody = '# 松风清话 第一卷\n\n晨露微凉，竹影横斜。'
+    const crypto = await import('node:crypto')
+    const volDigest = crypto.createHash('sha256').update(volBody, 'utf8').digest('hex')
+    const createPayload = {
+      clientKey: 'ck-publish-test-1',
+      title: '松风清话',
+      byline: '青衣客',
+      about: '一卷合成测试书稿',
+      subject: '笔记',
+      palette: 'mo',
+      original: 'zh-Hans',
+      notesInline: false,
+      model: { used: true, volumes: ['01'], human_edited: false, totalParagraphs: 1, modelParagraphs: 1, modelRatio: 1 },
+      references: [],
+      volumes: [{ volume: '01', title: '第一卷', digest: volDigest }]
+    }
+    const c1 = await reqJson('POST', '/open/v1/works', createPayload)
+    assert.equal(c1.status, 201)
+    assert.equal(c1.data.version, 1)
+    assert.deepEqual(c1.data.missing, ['01'])
+    const workId = c1.data.work
+    const c1Repeat = await reqJson('POST', '/open/v1/works', createPayload)
+    assert.equal(c1Repeat.status, 200)
+    assert.equal(c1Repeat.data.work, workId)
+    assert.equal(c1Repeat.data.version, 1)
+    assert.equal(srv.getWorksState().works.length, 1)
+
+    // 3. Upload volume (rejects digest mismatch, accepts exact match) + finish -> ready.
+    const badUp = await reqJson('PUT', `/open/v1/works/${workId}/versions/1/volumes/01`, { body: volBody + '改' })
+    assert.equal(badUp.status, 400)
+    assert.equal(badUp.data.error, 'digest_mismatch')
+    const okUp = await reqJson('PUT', `/open/v1/works/${workId}/versions/1/volumes/01`, { body: volBody })
+    assert.equal(okUp.status, 200)
+    const fin = await reqJson('POST', `/open/v1/works/${workId}/versions/1/finish`, {})
+    assert.equal(fin.status, 200)
+    assert.equal(fin.data.state, 'ready')
+
+    // 4. Publish requires confirmOriginal + confirmNoAdvice; group 2 enters review; recall returns to ready; group 1 goes live!
+    const noAck = await reqJson('POST', `/open/v1/works/${workId}/versions/1/publish`, {
+      groups: [1], digest: c1.data.digest, confirmOriginal: false, confirmNoAdvice: true
+    })
+    assert.equal(noAck.status, 400)
+    const revPub = await reqJson('POST', `/open/v1/works/${workId}/versions/1/publish`, {
+      groups: [2], digest: c1.data.digest, confirmOriginal: true, confirmNoAdvice: true
+    })
+    assert.equal(revPub.status, 200)
+    assert.equal(revPub.data.state, 'review')
+    const rec = await reqJson('POST', `/open/v1/works/${workId}/versions/1/recall`, {})
+    assert.equal(rec.status, 200)
+    assert.equal(rec.data.state, 'ready')
+    const livePub = await reqJson('POST', `/open/v1/works/${workId}/versions/1/publish`, {
+      groups: [1], digest: c1.data.digest, confirmOriginal: true, confirmNoAdvice: true
+    })
+    assert.equal(livePub.status, 200)
+    assert.equal(livePub.data.state, 'live')
+
+    // Readable via /open/v1/w/{work} when live.
+    const wLive = await reqJson('GET', `/open/v1/w/${workId}`)
+    assert.equal(wLive.status, 200)
+    assert.equal(wLive.data.id, workId)
+
+    // 5. Same-digest POST /versions is idempotent (no version 2 created!).
+    const dupVer = await reqJson('POST', `/open/v1/works/${workId}/versions`, createPayload)
+    assert.equal(dupVer.status, 200)
+    assert.equal(dupVer.data.version, 1)
+    assert.equal(srv.getWorksState().works[0].versions.length, 1)
+
+    // 6. Change groups & withdraw -> /open/v1/w/{work} returns 404 after withdraw.
+    const cg = await reqJson('PUT', `/open/v1/works/${workId}/groups`, { groups: [1, 2] })
+    assert.equal(cg.status, 200)
+    assert.equal(cg.data.groups.length, 2)
+    const wdr = await reqJson('POST', `/open/v1/works/${workId}/withdraw`, {})
+    assert.equal(wdr.status, 200)
+    assert.equal(wdr.data.state, 'withdrawn')
+    const wGone = await reqJson('GET', `/open/v1/w/${workId}`)
+    assert.equal(wGone.status, 404)
+
+    // 7. Fault hook dropAfterCreate writes on server then resets socket (one-shot).
+    srv.setWorksFaults({ dropAfterCreate: true })
+    await assert.rejects(() => reqJson('POST', '/open/v1/works', { ...createPayload, clientKey: 'ck-drop-after-1' }))
+    assert.equal(srv.getWorksState().works.length, 2)
+  } finally {
+    await srv.close()
+  }
+})

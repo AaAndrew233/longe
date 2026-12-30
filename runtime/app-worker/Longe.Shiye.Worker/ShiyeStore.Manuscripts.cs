@@ -47,6 +47,30 @@ internal sealed partial class ShiyeStore
         public PublishedManuscriptDoc? LastPublished { get; set; }
         // M15-11 (#339 Part 2), Shiye R-22: last typeset check result; stale whenever ManuscriptDigest != current digest.
         public TypesetResultDoc? LastTypeset { get; set; }
+        // M15-12 (#340), Shiye R-24: local publish receipt stored solely in Shiye (never in Workbench trajectory).
+        public PublishReceiptDoc? PublishReceipt { get; set; }
+    }
+
+    private sealed class PublishReceiptGroupDoc
+    {
+        public long Id { get; set; }
+        public string Name { get; set; } = "";
+    }
+
+    private sealed class PublishReceiptDoc
+    {
+        public string? WorkId { get; set; }
+        public int? Version { get; set; }
+        public string RemoteVersionDigest { get; set; } = "";
+        public string ManuscriptDigest { get; set; } = "";
+        public string State { get; set; } = "";
+        public string? UnknownStage { get; set; }
+        public string? Reason { get; set; }
+        public List<PublishReceiptGroupDoc> Groups { get; set; } = [];
+        public string Url { get; set; } = "";
+        public string DestinationOrigin { get; set; } = "";
+        public string PublishedAt { get; set; } = "";
+        public string UpdatedAt { get; set; } = "";
     }
 
     private sealed class TypesetResultDoc
@@ -1107,6 +1131,11 @@ internal sealed partial class ShiyeStore
                 previewCount = lt.Previews?.Count ?? 0
             };
         }
+        object? publishReceipt = null;
+        if (ms.PublishReceipt != null)
+        {
+            publishReceipt = PublishReceiptWire(ms.PublishReceipt, currentDigest);
+        }
         return new
         {
             id = ms.Id,
@@ -1122,9 +1151,28 @@ internal sealed partial class ShiyeStore
             hasLastPublished = ms.LastPublished != null,
             lastPublishedAt = ms.LastPublished?.PublishedAt,
             lastPublishedVersion = ms.LastPublished?.Version,
-            lastTypeset
+            lastTypeset,
+            publishReceipt
         };
     }
+
+    private static object PublishReceiptWire(PublishReceiptDoc pr, string currentDigest) => new
+    {
+        workId = pr.WorkId,
+        version = pr.Version,
+        remoteVersionDigest = pr.RemoteVersionDigest,
+        manuscriptDigest = pr.ManuscriptDigest,
+        notCurrent = !string.IsNullOrEmpty(pr.ManuscriptDigest) &&
+                     !string.Equals(pr.ManuscriptDigest, currentDigest, StringComparison.Ordinal),
+        state = pr.State,
+        unknownStage = pr.UnknownStage,
+        reason = pr.Reason,
+        groups = (pr.Groups ?? []).Select(g => new { id = g.Id, name = g.Name }).ToArray(),
+        url = pr.Url,
+        destinationOrigin = pr.DestinationOrigin,
+        publishedAt = pr.PublishedAt,
+        updatedAt = pr.UpdatedAt
+    };
 
     private static object VolumeSummaryWire(string manuscriptId, VolumeDoc vol)
     {
@@ -1427,6 +1475,185 @@ internal sealed partial class ShiyeStore
                 previewHtml = htmlChunk,
                 next,
                 totalLength = html.Length
+            });
+        }
+        finally { gate.Release(); }
+    }
+
+    // ---- M15-12 (#340), Host R-96..R-97, Shiye R-23..R-24: offline publish staging, live digest check & receipt storage ----
+
+    /// <summary>Host R-96, Shiye R-23. Stages full manuscript publish package (with per-paragraph provenance,
+    /// last typeset status, and existing receipt) to an owner-only regular file inside this worker's private directory.
+    /// Rejects packages > 1 MiB without splitting. Worker performs ZERO network requests.</summary>
+    private async Task<JsonElement> StageManuscriptPublishAsync(string manuscriptId, CancellationToken stop)
+    {
+        if (!ValidId(manuscriptId)) throw new Refusal("bad_id");
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            var ms = LoadManuscriptRequired(index, manuscriptId);
+            var msDigest = ManuscriptDigest(ms);
+            var payload = new
+            {
+                manuscriptId = ms.Id,
+                manuscriptDigest = msDigest,
+                title = ms.Title,
+                author = ms.Author,
+                summary = ms.Summary,
+                coverColor = ms.CoverColor,
+                lastTypeset = ms.LastTypeset == null ? null : new
+                {
+                    ok = ms.LastTypeset.Ok,
+                    manuscriptDigest = ms.LastTypeset.ManuscriptDigest,
+                    formatVersion = ms.LastTypeset.FormatVersion,
+                    checkedAt = ms.LastTypeset.CheckedAt,
+                    issueCount = ms.LastTypeset.Issues?.Count ?? 0
+                },
+                publishReceipt = ms.PublishReceipt == null ? null : new
+                {
+                    workId = ms.PublishReceipt.WorkId,
+                    version = ms.PublishReceipt.Version,
+                    remoteVersionDigest = ms.PublishReceipt.RemoteVersionDigest,
+                    manuscriptDigest = ms.PublishReceipt.ManuscriptDigest,
+                    state = ms.PublishReceipt.State,
+                    unknownStage = ms.PublishReceipt.UnknownStage,
+                    reason = ms.PublishReceipt.Reason,
+                    groups = (ms.PublishReceipt.Groups ?? []).Select(g => new { id = g.Id, name = g.Name }).ToArray(),
+                    url = ms.PublishReceipt.Url,
+                    destinationOrigin = ms.PublishReceipt.DestinationOrigin,
+                    publishedAt = ms.PublishReceipt.PublishedAt,
+                    updatedAt = ms.PublishReceipt.UpdatedAt
+                },
+                volumes = ms.Volumes.Select(v => new
+                {
+                    id = v.Id,
+                    title = v.Title,
+                    digest = VolumeDigest(ms.Id, v),
+                    markdown = VolumeBody(v),
+                    paragraphs = v.Paragraphs.Select(p => new
+                    {
+                        id = p.Id,
+                        text = p.Text,
+                        provenance = ManuscriptProvenance.Format(ParseProvenance(p.Provenance))
+                    }).ToArray()
+                }).ToArray()
+            };
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, WireJson);
+            if (bytes.Length > 1_048_576)
+                throw new Refusal("too_large", "整份书稿超过单次 1 MiB 发布上限，未做拆分。");
+
+            EnsureDirectory(home);
+            EnsureDirectory(typesetStagingDir);
+            var fileName = $"pub_{Guid.NewGuid():N}.json";
+            var fullPath = Path.Combine(typesetStagingDir, fileName);
+            WriteAtomic(fullPath, bytes);
+            var fileDigest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            return Wire(new
+            {
+                file = "typeset-staging/" + fileName,
+                digest = fileDigest,
+                bytes = bytes.Length,
+                manuscriptDigest = msDigest
+            });
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>Host R-96, R-97. Lightweight read-only snapshot of live manuscript digest, typeset status,
+    /// title, and stored publish receipt for pre-send edit detection and reconciliation.</summary>
+    private async Task<JsonElement> ManuscriptPublishDigestAsync(string manuscriptId, CancellationToken stop)
+    {
+        if (!ValidId(manuscriptId)) throw new Refusal("bad_id");
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            var ms = LoadManuscriptRequired(index, manuscriptId);
+            var currentDigest = ManuscriptDigest(ms);
+            return Wire(new
+            {
+                manuscriptId = ms.Id,
+                title = ms.Title,
+                author = ms.Author,
+                manuscriptDigest = currentDigest,
+                volumeCount = ms.Volumes.Count,
+                typesetOk = ms.LastTypeset is { Ok: true } && (ms.LastTypeset.Issues?.Count ?? 0) == 0,
+                typesetDigest = ms.LastTypeset?.ManuscriptDigest ?? "",
+                publishReceipt = ms.PublishReceipt == null ? null : PublishReceiptWire(ms.PublishReceipt, currentDigest)
+            });
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>Shiye R-24. Persists the publish receipt locally in Shiye (never in Workbench trajectory)
+    /// without altering manuscript timestamps so <c>ManuscriptDigest</c> stays stable.</summary>
+    private async Task<JsonElement> SavePublishReceiptAsync(JsonElement input, CancellationToken stop)
+    {
+        var manuscriptId = RequiredText(input, "manuscriptId");
+        var clear = OptionalBool(input, "clear", false);
+        var updateLastPublished = OptionalBool(input, "updateLastPublished", false);
+        if (!ValidId(manuscriptId)) throw new Refusal("bad_id");
+
+        PublishReceiptDoc? incoming = null;
+        if (!clear)
+        {
+            if (!input.TryGetProperty("receipt", out var recEl) || recEl.ValueKind != JsonValueKind.Object)
+                throw new Refusal("bad_input", "receipt");
+            try
+            {
+                incoming = JsonSerializer.Deserialize<PublishReceiptDoc>(recEl.GetRawText(), StrictReadJson)
+                    ?? throw new InvalidDataException("null receipt");
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException)
+            {
+                throw new Refusal("bad_input", "receipt");
+            }
+            incoming.Groups ??= [];
+        }
+
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            var ms = LoadManuscriptRequired(index, manuscriptId);
+            var currentDigest = ManuscriptDigest(ms);
+            ms.PublishReceipt = clear ? null : incoming;
+            if (updateLastPublished && incoming != null)
+            {
+                ms.LastPublished = new PublishedManuscriptDoc
+                {
+                    RemoteWorkId = incoming.WorkId,
+                    Version = incoming.Version is { } v ? $"v{v}" : null,
+                    PublishedAt = !string.IsNullOrEmpty(incoming.PublishedAt) ? incoming.PublishedAt : NowIso(),
+                    Digest = !string.IsNullOrEmpty(incoming.ManuscriptDigest) ? incoming.ManuscriptDigest : currentDigest,
+                    Title = ms.Title,
+                    Author = ms.Author,
+                    Summary = ms.Summary,
+                    CoverColor = ms.CoverColor,
+                    Volumes = ms.Volumes.Select(v => new VolumeDoc
+                    {
+                        Id = v.Id,
+                        Title = v.Title,
+                        CreatedAt = v.CreatedAt,
+                        UpdatedAt = v.UpdatedAt,
+                        Paragraphs = v.Paragraphs.Select(p => new ParagraphDoc
+                        {
+                            Id = p.Id,
+                            Text = p.Text,
+                            Provenance = p.Provenance
+                        }).ToList()
+                    }).ToList()
+                };
+                ReplaceManuscriptMeta(index, ms);
+                WriteIndexAtomic(index);
+            }
+            WriteManuscriptAtomic(ms);
+            return Wire(new
+            {
+                ok = true,
+                revision = index.Revision,
+                publishReceipt = ms.PublishReceipt == null ? null : PublishReceiptWire(ms.PublishReceipt, currentDigest)
             });
         }
         finally { gate.Release(); }

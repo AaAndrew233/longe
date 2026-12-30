@@ -208,6 +208,14 @@ namespace Longe.Host.Tests;
 // route: POST /api/shiye/typeset/consent
 // route: POST /api/shiye/typeset/revoke
 // route: POST /api/shiye/typeset
+// route: POST /api/publish/preflight
+// route: POST /api/publish/execute
+// route: POST /api/publish/reconcile
+// route: POST /api/publish/cancel
+// route: POST /api/publish/groups/prepare
+// route: POST /api/publish/groups/execute
+// route: POST /api/publish/withdraw/prepare
+// route: POST /api/publish/withdraw/execute
 public sealed class RouteContractTests : IDisposable
 {
     private readonly string home;
@@ -285,6 +293,7 @@ public sealed class RouteContractTests : IDisposable
         var p when p.StartsWith("/api/views", StringComparison.Ordinal) => "System Views (S-10)",
         var p when p.StartsWith("/api/accounts", StringComparison.Ordinal) => "Remote Accounts (R-82..R-86)",
         var p when p.StartsWith("/api/network", StringComparison.Ordinal) => "App Network (R-77..R-81)",
+        var p when p.StartsWith("/api/publish", StringComparison.Ordinal) => "External Publish (R-95..R-97)",
         var p when p == "/api/command-environment" || p.StartsWith("/api/shelf", StringComparison.Ordinal) ||
             p.StartsWith("/api/source", StringComparison.Ordinal) => "Desk (D-101)",
         var p when p.StartsWith("/api/", StringComparison.Ordinal) => "Host & Apps",

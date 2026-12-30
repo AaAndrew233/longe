@@ -150,6 +150,7 @@
           <span class="spacer"></span>
           <button id="typesetBtn" type="button" class="primary">试排</button>
           <button id="typesetToggleBtn" type="button" class="quiet" hidden>试排结果</button>
+          <button id="publishBtn" type="button" class="primary">发布到灯下</button>
           <button id="deleteManuscriptBtn" type="button" class="danger">删除书稿</button>
         </div>
         <div id="manuscriptMetaRow" class="msMetaBar" hidden>
@@ -167,6 +168,21 @@
           <span class="spacer"></span>
           <button id="typesetLoginBtn" type="button" class="quiet" hidden>登录并连接灯下账户…</button>
           <button id="typesetRevokeBtn" type="button" class="quiet" hidden>收回试排同意</button>
+        </section>
+        <section id="publishReceiptPanel" class="publishReceiptPanel" aria-label="灯下发布回执" hidden>
+          <div class="publishReceiptHead">
+            <strong id="publishReceiptTitle">灯下发布回执</strong>
+            <span id="publishStateBadge" class="publishStateBadge"></span>
+            <span id="publishNotCurrentBadge" class="staleBadge" hidden>发布的不是当前稿</span>
+            <span class="spacer"></span>
+            <button id="publishReconcileBtn" type="button" class="primary" hidden>查询远端状态</button>
+            <button id="publishCompleteBtn" type="button" class="primary" hidden>补办上架</button>
+            <button id="publishRefreshBtn" type="button" class="quiet" hidden>刷新状态</button>
+            <button id="publishGroupsBtn" type="button" class="quiet" hidden>改分组</button>
+            <button id="publishWithdrawBtn" type="button" class="danger quiet" hidden>撤回</button>
+          </div>
+          <div id="publishReceiptMeta" class="publishReceiptMeta"></div>
+          <p id="publishReceiptReason" class="publishReceiptReason" hidden></p>
         </section>
         <section id="typesetPanel" class="typesetPanel" aria-label="书稿试排结果与预览" hidden>
           <div class="typesetPanelHead">

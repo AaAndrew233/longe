@@ -243,25 +243,56 @@ public sealed partial class VerifiedPackage
         if (root.TryGetProperty("supersedes",out var taking) && (supersedes = Interfaces.Supersedes(taking)) == null) return null;
         WorkerDeclaration? worker = null;
         if (root.TryGetProperty("worker",out var brings) && (worker = Interfaces.Worker(brings)) == null) return null;
-        // R-77. Strict structure for declared network destinations; semantic rules checked by Admission/AppNetworkPolicy.
+        // R-77, R-95. Strict structure for declared network destinations (including optional requiresConfirmation
+        // and confirmNotice); semantic rules checked by Admission/AppNetworkPolicy.
         NetworkDestination[]? network = null;
         if (root.TryGetProperty("network", out var netElem))
         {
             if (netElem.ValueKind != JsonValueKind.Array) return null;
+            var allowedNetKeys = new HashSet<string>(["id", "origin", "paths", "methods", "requiresConfirmation", "confirmNotice"], StringComparer.Ordinal);
+            var requiredNetKeys = new[] { "id", "origin", "paths", "methods" };
             var parsedNet = new List<NetworkDestination>();
             foreach (var item in netElem.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object) return null;
                 var keys = item.EnumerateObject().Select(p => p.Name).ToArray();
-                if (keys.Length != 4 || !keys.OrderBy(k => k, StringComparer.Ordinal)
-                        .SequenceEqual(["id", "methods", "origin", "paths"], StringComparer.Ordinal)) return null;
+                if (keys.Length != keys.Distinct(StringComparer.Ordinal).Count() ||
+                    !keys.All(allowedNetKeys.Contains) ||
+                    !requiredNetKeys.All(keys.Contains)) return null;
                 string? Field(string key) => item.GetProperty(key) is { ValueKind: JsonValueKind.String } v ? v.GetString() : null;
                 var id = Field("id");
                 var origin = Field("origin");
                 var paths = Strings(item.GetProperty("paths"));
                 var methods = Strings(item.GetProperty("methods"));
                 if (id == null || origin == null || paths == null || methods == null) return null;
-                parsedNet.Add(new NetworkDestination(id, origin, paths, methods));
+
+                ConfirmRule[]? reqConfirm = null;
+                if (item.TryGetProperty("requiresConfirmation", out var rcElem))
+                {
+                    if (rcElem.ValueKind != JsonValueKind.Array) return null;
+                    var parsedRules = new List<ConfirmRule>();
+                    foreach (var ruleEl in rcElem.EnumerateArray())
+                    {
+                        if (ruleEl.ValueKind != JsonValueKind.Object) return null;
+                        var rKeys = ruleEl.EnumerateObject().Select(p => p.Name).ToArray();
+                        if (rKeys.Length != 2 || !rKeys.OrderBy(k => k, StringComparer.Ordinal)
+                                .SequenceEqual(["methods", "path"], StringComparer.Ordinal)) return null;
+                        var rPath = ruleEl.GetProperty("path") is { ValueKind: JsonValueKind.String } pv ? pv.GetString() : null;
+                        var rMethods = Strings(ruleEl.GetProperty("methods"));
+                        if (rPath == null || rMethods == null) return null;
+                        parsedRules.Add(new ConfirmRule(rPath, rMethods));
+                    }
+                    reqConfirm = parsedRules.ToArray();
+                }
+
+                string[]? confirmNotice = null;
+                if (item.TryGetProperty("confirmNotice", out var cnElem))
+                {
+                    confirmNotice = Strings(cnElem);
+                    if (confirmNotice == null) return null;
+                }
+
+                parsedNet.Add(new NetworkDestination(id, origin, paths, methods, reqConfirm, confirmNotice));
             }
             network = parsedNet.ToArray();
         }

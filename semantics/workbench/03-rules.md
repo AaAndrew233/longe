@@ -779,4 +779,4 @@ XP 公开教程能否随包分发（#40）仍受[待裁定 8](open-questions.md#
 1. **零发布工具与零一次性许可。** 无论会话处于哪一档访问模式（含「完全访问」），也无论该书稿是否已获读写授权、是否已同意试排或试排是否通过，工作台绝不向任何模型或执行者暴露对外发布、上架、改分组或撤回工具，也不存在可授给 Agent 的一次性发布许可。Agent 只能预检、协助排版并告知用户「可以发布了」，真正的发布、改分组与撤回只能由本机用户在宿主受信确认界面点击完成（宿主 R-95、R-96）。
 2. **伪造调用拒收与回执不入轨迹。** 若模型在工具调用中编造发布类工具名，或在正文里宣称「已帮你发布」，工作台按未知工具拒绝、绝不触达宿主任何发布路由、界面绝不显示已发布状态；正式发布回执仅保存于拾页本地（拾页 R-24），会话轨迹不另记发布回执。
 
-需在 `formal/Formal/ExternalPublish.lean` 与 [`formal/Formal/ManuscriptTypeset.lean`](../../formal/Formal/ManuscriptTypeset.lean) 中证明：任何来自 `agentTool` 或 `typesetConsent` 通道的对外发布请求恒被拒绝且零出站写请求发出。
+需在 [`ExternalPublish.lean`](../../formal/Formal/ExternalPublish.lean) 与 [`ManuscriptTypeset.lean`](../../formal/Formal/ManuscriptTypeset.lean) 中证明：任何来自 `agentTool` 或 `typesetConsent` 通道的对外发布请求恒被拒绝且零出站写请求发出。

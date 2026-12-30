@@ -10,8 +10,18 @@
     {
       "id": "dengxia",
       "origin": "https://dengxia.ai",
-      "paths": ["/open/v1/format", "/open/v1/works/check"],
-      "methods": ["GET", "POST"]
+      "paths": ["/open/v1/format", "/open/v1/works"],
+      "methods": ["GET", "POST", "PUT"],
+      "requiresConfirmation": [
+        { "path": "/open/v1/works", "methods": ["POST", "PUT"] },
+        { "path": "/open/v1/works/*/versions/*/publish", "methods": ["POST"] },
+        { "path": "/open/v1/works/*/groups", "methods": ["PUT"] },
+        { "path": "/open/v1/works/*/withdraw", "methods": ["POST"] }
+      ],
+      "confirmNotice": [
+        "内容是自己写的或有权发布。",
+        "不含针对具体个人的断语和诊疗建议。"
+      ]
     }
   ],
   "accounts": [
@@ -21,8 +31,8 @@
       "clientId": "longe",
       "destination": "dengxia",
       "scopes": ["dengxia:works"],
-      "paths": ["/open/v1/works/check"],
-      "methods": ["POST"]
+      "paths": ["/open/v1/works"],
+      "methods": ["GET", "POST", "PUT"]
     }
   ],
   "provides": [
@@ -84,7 +94,10 @@
       { "name": "deleteVolume", "effect": "write", "input": ["manuscriptId", "volumeId", "revision"], "output": ["revision", "refused", "detail"] },
       { "name": "stageManuscriptTypeset", "effect": "write", "input": ["manuscriptId"], "output": ["file", "digest", "bytes", "manuscriptDigest", "refused", "detail"] },
       { "name": "saveTypesetResult", "effect": "write", "input": ["manuscriptId", "chunk", "offset", "total", "uploadId", "commit"], "output": ["ok", "revision", "uploadId", "stale", "refused", "detail"] },
-      { "name": "typesetResult", "effect": "read", "input": ["manuscriptId", "volumeId", "from"], "output": ["revision", "hasResult", "ok", "stale", "manuscriptDigest", "currentDigest", "formatVersion", "checkedAt", "destinationId", "destinationOrigin", "accountDisplayName", "issues", "issueCount", "previews", "previewVolumeId", "previewHtml", "next", "totalLength", "refused", "detail"] }
+      { "name": "typesetResult", "effect": "read", "input": ["manuscriptId", "volumeId", "from"], "output": ["revision", "hasResult", "ok", "stale", "manuscriptDigest", "currentDigest", "formatVersion", "checkedAt", "destinationId", "destinationOrigin", "accountDisplayName", "issues", "issueCount", "previews", "previewVolumeId", "previewHtml", "next", "totalLength", "refused", "detail"] },
+      { "name": "stageManuscriptPublish", "effect": "write", "input": ["manuscriptId"], "output": ["file", "digest", "bytes", "manuscriptDigest", "refused", "detail"] },
+      { "name": "manuscriptPublishDigest", "effect": "read", "input": ["manuscriptId"], "output": ["manuscriptId", "title", "author", "manuscriptDigest", "volumeCount", "typesetOk", "typesetDigest", "publishReceipt", "refused", "detail"] },
+      { "name": "savePublishReceipt", "effect": "write", "input": ["manuscriptId", "clear", "receipt", "updateLastPublished"], "output": ["ok", "revision", "publishReceipt", "refused", "detail"] }
     ]
   }
 }

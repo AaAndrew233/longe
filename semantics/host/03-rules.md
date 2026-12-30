@@ -406,4 +406,4 @@ R-90 至 R-93 在 [`WorkbenchModules.lean`](../../formal/Formal/WorkbenchModules
 | `PUBLISH_CONSUMED` | R-96，确认票据已被消费、作废或过期 | 无 |
 | `PUBLISH_UPSTREAM_FAILED` | R-97，远端发布、改分组或撤回接口返回错误 | 远端错误说明 |
 
-R-95 至 R-97 在 [`Admission.lean`](../../formal/Formal/Admission.lean)、[`AppNetwork.lean`](../../formal/Formal/AppNetwork.lean) 与 `formal/Formal/ExternalPublish.lean` 中先证（零 `sorry`、仅标准公理），确定性向量在 `Formal.Replay.Tests` 上 100% 回放一致。
+R-95 至 R-97 在 [`Admission.lean`](../../formal/Formal/Admission.lean)、[`AppNetwork.lean`](../../formal/Formal/AppNetwork.lean) 与 [`ExternalPublish.lean`](../../formal/Formal/ExternalPublish.lean) 中先证（零 `sorry`、仅标准公理），确定性向量在 `Formal.Replay.Tests` 上 100% 回放一致。

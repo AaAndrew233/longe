@@ -26,7 +26,7 @@
 | M12 | 原生桌面外壳、二期 NativeAOT 与性能基线 | 进行中 | 9 / 11 |
 | M13 | 团队主机与端到端远程接入 | 进行中 | 17 / 17 |
 | M14 | 选择性对齐 DeepSeek Harness v0.4 | 进行中 | 待拆分 |
-| M15 | 灯下联动：读书、笔记与书稿发布 | 进行中 | 30 / 36 |
+| M15 | 灯下联动：读书、笔记与书稿发布 | 进行中 | 36 / 36 |
 
 ## 主线
 
@@ -736,14 +736,14 @@
 
 ### host/F-23　通用对外发布与要确认路径门禁（#340）
 
-**语义定稿**　M15、#340：通用对外发布受信确认、清单 `requiresConfirmation` / `confirmNotice` 门禁（阻断普通 `request` 与升级防削弱）、摘要/分组/须知绑定一致、确认开着改字作废、一次性消费与结果不明先查再决定。
+**验收通过**　M15、#340：通用对外发布受信确认、清单 `requiresConfirmation` / `confirmNotice` 门禁（阻断普通 `request` 与升级防削弱）、摘要/分组/须知绑定一致、确认开着改字作废、一次性消费与结果不明先查再决定；已通过 Lean 4 形式化门禁（`Admission.lean` 727 向量、`AppNetwork.lean` 92 向量、`ExternalPublish.lean` 16 定理/65 向量，零 `sorry` 与 18,875 条 C# 回放全通）、`ShiyePublishTests`、`RouteContractTests` 与 `manuscript-publish.test.mjs` 真实 Chromium 及亮/暗双主题截图验收（macOS arm64）；真实 `id.xnoetic.com` / 线上 `dengxia.ai` 发布联调（归 `#341` / `dengxia#96`）与 Linux/Windows 实机未验证。
 
 [场景](../semantics/host/02-scenarios.md) · [规则](../semantics/host/03-rules.md) · [进度原文](../semantics/host/progress.md)
 
 | 场景 | 状态 | 当前说明 |
 | --- | --- | --- |
-| S-91 清单标「要确认」阻断普通 `request` 与升级防削弱 | 进行中 | #340　清单 `requiresConfirmation` / `confirmNotice` 准入、普通 `request` 硬拒绝与升级防削弱。 |
-| S-92 通用对外发布受信确认、改字作废、一次性消费与结果不明先查再决定 | 进行中 | #340　通用对外发布受信确认、改字作废、一次性消费与结果不明先查再决定。 |
+| S-91 清单标「要确认」阻断普通 `request` 与升级防削弱 | 完成 | #340　A-159、A-163：清单 `requiresConfirmation` / `confirmNotice` 准入与升级防削弱（含安装预检展示）、普通 `request` 访问四类「要确认」路径一律硬拒绝（`NETWORK_CONFIRMATION_REQUIRED` 且零请求发出），已通过 `Admission.lean` / `AppNetwork.lean` 向量回放、`ShiyePublishTests` 与 `manuscript-publish.test.mjs` 验收（macOS arm64）。 |
+| S-92 通用对外发布受信确认、改字作废、一次性消费与结果不明先查再决定 | 完成 | #340　A-160 至 A-162：通用对外发布受信确认（实时拉取分组不缓存不推断直上、展示模型占比与原样发布须知、须勾选放行）、确认开着改字作废零出网、一次性消费与幂等防重、提交后/上架后断网跨重启保留 `unknownOutcome` 零自动重发并先查远端再决定，已通过 `ExternalPublish.lean` 16 定理/65 向量回放、`ShiyePublishTests`、`manuscript-publish.test.mjs` 与亮/暗双主题目检（macOS arm64）；真实 `id.xnoetic.com` / 线上 `dengxia.ai`（归 `#341` / `dengxia#96`）与 Linux/Windows 实机未验证。 |
 
 ### shiye/F-7　收进笔记与按来源书目归类（#333）
 
@@ -797,15 +797,15 @@
 
 ### shiye/F-12　发布到灯下：登录、预检、受信确认与回执（#340）
 
-**语义定稿**　#340（M15 12）发布到灯下：登录引导、预检门禁、通用对外发布受信确认、本地回执、发布后改稿标注、幂等防重、结果不明先查再决定、改分组与撤回。
+**验收通过**　#340（M15 12）发布到灯下：未登录点发布先引导登录、试排预检门禁、普通 `request` 硬拒、通用对外发布受信确认（含 M15-14 模型写作占比与清单原样须知）、本地回执存拾页不写会话轨迹、发布后改稿即标「发布的不是当前稿」、同稿再发幂等防重、提交后/上架后断网零自动重发先查再决定、改分组与撤回（明示「已经被读到的收不回。」），已在 macOS arm64 通过 Lean 形式化门禁、`dengxia-mock.test.mjs`、`ShiyePublishTests`、`manuscript-publish.test.mjs` 与亮/暗双主题截图目检；真实 `id.xnoetic.com` / 线上 `dengxia.ai` 联调（归 `#341` / `dengxia#96`）与 Linux/Windows 实机未验证。
 
 [场景](../semantics/shiye/02-scenarios.md) · [规则](../semantics/shiye/03-rules.md) · [进度原文](../semantics/shiye/progress.md)
 
 | 场景 | 状态 | 当前说明 |
 | --- | --- | --- |
-| S-30 登录引导、预检门禁与对外发布受信确认 | 进行中 | #340 登录引导、预检门禁、普通 `request` 阻断与对外发布受信确认。 |
-| S-31 发布回执留存拾页、发布后改稿标注、幂等防重与结果不明恢复 | 进行中 | #340 发布回执存拾页、发布后改稿标注、幂等防重与结果不明先查再决定。 |
-| S-32 改分组、撤回与按需刷新远端状态 | 进行中 | #340 改分组、撤回（明示「已经被读到的收不回」）与按需刷新远端状态。 |
+| S-30 登录引导、预检门禁与对外发布受信确认 | 完成 | #340　A-69 至 A-72：未登录点发布先走登录引导、试排未通过或有预检问题时「发布到灯下」禁用、拾页页面普通 `request` 调四类发布路径均被硬拒、确认弹窗展示书名/署名/卷数字数/实时分组/模型占比与原样发布须知、确认开着改一字作废重确认，已通过 `ShiyePublishTests` 与 `manuscript-publish.test.mjs` 验收（macOS arm64）。 |
+| S-31 发布回执留存拾页、发布后改稿标注、幂等防重与结果不明恢复 | 完成 | #340　A-73 至 A-75：发布回执（编号、版本、状态、分组、`/w/<id>`）仅存拾页并更新 `lastPublished`（不写会话轨迹）、改稿即标「发布的不是当前稿」、同稿再发幂等无重复版本、提交后与上架后断网持久化结果不明且零自动重发并先查远端再补办上架或收尾，已通过 `ShiyePublishTests` 与 `manuscript-publish.test.mjs` 验收（macOS arm64）；真实线上 `dengxia.ai`（归 `#341` / `dengxia#96`）与 Linux/Windows 实机未验证。 |
+| S-32 改分组、撤回与按需刷新远端状态 | 完成 | #340　A-76、A-77：在拾页中经同一套受信确认完成改分组与撤回（弹窗明示「已经被读到的收不回。」）、按需手动刷新远端状态且打开零自动联网，已通过 `ShiyePublishTests`、`manuscript-publish.test.mjs` 与亮/暗双主题截图目检（macOS arm64）。 |
 
 ### skills/F-4　随附库内技能（#339）
 
@@ -839,13 +839,13 @@
 
 ### workbench/F-18　书稿发布红线（M15-13，#340）
 
-**语义定稿**　M15、#340：书稿发布红线（M15-13），Agent 绝无对外发布工具也无一次性发布许可，已同意试排的书稿同样发不出去，回执只存拾页不写会话轨迹。
+**验收通过**　M15、#340：书稿发布红线（M15-13），Agent 绝无对外发布工具也无一次性发布许可，即便完全访问档位叠加读写授权与试排同意、已通过试排的书稿同样发不出去，回执仅存拾页不写会话轨迹；已通过 `ExternalPublish.lean` 形式化证明、`ManuscriptTypesetAgentTests` 与 `manuscript-publish.test.mjs` 真实 Chromium 验收（macOS arm64；真实在线模型与 Linux/Windows 实机未验证）。
 
 [场景](../semantics/workbench/02-scenarios.md) · [规则](../semantics/workbench/03-rules.md) · [进度原文](../semantics/workbench/progress.md)
 
 | 场景 | 状态 | 当前说明 |
 | --- | --- | --- |
-| S-99 Agent 绝无发布工具，已同意试排的书稿同样发不出去 | 进行中 | #340 / F-18　Agent 绝无发布工具与无一次性发布许可（M15-13），已同意试排书稿同样发不出去。 |
+| S-99 Agent 绝无发布工具，已同意试排的书稿同样发不出去 | 完成 | #340 / F-18：Agent 绝无发布/改分组/撤回工具与无一次性发布许可（M15-13），完全访问档位 + 书稿读写授权 + 已同意并试排通过的书稿下伪造发布工具调用被拒且零出网请求，回执只存拾页不写会话轨迹，已通过 `ExternalPublish.lean`、`ManuscriptTypesetAgentTests` 与 `manuscript-publish.test.mjs` 验收（macOS arm64）。 |
 
 ## M1 的 GitHub 任务
 

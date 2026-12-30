@@ -178,6 +178,7 @@ internal static class HostRoutes
         MapShiyeMigration(app, center);
         MapShiyeCapture(app, center, borrowDesk);
         MapShiyeTypeset(app, center);
+        MapExternalPublish(app, center);
 
         // S-10 / R-15. Host-tracked system views. Registering metadata leaves the view pending until
         // the detached window redeems its one-time ticket and attaches; closing revokes unused tickets.
@@ -390,6 +391,73 @@ internal static class HostRoutes
                 accountSlotId: input.AccountSlotId,
                 cancellationToken: token).ConfigureAwait(false);
             return Results.Json(result, HostJsonContext.Strict.ManuscriptTypesetResult);
+        });
+    }
+
+    // M15-12 / M15-13 (#340), Host R-95..R-97, Shiye R-23..R-24. Generic trusted owner-only external publish
+    // preflight, one-time confirmed execution, read-only reconciliation, group change, and withdraw.
+    internal static void MapExternalPublish(WebApplication app, ApplicationCenter center)
+    {
+        static void Trusted(HttpRequest request)
+        {
+            if (request.Headers["X-Longe-Client"] != "ui") throw new HostError("DENIED", 403);
+        }
+
+        app.MapPost("/api/publish/preflight", async (PublishPreflightInput input, HttpRequest request, CancellationToken token) =>
+        {
+            Trusted(request);
+            if (input == null) throw new HostError("BAD_INPUT", 400);
+            return Results.Json(await center.PreflightPublishAsync(input, token).ConfigureAwait(false),
+                HostJsonContext.Strict.PublishPreflightView);
+        });
+        app.MapPost("/api/publish/execute", async (PublishExecuteInput input, HttpRequest request, CancellationToken token) =>
+        {
+            Trusted(request);
+            if (input == null) throw new HostError("BAD_INPUT", 400);
+            return Results.Json(await center.ExecutePublishAsync(input, token).ConfigureAwait(false),
+                HostJsonContext.Strict.PublishExecuteResult);
+        });
+        app.MapPost("/api/publish/reconcile", async (PublishReconcileInput input, HttpRequest request, CancellationToken token) =>
+        {
+            Trusted(request);
+            if (input == null) throw new HostError("BAD_INPUT", 400);
+            return Results.Json(await center.ReconcilePublishAsync(input, token).ConfigureAwait(false),
+                HostJsonContext.Strict.PublishReconcileResult);
+        });
+        app.MapPost("/api/publish/cancel", (PublishCancelInput input, HttpRequest request) =>
+        {
+            Trusted(request);
+            if (input == null) throw new HostError("BAD_INPUT", 400);
+            return Results.Json(new OkPayload(center.CancelPublishTicket(input)),
+                HostJsonContext.Strict.OkPayload);
+        });
+        app.MapPost("/api/publish/groups/prepare", async (PublishGroupsPrepareInput input, HttpRequest request, CancellationToken token) =>
+        {
+            Trusted(request);
+            if (input == null) throw new HostError("BAD_INPUT", 400);
+            return Results.Json(await center.PrepareChangeGroupsAsync(input, token).ConfigureAwait(false),
+                HostJsonContext.Strict.PublishGroupsPrepareView);
+        });
+        app.MapPost("/api/publish/groups/execute", async (PublishGroupsExecuteInput input, HttpRequest request, CancellationToken token) =>
+        {
+            Trusted(request);
+            if (input == null) throw new HostError("BAD_INPUT", 400);
+            return Results.Json(await center.ExecuteChangeGroupsAsync(input, token).ConfigureAwait(false),
+                HostJsonContext.Strict.PublishActionResult);
+        });
+        app.MapPost("/api/publish/withdraw/prepare", async (PublishWithdrawPrepareInput input, HttpRequest request, CancellationToken token) =>
+        {
+            Trusted(request);
+            if (input == null) throw new HostError("BAD_INPUT", 400);
+            return Results.Json(await center.PrepareWithdrawPublishAsync(input, token).ConfigureAwait(false),
+                HostJsonContext.Strict.PublishWithdrawPrepareView);
+        });
+        app.MapPost("/api/publish/withdraw/execute", async (PublishWithdrawExecuteInput input, HttpRequest request, CancellationToken token) =>
+        {
+            Trusted(request);
+            if (input == null) throw new HostError("BAD_INPUT", 400);
+            return Results.Json(await center.ExecuteWithdrawPublishAsync(input, token).ConfigureAwait(false),
+                HostJsonContext.Strict.PublishActionResult);
         });
     }
 }
