@@ -736,7 +736,7 @@
 
 ### host/F-23　通用对外发布与要确认路径门禁（#340）
 
-**验收通过**　M15、#340、#341：通用对外发布受信确认、清单 `requiresConfirmation` / `confirmNotice` 门禁（阻断普通 `request` 与升级防削弱）、摘要/分组/须知绑定一致、确认开着改字作废、一次性消费与结果不明先查再决定；已通过 Lean 4 形式化门禁（`Admission.lean` 727 向量、`AppNetwork.lean` 92 向量、`ExternalPublish.lean` 16 定理/65 向量，零 `sorry` 与 18,875 条 C# 回放全通）、`ShiyePublishTests`、`RouteContractTests`、`manuscript-publish.test.mjs` 与 `#341` 甲乙丙丁全链路端到端验收（`m15-e2e-linkage.test.mjs`）及亮/暗双主题截图验收（macOS arm64）；真实 `id.xnoetic.com` / 线上 `dengxia.ai` 发布联调（待所有者与 `xnoetic/dengxia#96` 共同实测）与 Linux/Windows 实机未验证。
+**验收通过**　M15、#340、#341：通用对外发布受信确认、清单 `requiresConfirmation` / `confirmNotice` 门禁（阻断普通 `request` 与升级防削弱）、摘要/分组/须知绑定一致、确认开着改字作废、一次性消费与结果不明先查再决定；已通过 Lean 4 形式化门禁（`Admission.lean` 727 向量、`AppNetwork.lean` 92 向量、`ExternalPublish.lean` 16 定理/65 向量，零 `sorry` 与 18,875 条 C# 回放全通）、`ShiyePublishTests`、`RouteContractTests`、`manuscript-publish.test.mjs` 与 `#341` 甲乙丙丁全链路端到端验收（`m15-e2e-linkage.test.mjs`）及亮/暗双主题截图验收（macOS arm64）；真实 `id.xnoetic.com` / 线上 `dengxia.ai` 发布联调（待所有者用测试账户实测）与 Linux/Windows 实机未验证。
 
 [场景](../semantics/host/02-scenarios.md) · [规则](../semantics/host/03-rules.md) · [进度原文](../semantics/host/progress.md)
 
@@ -797,7 +797,7 @@
 
 ### shiye/F-12　发布到灯下：登录、预检、受信确认与回执（#340）
 
-**验收通过**　#340、#341（M15 12–13）发布到灯下与甲乙丙丁全链路端到端验收：未登录点发布先引导登录、试排预检门禁、普通 `request` 硬拒、通用对外发布受信确认（含 M15-14 模型写作占比与清单原样须知）、本地回执存拾页不写会话轨迹、发布后改稿即标「发布的不是当前稿」、同稿再发幂等防重、提交后/上架后断网零自动重发先查再决定、改分组与撤回（明示「已经被读到的收不回。」），以及统一幂等 `./lg data seed` 合成数据与 `m15-e2e-linkage.test.mjs` 连贯全链路验收，已在 macOS arm64 通过 Lean 形式化门禁、`dengxia-mock.test.mjs`、`ShiyePublishTests`、`manuscript-publish.test.mjs`、`m15-e2e-linkage.test.mjs` 与亮/暗双主题截图目检；真实线上 `id.xnoetic.com` / `dengxia.ai` 联调（待所有者与 `xnoetic/dengxia#96` 共同实测）与 Linux/Windows 实机未验证。
+**验收通过**　#340、#341（M15 12–13）发布到灯下与甲乙丙丁全链路端到端验收：未登录点发布先引导登录、试排预检门禁、普通 `request` 硬拒、通用对外发布受信确认（含 M15-14 模型写作占比与清单原样须知）、本地回执存拾页不写会话轨迹、发布后改稿即标「发布的不是当前稿」、同稿再发幂等防重、提交后/上架后断网零自动重发先查再决定、改分组与撤回（明示「已经被读到的收不回。」），以及统一幂等 `./lg data seed` 合成数据与 `m15-e2e-linkage.test.mjs` 连贯全链路验收，已在 macOS arm64 通过 Lean 形式化门禁、`dengxia-mock.test.mjs`、`ShiyePublishTests`、`manuscript-publish.test.mjs`、`m15-e2e-linkage.test.mjs` 与亮/暗双主题截图目检；真实线上 `id.xnoetic.com` / `dengxia.ai` 联调（待所有者用测试账户实测）与 Linux/Windows 实机未验证。
 
 [场景](../semantics/shiye/02-scenarios.md) · [规则](../semantics/shiye/03-rules.md) · [进度原文](../semantics/shiye/progress.md)
 

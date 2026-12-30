@@ -70,7 +70,7 @@
 | A-64 | 未同意试排时 Agent 发不起试排并在原处给出同意按钮；收回试排同意、换账户/换目的地或撤掉该书稿写入授权后 Agent 立刻发不起试排；拾页窗口关闭时用户或授权 Agent 照常通过后台工作进程完成试排；Agent 单轮试排上限 20 次并守灯下频率上限，轨迹逐次可见且可随时停止。 | `ShiyeTypesetTests` + `ManuscriptTypesetAgentTests` + `tests/browser/manuscript-typeset.test.mjs` |
 | A-65 | 恶意或故障工作进程返回指向私有目录外路径（含 `..`）、符号链接、多硬链接或摘要不符的文件时，Host 一律拒绝，本机假灯下服务抓包/请求计数为 0；正常试排完成后私有目录临时文件立即被删除。 | `ShiyeTypesetTests` + `ManuscriptTypesetFormalVectorTests` |
 | A-66 | 试排通过或列出问题后，改动书稿任意一个字（正文、分卷标题或书稿头信息），旧试排结果立即标明「不是这一稿的」。 | `ShiyeTypesetTests` + `tests/browser/manuscript-typeset.test.mjs` |
-| A-67 | 试排预览片段与假灯下服务阅读片段里的同一段正文逐字一致（明注对着本机假服务，真实 `dengxia.ai` 标「未验证」）；向假服务开启恶意片段模式时，拾页预览区经 `web/fragment-sanitizer.js` 白名单清洗后零脚本执行、零 `window.Longe` 桥调用、零样式篡改。 | `tests/dengxia-mock.test.mjs` + `tests/browser/manuscript-typeset.test.mjs` |
+| A-67 | 试排预览片段与假灯下服务阅读片段里的同一段正文逐字一致（明注对着本机假服务，真实 `dengxia.ai` 标「未验证」）；向假服务开启恶意片段模式时，拾页预览区经 `web/fragment-sanitizer.js` 白名单清洗后显示为真正的段落元素、不出现标签原文、不带远端 `id`，且零脚本执行、零 `window.Longe` 桥调用、零样式篡改。 | `tests/dengxia-mock.test.mjs` + `tests/browser/manuscript-typeset.test.mjs` |
 | A-68 | 未登录灯下账户时能新建与编辑书稿但不能试排，界面与 Agent 均清晰说明缺什么并给出原处登录入口；真实浏览器网络监听证实打开书稿、切换分卷与编辑全程零外部请求、零自动模型任务；试排同意永远不能触发发布。 | `ShiyeTypesetTests` + `tests/browser/manuscript-typeset.test.mjs` |
 | A-69 | 语义包（宿主 `T-102..T-104`、`F-23`、`S-91..S-92`、`R-95..R-97`、`A-159..A-163`，拾页 `T-27..T-28`、`F-12`、`S-30..S-32`、`R-23..R-24`、`A-69..A-77`，工作台 `F-18`、`S-99`、`R-66`）、Lean 模型（`Admission`、`AppNetwork`、`ExternalPublish` 零 `sorry`、过公理审计）与全量 C# 向量回放齐备通过。 | `formal/gate/formal-gate.sh` + `ExternalPublishFormalVectorTests` |
 | A-70 | 未登录点「发布到灯下」先进入宿主受信登录界面；登录后预检有问题（未试排、试排未通过或改字后试排过时）时「发布到灯下」按钮不可用且宿主预检拒绝；打开已发布书稿全程零网络请求。 | `ShiyePublishTests` + `tests/browser/manuscript-publish.test.mjs` |

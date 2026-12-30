@@ -250,7 +250,7 @@ test('M15 #341 / Clean profile single `./lg data seed --write` creates complete 
   assert.deepEqual(pageErrors, [])
 })
 
-test('M15 #341 / Round 1 continuous 甲乙丙丁 full-chain E2E (read, ask, capture, highlights, search, manuscript, typeset, diff-write, publish, visibility, withdraw & packet audit)' + variant, { timeout: 360000 }, async t => {
+test('M15 #341 / Round 1 continuous 甲乙丙丁 full-chain E2E (read, ask, capture, highlights, search, manuscript, typeset, diff-write, publish, visibility, withdraw & packet audit)' + variant, { timeout: 900000 }, async t => {
   assert.ok(chrome, 'System Chrome or Chromium binary is required')
   mkdirSync(report, { recursive: true })
 

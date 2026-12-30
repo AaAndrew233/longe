@@ -329,6 +329,11 @@ test('M15-11 (#339 Part 2) / Manuscript typeset, sanitized preview, bundled 灯�
   await shFrame.locator('#typesetPreviewBody').filter({ hasText: '春山多胜事，赏玩夜忘归' }).waitFor()
   const previewText = await shFrame.locator('#typesetPreviewBody').innerText()
   assert.ok(previewText.includes('春山多胜事，赏玩夜忘归'), 'Expected preview to include volume prose')
+  // The sanitizer must really be there: rebuilt elements on screen, never the HTML source as text.
+  assert.ok(await shFrame.locator('#typesetPreviewBody p').filter({ hasText: '春山多胜事，赏玩夜忘归' }).count() > 0,
+    'Expected preview prose inside a rebuilt paragraph element')
+  assert.doesNotMatch(previewText, /<\/?[a-z][^>]*>/i, 'Preview must not show raw HTML tags')
+  await shFrame.locator('#typesetPreviewBody').screenshot({ path: join(report, 'typeset-preview.png') })
 
   // 3. Malicious fragment sanitization check: switch dengxia-mock to malicious mode -> typeset -> 0 script exec / 0 dangerous nodes!
   await fetch(`${mock.origin}/__mock/mode`, {
@@ -339,11 +344,13 @@ test('M15-11 (#339 Part 2) / Manuscript typeset, sanitized preview, bundled 灯�
   await press(page, shFrame.locator('#typesetBtn'))
   await shFrame.locator('#typesetSummaryTitle').filter({ hasText: '试排发现 3 处格式问题' }).waitFor()
   const sanitizeAudit = await shFrame.locator('#typesetPreviewBody').evaluate(el => ({
+    ids: el.querySelectorAll('[id]').length,
+    rebuilt: el.children.length > 0 && !/<\/?[a-z][^>]*>/i.test(el.textContent),
     scripts: el.querySelectorAll('script, iframe, object, embed, svg, img, style, form').length,
     inlineHandlers: [...el.querySelectorAll('*')].filter(n => [...n.attributes].some(a => a.name.toLowerCase().startsWith('on') || a.name === 'style')).length,
     pwned: Boolean(window.__longePwned || window.__xssRan || window.__dengxiaXss)
   }))
-  assert.deepEqual(sanitizeAudit, { scripts: 0, inlineHandlers: 0, pwned: false })
+  assert.deepEqual(sanitizeAudit, { ids: 0, rebuilt: true, scripts: 0, inlineHandlers: 0, pwned: false })
   await fetch(`${mock.origin}/__mock/mode`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

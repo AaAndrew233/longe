@@ -4,7 +4,7 @@
 
 - **日期**：2026-12-27（2026-12-30 按 #341 收尾更新实现状态、第 6.1 节落地取值与第 9 节两轮验收结论）
 - **状态**：**已实现（本机全链路验收通过，真实线上服务待联调）**。M15-1 至 M15-16 已由 [D-116](../semantics/decisions.md) 裁定，远端账户槽位由 [D-118](../semantics/decisions.md)、[D-119](../semantics/decisions.md) 裁定；#329 至 #341 已在 Longe 仓库完成语义包、Lean 4 形式化模型与回放、代码实现、统一幂等合成数据 `./lg data seed`、文档网站四条流转页（[交材料](../docs-site/content/flows/offer-material.md)、[收进笔记](../docs-site/content/flows/note-capture.md)、[差异写入](../docs-site/content/flows/diff-write.md)、[发布](../docs-site/content/flows/publish.md)）及本机 `darwin-arm64` 真实 Chromium 两轮验收（第一轮对着本机假灯下服务连贯走完甲乙丙丁全链路；第二轮对着本地构建的真实 `Dengxia.Web` + 真实 `xnoetic/dengxia/apps/longe` 包验证打包、预检、不登录阅读、搜索、清洗、`/open/v1/format` 与断网提示）。**尚未完成 / 未验证项**如下：
-  1. **真实线上服务联调（未验证）**：尚未对着线上 `https://dengxia.ai` 与 `https://id.xnoetic.com` 使用真实测试账户与真实分组执行登录、免密增量同意、远端账户页吊销、分组可见性、书稿提交审核、改分组与撤回（待所有者使用测试账户与 `xnoetic/dengxia#96` 共同完成在线实测）。
+  1. **真实线上服务联调（未验证）**：尚未对着线上 `https://dengxia.ai` 与 `https://id.xnoetic.com` 使用真实测试账户与真实分组执行登录、免密增量同意、远端账户页吊销、分组可见性、书稿提交审核、改分组与撤回（待所有者使用测试账户在线实测）。灯下线上的开放接口与书稿开关已经打开，2026-12-30 只核过不登录的读取与拒绝路径。`xnoetic/dengxia#96` 已随本机联合验收关闭，其中真账户在线走查同样记为未验证。
   2. **灯下正式发布者签名指纹固化（未做）**：本机联调使用开发者模式本机开发密钥打包 `ai.dengxia.reader`；正式发布者私钥保管与签名包分发由灯下发布流程另行处理。
   3. **M15-11 候选二「书稿草稿层 / 整轮总差异」（延后未做）**：裁定时明确留待后续按需再定，当前全部采用逐次差异卡确认。
   4. **灯下网站与手机端划线同步（归对侧）**：第一版仅收在 Longe 内灯下应用划的线，跨端同步归 `xnoetic/dengxia#95`。
@@ -389,7 +389,8 @@ flowchart LR
 本节按 #341 要求分两轮在本机 `darwin-arm64` 调试版上逐条执行验收，并严格区分「本机假灯下服务」、「本机真实 `Dengxia.Web` + 真实 `xnoetic/dengxia/apps/longe` 包」与「线上真实 `https://dengxia.ai` + `https://id.xnoetic.com` 真账户/真分组」：
 
 - **第一轮（本机假灯下服务）**：在全新干净档案里先通过单条 `./lg data seed --write` 验证统一幂等演示数据（3 部合成书：2 部同名 + 1 部仅分组开放、最小阅读应用 `ai.dengxia.reader`、拾页 2 本带 `sourceKey` 的同名笔记本与 1 份书稿，再跑一次严格幂等），随后在另一干净档案中经 [m15-e2e-linkage.test.mjs](../tests/browser/m15-e2e-linkage.test.mjs) 连贯跑完甲、乙、丙、丁全链路（中间不手工改盘），并辅以各专题真实 Chromium 与 Host 集成测试及 Lean 4 门禁，13 条在本机假服务上**全部走通**。
-- **第二轮（对照真实 `Dengxia.Web` + 真实 `xnoetic/dengxia/apps/longe` 包，以及线上真实服务）**：从 `xnoetic/dengxia` `origin/main`（`b4d255a57b352b84624e601256ad6e69d788435a`）临时导出并在隔离临时目录中构建真实 `apps/longe` 单文件应用（243.1 KiB / 512 KiB，15/15 单元测试通过，样式版本 `2bea8980c28f`）与真实 `Dengxia.Web`（`Open:Enabled=true`、`Works:Enabled=true`，纯合成三书底稿，`/open/v1/format` 版本 `82892c9aeb07`），经 Longe `./lg pack --write` 打包、真实安装预检弹窗与 `LONGE_DEV_ORIGIN_MAP` 在真实 Chromium 中走通第 1 条（不登录读公开书、白名单片段清洗 `scripts=0`/`inlineHandlers=0`、真实 `/open/v1/find` 搜索、`/open/v1/format` 响应、停服断网提示不白屏且零外联零 `pageerror`）。**线上真实 `https://dengxia.ai` 与 `https://id.xnoetic.com` 真账户/真分组联调（第 2 至 13 条涉及真实线上服务与真实账户吊销/分组审核部分）全部据实标为「未验证（待所有者使用测试账户在线实测，与 `xnoetic/dengxia#96` 共同收尾）」**。
+- **第二轮（对照真实 `Dengxia.Web` + 真实 `xnoetic/dengxia/apps/longe` 包，以及线上真实服务）**：从 `xnoetic/dengxia` `origin/main`（`b4d255a57b352b84624e601256ad6e69d788435a`）临时导出并在隔离临时目录中构建真实 `apps/longe` 单文件应用（243.1 KiB / 512 KiB，15/15 单元测试通过，样式版本 `2bea8980c28f`）与真实 `Dengxia.Web`（`Open:Enabled=true`、`Works:Enabled=true`，纯合成三书底稿，`/open/v1/format` 版本 `82892c9aeb07`），经 Longe `./lg pack --write` 打包、真实安装预检弹窗与 `LONGE_DEV_ORIGIN_MAP` 在真实 Chromium 中走通第 1 条（不登录读公开书、白名单片段清洗 `scripts=0`/`inlineHandlers=0`、真实 `/open/v1/find` 搜索、`/open/v1/format` 响应、停服断网提示不白屏且零外联零 `pageerror`）。**线上真实 `https://dengxia.ai` 与 `https://id.xnoetic.com` 真账户/真分组联调（第 2 至 13 条涉及真实线上服务与真实账户吊销/分组审核部分）全部据实标为「未验证（待所有者使用测试账户在线实测）」**。
+- **验收后补修（试排预览）**：`xnoetic/dengxia#96` 的联合走查发现，拾页试排预览把 HTML 标签当文字显示。原因是打包时用 `const` 注入清洗模块，页面从 `globalThis` 上取不到，于是退回纯文本；原有断言只查「包含正文」，没有发现。现已改为挂到 `globalThis`，并去掉预览里远端标题的 `id`，以免与拾页控件重名。[manuscript-typeset.test.mjs](../tests/browser/manuscript-typeset.test.mjs) 改为核对真正的段落元素，且不得出现标签原文。
 
 | # | 验收项 | 第一轮（本机假灯下服务，darwin-arm64） | 第二轮（本地真 `Dengxia.Web` + 线上真服务） | 证据（测试 / 规则 / 实测记录） |
 | --- | --- | --- | --- | --- |
