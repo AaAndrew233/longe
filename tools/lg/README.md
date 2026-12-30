@@ -18,7 +18,7 @@
 | 一款应用的后台程序为什么不答复 | `./lg why worker` 或 `./lg why worker <应用 ID>`。只读，不会拉起它，也不能重试。 |
 | 一次应用联网代发请求为何被拒 | `./lg why request`、`./lg why request <应用 ID>` 或 `./lg why request <应用 ID> <目的地编号>`。只读，返回脱敏诊断与清单声明的目的地，不重发请求。 |
 | 解释包错误 | `./lg code BAD_PACKAGE` 或 `./lg code NETWORK_REDIRECT_REFUSED` 等联网错误码 |
-| 预览或制作两个测试包，不安装 | `./lg data seed` 或 `./lg data seed --write`。开发者模式默认打开，关掉后答复 `DENIED`。 |
+| 预览或一键幂等生成基础与 M15 联调合成数据，不安装 | `./lg data seed` 或 `./lg data seed --write`。开发者模式默认打开，关掉后答复 `DENIED`。一条命令在当前开发档案下造出基础测试包（`notebook.longe`、`tasks.longe`）、假灯下服务说明（三部纯合成书：两部同名《山林考略》、一部仅分组开放《分组秘录》）、最小灯下阅读应用（`ai.dengxia.reader`），并在拾页私有目录写入两本带不同来源书目键的笔记本与一份两卷合成书稿；再次运行严格幂等、不重复建项也不覆盖已有修改。 |
 | 创建会议室合成项目 | 先预览 `./lg data seed meeting 0`，确认后加 `--write`。可用 0 至 4294967295 作为种子，0 对应 10:00。每次只在全新临时目录生成正常、零间隔、缺决议和材料干扰四种情形。返回待选材料及目标，不安装、不启动、不发模型请求。 |
 | 重建一份 M3 合成样本 | 先预览 `./lg data seed m3 meeting-grid`，确认后加 `--write`。样本名取自 [M3 样本](../../tests/m3/samples.json)：`meeting-grid`、`same-name-workspaces`、`v7-to-v8`、`approval-orders`、`skill-versions`、`broken-tutorial`。每次在全新临时目录写出完整清单 `sample.json` 和初始文件，返回独立预期，不安装、不启动、不发模型请求。 |
 | 生成六辔依赖表样本 | 先预览 `./lg data seed liupei`，确认后加 `--write`。在全新临时目录写出别名案、判据已定、关系未知、缺办法、预算为 0 和缺依赖表六份合成材料，返回问题与内核标识，不安装、不启动、不发模型请求。 |

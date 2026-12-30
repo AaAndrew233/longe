@@ -10,7 +10,7 @@ import { deskSeed } from './desk.mjs'
 import { shiyeSeed } from './shiye.mjs'
 import { explainRequests, networkSeed } from './network.mjs'
 import { accountsSeed } from './accounts.mjs'
-import { dengxiaSeed } from './dengxia.mjs'
+import { dengxiaSeed, unifiedSeed } from './dengxia.mjs'
 import { explainCalls, explainWorkers } from './wiring.mjs'
 import { parseLifecycleArgs, readLifecycle } from './lifecycle.mjs'
 import { connect, errors, Failure, root, status } from './client.mjs'
@@ -151,7 +151,7 @@ async function run() {
       local !== 'unversioned' && service.revision === local })
   }
   if (cmd === 'pack') return reply('OK',pack(...values))
-  if (cmd === 'data') return reply('OK',seed())
+  if (cmd === 'data') return reply('OK',unifiedSeed())
   if (cmd === 'down') return reply('OK', await stop())
   if (cmd === 'reset') return reply('OK', await reset())
   const entry = flags.has('--apps') ? '/apps' : '/apps?home'
