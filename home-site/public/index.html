@@ -3,16 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Longe：攒一张自己的工作台</title>
-<meta name="description" content="Longe 是装在你自己电脑上的 Agent 工作台。聊出来的笔记、规矩、技能和应用都留在案头，归你。">
-<meta name="theme-color" content="#faf8f3">
+<title>Longe：用出花来</title>
+<meta name="description" content="Longe 是装在你自己电脑上的 Agent 工作台。干成一件事，台面上就多一层。用得越久，花纹越是你自己的。">
+<meta name="theme-color" content="#17100d">
 <link rel="canonical" href="https://longe.io/">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://longe.io/">
 <meta property="og:site_name" content="Longe">
-<meta property="og:title" content="攒一张自己的工作台">
-<meta property="og:description" content="Longe 是装在你自己电脑上的 Agent 工作台。聊出来的笔记、规矩、技能和应用都留在案头，归你。">
+<meta property="og:title" content="用出花来">
+<meta property="og:description" content="Longe 是装在你自己电脑上的 Agent 工作台。干成一件事，台面上就多一层。用得越久，花纹越是你自己的。">
 <meta property="og:image" content="https://longe.io/og.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -24,191 +24,123 @@
 <script type="module" src="/main.js"></script>
 </head>
 <body>
-<a class="skip" href="#zan">跳过首屏动画</a>
+<a class="skip" href="#coats">跳过首屏动画</a>
 
 <header class="hero" id="top">
-  <canvas id="scene" aria-hidden="true"></canvas>
-  <nav class="bar" aria-label="站点">
-    <a class="brand" href="#top"><img src="/favicon.svg" width="28" height="28" alt=""><b>Longe</b><span>装在你电脑上的 Agent 工作台</span></a>
-    <a href="#now">能用到哪一步</a>
-    <a href="https://github.com/xnoetic/longe">源码</a>
-  </nav>
-  <h1 id="title">攒一张自己的工作台</h1>
-  <p class="sr">画面里是节气山水前的一张漆案。刚打开时案上只有 Longe Agent，一年里陆续多出规矩、笔记、技能，还有周报、灯下、待办、书稿和报价单几款应用。</p>
-  <p class="colophon" id="colophon" aria-hidden="true"><span></span><i></i></p>
-  <div class="says" id="says" aria-hidden="true"></div>
-  <p class="tip" id="tip" aria-hidden="true"><b></b><span></span></p>
-  <div class="year" id="year">
-    <div class="track">
-      <button type="button" id="begin">刚打开</button>
-      <div class="dots" id="dots">
-        <input id="when" type="range" min="0" max="1000" value="0" step="1" aria-label="从刚打开拖到一年后">
-        <i class="bead" id="bead"></i>
+  <div class="pin" id="pin">
+    <canvas id="scene" aria-hidden="true"></canvas>
+    <nav class="bar" aria-label="站点">
+      <a class="brand" href="#top"><img src="/favicon.svg" width="28" height="28" alt=""><b>Longe</b><span>装在你电脑上的 Agent 工作台</span></a>
+      <a href="https://github.com/xnoetic/longe">源码</a>
+    </nav>
+    <h1 class="sr">用出花来</h1>
+    <p class="sr">画面是一张犀皮漆的台面，四个金字嵌在正中。干成一件事，漆面上就开一朵花。往下滚，镜头拉远，看得出它是一张工作台。</p>
+    <div class="says" id="says" aria-hidden="true"></div>
+    <p class="tend"><span id="mine" role="status">点一下，开一朵</span><button type="button" id="wipe" hidden>抹掉</button></p>
+    <div class="told-you" id="told">
+      <h2>这是一张工作台</h2>
+      <p>Longe 装在你自己的电脑上。刚打开的时候台面是素的，只有一位 Agent 等你说话。</p>
+      <p>拿它干成一件事，台面上就多一层漆。用上一年是什么花纹，要看你这一年都干了些什么。</p>
+      <div class="ages">
+        <button type="button" id="fresh">刚打开</button>
+        <input id="age" type="range" min="0" max="1000" value="0" step="1" aria-label="从刚打开拖到用了一年">
+        <button type="button" id="worn">用了一年</button>
       </div>
-      <button type="button" id="finish">一年后</button>
     </div>
-    <p class="count" id="count" aria-hidden="true"></p>
   </div>
 </header>
 
 <main>
-<section class="zan lacquer" id="zan" data-keep="名字里的攒" data-mark="攒">
-  <div class="wrap">
-    <div class="inlay" id="inlay" role="img" aria-label="螺钿镶的「攒」字"></div>
-    <div class="gloss">
-      <h2 class="sr">攒</h2>
-      <dl>
-        <div><dt><b>攒</b> zǎn</dt><dd>一点一点存起来。攒钱，攒家底。</dd></div>
-        <div><dt><b>攒</b> cuán</dt><dd>自己动手拼起来。攒一台电脑。</dd></div>
-      </dl>
-      <p class="both">Longe 两个音都占。</p>
-      <p>它装在你自己的电脑上。刚打开的时候，桌上只有一位 Agent 等你说话。以后桌上有什么，看你拿它干过什么。</p>
-    </div>
-  </div>
-</section>
-
-<section class="keep" id="keep" data-keep="留下来的四样" data-mark="留">
-  <div class="wrap lead">
-    <h2>聊完了，东西放哪？</h2>
-    <p>跟 Agent 聊一下午，能干成不少事。麻烦在第二天：昨天定的规矩要重讲一遍，写好的东西埋在三十几段会话里，找起来还不如重写。</p>
-    <p>在 Longe 里，有用的当场就留到桌上。</p>
-  </div>
-  <div class="scene" id="talk">
-    <div class="pin">
-      <div class="chat" role="group" aria-label="一段示意对话">
-        <ol>
-          <li class="me">第三章这个道理，怎么讲外行也听得明白？</li>
-          <li>拿庖丁说事。头三年他眼里是整头牛，后来看见的是骨头缝。你要讲的就是中间这三年。</li>
-          <li class="me say" data-step="0">这段讲得好，收着。</li>
-          <li>收进拾页了。</li>
-          <li class="me">给老周的报价算一下，设计三天，开发八天，验收一次。</li>
-          <li>合计 16,400。</li>
-          <li class="me say" data-step="1">以后报价都写含税价。</li>
-          <li>记下了。含税 17,384。</li>
-          <li class="me">合同第七条有坑吗？</li>
-          <li>违约金按天算，没写上限。建议加一句，最多不超过合同额的两成。</li>
-          <li class="me say" data-step="2">往后审合同就照这几步来。</li>
-          <li>存成技能「审合同」了。</li>
-          <li class="me say" data-step="3">周报，又来了。</li>
-          <li>第三次了。做成一款应用，留在案头？</li>
-          <li class="me">做吧。</li>
-          <li>装上了，下周点开就行。</li>
-          <li class="me">行，歇了。</li>
-        </ol>
-      </div>
-      <ol class="cards">
-        <li><h3>笔记</h3><p>点一下，那段回答连同你问的话和出处，一起进拾页。会话删了，笔记还在。</p></li>
-        <li><h3>规矩</h3><p>存的是你的原话。往后的会话用得上就带着，改主意了，删掉就行。</p></li>
-        <li><h3>技能</h3><p>进技能库，下次输入 / 就能叫出来。改坏了，退回上一版。</p></li>
-        <li><h3>应用</h3><p>同样的事做到第三次，它会问一句要不要留在案头。你点头，Agent 就去做成一款应用。</p></li>
-      </ol>
-      <div class="bench" aria-hidden="true">
-        <figure data-face="notes"></figure>
-        <figure data-face="rules"></figure>
-        <figure data-face="skills"></figure>
-        <figure data-face="weekly"></figure>
-      </div>
-    </div>
-  </div>
-  <p class="wrap after">剩下的闲聊，翻过去就翻过去了。</p>
-</section>
-
-<section class="take lacquer" id="take" data-keep="拿走一样试试" data-mark="拿">
-  <div class="wrap">
-    <h2>是不是你的，拿走一样就知道</h2>
-    <div class="table" id="table" aria-hidden="true">
-      <figure data-face="notes"></figure>
-      <figure data-face="rules"></figure>
-      <figure class="seat" data-face="agent"><figcaption class="plug"><span id="plug">DeepSeek</span></figcaption></figure>
-      <figure data-face="skills"></figure>
-      <figure data-face="weekly"></figure>
-      <figure data-face="todo"></figure>
-    </div>
-    <div class="pulls" role="group" aria-label="拿走哪一样">
-      <button type="button" data-pull="model" aria-pressed="false">换个模型</button>
-      <button type="button" data-pull="agent" aria-pressed="false">换个 Agent</button>
-      <button type="button" data-pull="app" aria-pressed="false">卸掉一款应用</button>
-    </div>
-    <p class="result" id="result" role="status">挑一样拿走。</p>
-  </div>
-</section>
-
-<section class="open" id="open" data-keep="改过的待办" data-mark="改">
+<section class="coats" id="coats">
   <div class="wrap">
     <div class="lead">
-      <h2>每款都拆得开</h2>
-      <p>不开源的应用，Longe 不收。案头上哪一款都能拆开看源码。自己做的，还有随 Longe 带来的小应用，改几个字，装上就是新的一版。</p>
-      <p>下面这款是真能改的。</p>
+      <h2>一层，是一件事留下的</h2>
+      <p>跟 Agent 聊一下午，能干成不少事。聊天翻过去就算了，下面这四样会留在台面上。</p>
     </div>
-    <div class="remix">
-      <div class="app">
-        <p class="appbar"><span class="glyph">待</span><b>待办</b><output id="version">1.0.0</output></p>
-        <iframe id="preview" title="待办，示意应用" sandbox="" loading="lazy"></iframe>
-      </div>
-      <div class="source">
-        <p class="appbar"><b>拆开看看</b><span id="changed">没改过</span></p>
-        <div class="code"><pre id="lines" aria-hidden="true"></pre><textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="待办的源码"></textarea></div>
-        <div class="edits">
-          <button type="button" data-edit="teal">红的换成青的</button>
-          <button type="button" data-edit="big">字大一点</button>
-          <button type="button" data-edit="add">加一条「买花」</button>
-          <button type="button" data-edit="night">夜里用的</button>
-        </div>
-        <p class="install"><button type="button" class="primary" id="install">装上改过的</button><button type="button" class="plain" id="again">改回原样</button></p>
+    <div class="cut">
+      <canvas id="block" role="img" aria-label="从台面上切下来的一块，侧面看得见一层压着一层"></canvas>
+      <div class="read">
+        <p class="day" id="day"></p>
+        <p class="what" id="what"></p>
+        <p class="why" id="why"></p>
+        <label class="grind"><span>往下磨</span><input type="range" id="grind" min="0" max="1000" value="0" step="1" aria-label="往下磨，看更早留下的"></label>
       </div>
     </div>
-  </div>
-</section>
-
-<section class="wires" id="wires" data-keep="剪过的线" data-mark="线">
-  <div class="wrap">
-    <div class="lead">
-      <h2>线你来牵，也能剪</h2>
-      <p>两款应用要通气，得你点头，中间才有一根线。</p>
-    </div>
-    <div class="loom" id="loom">
-      <canvas aria-hidden="true"></canvas>
-      <figure data-face="read" data-node="read"></figure>
-      <figure data-face="notes" data-node="notes"></figure>
-      <figure data-face="agent" data-node="agent"></figure>
-      <figure data-face="skills" data-node="skills"></figure>
-      <button type="button" data-wire="read-notes" aria-pressed="false"><span>剪断</span></button>
-      <button type="button" data-wire="notes-agent" aria-pressed="false"><span>剪断</span></button>
-      <button type="button" data-wire="skills-agent" aria-pressed="false"><span>剪断</span></button>
-    </div>
-    <ul class="says-wire" id="wirewords">
-      <li data-of="read-notes"><b>灯下 — 拾页</b><span class="on">书里划的线，自己进笔记。</span><span class="off">往后划的不再进来，已经进来的还在。</span></li>
-      <li data-of="notes-agent"><b>拾页 — Agent</b><span class="on">写东西要查笔记，点过头的那一本它才翻得开。</span><span class="off">它马上翻不开了。已经发给模型的，收不回来。</span></li>
-      <li data-of="skills-agent"><b>技能库 — Agent</b><span class="on">输入 / ，叫得出你存的技能。</span><span class="off">库还在，工作台里叫不出来了。</span></li>
+    <ul class="kinds">
+      <li data-kind="notes"><h3>笔记</h3><p>点一下，那段回答连同你问的话和出处，一起收进来。会话删了，笔记还在。</p></li>
+      <li data-kind="memory"><h3>记忆</h3><p>说过一遍的，照你的原话记着。往后的会话用得上就带着，改主意了，删掉就行。</p></li>
+      <li data-kind="skills"><h3>技能</h3><p>做顺手的步骤存下来，下回输入 / 就能叫出来。改坏了，退回上一版。</p></li>
+      <li data-kind="apps"><h3>应用</h3><p>同样的事做到第三回，它会问一句要不要留下。你点头，Agent 就去做成一款应用，源码是你的，想改就改。</p></li>
     </ul>
   </div>
 </section>
 
-<section class="rope lacquer" id="name" data-keep="一个绳结" data-mark="绳">
+<section class="tack lacquer" id="tack">
+  <div class="wrap">
+    <div class="tale">
+      <h2>Harness <span>本来是马具</span></h2>
+      <p>管 Agent 的软件，如今常叫 harness：给模型套上工具、记忆和规矩，让它能下地干活。这一套 Longe 也有。</p>
+      <p>古书里还记着马具的另一头。鞍子底下那块垫子叫马鞯，漆一层层上，先黑，后红，再黄。骑得久了，马镫来回磨，底下的颜色一圈圈露出来，成了花。漆匠照着学，就有了犀皮漆。</p>
+      <blockquote><p><span>五色相叠，</span><span>马镫磨擦有凹处，</span><span>粲然成文。</span></p><cite>《辍耕录》卷十一，引《因话录》</cite></blockquote>
+      <p>套马的家伙，家家都差不多。骑上一年磨出什么花，才看得出是谁的。</p>
+    </div>
+    <div class="pad" id="pad">
+      <canvas role="img" aria-label="一块上了漆的马鞯，马镫荡过的地方磨出一圈圈颜色"></canvas>
+      <svg id="stirrup" viewBox="-100 0 200 330" aria-hidden="true">
+        <defs>
+          <linearGradient id="iron" x1="0" x2="1"><stop offset="0" stop-color="#7f8785"/><stop offset=".22" stop-color="#eef1ec"/><stop offset=".4" stop-color="#9aa29f"/><stop offset=".72" stop-color="#4c5250"/><stop offset="1" stop-color="#a9b0ac"/></linearGradient>
+          <radialGradient id="brass" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#fff2c9"/><stop offset=".4" stop-color="#d9a94f"/><stop offset="1" stop-color="#7a5218"/></radialGradient>
+          <linearGradient id="hide" x1="0" x2="1"><stop offset="0" stop-color="#3a1d10"/><stop offset=".35" stop-color="#7a4426"/><stop offset="1" stop-color="#2c150b"/></linearGradient>
+        </defs>
+        <path d="M-11 0H11V196H-11Z" fill="url(#hide)"/>
+        <path d="M-7.500 0V196M7.500 0V196" stroke="#d9a769" stroke-opacity=".55" stroke-width="1" stroke-dasharray="4 3.500"/>
+        <path fill-rule="evenodd" fill="url(#iron)" d="M-15 184H15Q19 184 19 188V197C46 206 63 236 65 283Q69 285 69 290V297Q69 303 63 303H-63Q-69 303 -69 297V290Q-69 285 -65 283C-63 236 -46 206 -19 197V188Q-19 184 -15 184ZM-9 208C-34 215 -50 242 -52 284H52C50 242 34 215 9 208Z"/>
+        <path d="M-13 189.500H13" stroke="#2f3433" stroke-width="5" stroke-linecap="round"/>
+        <path d="M-60 293H60" stroke="#fff" stroke-opacity=".5" stroke-width="1.500"/>
+      </svg>
+      <svg class="tab" viewBox="-60 0 120 84" aria-hidden="true">
+        <path d="M-46 4Q-46 0 -42 0H42Q46 0 46 4L38 62Q36 74 24 76Q0 82 -24 76Q-36 74 -38 62Z" fill="url(#hide)"/>
+        <path d="M-40 6H40L32.500 60Q31 68 22 70Q0 75 -22 70Q-31 68 -32.500 60Z" fill="none" stroke="#d9a769" stroke-opacity=".6" stroke-width="1.300" stroke-dasharray="4.500 3.500"/>
+        <g fill="url(#brass)" stroke="#5a3a10" stroke-width=".8"><circle cx="-18" cy="24" r="6.500"/><circle cx="18" cy="24" r="6.500"/><circle cx="0" cy="54" r="6.500"/></g>
+      </svg>
+      <p class="miles">骑了 <b id="miles">0</b> 里<span>拖着马镫，还能再磨</span></p>
+    </div>
+  </div>
+</section>
+
+<section class="yours" id="yours">
+  <div class="wrap">
+    <div class="lead">
+      <h2>没有两张一样</h2>
+      <p>四个人装的是同一个 Longe，一年下来是四张台面。中途换个模型、换个 Agent，接着往上刷就是，底下那些层不动。</p>
+    </div>
+    <ul class="plates" id="plates">
+      <li><canvas aria-hidden="true"></canvas><p>写书的，笔记多</p></li>
+      <li><canvas aria-hidden="true"></canvas><p>接活的，记得多</p></li>
+      <li><canvas aria-hidden="true"></canvas><p>教课的，技能多</p></li>
+      <li><canvas aria-hidden="true"></canvas><p>爱折腾的，应用多</p></li>
+    </ul>
+    <div class="own">
+      <canvas id="plate" role="img" aria-label="照你写的字磨出来的一张"></canvas>
+      <div>
+        <h3>写上名字，看看你的</h3>
+        <p class="sign"><input id="sign" type="text" maxlength="12" autocomplete="off" spellcheck="false" placeholder="一到四个字" aria-label="名字，一到四个字"></p>
+        <p class="acts"><button type="button" class="primary" id="again">再磨一张</button><button type="button" class="plain" id="save">存成图片</button></p>
+        <p class="small">在你的浏览器里画的，写了什么不会传出去。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="rope lacquer" id="name">
   <div class="wrap">
     <canvas id="rope" role="img" aria-label="一根红绳写成的 longe，绳上打着结"></canvas>
     <div class="cols">
       <h2>名字是一根绳</h2>
       <div>
-        <p>longe 是驯马用的长绳，一头拴着马，一头在人手里。管 Agent 的软件如今都叫 harness，也是马具。牵得住，是本分。</p>
-        <p>绳子还有个更老的用法：打个结，记一件事。《周易》里说「上古结绳而治」。Longe 想做的是后一半，你跟它干成一件事，绳上就多一个结。</p>
+        <p>longe 是驯马用的长绳，一头拴着马，一头在人手里。</p>
+        <p>绳子还有个更老的用法：打个结，记一件事。《周易》里说「上古结绳而治」。</p>
       </div>
-    </div>
-  </div>
-</section>
-
-<section class="now" id="now" data-keep="今天的进度" data-mark="今">
-  <div class="wrap">
-    <h2>今天能用到哪一步</h2>
-    <figure class="shot"><img src="/shots/desk.webp" width="2880" height="1800" loading="lazy" alt="Longe 的真实界面：左边是会话，中间是打开的应用，底部是案头"><figcaption>今天的 Longe。界面是真的，内容是演示用的。</figcaption></figure>
-    <div class="cols3">
-      <div><h3>能用了</h3><ul><li>工作台和案头</li><li>拾页笔记</li><li>技能库</li><li>记住你的规矩</li><li>拆开改应用</li><li>应用之间牵线、剪线</li></ul></div>
-      <div><h3>在做</h3><ul><li>双击就能装的安装包</li><li>贴个链接，装别人的应用</li><li>让 Codex、Claude Code 动手改文件，现在它们只看不写</li></ul></div>
-      <div class="get"><h3>装一个</h3><p>眼下要从源码装，得会用命令行。先备好 Git、.NET 10 SDK、Node.js 24 和 Python 3.11。</p>
-        <div class="cmd"><code id="cmd">git clone https://github.com/xnoetic/longe.git
-cd longe
-bash tools/longe/install.sh</code><button type="button" id="copy">复制</button></div>
-        <p class="small">验收都在苹果芯片的 Mac 上做。Linux 能装，还没逐项试过。Windows 暂时不行。</p></div>
     </div>
   </div>
 </section>
@@ -216,14 +148,10 @@ bash tools/longe/install.sh</code><button type="button" id="copy">复制</button
 
 <footer class="lacquer">
   <div class="wrap">
-    <p class="brand"><img src="/favicon.svg" width="28" height="28" alt=""><b>Longe</b><span>攒一张自己的工作台</span></p>
-    <p><a href="https://github.com/xnoetic/longe">源码在 GitHub 上公开</a><a href="https://xnoetic.com">XNoetic 奕拾智能</a></p>
+    <p class="state">Longe 还在打磨。眼下要从源码装，验收都在苹果芯片的 Mac 上做。</p>
+    <p class="go"><a class="primary" href="https://github.com/xnoetic/longe">去 GitHub 看源码</a></p>
+    <p class="brand"><img src="/favicon.svg" width="28" height="28" alt=""><b>Longe</b><span>用出花来</span><a href="https://xnoetic.com">XNoetic 奕拾智能</a></p>
   </div>
 </footer>
-
-<aside class="shelf" id="shelf" aria-label="你的案头" hidden>
-  <ol></ol>
-  <p><span id="kept"></span><button type="button" id="clear">清空</button></p>
-</aside>
 </body>
 </html>

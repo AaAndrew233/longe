@@ -1,241 +1,258 @@
-// 首屏：把 hero.js 的画面、飞过去的话、节气题款和底下那条时间轴拴在一起。
-import { Hero, SEASONS, THINGS } from './hero.js';
-import { NAMES, solarTerm } from './term.js';
-import './page.js';
+// 首屏：一张犀皮漆的台面。字先浮出来，花一朵朵开；往下滚，镜头拉远，看见它是一张工作台。
+import { Lacquer, height } from './lacquer.js';
+import { aim, clamp, mix, out, pacer, plan, scene } from './stage.js';
+import { title } from './title.js';
+import { memory } from './page.js';
 
 const $ = (id) => document.getElementById(id);
-const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const still = document.documentElement.classList.contains('still');
 const top = $('top');
+const pin = $('pin');
 const canvas = $('scene');
-const when = $('when');
-const tip = $('tip');
-const today = solarTerm();
-const termAt = (p) => today - 23 + p * 23; // 右端总是今天这个节气
-const YEAR = [2.1, 12.4]; // 第几秒开始走这一年，走多久
+const age = $('age');
+const YEAR = 7; // 开场几秒走完一年
 
-let hero = null;
-let scale = 1; // 画不动时降低清晰度
-let t = 0; // 钟
-let run = 0; // 开场放到第几秒
+// 干成的事，一件一朵
+const DONE = ['第三章写完了', '给老周的报价', '审完一份合同', '下学期的课表', '年会场地订了', '周报，第三回', '一月的账', '第二课录完了', '搬家清单', '面试题备好了', '退税材料齐了', '外婆的菜谱', '验收单', '女儿的作文', '旅行路线', '发言稿改到第四版', '投标书', '读完一本书'];
+
+let lac = null;
+let layout = null;
+let ratio = 1;
+let scale = 1;
+let clock = 0;
+let grown = still ? 1 : 0; // 这一年走到哪儿
 let playing = !still;
-let goal = null; // 点了「刚打开」「一年后」，要滑到哪儿
-let p = still ? 1 : 0;
+let goal = null;
 let seen = true;
 let last = 0;
-let frames = 0;
-let slow = 0;
 let touched = 0;
 let skip = false;
 let pointer = null;
+const press = [0, 0, 0.34, 0];
 const look = [0, 0];
+let mine = (memory.get('flowers') ?? []).filter?.((f) => Array.isArray(f) && f.length === 5 && f.every(Number.isFinite)).map((f) => ({ x: f[0], y: f[1], h: f[2], turn: f[3], say: f[4], born: -9 })) ?? [];
+const before = mine.length;
+let said = mine.length;
 
-// —— 标题一个字一个字显出来 ——
-const title = $('title');
-title.setAttribute('aria-label', title.textContent);
-title.replaceChildren(...Array.from(title.textContent, (ch, n) => {
-  const i = document.createElement('i');
-  i.textContent = ch;
-  i.setAttribute('aria-hidden', 'true');
-  i.style.setProperty('--n', n);
-  return i;
-}));
-const slips = new Map(THINGS.filter((o) => o.say).map((o) => {
-  const s = document.createElement('span');
-  s.textContent = o.say;
-  $('says').append(s);
-  return [o.id, s];
-}));
-
-const image = (src) => {
-  const i = new Image();
-  i.src = src;
-  return i.decode().then(() => i);
-};
-
-// —— 画面上的字跟着时间走 ——
-let told = '';
-function tell() {
-  const name = NAMES[((Math.round(termAt(p)) % 24) + 24) % 24];
-  const n = THINGS.filter((o) => o.id !== 'seal' && (o.at < 0 || p > o.at + 0.05)).length;
-  $('bead').style.left = `${p * 100}%`;
-  if (told === name + n) return;
-  told = name + n;
-  $('colophon').firstElementChild.textContent = name;
-  const b = document.createElement('b');
-  b.textContent = n;
-  $('count').replaceChildren(`${name}　案上 `, b, ' 样');
-  when.setAttribute('aria-valuetext', `${name}，案上 ${n} 样`);
-}
-
-function overlay() {
-  const w = canvas.clientWidth;
-  const h = canvas.clientHeight;
-  for (const o of hero.words()) {
-    const s = slips.get(o.id);
-    s.style.opacity = o.a;
-    if (o.a) s.style.transform = `translate(${o.x * w}px,${o.y * h}px) translate(-50%,-50%) scale(${o.s.toFixed(3)}) rotate(${((o.x - 0.5) * 9).toFixed(1)}deg)`;
-  }
-  const at = pointer && hero.boxes().find((b) => pointer[0] > b.l && pointer[0] < b.r && pointer[1] > b.t && pointer[1] < b.b);
-  THINGS.forEach((_, i) => (hero.hover[i] += ((at?.i === i ? 1 : 0) - hero.hover[i]) * 0.16));
-  tip.classList.toggle('on', !!at);
-  if (at) {
-    if (tip.dataset.of !== at.thing.id) {
-      tip.dataset.of = at.thing.id;
-      tip.firstElementChild.textContent = at.thing.name;
-      tip.lastElementChild.textContent = at.thing.note;
-    }
-    const half = tip.offsetWidth / 2 + 10;
-    tip.style.transform = `translate(${clamp(((at.l + at.r) / 2) * w, half, w - half)}px,${at.t * h - 14}px) translate(-50%,-100%)`;
-  }
+// —— 台面多大、字放哪、花开在哪，看窗口的长宽 ——
+function arrange() {
+  const aspect = canvas.clientWidth / canvas.clientHeight;
+  if (layout && Math.abs(layout.aspect - aspect) < 0.01) return;
+  layout = plan(aspect, DONE.length);
 }
 
 function size() {
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
-  // 大屏上像素太多，画面里的字已经够清楚，封个顶
-  const ratio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(3.6e6 / (w * h))) * scale;
+  if (!w || !h) return;
+  arrange();
+  ratio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(4.2e6 / (w * h))) * scale;
   canvas.width = Math.round(w * ratio);
   canvas.height = Math.round(h * ratio);
   if (still) paint();
 }
 
-function paint(open = 1) {
-  if (!hero || !hero.ready(termAt(p), p > 0.99 ? 1 : 0)) return;
-  hero.look = look;
-  hero.draw({ p, t, term: termAt(p), open });
-  tell();
-  overlay();
+const pace = pacer((k) => {
+  scale = k;
+  size();
+});
+const scrolled = () => (still ? 0 : clamp(-top.getBoundingClientRect().top / Math.max(1, top.offsetHeight - innerHeight)));
+let shot = null;
+// 屏幕上的一点落在台面哪儿；反过来，台面上的一点在屏幕哪儿
+function toPlane(x, y) {
+  const { cam, shift } = shot;
+  const a = [(x * 2 - 1) * layout.aspect - shift[0], 1 - y * 2 - shift[1]];
+  const b = cam.basis;
+  const d = [0, 1, 2].map((i) => b[i] * a[0] / cam.lens + b[3 + i] * a[1] / cam.lens + b[6 + i]);
+  const t = -cam.eye[1] / d[1];
+  return t > 0 ? [cam.eye[0] + d[0] * t, -(cam.eye[2] + d[2] * t)] : null;
+}
+function toScreen(x, y) {
+  const { cam, shift } = shot;
+  const v = [x - cam.eye[0], -cam.eye[1], -y - cam.eye[2]];
+  const b = cam.basis;
+  const [r, u, f] = [0, 3, 6].map((o) => b[o] * v[0] + b[o + 1] * v[1] + b[o + 2] * v[2]);
+  return [((r / f * cam.lens + shift[0]) / layout.aspect + 1) / 2, (1 - (u / f * cam.lens + shift[1])) / 2];
+}
+
+const state = () => scene(layout, grown, clock, mine);
+
+// —— 花开的时候，旁边浮出那件事 ——
+const notes = new Map();
+function note(key, f, text) {
+  const s = document.createElement('span');
+  s.textContent = text;
+  $('says').append(s);
+  notes.set(key, { s, f, from: clock });
+  if (notes.size > 5) drop(notes.keys().next().value);
+}
+function drop(key) {
+  notes.get(key)?.s.remove();
+  notes.delete(key);
+}
+let passed = 0;
+function overlay(q) {
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (!still) for (const f of layout.flowers) if (f.say >= 0 && f.at > passed && f.at <= grown && grown - passed < 0.2) note(f, f, DONE[f.say]);
+  passed = grown;
+  for (const [key, { s, f, from }] of notes) {
+    const t = clock - from;
+    if (t > 2.1) {
+      drop(key);
+      continue;
+    }
+    const [x, y] = toScreen(f.x, f.y);
+    s.style.opacity = clamp(t / 0.25) * clamp((2.1 - t) / 0.6);
+    s.style.transform = `translate(${clamp(x * w, 70, w - 70)}px,${y * h - 16 - out(clamp(t / 0.8)) * 14}px) translate(-50%,-100%)`;
+  }
+  pin.classList.toggle('far', q > 0.3);
+  pin.classList.toggle('told', q > 0.5);
+  if (goal === null && document.activeElement !== age) age.value = grown * 1000;
+  age.style.setProperty('--at', grown);
+}
+
+function paint() {
+  if (!lac) return;
+  const q = scrolled();
+  shot = aim(layout, q, look);
+  const s = state();
+  lac.draw({ ...s, ...shot, room: shot.k, glow: mix(1, 1.08, shot.k), press, light: [-0.16 + look[0] * 0.1 + Math.sin(clock * 0.13) * 0.1, look[1] * 0.1] });
+  overlay(q);
 }
 
 function frame(now) {
   requestAnimationFrame(frame);
-  if (!hero || !seen) {
+  if (!lac || !seen) {
     last = 0;
     return;
   }
   // 放完以后很久没人碰：隔一帧画一次，省电
-  if (!playing && goal === null && now - touched > 6000 && (skip = !skip)) return;
+  const busy = playing || goal !== null || now - touched < 5000;
+  if (!busy && (skip = !skip)) return;
   const dt = last ? Math.min(now - last, 100) / 1000 : 0.016;
-  if (last && run < YEAR[0] + YEAR[1] && now - last < 200) {
-    if (now - last > 22) slow++;
-    if (++frames === 40) {
-      if (slow > 20 && scale > 0.5) {
-        scale *= 0.8;
-        size();
-      }
-      frames = slow = 0;
-    }
-  }
+  if (last && busy) pace(now - last);
   last = now;
-  t += dt;
+  clock += dt;
   if (playing) {
-    run += dt;
-    if (run > 0.9) top.classList.add('said');
-    const k = clamp((run - YEAR[0]) / YEAR[1]);
-    const next = k * 0.45 + k * k * (3 - 2 * k) * 0.55;
-    // 下一季的画还没下载完就先停在这一刻等它
-    if (hero.ready(termAt(next), 0)) p = next;
-    else run -= dt;
-    if (k === 1) playing = false;
-    when.value = p * 1000;
+    grown = clamp(grown + dt / YEAR);
+    if (grown > 0.16) top.classList.add('said');
+    if (grown === 1) playing = false;
   } else if (goal !== null) {
-    const step = Math.sign(goal - p) * dt * 1.5;
-    p = Math.abs(goal - p) <= Math.abs(step) ? goal : p + step;
-    if (p === goal) {
-      goal = null;
-      if (p === 0) replay();
-    }
-    when.value = p * 1000;
+    const step = Math.sign(goal - grown) * dt / (goal ? YEAR * 0.7 : 1.3);
+    grown = Math.abs(goal - grown) <= Math.abs(step) ? goal : grown + step;
+    if (grown === goal) goal = null;
   }
+  const ease = (k) => 1 - Math.exp(-dt * k);
   const to = pointer ?? [0.5, 0.5];
-  look[0] += ((to[0] - 0.5) * 2 - look[0]) * (1 - Math.exp(-dt * 3));
-  look[1] += ((0.5 - to[1]) * 2 - look[1]) * (1 - Math.exp(-dt * 3));
-  paint(clamp((run - 0.12) / 1.9));
+  look[0] += ((to[0] - 0.5) * 2 - look[0]) * ease(3);
+  look[1] += ((0.5 - to[1]) * 2 - look[1]) * ease(3);
+  const p = pointer && shot && toPlane(...pointer);
+  if (p && press[3] < 0.05) [press[0], press[1]] = p;
+  if (p) {
+    press[0] += (p[0] - press[0]) * ease(7);
+    press[1] += (p[1] - press[1]) * ease(7);
+  }
+  press[3] += ((p ? 4.2 : 0) - press[3]) * ease(p ? 5 : 2.5);
+  paint();
 }
 
-function replay() {
-  run = YEAR[0];
-  playing = true;
-}
-function go(to) {
-  touched = performance.now();
-  playing = false;
-  run = 99;
-  top.classList.add('said');
+// —— 点一下，开一朵 ——
+function plant(x, y) {
+  const p = toPlane(x, y);
+  if (!p || Math.abs(p[0]) > layout.half[0] || Math.abs(p[1]) > layout.half[2]) return;
+  const from = Math.max(0, height(p, state()) - 1);
+  const f = { x: p[0], y: p[1], from, h: from + 13 + (said % 3) * 2, turn: (said * 2.4) % 6.28, say: said % DONE.length, born: clock };
+  mine.push(f);
+  mine = mine.slice(-14);
+  said++;
+  memory.set('flowers', mine.map((m) => [m.x, m.y, m.h, m.turn, m.say].map((v) => +v.toFixed(3))));
+  note(f, f, DONE[f.say]);
+  tally();
   if (still) {
-    p = to;
-    when.value = p * 1000;
+    f.born = -9;
     paint();
-  } else goal = to;
+  }
 }
-when.addEventListener('input', () => {
+function tally() {
+  $('mine').textContent = mine.length ? (before && mine.length === before ? `上回你开的 ${mine.length} 朵还在` : `你开了 ${mine.length} 朵，下回来还在`) : '点一下，开一朵';
+  $('wipe').hidden = !mine.length;
+}
+$('wipe').addEventListener('click', () => {
+  mine = [];
+  memory.set('flowers', null);
+  tally();
+  if (still) paint();
+});
+
+const spot = (e) => {
+  const r = canvas.getBoundingClientRect();
+  return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height];
+};
+pin.addEventListener('pointermove', (e) => {
+  touched = performance.now();
+  if (e.pointerType === 'mouse') pointer = spot(e);
+}, { passive: true });
+pin.addEventListener('pointerleave', () => (pointer = null));
+pin.addEventListener('click', (e) => {
+  if (!lac || e.target.closest('a,button,input,label')) return;
+  touched = performance.now();
+  if (playing) {
+    playing = false;
+    grown = Math.max(grown, 0.9);
+    goal = 1;
+    top.classList.add('said');
+  }
+  plant(...spot(e));
+});
+age.addEventListener('input', () => {
   touched = performance.now();
   playing = false;
   goal = null;
-  run = 99;
-  top.classList.add('said');
-  p = when.value / 1000;
+  grown = age.value / 1000;
   if (still) paint();
 });
-$('begin').addEventListener('click', () => (p < 0.01 && !still ? replay() : go(0)));
-$('finish').addEventListener('click', () => go(1));
-
-top.addEventListener('pointermove', (e) => {
-  touched = performance.now();
-  if (e.pointerType === 'mouse') pointer = [e.clientX / canvas.clientWidth, (e.clientY - top.getBoundingClientRect().top) / canvas.clientHeight];
-}, { passive: true });
-top.addEventListener('pointerleave', () => (pointer = null));
-top.addEventListener('click', (e) => {
-  // 手指点一下，看看那是什么
-  if (e.pointerType === 'mouse' || e.target.closest('a,button,input')) return;
-  touched = performance.now();
-  pointer = [e.clientX / canvas.clientWidth, (e.clientY - top.getBoundingClientRect().top) / canvas.clientHeight];
-  if (still) paint();
-});
-addEventListener('scroll', () => pointer && matchMedia('(hover: none)').matches && (pointer = null), { passive: true });
-new IntersectionObserver(([e]) => (seen = e.isIntersecting)).observe(top);
+for (const [id, to] of [['fresh', 0], ['worn', 1]]) {
+  $(id).addEventListener('click', () => {
+    touched = performance.now();
+    playing = false;
+    if (still) {
+      grown = to;
+      age.value = to * 1000;
+      paint();
+    } else goal = to;
+  });
+}
+addEventListener('scroll', () => (touched = performance.now()), { passive: true });
+new IntersectionObserver(([e]) => (seen = e.isIntersecting)).observe(pin);
 new ResizeObserver(size).observe(canvas);
 
-const arts = [];
-let seal;
-async function start() {
-  const probe = Hero.prototype.season;
-  const order = [...new Set(Array.from({ length: 24 }, (_, i) => probe(termAt(still ? 1 - i / 23 : i / 23)).a))];
+function start() {
   try {
-    const wait = (work) => Promise.race([work, new Promise((r) => setTimeout(r, 3500))]);
-    [seal, arts[order[0]]] = await Promise.all([
-      seal ?? image('/favicon.svg').catch(() => null),
-      arts[order[0]] ?? image(`/art/${SEASONS[order[0]]}.webp`),
-      wait(document.fonts.load('400 20px Zhuque', '攒')).catch(() => null),
-    ]);
+    lac = new Lacquer(canvas);
+    lac.write(title(320), 320);
     size();
-    hero = new Hero(canvas, arts, seal);
   } catch (e) {
     console.warn('首屏改用静态图：', e?.message ?? e);
+    lac = null;
     top.classList.add('flat', 'said');
+    canvas.replaceWith(canvas.cloneNode()); // 换一块没用过的，底下垫的图才露得出来
     return;
-  }
-  for (const i of order.slice(1)) {
-    arts[i] ??= await image(`/art/${SEASONS[i]}.webp`).catch(() => arts[order[0]]);
-    hero?.setArt(i, arts[i]);
   }
   if (still) paint();
 }
 canvas.addEventListener('webglcontextlost', (e) => {
   e.preventDefault();
-  hero = null;
+  lac = null;
 });
 canvas.addEventListener('webglcontextrestored', start);
 
 // 从别处回来，或者刷新时停在下面：不重放开场
-if (scrollY > innerHeight * 0.6) {
+if (scrollY > innerHeight * 0.4) {
   playing = false;
-  run = 99;
-  p = 1;
+  grown = 1;
 }
 if (still) top.classList.add('said');
-when.value = p * 1000;
-tell();
-start().then(() => still && paint());
+tally();
+start();
 requestAnimationFrame(frame);

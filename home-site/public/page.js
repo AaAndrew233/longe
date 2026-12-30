@@ -1,21 +1,14 @@
-// 首屏以下：对话里留下的四样东西、拿走一样、改一款应用、剪线，还有页面底下那张小案头。
-import { mount, paintThing, SIZE } from './things.js';
-import { nacre } from './nacre.js';
-import { loom, name } from './rope.js';
+// 首屏以下：切下来的一块漆、马镫磨出来的花、几张不一样的台面，还有那根绳。
+import { Lacquer, camera } from './lacquer.js';
+import { word, phrase } from './title.js';
+import { name } from './rope.js';
+import { clamp, pacer } from './stage.js';
 
 const $ = (id) => document.getElementById(id);
-const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const still = document.documentElement.classList.contains('still');
-const later = (section, work) => {
-  const see = new IntersectionObserver(([e]) => {
-    if (!e.isIntersecting) return;
-    see.disconnect();
-    work();
-  }, { rootMargin: '120% 0px' });
-  see.observe(section);
-};
+
 // 浏览器不让存的时候，页面照常用，只是下次不记得
-const memory = {
+export const memory = {
   get(key) {
     try {
       return JSON.parse(localStorage.getItem(`longe.${key}`));
@@ -30,341 +23,298 @@ const memory = {
     } catch {}
   },
 };
-const fontReady = Promise.race([document.fonts.load('400 20px Zhuque', '攒'), new Promise((r) => setTimeout(r, 3500))]).catch(() => {});
-
-// —— 攒 ——
-later($('zan'), () => {
-  try {
-    nacre($('zan'), $('inlay'));
-  } catch (e) {
-    console.warn('螺钿没画出来：', e.message);
-  }
-});
-
-// —— 聊完了，东西放哪 ——
-later($('keep'), async () => {
-  await fontReady;
-  const talk = $('talk');
-  const chat = talk.querySelector('.chat');
-  const list = chat.querySelector('ol');
-  const says = [...talk.querySelectorAll('.say')];
-  const cards = [...talk.querySelectorAll('.cards li')];
-  const bench = talk.querySelector('.bench');
-  const things = [...bench.querySelectorAll('figure')];
-  mount(bench);
-  const at = [34, 336, 500, 744];
-  things.forEach((f, i) => f.style.setProperty('--x', at[i]));
-  if (still) return things.forEach((f) => f.classList.add('on'));
-
-  let marks = [];
-  let from = 0;
-  let to = 0;
-  let step = -1;
-  function lay() {
-    const h = chat.clientHeight;
-    from = h * 0.42;
-    to = -(list.offsetHeight - h * 0.06);
-    marks = says.map((li) => li.offsetTop + li.offsetHeight / 2);
-    slide();
-    move();
-  }
-  // 窄屏放不下一整张案，跟着正在说的那样往左挪
-  function slide() {
-    const span = +getComputedStyle(bench).getPropertyValue('--span');
-    const k = bench.clientWidth / span;
-    const i = clamp(step, 1, 4) - 1;
-    const need = at[i] + SIZE[things[i].dataset.face][0] + 26 - span;
-    bench.style.setProperty('--slide', `${span < 900 ? -Math.max(0, need) * k : 0}px`);
-  }
-  function move() {
-    const r = talk.getBoundingClientRect();
-    const y = from + (to - from) * clamp(-r.top / (r.height - innerHeight));
-    list.style.transform = `translateY(${y}px)`;
-    const line = chat.clientHeight * 0.47;
-    const n = marks.filter((m) => m + y < line).length;
-    if (n === step) return;
-    const forward = n === step + 1 && step >= 0;
-    step = n;
-    says.forEach((li, i) => li.classList.toggle('on', i < n));
-    cards.forEach((li, i) => li.classList.toggle('on', i === Math.max(0, n - 1) && n > 0));
-    slide();
-    if (forward) fly(says[n - 1], things[n - 1]);
-    things.forEach((f, i) => {
-      if (i !== n - 1 || !forward) f.classList.toggle('on', i < n);
-    });
-  }
-  // 那句话从对话里飞过来，落进漆面，东西才升起来
-  function fly(li, figure) {
-    const a = li.getBoundingClientRect();
-    const box = bench.getBoundingClientRect();
-    const b = figure.getBoundingClientRect();
-    const slip = document.createElement('span');
-    slip.className = 'slip';
-    slip.setAttribute('aria-hidden', 'true');
-    slip.textContent = li.textContent.replace(/[。，]$/, '');
-    document.body.append(slip);
-    const s = slip.getBoundingClientRect();
-    const x0 = a.left + a.width / 2 - s.width / 2;
-    const y0 = a.top + a.height / 2 - s.height / 2;
-    const x1 = clamp(b.left + b.width / 2, box.left + 20, box.right - 20) - s.width / 2;
-    const y1 = b.bottom - s.height / 2;
-    const frames = [];
-    for (let i = 0; i <= 20; i++) {
-      const k = i / 20;
-      const e = k * k * (3 - 2 * k);
-      const y = y0 + (y1 - y0) * e - Math.sin(Math.PI * e) * Math.min(150, innerHeight * 0.16);
-      frames.push({ transform: `translate(${x0 + (x1 - x0) * e}px,${y}px) rotate(${Math.sin(k * 6) * 4}deg) scale(${1 - 0.4 * Math.max(0, k - 0.8) * 5})`, opacity: k < 0.08 ? k / 0.08 : k > 0.93 ? (1 - k) / 0.07 : 1 });
+// 快滚到了才开工；画不出来就留个空，不碍着别处
+const later = (section, work) => {
+  const see = new IntersectionObserver(([e]) => {
+    if (!e.isIntersecting) return;
+    see.disconnect();
+    try {
+      work();
+    } catch (error) {
+      section.classList.add('plainly');
+      console.warn(`${section.id} 没画出来：`, error?.message ?? error);
     }
-    slip.animate(frames, { duration: 820, easing: 'linear' }).onfinish = () => slip.remove();
-    const mine = says.indexOf(li) + 1;
-    setTimeout(() => step >= mine && figure.classList.add('on'), 700);
-  }
+  }, { rootMargin: '100% 0px' });
+  see.observe(section);
+};
+const fit = (canvas, scale) => {
+  const k = Math.min(devicePixelRatio || 1, 2) * scale;
+  canvas.width = Math.round(canvas.clientWidth * k);
+  canvas.height = Math.round(canvas.clientHeight * k);
+};
+// 看得见的时候每帧画一次，draw 返回 false 就歇着，等 wake
+function loop(canvas, draw) {
+  let on = false;
   let queued = false;
-  addEventListener('scroll', () => {
+  let last = 0;
+  let scale = 1;
+  const pace = pacer((k) => fit(canvas, (scale = k)));
+  const step = (now) => {
+    queued = false;
+    if (!on) return;
+    if (last) pace(now - last);
+    const dt = last ? Math.min(now - last, 60) / 1000 : 0.016;
+    last = now;
+    if (draw(dt) === false) last = 0;
+    else wake();
+  };
+  const wake = () => {
     if (queued) return;
     queued = true;
-    requestAnimationFrame(() => {
-      queued = false;
-      move();
-    });
-  }, { passive: true });
-  new ResizeObserver(lay).observe(chat);
-  lay();
-});
-
-// —— 拿走一样 ——
-later($('take'), async () => {
-  await fontReady;
-  const table = $('table');
-  mount(table);
-  const seat = table.querySelector('.seat');
-  const todo = table.querySelector('[data-face="todo"]');
-  const plug = $('plug');
-  const result = $('result');
-  const label = { model: '换个模型', agent: '换个 Agent', app: '卸掉一款应用' };
-  const back = { model: '换回 DeepSeek', agent: '换回 Longe Agent', app: '装回来' };
-  const says = {
-    model: ['又换回 DeepSeek 了。桌上还是那些东西。', '换成 Kimi 了，刚才那段话接着聊。笔记、规矩、技能、应用，一样没少。DeepSeek、OpenAI、Anthropic，还有预置的四十多家，都能换上来。'],
-    agent: ['Longe Agent 回来了，又能动手了。', 'Codex 坐上来了，Claude Code 和 pi 也行。眼下它们只看不写，改法写给你。桌上的东西照旧。'],
-    app: ['装回来了，23 条都在。先前给过它的权限不会自己回来，要你再点一次头。', '待办卸掉了，你记的 23 条没走，随时能导出。'],
+    requestAnimationFrame(step);
   };
-  const face = (id) => {
-    const scale = Math.min(3, Math.max(2, (devicePixelRatio || 1) * 1.35));
-    const art = paintThing(id, scale);
-    for (const c of seat.querySelectorAll('canvas')) {
-      const g = c.getContext('2d');
-      g.setTransform(1, 0, 0, 1, 0, 0);
-      g.clearRect(0, 0, c.width, c.height);
-      g.drawImage(art, 0, 0);
-    }
-  };
-  for (const button of document.querySelectorAll('[data-pull]')) {
-    button.addEventListener('click', () => {
-      const what = button.dataset.pull;
-      const on = button.getAttribute('aria-pressed') !== 'true';
-      button.setAttribute('aria-pressed', on);
-      button.textContent = on ? back[what] : label[what];
-      result.textContent = says[what][+on];
-      if (what === 'model') {
-        const swap = () => (plug.textContent = on ? 'Kimi' : 'DeepSeek');
-        if (still) swap();
-        else plug.animate([{ transform: 'none' }, { transform: 'rotateX(90deg)' }], { duration: 170, easing: 'ease-in' }).onfinish = () => {
-          swap();
-          plug.animate([{ transform: 'rotateX(-90deg)' }, { transform: 'none' }], { duration: 240, easing: 'cubic-bezier(.2,1.3,.4,1)' });
-        };
-      } else if (what === 'agent') {
-        seat.classList.add('gone');
-        setTimeout(() => {
-          face(on ? 'codex' : 'agent');
-          seat.classList.remove('gone');
-        }, still ? 0 : 820);
-      } else {
-        todo.classList.toggle('gone', on);
-        todo.classList.toggle('left', on);
-      }
-    });
-  }
-});
-
-// —— 拆开改 ——
-const PLAIN = `<h1>待办</h1>
-<label><input type="checkbox" checked><span>给客户回合同</span></label>
-<label><input type="checkbox"><span>录第二课</span></label>
-<label><input type="checkbox"><span>订年会场地</span></label>
-
-<style>
-  body  { font: 17px/1.7 system-ui; margin: 26px 30px }
-  body  { background: #fffefb; color: #26241f }
-  h1    { font-size: 1.6em; color: #a8321f }
-  label { display: block; padding: 11px 0 }
-  label { border-top: 1px solid #e8e1d2 }
-  input { accent-color: #a8321f; margin-right: 12px }
-  input:checked + span { opacity: .45 }
-</style>
-`;
-const EDITS = {
-  teal: (s) => s.replaceAll('#a8321f', '#1c7a70'),
-  big: (s) => s.replace('17px/1.7', '22px/1.7'),
-  add: (s) => (s.includes('买花') ? s : s.replace(/(<label>.*<\/label>\n)(?![\s\S]*<label>)/, '$1<label><input type="checkbox"><span>买花</span></label>\n')),
-  night: (s) => s.replace('background: #fffefb; color: #26241f', 'background: #1d2022; color: #ece7db').replace('#e8e1d2', '#3a3f42').replaceAll('#a8321f', '#e07a5f').replaceAll('#1c7a70', '#7fcfc0'),
-};
-later($('open'), () => {
-  const code = $('code');
-  const lines = $('lines');
-  const install = $('install');
-  const version = $('version');
-  const kept = memory.get('todo');
-  const mine = typeof kept?.code === 'string' && kept.code.length < 20000 && Number.isInteger(kept.build);
-  let build = mine ? kept.build : 0;
-  let used = mine ? kept.code : PLAIN;
-  code.value = used;
-
-  const show = () => {
-    // 预览关在沙箱里：不跑脚本，也不联网
-    $('preview').srcdoc = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width">${used}`;
-    version.textContent = `1.0.${build}`;
-    tint(used);
-  };
-  // 简单上个色：标签、颜色，还有这次改过的行
-  function mark() {
-    const before = new Set(used.split('\n'));
-    let changed = 0;
-    lines.replaceChildren(...code.value.split('\n').map((line) => {
-      const row = document.createElement('span');
-      if (line.trim() && !before.has(line)) {
-        row.className = 'new';
-        changed++;
-      }
-      for (const part of line.split(/(<\/?[a-z0-9]+|#[0-9a-f]{3,8}\b)/i)) {
-        if (!part) continue;
-        const tag = part[0] === '<' ? 'em' : /^#[0-9a-f]{3,8}$/i.test(part) ? 'u' : null;
-        if (tag) {
-          const e = document.createElement(tag);
-          e.textContent = part;
-          row.append(e);
-        } else row.append(part);
-      }
-      if (!line) row.append(' ');
-      return row;
-    }));
-    const dirty = code.value !== used;
-    $('changed').textContent = dirty ? `改了 ${Math.max(1, changed)} 行，还没装` : build ? '装着的就是这一版' : '没改过';
-    install.disabled = !dirty;
-    for (const b of document.querySelectorAll('[data-edit]')) b.disabled = EDITS[b.dataset.edit](code.value) === code.value;
-    $('again').hidden = code.value === PLAIN;
-    follow();
-  }
-  const follow = () => {
-    lines.scrollTop = code.scrollTop;
-    lines.scrollLeft = code.scrollLeft;
-  };
-  code.addEventListener('input', mark);
-  code.addEventListener('scroll', follow, { passive: true });
-  for (const b of document.querySelectorAll('[data-edit]')) {
-    b.addEventListener('click', () => {
-      code.value = EDITS[b.dataset.edit](code.value);
-      mark();
-    });
-  }
-  $('again').addEventListener('click', () => {
-    code.value = PLAIN;
-    mark();
-    code.focus({ preventScroll: true });
-  });
-  install.addEventListener('click', () => {
-    used = code.value;
-    build++;
-    memory.set('todo', { code: used, build });
-    show();
-    mark();
-    version.classList.remove('bump');
-    void version.offsetWidth;
-    version.classList.add('bump');
-    shelf.add('open');
-    install.focus({ preventScroll: true });
-  });
-  show();
-  mark();
-});
-
-// —— 接线、绳名 ——
-later($('wires'), async () => {
-  await fontReady;
-  const root = $('loom');
-  mount(root);
-  loom(root, $('wirewords'));
-});
-later($('name'), () => name($('rope')));
-
-$('copy').addEventListener('click', async (e) => {
-  const button = e.currentTarget;
-  try {
-    await navigator.clipboard.writeText($('cmd').textContent);
-    button.textContent = '复制好了';
-  } catch {
-    getSelection().selectAllChildren($('cmd'));
-    button.textContent = '已选中';
-  }
-  setTimeout(() => (button.textContent = '复制'), 1800);
-});
-
-// —— 你的案头：看过哪一段，案上就多一枚签，下次来还在 ——
-const shelf = (() => {
-  const root = $('shelf');
-  const sections = [...document.querySelectorAll('[data-keep]')];
-  let have = (memory.get('shelf') ?? []).filter?.((id) => sections.some((s) => s.id === id)) ?? [];
-  const list = root.querySelector('ol');
-  const items = new Map(sections.map((s) => {
-    const li = document.createElement('li');
-    const a = document.createElement('a');
-    a.href = `#${s.id}`;
-    a.title = s.dataset.keep;
-    a.setAttribute('aria-label', s.dataset.keep);
-    a.textContent = s.dataset.mark;
-    li.append(a);
-    li.hidden = !have.includes(s.id);
-    list.append(li);
-    return [s.id, li];
-  }));
-  const back = have.length;
-  function say() {
-    $('kept').textContent = have.length === sections.length ? '七样攒齐了，下次来还在' : back && have.length === back ? `上次攒的 ${have.length} 样还在` : `你在这页攒了 ${have.length} 样`;
-    place();
-  }
-  function place() {
-    root.hidden = !have.length;
-    root.classList.toggle('away', scrollY < innerHeight * 0.75);
-  }
-  function add(id) {
-    if (have.includes(id)) return;
-    have.push(id);
-    memory.set('shelf', have);
-    items.get(id).hidden = false;
-    say();
-  }
-  $('clear').addEventListener('click', () => {
-    have = [];
-    memory.set('shelf', null);
-    memory.set('todo', null);
-    for (const li of items.values()) li.hidden = true;
-    place();
-  });
-  // 在一段上停过一会儿才算看过，划过去的不算
-  const timers = new Map();
-  const see = new IntersectionObserver((list) => {
-    for (const e of list) {
-      clearTimeout(timers.get(e.target.id));
-      if (e.isIntersecting) timers.set(e.target.id, setTimeout(() => add(e.target.id), 1300));
-    }
-  }, { rootMargin: '-45% 0px -45% 0px' });
-  sections.forEach((s) => see.observe(s));
-  addEventListener('scroll', place, { passive: true });
-  if (have.length) say();
-  return { add, tint: (color) => items.get('open').style.setProperty('--tint', color) };
-})();
-// 改过的待办是什么颜色，那枚签就是什么颜色
-function tint(source) {
-  const color = /h1\s*\{[^}]*?(#[0-9a-f]{3,8})\b/i.exec(source)?.[1] ?? '#a8321f';
-  shelf.tint(color);
-  document.querySelector('.glyph').style.background = color;
+  new IntersectionObserver(([e]) => {
+    on = e.isIntersecting;
+    last = 0;
+    if (on) wake();
+  }).observe(canvas);
+  new ResizeObserver(() => {
+    fit(canvas, scale);
+    if (on) wake();
+    else draw(0); // 还没滚到也先画好，免得露出来的时候是一块黑
+  }).observe(canvas);
+  canvas.addEventListener('webglcontextlost', () => (on = false));
+  return wake;
 }
+const dice = (s) => () => (s = (s * 48271) % 2147483647) / 2147483647;
+
+// —— 切下来的一块：往下磨，看更早留下的 ——
+const KIND = { notes: '笔记', memory: '记忆', skills: '技能', apps: '应用' };
+const LOG = [
+  ['12 月 28 日', 'apps', '周报', '第三回了，做成一款应用'],
+  ['11 月 19 日', 'memory', '报价都写含税价', '往后的报价单，不用再交代'],
+  ['10 月 8 日', 'notes', '合同第七条的坑', '违约金没写上限'],
+  ['8 月 27 日', 'skills', '审合同', '改到第四版了'],
+  ['7 月 2 日', 'apps', '课表', '换教室的时候，自己动手改过一回'],
+  ['5 月 16 日', 'memory', '给客户写信用全名', '说过一遍，记住了'],
+  ['3 月 30 日', 'notes', '庖丁解牛那一段', '第三章用得上'],
+  ['2 月 11 日', 'skills', '排课表', '从一张旧表格学来的'],
+  ['1 月 5 日', 'notes', '想写的十个题目', '头一天留下的'],
+];
+later($('coats'), () => {
+  const grind = $('grind');
+  let told = -1;
+  const tell = (k) => {
+    const i = Math.round(k * (LOG.length - 1));
+    if (i === told) return;
+    told = i;
+    const [day, kind, what, why] = LOG[i];
+    $('day').textContent = day;
+    const b = document.createElement('b');
+    b.dataset.kind = kind;
+    b.textContent = KIND[kind];
+    $('what').replaceChildren(b, what);
+    $('why').textContent = why;
+    for (const li of document.querySelectorAll('.kinds li')) li.classList.toggle('on', li.dataset.kind === kind);
+    grind.setAttribute('aria-valuetext', `${day}，${KIND[kind]}，${what}`);
+  };
+  tell(0);
+  const canvas = $('block');
+  const lac = new Lacquer(canvas);
+  const half = [1, 0.46, 0.74];
+  const rnd = dice(913);
+  const bumps = [];
+  for (let n = 0; n < 200 && bumps.length < 9; n++) {
+    const x = (rnd() * 2 - 1) * half[0];
+    const y = (rnd() * 2 - 1) * half[2];
+    if (!bumps.some((b) => Math.hypot(b[0] - x, b[1] - y) < 0.44)) bumps.push([x, y, 14 + rnd() * 9, rnd() * 6.28]);
+  }
+  let cut = 0;
+  let turn = 0;
+  let to = 0;
+  let auto = still ? 0 : 1; // 头一回看见，自己先磨下去一截
+  let t = 0;
+  const wake = loop(canvas, (dt) => {
+    if (auto) {
+      t += dt;
+      const k = clamp((t - 0.5) / 4);
+      grind.value = 430 * (k * k * (3 - 2 * k));
+      if (k === 1) auto = 0;
+    }
+    const goal = grind.value / 1000;
+    cut += (goal - cut) * (still ? 1 : 1 - Math.exp(-dt * 9));
+    turn += (to - turn) * (1 - Math.exp(-dt * 4));
+    tell(goal);
+    const wide = canvas.clientWidth / canvas.clientHeight;
+    lac.draw({
+      cam: camera({ target: [0, -0.5, 0], dist: 6.1 * Math.max(1, 1.24 / wide), el: 27, az: -33 + turn * 24, fov: 26 }),
+      half, bumps, cut: cut * 0.74, coat: 34, depth: 46, base: 11, seed: [5.2, 2.6, 0], room: 1, glow: 1.25, light: [-0.5 + turn * 0.3, -1.2],
+    });
+    return !!auto || Math.abs(goal - cut) > 0.0004 || Math.abs(to - turn) > 0.002;
+  });
+  grind.addEventListener('input', () => {
+    auto = 0;
+    tell(grind.value / 1000);
+    wake();
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    const r = canvas.getBoundingClientRect();
+    to = ((e.clientX - r.left) / r.width - 0.5) * 2;
+    wake();
+  }, { passive: true });
+  canvas.addEventListener('pointerleave', () => {
+    to = 0;
+    wake();
+  });
+});
+
+// —— 马镫来回荡，磨出底下的颜色 ——
+later($('tack'), () => {
+  const box = $('pad');
+  const canvas = box.querySelector('canvas');
+  const iron = $('stirrup');
+  const lac = new Lacquer(canvas, { order: 'honey 1.5 ink .13 ember .45 red 1.5 gold .1 ink .9 amber .3 red .9 ink .14 honey .25 ink .7 red .8 moss .22 ink 1.1 amber .3 red .7 gold .1 ink .9' });
+  let angle = still ? 0.2 : 0.5;
+  let speed = 0;
+  let miles = still ? 1200 : 0;
+  let held = null;
+  let drawn = '';
+  const wake = loop(canvas, (dt) => {
+    const was = angle;
+    if (held !== null) {
+      speed = (held - angle) * 14;
+      angle += speed * dt;
+    } else if (!still) {
+      // 荡秋千，慢慢地还会自己加一把劲
+      speed += (-7.4 * angle - 0.12 * speed + (Math.abs(angle) < 0.12 && Math.abs(speed) < 1.32 ? Math.sign(speed || 1) * 1.6 : 0)) * dt;
+      angle = clamp(angle + speed * dt, -0.62, 0.62);
+    }
+    miles += Math.abs(angle - was) * 30;
+    iron.style.transform = `translateX(-50%) rotate(${(-angle * 180) / Math.PI}deg)`;
+    const n = Math.round(miles).toLocaleString('en-US');
+    if (n !== drawn) $('miles').textContent = drawn = n;
+    lac.draw({ flat: 2, zoom: 0.92, wear: 21 * (1 - Math.exp(-miles / 420)), seed: [3, 7, 0], glow: 1.05, shade: 0.9, paper: [0.0086, 0.0097, 0.0110], light: [-0.25 + angle * 0.12, 0] });
+    return !still || held !== null;
+  });
+  const point = (e) => {
+    const r = canvas.getBoundingClientRect();
+    const x = ((e.clientX - r.left) / r.width - 0.5) * 2;
+    const y = ((e.clientY - r.top) / r.height) * 2 - 0.31;
+    return clamp(Math.atan2(x, Math.max(0.3, y)), -0.62, 0.62);
+  };
+  box.addEventListener('pointerdown', (e) => {
+    if (e.button) return;
+    held = point(e);
+    box.setPointerCapture(e.pointerId);
+    wake();
+  });
+  box.addEventListener('pointermove', (e) => held !== null && (held = point(e)));
+  for (const end of ['pointerup', 'pointercancel']) box.addEventListener(end, () => (held = null));
+});
+
+// —— 几张不一样的台面，和你自己的那一张 ——
+const TASTE = [
+  'honey 1.5 ink .13 amber .9 gold .1 ink .3 honey .5 ink .13 red .35 ink .15 amber 1.3 ink .5 honey .22 ink .13 rust .45 gold .1 ink .8 amber .7 honey .3 ink .16 moss .2 amber .5 ink .13',
+  'red 1.8 gold .1 ink .2 gold .08 rust .4 ink .14 amber .26 ink .12 rust .7 ink .5 gold .1 rust .3 red 1.9 ink .14 honey .16 ink .7 red .8 ember .4 ink .13 gold .1 ink .8 red 1.2 ink .14',
+  'moss 1.5 gold .1 ink .2 moss .7 ink .14 honey .16 ink .8 moss 1.2 gold .1 red .25 ink .14 moss .45 ink .9 amber .2 moss .9 ink .13 gold .1 rust .3 ink .5 honey .14 moss .6 ink .13',
+  'ink 2.1 gold .11 ink .5 red .35 ink .9 gold .1 rust .4 ink 1.7 amber .22 ink .3 gold .09 ink .9 red .6 gold .1 ink 1.2 moss .22 ink .5 gold .1',
+];
+later($('yours'), () => {
+  const bench = document.createElement('canvas');
+  const lac = new Lacquer(bench, { keep: true });
+  function press(canvas, { taste, seed, chars = [], px }) {
+    const rnd = dice(seed + 77);
+    for (let i = 0; i < 6; i++) rnd();
+    const bumps = [];
+    const want = chars.length ? 9 : 13;
+    for (let n = 0; n < 400 && bumps.length < want; n++) {
+      const a = rnd() * 6.283;
+      const r = Math.sqrt(rnd()) * 0.98;
+      const [x, y] = [Math.cos(a) * r, Math.sin(a) * r];
+      if (chars.length && r < 0.62) continue;
+      if (!bumps.some((b) => Math.hypot(b[0] - x, b[1] - y) < 0.4)) bumps.push([x, y, 12 + rnd() * 9, rnd() * 6.28]);
+    }
+    bench.width = bench.height = px;
+    lac.coat(TASTE[taste]);
+    lac.draw({ flat: 1, zoom: 0.84, bumps, chars, coat: 27, base: 12, seed: [rnd() * 40, rnd() * 40, 0], glow: 1.1, shade: 0.62, light: [-0.3, 0] });
+    canvas.width = canvas.height = px;
+    canvas.getContext('2d').drawImage(bench, 0, 0);
+  }
+  const sharp = (canvas) => Math.round(clamp(canvas.clientWidth * Math.min(2, devicePixelRatio || 1), 200, 1100));
+  const four = [...document.querySelectorAll('#plates canvas')];
+  const all = () => four.forEach((c, i) => press(c, { taste: i, seed: [41, 7, 23, 88][i], px: sharp(c) }));
+
+  const sign = $('sign');
+  const plate = $('plate');
+  const kept = memory.get('plate');
+  let turn = Number.isInteger(kept?.turn) ? kept.turn : 0;
+  sign.value = typeof kept?.word === 'string' ? kept.word.slice(0, 12) : '';
+  let carved = null;
+  let made = [];
+  function carve(text) {
+    if (carved === text) return;
+    carved = text;
+    const letters = [...new Intl.Segmenter('zh', { granularity: 'grapheme' }).segment(text)].map((s) => s.segment);
+    // 汉字一个一个刻；拼音、英文整个刻成一行
+    if (/^[\p{Script=Han}]+$/u.test(text)) {
+      const list = letters.slice(0, 4);
+      const n = list.length;
+      const px = [560, 420, 360, 360][n - 1];
+      lac.write(list.map((ch) => word(ch, px)), px);
+      const em = [1.24, 0.8, 0.62, 0.66][n - 1];
+      const at = [[[0, 0]], [[0, 0.4], [0, -0.4]], [[0, 0.56], [0, 0], [0, -0.56]], [[0.33, 0.33], [0.33, -0.33], [-0.33, 0.33], [-0.33, -0.33]]][n - 1];
+      made = at.map((p) => ({ box: [...p, em, 1], rise: 17 }));
+    } else {
+      lac.write([phrase(text.slice(0, 12), 640)], 640);
+      made = [{ box: [0, 0, 1.3, 1], rise: 17 }];
+    }
+  }
+  const hash = (s) => [...s].reduce((h, c) => (Math.imul(h, 31) + c.codePointAt(0)) >>> 0, 7);
+  function mine(px = sharp(plate), canvas = plate) {
+    const text = sign.value.trim() || '你';
+    carve(text);
+    const h = hash(text) + turn * 1009;
+    press(canvas, { taste: (hash(text) + turn) % 4, seed: h % 99991, chars: made, px });
+  }
+  const keep = () => memory.set('plate', sign.value.trim() || turn ? { word: sign.value.trim(), turn } : null);
+  let typing = false;
+  sign.addEventListener('compositionstart', () => (typing = true));
+  sign.addEventListener('compositionend', () => {
+    typing = false;
+    mine();
+    keep();
+  });
+  sign.addEventListener('input', () => {
+    if (typing) return;
+    mine();
+    keep();
+  });
+  $('again').addEventListener('click', () => {
+    turn++;
+    mine();
+    keep();
+    if (!still) plate.animate([{ transform: 'rotate(-14deg) scale(.97)' }, { transform: 'none' }], { duration: 700, easing: 'cubic-bezier(.2,.9,.2,1)' });
+  });
+  $('save').addEventListener('click', () => {
+    const card = document.createElement('canvas');
+    mine(1080, card);
+    const g = card.getContext('2d');
+    g.fillStyle = '#6a6458';
+    g.font = '500 26px -apple-system, "PingFang SC", sans-serif';
+    g.textAlign = 'center';
+    g.fillText('longe.io', 540, 1058);
+    card.toBlob((blob) => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${sign.value.trim() || '台面'}-longe.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }, 'image/png');
+    mine();
+  });
+  all();
+  mine();
+  let width = innerWidth;
+  addEventListener('resize', () => {
+    if (innerWidth === width) return;
+    width = innerWidth;
+    clearTimeout(later.wait);
+    later.wait = setTimeout(() => {
+      all();
+      mine();
+    }, 250);
+  });
+});
+
+later($('name'), () => name($('rope')));
