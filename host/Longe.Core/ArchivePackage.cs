@@ -267,7 +267,7 @@ public sealed partial class VerifiedPackage
                 if (id == null || origin == null || paths == null || methods == null) return null;
 
                 ConfirmRule[]? reqConfirm = null;
-                if (item.TryGetProperty("requiresConfirmation", out var rcElem))
+                if (item.TryGetProperty("requiresConfirmation", out var rcElem) && rcElem.ValueKind != JsonValueKind.Null)
                 {
                     if (rcElem.ValueKind != JsonValueKind.Array) return null;
                     var parsedRules = new List<ConfirmRule>();
@@ -286,7 +286,7 @@ public sealed partial class VerifiedPackage
                 }
 
                 string[]? confirmNotice = null;
-                if (item.TryGetProperty("confirmNotice", out var cnElem))
+                if (item.TryGetProperty("confirmNotice", out var cnElem) && cnElem.ValueKind != JsonValueKind.Null)
                 {
                     confirmNotice = Strings(cnElem);
                     if (confirmNotice == null) return null;

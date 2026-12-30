@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Longe.Core;
 
@@ -14,8 +15,8 @@ public sealed record NetworkDestination(
     string Origin,
     string[] Paths,
     string[] Methods,
-    ConfirmRule[]? RequiresConfirmation = null,
-    string[]? ConfirmNotice = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConfirmRule[]? RequiresConfirmation = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? ConfirmNotice = null);
 
 /// <summary>R-78. Path prefixes widened on an existing destination during upgrade or replace.</summary>
 public sealed record WidenedPathItem(string DestinationId, string Origin, string[] AddedPaths);
@@ -32,7 +33,7 @@ public sealed record NetworkWidening(
     NetworkDestination[] AddedDestinations,
     WidenedPathItem[] WidenedPaths,
     WidenedMethodItem[] AddedMethods,
-    WeakenedConfirmItem[]? WeakenedConfirmations = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WeakenedConfirmItem[]? WeakenedConfirmations = null);
 
 /// <summary>R-79, R-85. Page request forwarded by the shell over the host proxy endpoint.
 /// Unknown properties such as <c>url</c> or <c>headers</c> are rejected by strict JSON deserialization.</summary>
