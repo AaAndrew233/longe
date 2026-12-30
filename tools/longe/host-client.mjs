@@ -186,15 +186,41 @@ export async function waitForHostReady(profileHome, {
   throw lastError || new LongeError('STARTUP_TIMEOUT', '等待 Longe Host 就绪超时', { exit: 3 })
 }
 
-export async function waitForHostOffline(profileHome, { timeoutMs = 20000 } = {}) {
+export function isHostLockHeld(profileHome) {
+  const lockPath = join(profileHome, 'host.lock')
+  if (!existsSync(lockPath)) return false
+  const probe = spawnSync(
+    'python3',
+    [
+      '-c',
+      'import fcntl, os, sys\n' +
+      'fd = os.open(sys.argv[1], os.O_RDONLY)\n' +
+      'try:\n' +
+      '    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n' +
+      '    fcntl.flock(fd, fcntl.LOCK_UN)\n' +
+      '    sys.exit(0)\n' +
+      'except OSError:\n' +
+      '    sys.exit(42)\n' +
+      'finally:\n' +
+      '    os.close(fd)\n',
+      lockPath,
+    ],
+    { stdio: 'ignore', timeout: 2000 },
+  )
+  return probe.status === 42
+}
+
+export async function waitForHostOffline(profileHome, { timeoutMs = 20000, port = 0 } = {}) {
   const ep = endpointFile(profileHome)
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const live = await getHostStatus(profileHome)
-    if (!live && !existsSync(ep)) return true
+    if (!live && !existsSync(ep) && !isHostLockHeld(profileHome)) {
+      if (port <= 0 || !(await probePortOccupied(port, 200))) return true
+    }
     await delay(150)
   }
-  return !(await getHostStatus(profileHome))
+  return !(await getHostStatus(profileHome)) && !isHostLockHeld(profileHome)
 }
 
 export async function requestGracefulShutdown(profileHome, { reason = 'api', timeoutMs = 20000 } = {}) {

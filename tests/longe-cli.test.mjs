@@ -20,6 +20,7 @@ import {
   parsePort,
   PROFILE_MARKER,
   PROFILE_MARKER_CONTENT,
+  resolveToolPaths,
 } from '../tools/longe/config.mjs'
 import {
   backupProfile,
@@ -121,6 +122,15 @@ test('D-120. launchd plist and systemd unit configure resident service on fixed 
     nodePath: '/usr/local/bin/node',
   })
   assert.match(wrapper, /exec "\$NODE_BIN" "\$CLI_ENTRY" "\$@"/)
+
+  // Ephemeral session temp paths are filtered out of durable LaunchAgent/systemd PATH.
+  const resolvedTools = resolveToolPaths({
+    PATH: '/var/folders/mt/abc/T/cindy-pkill-guard/bin:/Users/demo/.gemini/antigravity-cli/plugin_cli_shims/foo:/tmp/shim:/usr/bin:/bin',
+  })
+  assert.equal(resolvedTools.path.includes('/var/folders/'), false)
+  assert.equal(resolvedTools.path.includes('/tmp/shim'), false)
+  assert.equal(resolvedTools.path.includes('plugin_cli_shims'), false)
+  assert.equal(resolvedTools.path.includes('/usr/bin'), true)
 })
 
 test('D-120. Pre-start profile inspection catches marker, format, key, permission, and JSON incompatibilities', t => {

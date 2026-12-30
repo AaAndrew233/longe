@@ -346,7 +346,7 @@ export async function stopService(cfg, installDir, { reason = 'api' } = {}) {
   }
 
   if (live || hadDirectPid) {
-    const down = await waitForHostOffline(cfg.profileHome, { timeoutMs: 20000 })
+    const down = await waitForHostOffline(cfg.profileHome, { timeoutMs: 20000, port: cfg.port })
     if (!down) {
       throw new LongeError('STOP_FAILED', '无法在超时前停止现有 Longe Host 实例', { exit: 3 })
     }
@@ -414,11 +414,12 @@ export async function startService(cfg, installDir, {
       if (boot.status !== 0) {
         throw new LongeError('SERVICE_START_FAILED', `launchctl bootstrap 失败：${(boot.stderr || boot.stdout || '').trim()}`, { exit: 3 })
       }
+    } else {
+      spawnSync('launchctl', ['kickstart', launchdTarget(cfg.serviceLabel)], {
+        encoding: 'utf8',
+        timeout: 10000,
+      })
     }
-    spawnSync('launchctl', ['kickstart', launchdTarget(cfg.serviceLabel)], {
-      encoding: 'utf8',
-      timeout: 10000,
-    })
   } else if (cfg.serviceMode === 'systemd') {
     const unitFile = systemdUnitPath(cfg.systemdUnit)
     if (!existsSync(unitFile)) {

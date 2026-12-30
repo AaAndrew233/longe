@@ -154,6 +154,19 @@ export function findExecutable(name, extraDirs = [], env = process.env) {
   return null
 }
 
+function isEphemeralPathEntry(dir) {
+  if (!dir) return true
+  return (
+    dir.startsWith('/tmp/') ||
+    dir === '/tmp' ||
+    dir.startsWith('/private/tmp/') ||
+    dir.startsWith('/var/folders/') ||
+    dir.startsWith('/private/var/folders/') ||
+    dir.includes('/plugin_cli_shims/') ||
+    dir.includes('cindy-pkill-guard')
+  )
+}
+
 export function resolveToolPaths(env = process.env) {
   const home = homedir()
   const dotnet = findExecutable('dotnet', [
@@ -169,7 +182,7 @@ export function resolveToolPaths(env = process.env) {
   const git = findExecutable('git', ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'], env)
   const cc = findExecutable('cc', ['/usr/bin', '/opt/homebrew/bin', '/usr/local/bin'], env)
   const pathParts = []
-  const addDir = d => { if (d && !pathParts.includes(d)) pathParts.push(d) }
+  const addDir = d => { if (d && !isEphemeralPathEntry(d) && !pathParts.includes(d)) pathParts.push(d) }
   if (node) addDir(dirname(node))
   if (dotnet) addDir(dirname(dotnet))
   if (git) addDir(dirname(git))
