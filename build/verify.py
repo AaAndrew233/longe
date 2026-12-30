@@ -781,6 +781,14 @@ def browser():
     run(["python3","-B","build/check-results.py","highlights-capture.xml"])
     if len(list(ET.parse(output("highlights-capture.xml")).iter("testcase"))) < 1:
         raise ValueError("Missing M15 #337 highlights-capture browser checks")
+    # M15 #341: Unified idempotent `./lg data seed` + continuous 甲乙丙丁 full-chain real Chromium E2E & packet audit.
+    run(["node","--test","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "m15-e2e-linkage.xml"),
+         "tests/browser/m15-e2e-linkage.test.mjs"],
+        env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
+    run(["python3","-B","build/check-results.py","m15-e2e-linkage.xml"])
+    if len(list(ET.parse(output("m15-e2e-linkage.xml")).iter("testcase"))) < 2:
+        raise ValueError("Missing M15 #341 full-chain E2E linkage browser checks")
     # M5 #135, D-71, R-90..R-93, A-149..A-155. Replaceable workbench modules and terminal hard refusal.
     run(["node","--test","--test-reporter=junit",
          "--test-reporter-destination=" + str(OUT / "workbench-modules.xml"),"tests/browser/m5-workbench-modules.test.mjs"],

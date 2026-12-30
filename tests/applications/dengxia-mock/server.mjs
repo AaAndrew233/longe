@@ -226,6 +226,14 @@ export function startMockDengxiaServer(options = {}) {
     const url = new URL(req.url || '/', 'http://127.0.0.1')
     const pathname = url.pathname
     const authed = isAuthenticated(req)
+    if (typeof options.onRequest === 'function' && !pathname.startsWith('/__mock/')) {
+      options.onRequest({
+        method: req.method,
+        pathname,
+        authorization: req.headers.authorization || null,
+        cookie: req.headers.cookie || null
+      })
+    }
 
     // Mock control plane (never under /open/v1/, unreachable from sandboxed apps).
     if (pathname.startsWith('/__mock/')) {

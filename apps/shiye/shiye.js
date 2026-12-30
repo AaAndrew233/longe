@@ -1189,7 +1189,10 @@ function renderTypeset() {
     }
     const rawHtml = typeof res.previewHtml === 'string' ? res.previewHtml : ''
     if (Sanitizer && typeof Sanitizer.sanitizeFragment === 'function') {
-      typesetPreviewBody.append(Sanitizer.sanitizeFragment(rawHtml, document, DOMParser))
+      const clean = Sanitizer.sanitizeFragment(rawHtml, document, DOMParser)
+      // Remote heading ids must not shadow this page's own controls.
+      for (const node of clean.querySelectorAll('[id]')) node.removeAttribute('id')
+      typesetPreviewBody.append(clean)
     } else {
       typesetPreviewBody.append(document.createTextNode(rawHtml))
     }

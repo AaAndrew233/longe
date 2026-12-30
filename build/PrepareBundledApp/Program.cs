@@ -84,7 +84,8 @@ static string WrapFragmentSanitizer(string esmSource)
     var stripped = esmSource
         .Replace("export const ", "const ", StringComparison.Ordinal)
         .Replace("export function ", "function ", StringComparison.Ordinal);
-    return "const LongeFragmentSanitizer = (() => {\n" + stripped +
+    // shiye.js reads it off globalThis. A top-level const is never a property of globalThis.
+    return "globalThis.LongeFragmentSanitizer = (() => {\n" + stripped +
         "\nreturn { ALLOWED_TAGS, DROP_SUBTREE_TAGS, ALLOWED_CLASSES, ALLOWED_ATTRS_BY_TAG, FRAGMENT_WHITELIST, sanitizeFragment, sanitizeFragmentHtml };\n})();";
 }
 
