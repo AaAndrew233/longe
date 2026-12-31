@@ -672,9 +672,9 @@ public sealed partial class ApplicationCenter
 
     private Flight Accept(WiringPage page, string name, string operation, JsonElement input, string? connection)
     {
-        // M6 #136, R-4, M15 #338. Sandboxed app pages may never invoke longe.resource.read@1 or longe.resource.write@1 directly;
-        // every call must enter via the trusted Host resource bridge after scope & #62 receipt verification.
-        if (name is Admission.ResourceReadInterface or Admission.ResourceWriteInterface) throw new HostError("DENIED",403);
+        // M6 #136, R-4, M15 #338, D-121. Sandboxed app pages may never invoke resource/calendar Host-mediated interfaces directly;
+        // every call must enter via the trusted Host bridge after scope & confirmation verification.
+        if (name is Admission.ResourceReadInterface or Admission.ResourceWriteInterface or Admission.CalendarReminderInterface) throw new HostError("DENIED",403);
         var user = Caller(page);
         if (page.Lease.Consumes.FirstOrDefault(c => c.Interface == name) is not { } use || !use.Scope.Contains(operation))
             throw new HostError("INTERFACE_NOT_DECLARED");
