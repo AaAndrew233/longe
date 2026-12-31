@@ -30,7 +30,7 @@ export function createDeskband(ctx) {
   const agents = () => present().map(app => ({ app,id:agentOf(app) })).filter(a => a.id).sort((a,b) => order.indexOf(a.id)-order.indexOf(b.id))
   const seated = () => agents().some(a => a.id === steward && a.app.running) ? steward : 'longe'
   const agentName = id => id === 'longe' && agents().length < 2 ? 'Agent' : AGENTS[id].label
-  const height = () => FULL[style]
+  const height = () => FULL[style] ?? FULL.shore
   // 管案头的排第一，其余按固定次序。
   const roster = () => { const id = seated();return agents().sort((a,b) => (b.id === id)-(a.id === id)) }
   const sessions = () => (ctx.homePage()?.sessions || []).filter(s => !s.tutorial && !s.archived && !s.broken)
@@ -58,23 +58,47 @@ export function createDeskband(ctx) {
 
   // A conversation, or any other page, is painted opaque above the desk and would cut the hills in a straight line.
   // Mist hides the cut. A new session lets the hills through only from 600 by 560 up (D-37, the @media in index.html).
-  // The page beside it is opaque too; when only that one is, the mist stays under it.
+  // The side panel and the project right panel are opaque too; when only those are, the mist stays under them.
   function mist() {
     const home = ctx.homePage(), at = home?.sessions?.find(s => s.session === home.selected)
     const main = document.querySelector('#surface .appPane[data-slot=main]:not([hidden])'), pane = main?.getBoundingClientRect()
     const desk = band.getBoundingClientRect(), side = document.getElementById('sideHead').getBoundingClientRect()
+    const rp = document.getElementById('projectPanel')
+    const rpRect = rp && root.classList.contains('hasProjectPanel') && !root.classList.contains('focus') ? rp.getBoundingClientRect() : null
+    const rpShown = !!rpRect && rpRect.width > 0
     const beside = side.width > 0 && !root.classList.contains('stack')
-    const all = !!main && main !== home?.pane || !!at && !at.blank || !!pane && (pane.width < 600 || pane.height < 560) || side.width > 0 && !beside
+    const all = !!main && main !== home?.pane || !!at && !at.blank || !!pane && (pane.width < 600 || pane.height < 560) ||
+      side.width > 0 && !beside || rpShown && rpRect.left <= desk.left + 1
     const left = root.dataset.side === 'left'
-    band.dataset.mist = all ? 'true' : beside ? left ? 'left' : 'right' : 'false'
-    band.style.setProperty('--mist',(left ? side.right-desk.left : desk.right-side.left)+'px')
+    const leftW = beside && left ? Math.max(0, side.right - desk.left) : 0
+    let rightEdge = Infinity
+    if (beside && !left) rightEdge = Math.min(rightEdge, side.left)
+    if (rpShown) rightEdge = Math.min(rightEdge, rpRect.left)
+    const rightW = rightEdge < Infinity ? Math.max(0, desk.right - rightEdge) : 0
+    if (all) {
+      band.dataset.mist = 'true'
+    } else if (leftW > 0 && rightW > 0) {
+      band.dataset.mist = 'both'
+      band.style.setProperty('--mist', rightW + 'px')
+      band.style.setProperty('--mist-left', leftW + 'px')
+    } else if (rightW > 0) {
+      band.dataset.mist = 'right'
+      band.style.setProperty('--mist', rightW + 'px')
+    } else if (leftW > 0) {
+      band.dataset.mist = 'left'
+      band.style.setProperty('--mist', leftW + 'px')
+    } else {
+      band.dataset.mist = 'false'
+    }
   }
   const edges = new ResizeObserver(() => edges.edge?.())
   let across = 0
-  new ResizeObserver(() => requestAnimationFrame(() => {
+  const layoutWatch = new ResizeObserver(() => requestAnimationFrame(() => {
     mist()
     if (across !== band.clientWidth) { across = band.clientWidth;fit() }
-  })).observe(band)
+  }))
+  for (const el of [band,document.getElementById('sideHead'),document.getElementById('projectPanel')])
+    if (el) layoutWatch.observe(el)
   addEventListener('resize',() => {
     if (!ready) return
     const now = roomy()
@@ -97,20 +121,30 @@ export function createDeskband(ctx) {
     return { asks:rows.filter(s => s.pending),works:rows.filter(s => s.busy && !s.pending) }
   }
   const placeOf = s => s.workspace ? s.alias || s.project || '项目' : '未关联项目'
+  const titleOf = s => {
+    const t = (s.title || '').trim() || '新会话'
+    const chars = [...t]
+    return chars.length > 20 ? chars.slice(0,19).join('')+'…' : t
+  }
   // 件数是单独的按钮：只有一件就直接去，几件就列出来挑。wide 时两种都写，窄处先写等你的。
   function tally(id,wide) {
     const { asks,works } = jobs(id), all = [...asks,...works]
     if (!all.length) return null
     const go = s => ctx.openSession(s.session)
     const b = button(null,() => all.length === 1 ? go(all[0]) : menu(b,[
-      ...asks.map(s => [s.title+' · '+placeOf(s)+' · 等你拍板',() => go(s)]),
+      ...asks.map(s => [titleOf(s)+' · '+placeOf(s)+' · 等你拍板',() => go(s)]),
       ...(asks.length && works.length ? [null] : []),
-      ...works.map(s => [s.title+' · '+placeOf(s)+' · 在做',() => go(s)])
-    ]),'deskTally')
-    if (asks.length) b.append(node('small',asks.length+(wide ? ' 件等你拍板' : ' 等你'),'asks'))
-    if (works.length && (wide || !asks.length)) b.append(node('small',works.length+(wide ? ' 件在做' : ' 在做'),'works'))
+      ...works.map(s => [titleOf(s)+' · '+placeOf(s)+' · 在做',() => go(s)])
+    ],'start'),'deskTally')
+    const part = (n,kind,full,short) => {
+      const el = node('small',n+(wide ? full : short),kind)
+      if (wide) { el.dataset.full = n+full;el.dataset.short = n+short }
+      return el
+    }
+    if (asks.length) b.append(part(asks.length,'asks',' 件等你拍板',' 等你'))
+    if (works.length && (wide || !asks.length)) b.append(part(works.length,'works',' 件在做',' 在做'))
     b.title = (id ? AGENTS[id].label+'：' : '')+[asks.length && asks.length+' 件等你拍板',works.length && works.length+' 件在做'].filter(Boolean).join('，')+
-      (all.length === 1 ? '。打开「'+all[0].title+'」' : '。看看是哪几件')
+      (all.length === 1 ? '。打开「'+titleOf(all[0])+'」' : '。看看是哪几件')
     b.setAttribute('aria-label',b.title)
     if (all.length > 1) b.setAttribute('aria-haspopup','menu')
     return b
@@ -129,6 +163,8 @@ export function createDeskband(ctx) {
     const names = line.querySelector('.deskNames'), left = names?.querySelector('.deskLeft')
     if (!names) return
     left?.remove()
+    const count = names.querySelector(':scope>.deskTally')
+    if (count) for (const el of count.children) { el.hidden = false;if (el.dataset.full) el.textContent = el.dataset.full }
     const all = [...names.querySelectorAll('.deskAgent:not(.lead),.deskName')], gap = names.querySelector('.deskGap')
     for (const b of all) b.hidden = false
     if (gap) gap.hidden = false
@@ -143,6 +179,12 @@ export function createDeskband(ctx) {
       more.textContent = '还有 '+(++hidden)+' 款'
     }
     if (gap) gap.hidden = !names.querySelector('.deskName:not([hidden])')
+    // 极窄窗口同时带着件数时，先收短件数写法，保住「还有几款」不被裁断。
+    if (count && names.scrollWidth > names.clientWidth) {
+      const asks = count.querySelector('.asks'), works = count.querySelector('.works')
+      if (asks && works) works.hidden = true
+      for (const el of count.children) if (el.dataset.short) el.textContent = el.dataset.short
+    }
   }
   // 已经在主区或辅助栏里的，在案头上标出来。
   function shown(b,holder,app) {
@@ -191,11 +233,13 @@ export function createDeskband(ctx) {
       draw(true)
     } catch { /* 没有内容可看，磁贴照常能打开。 */ }
   }
-  // 釉器按摆放的次序取色，相邻两件不会同色。
+  // 釉器按摆放的次序取色，相邻两件不会同色。英文或数字首字改走无衬线（DESIGN.md）。
   function vessel(holder,app,at) {
     if (style !== 'glaze') return
-    const mark = node('i',[...app.name][0],'deskGlyph')
+    const ch = [...(app.name || '').trim()][0] || '应'
+    const mark = node('i',ch,'deskGlyph')
     mark.dataset.tint = String(at%6)
+    if (/^[A-Za-z0-9]$/.test(ch)) mark.dataset.latin = 'true'
     mark.setAttribute('aria-hidden','true')
     holder.append(mark)
   }
@@ -359,6 +403,7 @@ export function createDeskband(ctx) {
     edges.disconnect()
     edges.observe(list)
     edges.edge = edge
+    requestAnimationFrame(edge)
     if (held) {
       const target = [...band.querySelectorAll('button:not([hidden])')].find(b =>
         !b.closest('[inert]') && (b.getAttribute('aria-label') || b.textContent) === held)
@@ -590,6 +635,13 @@ export function createDeskband(ctx) {
         readShelf().then(() => draw()).catch(() => {})
       }
       shape()
+      if (panel.matches(':popover-open')) {
+        for (const option of panel.querySelectorAll('[role=radio]')) {
+          const selected = option.dataset.deskStyle === style
+          option.setAttribute('aria-checked',String(selected))
+          option.tabIndex = selected ? 0 : -1
+        }
+      }
       draw()
     }
   }

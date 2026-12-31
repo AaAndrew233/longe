@@ -1192,7 +1192,7 @@ async function openAgent(agent,text) {
 }
 const deskband = createDeskband({
   root:el('layout'), api, node, button, icon, modal, close, report, glyph,
-  menu:(trigger,rows) => commandMenu(trigger,rows,'end'),
+  menu:(trigger,rows,align='end') => commandMenu(trigger,rows,align),
   snapshot:() => snapshot, ended:() => connection.ended, homePage,
   save:savePreferences, told:text => notice(text),
   // 磁贴画好以后应用可能已经升级，打开前按现在的记录来。

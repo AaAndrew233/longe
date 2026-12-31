@@ -236,8 +236,30 @@ test('S-49 S-50 S-52 / A-95..A-98 the desk opens things, folds to one line and c
       Number(getComputedStyle(document.querySelector('.appPane[data-slot=side]')).zIndex) > 0]
   })
   assert.deepEqual(across,[0,'side',true])
+  // Dragging #sideGrip updates --mist in lockstep with the resized side panel.
+  const grip = await page.locator('#sideGrip').boundingBox()
+  await page.mouse.move(grip.x+grip.width/2,grip.y+100)
+  await page.mouse.down()
+  await page.mouse.move(grip.x-100,grip.y+100,{ steps:5 })
+  await page.mouse.up()
+  await page.waitForFunction(() => {
+    const s = document.getElementById('sideHead').getBoundingClientRect(), d = document.getElementById('deskband').getBoundingClientRect()
+    return Math.abs(parseFloat(document.getElementById('deskband').style.getPropertyValue('--mist')) - (d.right - s.left)) <= 2
+  })
   await shot(page,'side-1440')
   await page.locator('#hideSide').click()
+  // Opening the project right panel (#projectPanel) must keep #horizon full-width and mist over the panel seam.
+  await page.locator('#openProjectPanel').click()
+  await page.locator('#layout.hasProjectPanel').waitFor()
+  await page.locator('#deskband[data-mist=right]').waitFor()
+  await page.waitForFunction(() => {
+    const h = document.getElementById('horizon').getBoundingClientRect(), d = document.getElementById('deskband').getBoundingClientRect()
+    const p = document.getElementById('projectPanel').getBoundingClientRect()
+    return Math.round(h.right - d.right) === 0 &&
+      Math.abs(parseFloat(document.getElementById('deskband').style.getPropertyValue('--mist')) - p.width) <= 2
+  })
+  await page.locator('#projectPanel button[aria-label*="收起"], #projectPanel button[title*="收起"], #projectPanel button[aria-label*="关闭"]').first().click()
+  await page.locator('#deskband[data-mist=false]').waitFor()
   await unfold(page,false)
   assert.deepEqual([installed(skills),installed(NOTES),installed(TASKS)],before)
 
@@ -685,6 +707,14 @@ test('S-49 / A-186 the desk counts conversations, never calls an Agent busy, and
   await work().filter({ hasText:/^2 在做$/ }).waitFor()
   assert.equal(await crew(page,'Longe Agent').locator('.deskTally').count(),0)
   assert.equal(await crew(page,'Codex').locator('.crewOpen').getAttribute('aria-label'),'和 Codex 开一段新会话')
+  // Shore crew row's overflow button sits in the gutter and never overlaps the first app tile.
+  await crew(page,'Codex').hover()
+  const crewGap = await page.evaluate(() => {
+    const m = document.querySelector('#deskband .crewRow:nth-child(2) .deskMore').getBoundingClientRect()
+    const t = document.querySelector('#deskband .deskTile')?.getBoundingClientRect()
+    return t ? Math.round(m.right - t.left) : 0
+  })
+  assert.ok(crewGap <= 0,'crew .deskMore should not overlap first app tile, overlap=' + crewGap)
   await shot(page,'tally')
   await work().click()
   const items = page.getByRole('menuitem')
@@ -700,6 +730,15 @@ test('S-49 / A-186 the desk counts conversations, never calls an Agent busy, and
   assert.equal(await line.innerText(),'2 件在做')
   assert.equal(await band(page).locator('.deskAgent small').count(),0)
   await shot(page,'tally-line')
+  // At 320px folded with an active tally, the count compacts so "还有 N 款" never clips out of view.
+  await page.setViewportSize({ width:320,height:844 })
+  await page.waitForFunction(() => {
+    const names = document.querySelector('#deskband .deskNames'), left = names?.querySelector('.deskLeft')
+    return !!left && names.scrollWidth <= names.clientWidth + 1 &&
+      left.getBoundingClientRect().right <= names.getBoundingClientRect().right + 1
+  })
+  await page.setViewportSize({ width:1440,height:900 })
+  await line.filter({ hasText:/^2 件在做$/ }).waitFor()
   await desk.getByRole('button',{ name:/停止/ }).first().click()
   await line.filter({ hasText:/^1 件在做$/ }).waitFor()
   // Only one left: the count goes straight to it.
