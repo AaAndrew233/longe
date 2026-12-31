@@ -1,9 +1,5 @@
 using Longe.AppWorker;
 using Longe.Whiteboard.Worker;
 
-// Bundled Whiteboard background worker running in its own process with only its private directory.
-return await WorkerConnection.RunAsync((home, _) =>
-{
-    var store = new WhiteboardStore(home);
-    return Task.FromResult<WorkerAnswer>(store.AnswerAsync);
-});
+// The background program of the whiteboard. It runs in a process of its own and only sees its private folder.
+return await WorkerConnection.RunAsync((home, _) => Task.FromResult<WorkerAnswer>(new WhiteboardStore(home).AnswerAsync));

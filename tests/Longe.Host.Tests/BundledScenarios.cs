@@ -75,7 +75,7 @@ public sealed partial class CenterScenarios
         await center.StartAsync();
         await center.ApplyAsync(Choose(center,services.Included[0].Bundle));
         var prepared = center.State().Bundled.Where(b => b.Prepare).Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
-        Assert.Equal(3,prepared.Count);
+        Assert.Equal(4,prepared.Count);
         await center.ApplyAsync(Choose(center,services.Included[1].Bundle));
         await center.ApplyAsync(Choose(center,services.Included[2].Bundle));
         await center.ApplyAsync(Choose(center,services.Included[3].Bundle));
