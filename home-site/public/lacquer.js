@@ -96,8 +96,8 @@ vec3 env(vec3 r, float blur){
   vec2 w = r.xz / up - uLight;
   w = mat2(.92, .39, -.39, .92) * w;
   float a = soft(w.x, -.085, .085, blur) * soft(w.y, -.62, .62, blur * 1.5) * (1. - .8 * soft(w.x, -.004, .004, .004 + blur * .3)) + .5 * soft(w.x, .15, .18, blur) * soft(w.y, -.5, .7, blur * 1.5);
-  vec3 wall = mix(vec3(.03, .031, .035), uPaper * mix(.8, .05, smoothstep(-.02, .34, r.y)) * mix(.22, 1., smoothstep(-.35, 0., r.y)), uRoom);
-  return wall + vec3(1., .965, .9) * a * mix(.62 + .5 * smoothstep(-.6, .6, w.y), 4., uRoom);
+  vec3 wall = mix(vec3(.03, .031, .035), vec3(.12, .068, .048) * mix(.85, .14, smoothstep(-.02, .36, r.y)) * mix(.25, 1., smoothstep(-.35, 0., r.y)), uRoom);
+  return wall + vec3(1., .95, .86) * a * mix(.62 + .5 * smoothstep(-.6, .6, w.y), 1.95, uRoom);
 }
 
 vec3 lacquer(vec3 P, vec3 N, vec3 V, bool top){
@@ -133,7 +133,7 @@ vec3 lacquer(vec3 P, vec3 N, vec3 V, bool top){
   vec3 r = reflect(-V, n);
   float f = .04 + .96 * pow(1. - max(dot(n, V), .22), 5.); // 擦着边看不能太亮，不然轮廓上一圈白线
   vec3 key = normalize(vec3(-.55, .95, .12));
-  float lit = mix(1., .3 + .82 * max(dot(n, key), 0.), uRoom);
+  float lit = mix(1., .38 + .78 * max(dot(n, key), 0.), uRoom);
   vec3 metal = c.rgb * (.74 + .5 * env(r, .5) + .1 * noise(s * vec2(130., 18.)).x + .08 * rnd(ivec2(floor(s * 700.))).y);
   vec2 pool = p - vec2(-.35, .3);
   float lamp = mix(.5 + .72 * exp(-dot(pool, pool) * .34), 1., uRoom) * uGlow;
@@ -157,20 +157,24 @@ float blot(vec2 p, vec2 b, float w){ vec2 a = smoothstep(-b - w, -b + w, p) - sm
 void main(){
   vec2 ndc = (gl_FragCoord.xy / uRes) * 2. - 1.;
   ndc.x *= uRes.x / uRes.y;
+  vec2 uv = gl_FragCoord.xy / uRes * 2. - 1.;
+  float vig = smoothstep(.98, .22, max(abs(uv.x), abs(uv.y)));
   if (uFlat > 0.) {
     vec2 p = ndc / uLens;
     bool disc = uFlat < 1.5;
     float d = disc ? length(p) - 1. : pad(p), aa = fwidth(d);
     vec2 q = p - vec2(.035, -.085);
     float sh = disc ? length(q) - 1. : pad(q);
-    vec3 col = uPaper * (1. - uShade * (.55 * smoothstep(.105, -.12, sh) + .3 * smoothstep(.05, -.02, sh)));
+    vec3 col = uPaper + vec3(.034, .015, .011) * exp(-dot(p, p) * .95) * vig;
+    col *= 1. - uShade * (.68 * smoothstep(.13, -.12, sh) + .32 * smoothstep(.055, -.02, sh));
     vec2 e = vec2(dFdx(d), dFdy(d)); e /= max(length(e), 1e-6);
     float rim = smoothstep(-.11, -.005, d); rim *= rim;
     vec3 N = normalize(vec3(e.x * rim, 1., -e.y * rim)), V = normalize(vec3(-p.x * .3, 1., p.y * .3));
     vec3 c = lacquer(vec3(p.x, 0., -p.y), N, V, true);
     float lip = disc ? .055 : .05;
-    vec3 edge = vec3(.0062, .005, .0045) + env(reflect(-V, N), .16) * .07;
-    vec3 thread = vec3(.62, .42, .17) * (.75 + .4 * dot(e, vec2(-.6, .8)));
+    float rimLight = clamp(dot(e, vec2(-.55, .83)) * .5 + .5, 0., 1.);
+    vec3 edge = vec3(.011, .0075, .0065) + env(reflect(-V, N), .14) * .12 + vec3(.068, .039, .022) * rimLight * smoothstep(-lip, -.004, d);
+    vec3 thread = vec3(.78, .54, .22) * (.78 + .38 * dot(e, vec2(-.6, .8)));
     if (!disc) c *= 1. - .34 * smoothstep(-.42, -.02, d);
     c = mix(c, thread, smoothstep(-aa, aa, d + lip + .016));
     c = mix(c, edge, smoothstep(-aa, aa, d + lip));
@@ -205,14 +209,19 @@ void main(){
   vec3 col = uPaper;
   if (rd.y < 0.) {
     vec2 f = (uEye + rd * tf).xz;
-    float sh = .3 * blot(f - vec2(.16, .1), uHalf.xz * vec2(.98, .9), .62);
-    if (uLeg > 0.) sh += .42 * blot(vec2(abs(f.x) - uHalf.x + .36, f.y), vec2(.08, uHalf.z * .84), .1);
-    else sh += .5 * blot(f, uHalf.xz, .1);
-    col *= 1. - sh * vec3(.82, .88, .97);
+    vec2 fp = (f - vec2(-.18, -.28)) / (uHalf.xz * 1.45 + .55);
+    col += vec3(.052, .021, .014) * exp(-dot(fp, fp) * .62) * vig * uRoom;
+    float sh = .48 * blot(f - vec2(.16, .1), uHalf.xz * vec2(1.02, .94), .58);
+    if (uLeg > 0.) sh += .55 * blot(vec2(abs(f.x) - uHalf.x + .36, f.y), vec2(.09, uHalf.z * .84), .12);
+    else sh += .62 * blot(f, uHalf.xz, .12);
+    col *= 1. - min(sh, .92);
   }
   if (P.y < -2. * uHalf.y - .012) {
-    float f = .04 + .96 * pow(1. - max(dot(N, -rd), .3), 5.), under = .35 + .65 * smoothstep(0., .55, -2. * uHalf.y - P.y);
-    skin = (vec3(.0085, .0066, .0058) * (.6 + .8 * max(dot(N, normalize(vec3(-.5, .9, .5))), 0.)) + uPaper * f * .16) * under;
+    float f = .04 + .96 * pow(1. - max(dot(N, -rd), .22), 4.5), under = .3 + .7 * smoothstep(0., .55, -2. * uHalf.y - P.y);
+    vec3 keyL = normalize(vec3(-.55, .85, .45));
+    vec3 rimL = normalize(vec3(.75, .35, -.55));
+    vec3 legCol = vec3(.0085, .0056, .0048) * (.5 + .95 * max(dot(N, keyL), 0.)) + vec3(.024, .011, .008) * max(dot(N, rimL), 0.) * .5;
+    skin = (legCol + (vec3(.11, .062, .038) + env(reflect(rd, N), .18) * .45) * f * .5) * under;
   }
   col = mix(col, skin, clamp(cov, 0., 1.));
   col = max(col, 0.);
@@ -447,7 +456,7 @@ export class Lacquer {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 }
-export const PAPER = linear('#faf8f3');
+export const PAPER = linear('#140d0b');
 
 // 机位：绕着 target 转，el 是抬头角，90 度就是从正上方往下看
 export function camera({ target = [0, 0, 0], dist, el = 90, az = 0, fov = 28 }) {

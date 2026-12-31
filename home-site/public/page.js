@@ -81,14 +81,14 @@ const dice = (s) => () => (s = (s * 48271) % 2147483647) / 2147483647;
 // —— 切下来的一块：往下磨，看更早留下的 ——
 const KIND = { notes: '笔记', memory: '记忆', skills: '技能', apps: '应用' };
 const LOG = [
-  ['12 月 28 日', 'apps', '周报', '第三回了，做成一款应用'],
-  ['11 月 19 日', 'memory', '报价都写含税价', '往后的报价单，不用再交代'],
-  ['10 月 8 日', 'notes', '合同第七条的坑', '违约金没写上限'],
-  ['8 月 27 日', 'skills', '审合同', '改到第四版了'],
-  ['7 月 2 日', 'apps', '课表', '换教室的时候，自己动手改过一回'],
+  ['12 月 28 日', 'apps', '周报', '做三回了，做成应用'],
+  ['11 月 19 日', 'memory', '报价写含税价', '往后不用再交代'],
+  ['10 月 8 日', 'notes', '合同第七条', '违约金没写上限'],
+  ['8 月 27 日', 'skills', '审合同', '改到第四版'],
+  ['7 月 2 日', 'apps', '课表', '换教室时自己改过'],
   ['5 月 16 日', 'memory', '给客户写信用全名', '说过一遍，记住了'],
   ['3 月 30 日', 'notes', '庖丁解牛那一段', '第三章用得上'],
-  ['2 月 11 日', 'skills', '排课表', '从一张旧表格学来的'],
+  ['2 月 11 日', 'skills', '排课表', '从旧表格学来的'],
   ['1 月 5 日', 'notes', '想写的十个题目', '头一天留下的'],
 ];
 later($('coats'), () => {
@@ -147,6 +147,16 @@ later($('coats'), () => {
     tell(grind.value / 1000);
     wake();
   });
+  for (const li of document.querySelectorAll('.kinds li')) {
+    li.addEventListener('click', () => {
+      auto = 0;
+      const matches = LOG.map((row, idx) => (row[1] === li.dataset.kind ? idx : -1)).filter((idx) => idx >= 0);
+      const next = matches.find((idx) => idx > told) ?? matches[0];
+      grind.value = Math.round((next / (LOG.length - 1)) * 1000);
+      tell(grind.value / 1000);
+      wake();
+    });
+  }
   canvas.addEventListener('pointermove', (e) => {
     if (e.pointerType !== 'mouse') return;
     const r = canvas.getBoundingClientRect();
@@ -167,7 +177,7 @@ later($('tack'), () => {
   const lac = new Lacquer(canvas, { order: 'honey 1.5 ink .13 ember .45 red 1.5 gold .1 ink .9 amber .3 red .9 ink .14 honey .25 ink .7 red .8 moss .22 ink 1.1 amber .3 red .7 gold .1 ink .9' });
   let angle = still ? 0.2 : 0.5;
   let speed = 0;
-  let miles = still ? 1200 : 0;
+  let miles = still ? 1200 : 160;
   let held = null;
   let drawn = '';
   const wake = loop(canvas, (dt) => {
@@ -184,7 +194,7 @@ later($('tack'), () => {
     iron.style.transform = `translateX(-50%) rotate(${(-angle * 180) / Math.PI}deg)`;
     const n = Math.round(miles).toLocaleString('en-US');
     if (n !== drawn) $('miles').textContent = drawn = n;
-    lac.draw({ flat: 2, zoom: 0.92, wear: 21 * (1 - Math.exp(-miles / 420)), seed: [3, 7, 0], glow: 1.05, shade: 0.9, paper: [0.0086, 0.0097, 0.0110], light: [-0.25 + angle * 0.12, 0] });
+    lac.draw({ flat: 2, zoom: 0.92, wear: 21 * (1 - Math.exp(-miles / 420)), seed: [3, 7, 0], glow: 1.05, shade: 0.95, light: [-0.25 + angle * 0.12, 0] });
     return !still || held !== null;
   });
   const point = (e) => {
@@ -290,7 +300,7 @@ later($('yours'), () => {
     const card = document.createElement('canvas');
     mine(1080, card);
     const g = card.getContext('2d');
-    g.fillStyle = '#6a6458';
+    g.fillStyle = '#a89a87';
     g.font = '500 26px -apple-system, "PingFang SC", sans-serif';
     g.textAlign = 'center';
     g.fillText('longe.io', 540, 1058);

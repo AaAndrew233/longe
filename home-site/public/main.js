@@ -13,7 +13,7 @@ const age = $('age');
 const YEAR = 7; // 开场几秒走完一年
 
 // 干成的事，一件一朵
-const DONE = ['第三章写完了', '给老周的报价', '审完一份合同', '下学期的课表', '年会场地订了', '周报，第三回', '一月的账', '第二课录完了', '搬家清单', '面试题备好了', '退税材料齐了', '外婆的菜谱', '验收单', '女儿的作文', '旅行路线', '发言稿改到第四版', '投标书', '读完一本书'];
+const DONE = ['第三章写完了', '老周的报价', '审完合同', '下学期课表', '年会场地', '周报', '一月的账', '第二课', '搬家清单', '面试题', '退税材料', '外婆菜谱', '验收单', '旅行路线', '发言稿', '投标书'];
 
 let lac = null;
 let layout = null;
@@ -84,7 +84,7 @@ function note(key, f, text) {
   s.textContent = text;
   $('says').append(s);
   notes.set(key, { s, f, from: clock });
-  if (notes.size > 5) drop(notes.keys().next().value);
+  if (notes.size > 3) drop(notes.keys().next().value);
 }
 function drop(key) {
   notes.get(key)?.s.remove();
@@ -106,8 +106,9 @@ function overlay(q) {
     s.style.opacity = clamp(t / 0.25) * clamp((2.1 - t) / 0.6);
     s.style.transform = `translate(${clamp(x * w, 70, w - 70)}px,${y * h - 16 - out(clamp(t / 0.8)) * 14}px) translate(-50%,-100%)`;
   }
-  pin.classList.toggle('far', q > 0.3);
-  pin.classList.toggle('told', q > 0.5);
+  $('says').style.opacity = clamp(1 - q * 5);
+  pin.classList.toggle('far', q > 0.2);
+  pin.classList.toggle('told', q > 0.45);
   if (goal === null && document.activeElement !== age) age.value = grown * 1000;
   age.style.setProperty('--at', grown);
 }
@@ -175,7 +176,7 @@ function plant(x, y) {
   }
 }
 function tally() {
-  $('mine').textContent = mine.length ? (before && mine.length === before ? `上回你开的 ${mine.length} 朵还在` : `你开了 ${mine.length} 朵，下回来还在`) : '点一下，开一朵';
+  $('mine').textContent = mine.length ? (before && mine.length === before ? `上回开的 ${mine.length} 朵还在` : `开了 ${mine.length} 朵`) : '点一下，开一朵';
   $('wipe').hidden = !mine.length;
 }
 $('wipe').addEventListener('click', () => {

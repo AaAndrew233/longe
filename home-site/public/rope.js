@@ -256,7 +256,7 @@ export function name(canvas) {
     c.fillRect(-width / 2, 0, width, 3.5 * s);
     c.beginPath();
     c.arc(0, size * 0.52, size * 0.14, 0, 7);
-    c.fillStyle = '#17191b';
+    c.fillStyle = '#140d0b';
     c.fill();
     c.fillStyle = '#26241f';
     c.font = `400 ${size}px Zhuque,"Songti SC",STSong,serif`;
