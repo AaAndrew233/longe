@@ -155,12 +155,8 @@ summary{cursor:pointer;overflow-wrap:anywhere}
 #intro{text-align:center;margin:0 auto 22px}
 .identity{justify-content:center;gap:9px}
 .identity h2{font-family:var(--font-sans);font-size:var(--text-xl);font-weight:var(--weight-semibold);line-height:var(--leading-tight);letter-spacing:0}
-.pendant{position:relative;display:inline-grid;place-items:start center;width:34px;height:34px;overflow:visible;
-  transform-origin:calc(50% + 7px) -26px;animation:pendant-settle 2.4s ease-in-out 120ms both}
-.pendant .logo{display:block;width:48px;height:48px;max-width:none;image-rendering:pixelated;translate:0 9px;stroke:none}
-.pendant::before{content:"";position:absolute;bottom:calc(100% - 24px);left:calc(50% + 7px);width:3px;height:50px;translate:-50% 0;
-  background:repeating-linear-gradient(135deg,#e2c690 0 1px,#9f7950 1px 2px)}
-@keyframes pendant-settle{0%,100%{rotate:0deg}10%{rotate:3.5deg}28%{rotate:-2.5deg}46%{rotate:1.6deg}64%{rotate:-.9deg}82%{rotate:.35deg}}
+.pendant{position:relative;display:inline-grid;place-items:center;width:30px;height:30px;flex:none}
+.pendant .logo{display:block;width:30px;height:30px;max-width:none;stroke:none}
 .preview{background:var(--tint);color:var(--accent);font-size:var(--text-xs);border-radius:12px;padding:1px 7px;font-weight:var(--weight-medium)}
 #explanation{margin:29px 0 2px}
 #scope{gap:5px;margin-bottom:8px}

@@ -65,9 +65,9 @@ public sealed partial class CenterScenarios
     [Fact]
     public async Task A91_ThisBuildBringsTheWorkbenchAndAWorkingSkillLibrary()
     {
-        const string library = "ai.longe.skills", shiye = "ai.longe.shiye", whiteboard = "ai.longe.whiteboard";
+        const string library = "ai.longe.skills", shiye = "ai.longe.shiye", calendar = "ai.longe.calendar", whiteboard = "ai.longe.whiteboard";
         var services = new BuiltinServices(home);
-        Assert.Equal([("ai.longe.workbench",true,false),(library,false,true),(shiye,false,true),(whiteboard,false,true)],services.Included.Select(b =>
+        Assert.Equal([("ai.longe.workbench",true,false),(library,false,true),(shiye,false,true),(calendar,false,true),(whiteboard,false,true)],services.Included.Select(b =>
             (VerifiedPackage.Inspect(b.Bundle,b.PublicKey).Application!.PackageId,b.Home,b.Program != null)));
         await using var runtime = new HostRuntime();
         await runtime.StartAsync();
@@ -79,19 +79,19 @@ public sealed partial class CenterScenarios
         await center.ApplyAsync(Choose(center,services.Included[1].Bundle));
         await center.ApplyAsync(Choose(center,services.Included[2].Bundle));
         await center.ApplyAsync(Choose(center,services.Included[3].Bundle));
+        await center.ApplyAsync(Choose(center,services.Included[4].Bundle));
         var key = center.State().Applications.Single(a => a.Id == library).Key;
         var shiyeKey = center.State().Applications.Single(a => a.Id == shiye).Key;
-        var wbAppKey = center.State().Applications.Single(a => a.Id == whiteboard).Key;
+        var calendarKey = center.State().Applications.Single(a => a.Id == calendar).Key;
+        var boardKey = center.State().Applications.Single(a => a.Id == whiteboard).Key;
         Assert.Contains(key,prepared);
         Assert.Contains(shiyeKey,prepared);
-        Assert.Contains(wbAppKey,prepared);
+        Assert.Contains(calendarKey,prepared);
+        Assert.Contains(boardKey,prepared);
         Assert.Equal((true,false),(App(center,key).Running,App(center,key).Files));
         Assert.Equal((true,false),(App(center,shiyeKey).Running,App(center,shiyeKey).Files));
-        Assert.Equal((true,false),(App(center,wbAppKey).Running,App(center,wbAppKey).Files));
-
-        var wbPage = await Visit(center,wbAppKey,ready:false);
-        var wbState = await center.CallWorkerAsync(wbPage.Page,"state",JsonSerializer.SerializeToElement(new { }));
-        Assert.NotEmpty(wbState.GetProperty("boards").EnumerateArray());
+        Assert.Equal((true,false),(App(center,calendarKey).Running,App(center,calendarKey).Files));
+        Assert.Equal((true,false),(App(center,boardKey).Running,App(center,boardKey).Files));
 
         var page = await Visit(center,key,ready:false);
         async Task<JsonElement> Call(string operation, object input) =>

@@ -15,6 +15,7 @@
 | 用户选择的本机包 | 每应用独立作用域、浏览器沙箱及窄数据通道 | 用户选择本机包并确认。开发包不能自称为默认入口。 |
 | 应用的后台程序 | Longe Host 正在用的那一份 .NET 运行时，随附目录里和签名清单对得上的程序归档，应用自己的私有目录 | 只有 Longe 自己出的应用能带，现在随附的技能库带了一份。用到才由 Host 拉起，两边只经标准输入输出说话，Host 不为它开端口。闲 5 分钟、停用、卸载和退出 Longe 时停下（宿主 R-37 至 R-42）。受信的应用管理经 `/api/worker/retry` 重试，经 `/api/files/<应用>` 导出它的文件。 |
 | 技能库 | 随附签名包和它的后台程序（`apps/skills-program.zip`），本机文件夹 | 工作台打开以后由 Longe 安静地装上一次，停用、卸载后不自动恢复（宿主 R-44）。页面只和自己的后台程序说话。后台程序只读 `~/.claude/skills` 等本机各 Agent 的技能文件夹和用户粘贴的路径，收进来的复制到自己的私有目录，不写别处，也不联网。 |
+| 日历 | 随附签名包和它的后台程序（`apps/calendar-program.zip`），本机私有目录与桌面记忆库桥接 | 工作台打开以后由 Longe 安静地装上一次，停用、卸载后不自动恢复（宿主 R-44、D-121）。完全离线提供公农历/节气/节假日与宣纸画景、每日日志与闪念、提醒及 `.ics` 导出；通过默认接线提供 `longe.resource.read@1`、`longe.resource.write@1` 与 `longe.calendar.reminder@1`，支持经宿主受信弹窗将日志存入桌面记忆及由用户确认 Agent 提议的提醒。 |
 | Agent 工作台 | 随附签名包、受限消息通道、按安装身份分隔的会话与材料授权 | Longe 入口预装，使用与其他应用相同的核验与运行机制。停用、卸载后不自动恢复。管理页可启用或确认重装。 |
 | Longe Agent | 工作台装配的本机任务循环、模型适配器、文档服务与用量账本 | 登录后通过 `/api/service` 请求任务。受信窗口通过 `/api/authority` 作出决定，`/api/picker` 只打开系统选择器（macOS 的 osascript 或 Linux 的 Zenity）。 |
 | 项目命令 | 与当前宿主同架构的 `longe-command`、系统 bash，受限命令使用 macOS Seatbelt 或 Linux Landlock | 宿主启动时锁定搜索路径。受信设置页只读查询 `/api/command-environment`，受信窗口经 `agent@1` 查看和停止本轮后台命令。缺少本机管理程序时不提供命令，缺少沙箱时不提供受限命令。 |
@@ -23,7 +24,7 @@
 | 文档编辑 | 随附签名描述和编译时服务摘要 | 单独安装、启用、停用或移除。批准一份确切的文档才允许条件发布。 |
 | OpenCode Go | macOS 钥匙串或 Linux Secret Service（系统 secret-tool 与用户会话总线）、账号已用额度与核准的模型 | 仅由用户主动检查和授权。没有本机安全存储时只提供离线练习。Linux 原生工具与真实服务待实机验证。 |
 | 桌面外壳（`Longe.app`，macOS） | `desktop/macos/`（Swift/AppKit + WKWebView）、双匿名管道、正式档案（`~/Library/Application Support/Longe/`） | 原生薄外壳，Bundle ID `ai.longe.desktop`，最低声明 `macOS 14.0`（低版本如实标未验证），零 JIT entitlements，托管程序集放 `Resources/runtime/`，`Helpers/longe-host` 保留最小 `allow-jit` 并兼容 D-99 工作进程启动。 |
-| 桌面更新源（Sparkle 2） | 新子域名公开 R2 桶（不动旧 Worker 的 `updates.xnoetic.com`）、Sparkle ≥ 2.9.6（`SUVerifyUpdateBeforeExtraction`、`SURequireSignedFeed`、`SUEnableSystemProfiling=false`） | 由 `deploy/macos/generate_appcast.py` 机械检查契约版本/试验接口变化并写入 `sparkle:minimumAutoupdateVersion`。公开上传、公网部署与正式证书签名须按 D-21 另行授权；演练仅在 `127.0.0.1` 完成。 |
+| 桌面更新源（Sparkle 2） | 新子域名 `longe-updates.xnoetic.com` 上的公开 R2 桶、Sparkle ≥ 2.9.6（`SUVerifyUpdateBeforeExtraction`、`SURequireSignedFeed`、`SUEnableSystemProfiling=false`） | 由 `deploy/macos/generate_appcast.py` 机械检查契约版本/试验接口变化并写入 `sparkle:minimumAutoupdateVersion`。公开上传、公网部署与正式证书签名须按 D-21 另行授权；演练仅在 `127.0.0.1` 完成。 |
 
 ## 对 XP 第 ⑨ 项的显式偏离记录（D-103 §9 #8）
 

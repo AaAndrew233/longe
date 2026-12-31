@@ -211,12 +211,13 @@ public sealed class ShiyeWorkerMigrationTests : IDisposable
         Assert.DoesNotContain(oldHost.Center.State().Applications, a => a.Id == "ai.longe.shiye");
         await CloseHostAsync(oldHost);
 
-        // Now upgrade to new Longe WITH bundled Shiye (and other bundled apps) -> auto-installs Shiye ONCE and default-wires longe.resource.read@1!
+        // Now upgrade to new Longe WITH bundled Shiye -> auto-installs Shiye ONCE and default-wires longe.resource.read@1!
         var upgraded = await StartHostAsync(includeShiye: true);
         var added = await LaunchBundledAsync(upgraded.Center, upgraded.Services);
         var shiyeApp = upgraded.Center.State().Applications.Single(a => a.Id == "ai.longe.shiye");
         var shiyeKey = shiyeApp.Key;
         Assert.Contains(shiyeKey, added);
+        Assert.Equal("ai.longe.shiye", shiyeApp.Id);
         Assert.True(shiyeApp.Running);
         var wbKey = upgraded.Center.State().Applications.Single(a => a.Id == "ai.longe.workbench").Key;
         var wbOpen = await upgraded.Center.OpenAsync(wbKey);
@@ -260,17 +261,17 @@ public sealed class ShiyeWorkerMigrationTests : IDisposable
         var legRev = host.Center.State().Applications.Single(a => a.Key == legacyKey).Installation.Revision!.Value;
         host.Center.ConfirmWiring(new WiringChange(wbKey, legacyKey, Longe.Core.Admission.ResourceReadInterface, wbRev, legRev));
 
-        // Deterministic provider priority: bundled Shiye MUST be first, followed by other bundled providers, then external legacy Shiye!
+        // Deterministic provider priority: bundled Shiye MUST precede external legacy Shiye regardless of wiring/startup order!
         var providers = host.Center.ResourceProviders(wbKey);
-        Assert.Equal(3, providers.Length);
-        Assert.Equal(bundledShiyeKey, providers[0].AppKey);
-        Assert.True(providers[0].IsBundled);
-        Assert.True(providers[0].HasWorker);
-        Assert.True(providers[1].IsBundled);
-        Assert.True(providers[1].HasWorker);
-        Assert.Equal(legacyKey, providers[2].AppKey);
-        Assert.False(providers[2].IsBundled);
-        Assert.False(providers[2].HasWorker);
+        var shiyeProviders = providers.Where(p => p.AppKey == bundledShiyeKey || p.AppKey == legacyKey).ToArray();
+        Assert.Equal(2, shiyeProviders.Length);
+        Assert.Equal(bundledShiyeKey, shiyeProviders[0].AppKey);
+        Assert.True(shiyeProviders[0].IsBundled);
+        Assert.True(shiyeProviders[0].HasWorker);
+        Assert.Equal(legacyKey, shiyeProviders[1].AppKey);
+        Assert.False(shiyeProviders[1].IsBundled);
+        Assert.False(shiyeProviders[1].HasWorker);
+        Assert.Equal(legacyKey, providers[^1].AppKey);
 
         // 1) Corrupted legacy text (1 character broken: "books" -> "bookx" AND syntax corruption) -> MUST be blocked, zero empty books!
         var legOpen = await host.Center.OpenAsync(legacyKey);
