@@ -3315,9 +3315,8 @@ export function createSettingsPage(ctx) {
     const headBlock = node('div', null, 'spAboutHead')
     headBlock.dataset.settingId = 'about-host'
     const mark = svgUse('longe')
-    mark.setAttribute('viewBox', '0 0 24 24')
+    mark.setAttribute('viewBox', '0 0 36 36')
     mark.setAttribute('class', 'drawing spAboutMark')
-    mark.setAttribute('shape-rendering', 'crispEdges')
     const meta = node('div', null, 'spAboutMeta')
     const revShort = healthInfo?.revision && healthInfo.revision !== 'unversioned'
       ? healthInfo.revision.slice(0, 10) : '本地构建'

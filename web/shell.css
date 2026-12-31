@@ -665,7 +665,7 @@ footer:empty { display:none }
 
 /* D-29 + DESIGN.md (宣纸清琉 × 一体无框). One seamless hairline top bar with a persistent Host destination. */
 .brandName { display:flex;align-items:center;gap:8px;white-space:nowrap }
-.brandName svg.brandMark { width:22px;height:22px;border-radius:6px;flex:none;stroke:none;fill:initial }
+svg.brandMark { width:22px;height:22px;border-radius:6px;flex:none;stroke:none;fill:initial }
 #barBrand { display:none;position:relative;flex:none;font-weight:var(--weight-semibold);letter-spacing:0;font-size:var(--text-base);padding-inline:8px 14px }
 #barBrand::after { content:"";width:1px;height:16px;background:var(--line);position:absolute;right:0 }
 #workbar :is(#toggleNav,#toggleSide,#arrange,#openApps) svg,#rail #hideRail svg,#sideHead svg { width:16px;height:16px }
