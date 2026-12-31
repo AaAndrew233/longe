@@ -471,7 +471,7 @@ function renderConnection() {
 // MessageChannel. Never put titles, folder names or model settings into browser storage.
 let preferences={revision:-1,showTutorial:false,themeMode:null,showLandscape:true,showSolarTermName:true,chatWidth:'standard',sendShortcut:'enter',terminalFontSize:13,userInstructionsDir:null,
   layoutNav:'left',layoutSide:'right',layoutNavWidth:null,layoutSideWidth:360,layoutSideHeight:330,layoutRail:true,layoutTabs:true,rightPanelWidth:0,
-  deskStyle:'lacquer',deskOpen:true,deskHints:true,deskPassed:[],steward:'longe',
+  deskStyle:'shore',deskOpen:true,deskHints:true,deskPassed:[],steward:'longe',
   repeatedCallThreshold:20,reasoningLoopMinSpan:4000,runawayArgsWindow:16384,streamIdleTimeoutSeconds:60,streamAbsoluteTimeoutMinutes:60}
 // R-63. Paint immediately, but only a Host acknowledgement can replace this fallback.
 let confirmedPreferences = preferences
@@ -881,7 +881,7 @@ function applyPreferences(value) {
     sendShortcut:value.sendShortcut==='mod-enter'?'mod-enter':'enter',
     terminalFontSize:Number.isInteger(value.terminalFontSize)?value.terminalFontSize:13,
     userInstructionsDir:typeof value.userInstructionsDir==='string'&&value.userInstructionsDir?value.userInstructionsDir:null,
-    deskStyle:value.deskStyle || 'lacquer',
+    deskStyle:value.deskStyle || 'shore',
     deskOpen:value.deskOpen!==false,
     deskHints:value.deskHints!==false,
     deskPassed:Array.isArray(value.deskPassed)?value.deskPassed:[],

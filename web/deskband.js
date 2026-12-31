@@ -1,7 +1,7 @@
 // R-46..R-50, D-101. The desk is for using: open, side by side, add. Versions, stopping, uninstalling, export and
 // connections are in application management.
 // 整条就是一个按钮：点空白处收起或展开。它不读应用页面，只取应用已经保存在本机的内容做预览。
-import { DESK_STYLES, agentMark, paintDesk } from './deskart.js'
+import { DESK_STYLES, agentMark, paintSample } from './deskart.js'
 
 const PACKAGE = 'ai.longe.agent.'
 const AGENTS = {
@@ -11,17 +11,17 @@ const AGENTS = {
   pi:{ label:'pi', who:'earendil-works', account:'你在 pi 里配好的账号' }
 }
 // 窗口不到 840 高时默认收着：展开会把工作台里的推荐技能和证据挤没。用户自己点开的照旧。
-const LINE = () => innerHeight < 640 ? 32 : 48, WIDE = 240, SHORT = 840
+const LINE = () => innerHeight < 640 ? 32 : 48, FULL = { shore:212,glaze:136 }, SHORT = 840
 
 export function createDeskband(ctx) {
   const { root, api, node, button, icon, modal, close, menu, report } = ctx
   const band = document.getElementById('deskband')
-  const canvas = band.querySelector('canvas'), toggle = document.getElementById('deskToggle')
+  const toggle = document.getElementById('deskToggle')
   const line = document.getElementById('deskLine'), top = document.getElementById('deskTop')
   const panel = document.getElementById('deskStyles')
   const previews = new Map(), wrote = new Set()
   const roomy = () => innerHeight >= SHORT && innerWidth >= 480
-  let tall = roomy(), wanted = true, hints = true, open = null, style = 'lacquer', steward = 'longe', ready = false, signature = '', painted = '', shelf = null, shelfRead = 0, passed = [], dialogEpoch = 0
+  let tall = roomy(), wanted = true, hints = true, open = null, style = 'shore', steward = 'longe', ready = false, signature = '', shelf = null, shelfRead = 0, passed = [], dialogEpoch = 0
 
   const agentOf = app => app.id === ctx.snapshot()?.home?.id || app.key === ctx.snapshot()?.home?.key ? 'longe' :
     app.id.startsWith(PACKAGE) && AGENTS[app.id.slice(PACKAGE.length)] ? app.id.slice(PACKAGE.length) : null
@@ -30,7 +30,7 @@ export function createDeskband(ctx) {
   const agents = () => present().map(app => ({ app,id:agentOf(app) })).filter(a => a.id).sort((a,b) => order.indexOf(a.id)-order.indexOf(b.id))
   const seated = () => agents().some(a => a.id === steward && a.app.running) ? steward : 'longe'
   const agentName = id => id === 'longe' && agents().length < 2 ? 'Agent' : AGENTS[id].label
-  const height = () => Math.round(Math.max(196,Math.min(WIDE,innerHeight*.42)))
+  const height = () => FULL[style]
   // 管案头的排第一，其余按固定次序。
   const roster = () => { const id = seated();return agents().sort((a,b) => (b.id === id)-(a.id === id)) }
   const sessions = () => (ctx.homePage()?.sessions || []).filter(s => !s.tutorial && !s.archived && !s.broken)
@@ -44,6 +44,10 @@ export function createDeskband(ctx) {
     band.style.setProperty('--desk-line',LINE()+'px')
     band.style.setProperty('--desk-full',height()+'px')
     top.inert = !open
+    band.dataset.style = style
+    // 山水画到窗底，案头展开时跟着上移，样式表按这两项算。
+    root.dataset.desk = style
+    root.dataset.deskOpen = String(open && !band.hidden)
   }
   toggle.onclick = () => {
     open = wanted = !open
@@ -52,20 +56,23 @@ export function createDeskband(ctx) {
     draw()
   }
 
-  // ── 底子 ────────────────────────────────────
-  function paint() {
-    if (band.hidden || !band.clientWidth) return
-    const dark = root.classList.contains('dark'), width = band.clientWidth, full = height()
-    const key = [style,dark,width,full,LINE()].join()
-    if (key === painted) return
-    painted = key
-    band.dataset.style = style
-    canvas.style.height = full+'px'
-    paintDesk(canvas,{ style,dark,width,height:full,line:LINE() })
+  // A conversation, or any other page, is painted opaque above the desk and would cut the hills in a straight line.
+  // Mist hides the cut. A new session lets the hills through only from 600 by 560 up (D-37, the @media in index.html).
+  // The page beside it is opaque too; when only that one is, the mist stays under it.
+  function mist() {
+    const home = ctx.homePage(), at = home?.sessions?.find(s => s.session === home.selected)
+    const main = document.querySelector('#surface .appPane[data-slot=main]:not([hidden])'), pane = main?.getBoundingClientRect()
+    const desk = band.getBoundingClientRect(), side = document.getElementById('sideHead').getBoundingClientRect()
+    const beside = side.width > 0 && !root.classList.contains('stack')
+    const all = !!main && main !== home?.pane || !!at && !at.blank || !!pane && (pane.width < 600 || pane.height < 560) || side.width > 0 && !beside
+    const left = root.dataset.side === 'left'
+    band.dataset.mist = all ? 'true' : beside ? left ? 'left' : 'right' : 'false'
+    band.style.setProperty('--mist',(left ? side.right-desk.left : desk.right-side.left)+'px')
   }
+  const edges = new ResizeObserver(() => edges.edge?.())
   let across = 0
   new ResizeObserver(() => requestAnimationFrame(() => {
-    paint()
+    mist()
     if (across !== band.clientWidth) { across = band.clientWidth;fit() }
   })).observe(band)
   addEventListener('resize',() => {
@@ -78,30 +85,42 @@ export function createDeskband(ctx) {
     if (changed) { tall = now;open = tall && wanted }
     shape()
     if (changed) draw()
-    paint()
     if (!changed) fit()
     if (panel.matches(':popover-open')) positionPanel()
   })
 
   // ── 那一条 ───────────────────────────────────
-  function activity() {
-    const rows = sessions()
-    return { waiting:rows.filter(s => s.pending), busy:rows.filter(s => s.busy && !s.pending) }
+  // R-46, D-123. One Agent takes many conversations, across projects, and one project has many Agents. So nobody
+  // here is "busy" or "waiting": what waits for the owner is a conversation. The desk counts them and lists them.
+  function jobs(id) {
+    const rows = sessions().filter(s => !id || (s.agent || 'longe').replace('liupei','longe') === id)
+    return { asks:rows.filter(s => s.pending),works:rows.filter(s => s.busy && !s.pending) }
   }
-  function work(id) {
-    const { waiting,busy } = activity(), mine = s => (s.agent || 'longe').replace('liupei','longe') === id
-    return { asks:waiting.find(mine),works:busy.find(mine) }
+  const placeOf = s => s.workspace ? s.alias || s.project || '项目' : '未关联项目'
+  // 件数是单独的按钮：只有一件就直接去，几件就列出来挑。wide 时两种都写，窄处先写等你的。
+  function tally(id,wide) {
+    const { asks,works } = jobs(id), all = [...asks,...works]
+    if (!all.length) return null
+    const go = s => ctx.openSession(s.session)
+    const b = button(null,() => all.length === 1 ? go(all[0]) : menu(b,[
+      ...asks.map(s => [s.title+' · '+placeOf(s)+' · 等你拍板',() => go(s)]),
+      ...(asks.length && works.length ? [null] : []),
+      ...works.map(s => [s.title+' · '+placeOf(s)+' · 在做',() => go(s)])
+    ]),'deskTally')
+    if (asks.length) b.append(node('small',asks.length+(wide ? ' 件等你拍板' : ' 等你'),'asks'))
+    if (works.length && (wide || !asks.length)) b.append(node('small',works.length+(wide ? ' 件在做' : ' 在做'),'works'))
+    b.title = (id ? AGENTS[id].label+'：' : '')+[asks.length && asks.length+' 件等你拍板',works.length && works.length+' 件在做'].filter(Boolean).join('，')+
+      (all.length === 1 ? '。打开「'+all[0].title+'」' : '。看看是哪几件')
+    b.setAttribute('aria-label',b.title)
+    if (all.length > 1) b.setAttribute('aria-haspopup','menu')
+    return b
   }
   function agentButton(id,lead) {
-    const { asks,works } = work(id)
-    const b = button(null,() => asks || works ? ctx.openSession((asks || works).session) : lead ? ctx.openAgent() : ctx.openAgent(id),'deskAgent')
+    const b = button(null,() => lead ? ctx.openAgent() : ctx.openAgent(id),'deskAgent')
     b.append(agentMark(id))
-    // 收着的时候只有管案头的露名字，别的留个标记，有事才把名字露出来。
-    if (lead || asks || works) b.append(node('span',agentName(id)))
-    if (lead) b.classList.add('lead')
-    if (asks) { b.dataset.state = 'asks';b.append(node('small','等你拍板')) }
-    else if (works) { b.dataset.state = 'busy';b.append(node('small','在做')) }
-    b.title = asks ? '等你拍板：'+asks.title : works ? '在做：'+works.title : lead ? '打开 '+agentName(id) : '和 '+agentName(id)+' 开一段新会话'
+    // 收着的时候只有管案头的露名字，别的留个标记。
+    if (lead) { b.append(node('span',agentName(id)));b.classList.add('lead') }
+    b.title = lead ? '打开 '+agentName(id) : '和 '+agentName(id)+' 开一段新会话'
     b.setAttribute('aria-label',b.title)
     return b
   }
@@ -133,8 +152,9 @@ export function createDeskband(ctx) {
     b.title = app.name+'，在辅助栏'
     holder.append(icon('beside'))
   }
-  function appButton(app) {
+  function appButton(app,at) {
     const b = button(null,() => ctx.openApp(app),'deskName')
+    vessel(b,app,at)
     b.append(node('span',app.name))
     if (!app.running) { b.classList.add('away');b.title = app.name+'，没有在运行' }
     else b.title = '打开'+app.name
@@ -151,10 +171,10 @@ export function createDeskband(ctx) {
       if (value && typeof value === 'object') {
         const items = Array.isArray(value) ? value : Object.values(value).flat()
         return items.map(v => typeof v === 'string' ? v : v?.title || v?.text || v?.name).filter(v => typeof v === 'string' && v.trim()).slice(0,5)
-          .map(v => ({ text:v.trim(),item:true }))
+          .map(v => v.trim())
       }
     } catch { /* plain text below */ }
-    return text.trim().split(/\n+/).slice(0,5).map(v => ({ text:v.trim() }))
+    return text.trim().split(/\n+/).slice(0,5).map(v => v.trim())
   }
   async function look(app) {
     if (!app.running) return
@@ -171,14 +191,23 @@ export function createDeskband(ctx) {
       draw(true)
     } catch { /* 没有内容可看，磁贴照常能打开。 */ }
   }
-  function tile(app) {
+  // 釉器按摆放的次序取色，相邻两件不会同色。
+  function vessel(holder,app,at) {
+    if (style !== 'glaze') return
+    const mark = node('i',[...app.name][0],'deskGlyph')
+    mark.dataset.tint = String(at%6)
+    mark.setAttribute('aria-hidden','true')
+    holder.append(mark)
+  }
+  function tile(app,at) {
     const item = node('li',null,'deskTile'), b = button(null,() => ctx.openApp(app),'deskOpen')
     const title = node('b')
+    vessel(title,app,at)
     title.append(node('span',app.name,'truncate'))
     b.append(title)
     const seen = lines(previews.get(app.key)?.text), body = node('div',null,'deskPeek')
     if (!app.running) body.append(node('p',app.installation.state === 'repair' ? '需要修一下' : '已停用','quiet'))
-    else if (seen.length) for (const row of seen) body.append(node('p',row.text,row.item ? 'entry' : ''))
+    else if (seen.length) for (const row of seen) body.append(node('p',row))
     else body.append(node('p','还是空的','quiet'))
     b.append(body)
     b.title = '打开'+app.name
@@ -251,15 +280,13 @@ export function createDeskband(ctx) {
     const card = node('ul',null,'deskCrew'), rows = roster(), lead = seated()
     card.setAttribute('aria-label','Agent')
     for (const { app,id } of rows) {
-      const { asks,works } = work(id), name = AGENTS[id].label, first = id === lead, on = app.running
+      const name = AGENTS[id].label, first = id === lead, on = app.running
       const missing = shelf?.find(s => s.agent === id)?.ready === false
-      const item = node('li',null,'crewRow'), b = button(null,() => !on ? ctx.detail(app) : asks || works ? ctx.openSession((asks || works).session) :
-        first ? ctx.openAgent() : ctx.openAgent(id),'crewOpen')
+      const item = node('li',null,'crewRow'), b = button(null,() => !on ? ctx.detail(app) : first ? ctx.openAgent() : ctx.openAgent(id),'crewOpen')
       b.append(agentMark(id),node('span',name,'truncate'))
       if (first) item.classList.add('lead')
       if (!on || missing) item.classList.add('away')
-      if (asks || works) item.dataset.state = asks ? 'asks' : 'busy'
-      b.title = !on ? name+'，已停用' : asks ? '等你拍板：'+asks.title : works ? '在做：'+works.title : missing ? name+'，本机还没装它的程序' :
+      b.title = !on ? name+'，已停用' : missing ? name+'，本机还没装它的程序' :
         first ? '打开 '+name+(rows.length > 1 ? '，它管着案头' : '') : '和 '+name+' 开一段新会话'
       b.setAttribute('aria-label',b.title)
       const more = button(null,() => menu(more,[
@@ -271,7 +298,8 @@ export function createDeskband(ctx) {
       more.append(icon('more'))
       more.title = name+'的操作'
       more.setAttribute('aria-label',more.title)
-      item.append(b,more)
+      const count = tally(id)
+      item.append(b,...(count ? [count] : []),more)
       card.append(item)
     }
     return card
@@ -280,25 +308,26 @@ export function createDeskband(ctx) {
     if (!ready || band.hidden) return
     const apps = present().filter(a => !agentOf(a)), id = seated(), foundHabit = habit()
     const now = JSON.stringify([open,style,id,hints,passed.join(','),foundHabit?.key,foundHabit?.times,shelf?.map(s => s.ready),present().map(a => [a.key,a.name,a.installation.version,a.installation.generation,a.running,a.installation.state,a.installation.data?.revision,ctx.showing(a)]),
-      sessions().slice(0,12).map(s => [s.session,s.title,s.busy,s.pending,s.agent,s.blank])])
+      sessions().map(s => [s.session,s.title,s.busy,s.pending,s.agent,s.blank,placeOf(s)])])
     if (!force && now === signature) { if (open) apps.forEach(look);return }
     signature = now
     const held = document.activeElement?.closest?.('#deskLine,#deskTop') ? document.activeElement.getAttribute('aria-label') || document.activeElement.textContent : null
     const names = node('div',null,'deskNames')
-    // 展开以后名字都在案面上，这一条只留「案头」两个字，其余地方点了就收起。
-    // 有人在做、在等你，或者有件事常做，也写在这里。
+    // 展开以后名字和件数都在案面上，这一条只留「案头」两个字，其余地方点了就收起。
+    // 有件事常做，也写在这里。
     if (open) {
       names.append(node('span','案头','deskTitle'))
-      for (const { id:each,app } of roster()) { const { asks,works } = work(each);if (app.running && (asks || works)) names.append(agentButton(each,false)) }
       if (foundHabit) names.append(hint(foundHabit))
     } else {
       const group = node('span',null,'deskAgents')
       for (const { id:each,app } of roster()) if (app.running || each === id) group.append(agentButton(each,each === id))
       if (group.childElementCount) names.append(group)
+      const count = tally(null,true)
+      if (count) names.append(count)
     }
     if (!open && apps.length) {
       if (names.childElementCount) names.append(node('i',null,'deskGap'))
-      for (const app of apps) names.append(appButton(app))
+      names.append(...apps.map(appButton))
     }
     const place = button(null,() => showPanel(),'icon deskPlace')
     place.id = 'deskPlace'
@@ -321,8 +350,15 @@ export function createDeskband(ctx) {
     // 一位 Agent 都没有时，不留一张空卡片。
     top.replaceChildren(...(roster().length ? [crew()] : []),list,add)
     list.scrollLeft = scroll
-    const { waiting,busy } = activity()
-    band.dataset.state = waiting.length ? 'asks' : busy.length ? 'busy' : ''
+    // 放不下时边上淡出，说明还能横着滚。
+    const edge = () => {
+      list.classList.toggle('moreBefore',list.scrollLeft > 1)
+      list.classList.toggle('moreAfter',list.scrollLeft+list.clientWidth < list.scrollWidth-1)
+    }
+    list.onscroll = edge
+    edges.disconnect()
+    edges.observe(list)
+    edges.edge = edge
     if (held) {
       const target = [...band.querySelectorAll('button:not([hidden])')].find(b =>
         !b.closest('[inert]') && (b.getAttribute('aria-label') || b.textContent) === held)
@@ -347,7 +383,7 @@ export function createDeskband(ctx) {
       b.setAttribute('role','radio')
       check(b,style === item.id)
       const sample = node('canvas')
-      paintDesk(sample,{ style:item.id,dark,width:132,height:62,line:16 })
+      paintSample(sample,{ style:item.id,dark,width:132,height:63 })
       const text = node('span')
       text.append(node('b',item.name),node('small',item.note))
       b.append(sample,text)
@@ -538,8 +574,8 @@ export function createDeskband(ctx) {
     },
     update() {
       const show = !!ctx.snapshot() && !ctx.ended() && !ctx.managing()
-      if (band.hidden === show) { band.hidden = !show;if (show) shape() }
-      paint()
+      mist()
+      if (band.hidden === show) { band.hidden = !show;shape() }
       draw()
     },
     apply(preferences) {
@@ -554,7 +590,6 @@ export function createDeskband(ctx) {
         readShelf().then(() => draw()).catch(() => {})
       }
       shape()
-      paint()
       draw()
     }
   }
