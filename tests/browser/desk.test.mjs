@@ -203,6 +203,7 @@ test('S-49 S-50 S-52 / A-95..A-98 the desk opens things, folds to one line and c
   // The page above is opaque, so the hills fade out under it.
   await page.locator('#deskband[data-mist=true]').waitFor()
   await settled(page)
+  await app(page).getByText('已打开',{ exact:true }).waitFor()
   await app(page).getByLabel('正文').fill('周五之前交稿')
   await app(page).locator('#save').click()
   await app(page).getByText('已保存',{ exact:true }).waitFor()
@@ -500,6 +501,8 @@ test('S-50 S-51 / A-98 A-99 taking an application apart, changing it and putting
   await closed(page)
   if (await page.locator('#library').isVisible()) await home(page)
   await tile(page,'待办').locator('.deskOpen').click()
+  await settled(page)
+  await app(page).getByText('已打开',{ exact:true }).waitFor()
   await app(page).getByLabel('新待办').fill('给客户回电话')
   await app(page).getByLabel('新待办').press('Enter')
   await app(page).getByText('已保存',{ exact:true }).waitFor()
