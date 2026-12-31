@@ -20,13 +20,14 @@ using Longe.PluginArtifacts;
 var (which,write,rotate) = args switch
 {
     [] => ((string?)null,false,false),
-    ["workbench" or "skills" or "shiye","--write"] => (args[0],true,false),
-    ["workbench" or "skills" or "shiye","--write","--rotate-development-fixture"] => (args[0],true,true),
-    _ => throw new ArgumentException("Expected nothing, or: workbench|skills|shiye --write [--rotate-development-fixture]"),
+    ["workbench" or "skills" or "shiye" or "whiteboard","--write"] => (args[0],true,false),
+    ["workbench" or "skills" or "shiye" or "whiteboard","--write","--rotate-development-fixture"] => (args[0],true,true),
+    _ => throw new ArgumentException("Expected nothing, or: workbench|skills|shiye|whiteboard --write [--rotate-development-fixture]"),
 };
 if (which is null or "workbench") await WorkbenchAsync();
 if (which is null or "skills") await SkillLibraryAsync();
 if (which is null or "shiye") await ShiyeAsync();
+if (which is null or "whiteboard") await WhiteboardAsync();
 
 async Task WorkbenchAsync()
 {
@@ -77,6 +78,15 @@ async Task ShiyeAsync()
     await WorkerBundledAsync("shiye","apps/shiye",["shiye.css","provenance.js","shiye.js"],
         file,archive,"apps/retired-shiye-identities.json",project,wanted,
         [("/* @fragment-sanitizer.js */","web/fragment-sanitizer.js",WrapFragmentSanitizer)]);
+}
+
+async Task WhiteboardAsync()
+{
+    const string file = "apps/whiteboard-catalog.json", archive = "apps/whiteboard-program.zip";
+    const string project = "runtime/app-worker/Longe.Whiteboard.Worker/Longe.Whiteboard.Worker.csproj";
+    string[] wanted = ["Longe.AppWorker.dll","Longe.Whiteboard.Worker.dll"];
+    await WorkerBundledAsync("whiteboard","apps/whiteboard",["whiteboard.css","longe-bridge.js","whiteboard.js"],
+        file,archive,"apps/retired-whiteboard-identities.json",project,wanted);
 }
 
 static string WrapFragmentSanitizer(string esmSource)

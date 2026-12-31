@@ -1,0 +1,36 @@
+{
+  "packageId": "ai.longe.whiteboard",
+  "name": "思维白板",
+  "version": "1.0.0",
+  "kind": "bundle",
+  "entry": "index.html",
+  "contract": ">=1.0.0 <2.0.0",
+  "capabilities": [],
+  "provides": [
+    {
+      "interface": "longe.resource.read@1",
+      "operations": [
+        { "name": "listContainers", "effect": "read", "input": [], "output": ["containers"] },
+        { "name": "listItems", "effect": "read", "input": ["containerId"], "output": ["container", "items", "sensitivity"] },
+        { "name": "readContainer", "effect": "read", "input": ["containerId"], "output": ["container", "items", "digest", "sensitivity"] },
+        { "name": "readItem", "effect": "read", "input": ["containerId", "itemId", "start", "end"], "output": ["container", "item", "digest", "range", "totalLength", "nextStart", "sensitivity"] },
+        { "name": "search", "effect": "read", "input": ["containerId", "query", "cursor"], "output": ["container", "hits", "nextCursor", "sensitivity"] }
+      ]
+    }
+  ],
+  "worker": {
+    "entry": "Longe.Whiteboard.Worker.dll",
+    "operations": [
+      { "name": "state", "effect": "read", "input": [], "output": ["revision", "boards", "activeBoardId", "prefs", "refused", "detail"] },
+      { "name": "readBoard", "effect": "read", "input": ["boardId", "offset"], "output": ["revision", "board", "chunk", "offset", "total", "next", "refused", "detail"] },
+      { "name": "saveBoard", "effect": "write", "input": ["boardId", "name", "chunk", "offset", "total", "uploadId", "commit", "backup", "revision"], "output": ["revision", "uploadId", "board", "refused", "detail"] },
+      { "name": "createBoard", "effect": "write", "input": ["name", "revision"], "output": ["revision", "board", "refused", "detail"] },
+      { "name": "renameBoard", "effect": "write", "input": ["boardId", "name", "revision"], "output": ["revision", "board", "refused", "detail"] },
+      { "name": "deleteBoard", "effect": "write", "input": ["boardId", "revision"], "output": ["revision", "activeBoardId", "refused", "detail"] },
+      { "name": "setActive", "effect": "write", "input": ["boardId"], "output": ["revision", "activeBoardId", "refused", "detail"] },
+      { "name": "savePrefs", "effect": "write", "input": ["prefs"], "output": ["revision", "prefs", "refused", "detail"] },
+      { "name": "saveAsset", "effect": "write", "input": ["assetKey", "mime", "chunk", "offset", "total", "uploadId", "commit"], "output": ["uploadId", "assetKey", "bytes", "refused", "detail"] },
+      { "name": "readAsset", "effect": "read", "input": ["assetKey", "offset"], "output": ["assetKey", "mime", "chunk", "offset", "total", "next", "refused", "detail"] }
+    ]
+  }
+}

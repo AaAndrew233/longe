@@ -1,0 +1,905 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>思维白板 · Longe</title>
+  <style>/* @whiteboard.css */</style>
+  <style id="pdfDynamicPrintStyle"></style>
+  <script>document.documentElement.dataset.theme = window.Longe?.theme ?? 'light'</script>
+</head>
+<body>
+<div id="viewport">
+    <div id="world">
+      <div id="framesLayer"></div>
+      <svg id="edgesLayer">
+        <defs id="edgesDefs">
+          <marker id="arrowHeadPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#7C3AED" />
+          </marker>
+        </defs>
+        <g id="branchesGroup"></g>
+        <g id="edgesGroup"></g>
+      </svg>
+      <div id="selectionBounds" class="hidden" data-group-drag="1"><span class="sel-bounds-handle" data-group-drag="1" id="selBoundsLabel"><svg class="wb-ico" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/><polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></svg><span>拖动整组</span></span></div>
+      <div id="cardsLayer"></div>
+      <svg id="guidesLayer"></svg>
+    </div>
+  </div>
+
+  <input id="imgFileInput" type="file" accept="image/*" multiple class="hidden" onchange="handleImageFiles(event.target.files); event.target.value='';" />
+  <input id="anyFileInput" type="file" multiple class="hidden" onchange="handleAnyFiles(event.target.files); event.target.value='';" />
+
+  <!-- Top Bar -->
+  <div class="top-bar">
+    <div class="top-island">
+      <button type="button" id="outlineToggleBtn" class="tbtn" style="padding:4px 8px;" onclick="toggleOutlinePanel()" title="展开/收起左侧分区大纲目录"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="9" y1="4" x2="9" y2="20"/></svg><span>目录</span></button>
+      <div class="brand"><span class="brand-dot"></span> <span id="brandTitleText">思维白板</span></div>
+      <span class="top-sep hide-sm"></span>
+      <span class="stat-mini hide-sm" id="statsText" title="白板元素统计">0 项</span>
+      <button type="button" id="fsStatusBtn" class="fs-pill connected" onclick="handleFsPillClick()" title="切换、新建或管理 Longe 本地画板"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 3 3 8 12 13 21 8 12 3"/><polyline points="3 13 12 18 21 13"/><polyline points="3 17.5 12 22 21 17.5"/></svg><span>默认白板</span><svg class="wb-ico" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></button>
+    </div>
+    <div class="top-island">
+      <div class="top-search-wrap">
+        <input id="searchBox" class="search-box" type="text" placeholder="搜索定位..." onkeydown="if(event.key==='Enter') searchNext()" />
+        <button type="button" class="top-search-btn" onclick="searchNext()" title="定位下一个匹配项 (Enter)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg></button>
+      </div>
+      <div class="filter-pop-wrap">
+        <button type="button" id="filterToggleBtn" class="tbtn" onclick="toggleFilterPopover(event)" title="按状态、对接方或含问号卡片高亮筛选"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><polygon points="3 5 21 5 14 13.5 14 19.5 10 17.5 10 13.5 3 5"/></svg><span>筛选</span></button>
+        <div id="filterPopover" class="filter-popover hidden" onclick="event.stopPropagation()">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <strong style="font-size:13px;"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><polygon points="3 5 21 5 14 13.5 14 19.5 10 17.5 10 13.5 3 5"/></svg><span>筛选聚光灯</span></strong>
+            <span id="filterHitCount" style="font-size:11px; color:var(--muted); font-weight:700;">全部显示</span>
+          </div>
+          <div>
+            <div class="fp-sec-lbl"><span>按状态筛选</span></div>
+            <div id="filterStatusChips" class="fp-chips"></div>
+          </div>
+          <div>
+            <div class="fp-sec-lbl"><span>按对接方筛选</span></div>
+            <div id="filterOwnerChips" class="fp-chips"></div>
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap; font-size:11.5px; font-weight:700; color:var(--ink2);">
+            <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="filterOnlyQChk" onchange="setFilterOnlyQ(this.checked)" style="accent-color:#2563EB;" /> 仅看含问号卡片</label>
+            <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="filterOnlyUnlockedChk" onchange="setFilterOnlyUnlocked(this.checked)" style="accent-color:#2563EB;" /> 仅看未锁定</label>
+          </div>
+          <div style="display:flex; justify-content:space-between; gap:6px; padding-top:6px; border-top:1px solid var(--line);">
+            <button type="button" class="tbtn" onclick="clearFilterSpotlight()"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><polyline points="4 6 4 11 9 11"/><path d="M4.5 11A8 8 0 1 1 6.5 17.5"/></svg><span>清除筛选</span></button>
+            <button type="button" class="tbtn primary" onclick="focusFilteredItems()"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/></svg><span>聚焦命中项</span></button>
+          </div>
+        </div>
+      </div>
+      <button type="button" id="decisionDrawerBtn" class="tbtn" onclick="toggleDecisionDrawer()" title="打开待确认拍板清单，直接填写结论并翻绿归档"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="8.5 12.2 11 14.7 15.8 9.6"/></svg><span>拍板</span></button>
+      <button type="button" class="tbtn" onclick="startPresentation()" title="进入演示汇报模式，方向键按分区丝滑飞镜"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><polygon points="7 5 19 12 7 19 7 5"/></svg><span>演示</span></button>
+      <span class="top-sep hide-sm"></span>
+      <button type="button" id="manualSaveBtn" class="tbtn" onclick="manualSaveBoard()" title="立即保存到 Longe 本地档案并记录今日备份（Ctrl/Cmd + S）"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v12a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19V5.5A1.5 1.5 0 0 1 6.5 4z"/><polyline points="8 4 8 9 15 9 15 4"/><rect x="8.5" y="13.5" width="7" height="7" rx="0.8"/></svg><span>保存</span></button>
+      <div class="top-more-wrap">
+        <button type="button" id="topMoreBtn" class="tbtn" style="padding:5px 8px;" onclick="toggleTopMoreMenu(event)" title="更多操作：问句核对、导出、快捷键与画板管理"><svg class="wb-ico" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg></button>
+        <div id="topMoreMenu" class="top-more-menu hidden" onclick="event.stopPropagation()">
+          <div class="top-menu-sec">审阅与核对</div>
+          <button type="button" id="qhlToggleBtn" class="top-menu-item qhl-on" onclick="toggleQuestionHighlight()" title="开关带问号句子的自动高亮"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.4a2.6 2.6 0 0 1 5 .9c0 1.7-2.5 2.2-2.5 3.7"/><circle cx="12" cy="17.2" r="0.6" fill="currentColor" stroke="none"/></svg><span>问句自动高亮</span><span class="top-menu-meta"><span id="qhlStateTxt">开</span> · <span id="qhlCount">0</span></span></button>
+          <button type="button" class="top-menu-item" onclick="closeTopMoreMenu(); jumpNextQuestion()" title="跳到下一个带问号的待确认项 (Q)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><polygon points="6 5 15 12 6 19 6 5"/><line x1="18" y1="5" x2="18" y2="19"/></svg><span>核对下一个问句</span><span class="top-menu-meta">Q</span></button>
+          <div class="top-menu-sep"></div>
+          <div class="top-menu-sec">导出与同步</div>
+          <button type="button" class="top-menu-item" onclick="closeTopMoreMenu(); exportMarkdown()"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/></svg><span>复制 Markdown</span></button>
+          <button type="button" class="top-menu-item" onclick="closeTopMoreMenu(); openPdfExportModal('auto')"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h8l4 4V20a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 20V5A1.5 1.5 0 0 1 6.5 3.5z"/><polyline points="14 3.5 14 8 18 8"/><line x1="8.5" y1="12" x2="15.5" y2="12"/><line x1="8.5" y1="15.5" x2="13.5" y2="15.5"/></svg><span>导出画布为 PDF</span></button>
+          <button type="button" class="top-menu-item" onclick="closeTopMoreMenu(); exportJson()"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V16"/><polyline points="8 11 12 15 16 11"/><line x1="12" y1="4" x2="12" y2="15"/></svg><span>导出 JSON 备份</span></button>
+          <label class="top-menu-item" style="cursor:pointer;"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V16"/><polyline points="8 9 12 5 16 9"/><line x1="12" y1="5" x2="12" y2="15"/></svg><span>导入 JSON 备份</span><input type="file" accept=".json" class="hidden" onchange="closeTopMoreMenu(); importJson(event)" /></label>
+          <button type="button" id="manualPullBtn" class="top-menu-item" onclick="closeTopMoreMenu(); manualPullFromDisk()"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.4"/><polyline points="4 4 4.8 7.8 8.6 7"/><path d="M4 13a8 8 0 0 0 14.6 4.4"/><polyline points="20 20 19.2 16.2 15.4 17"/></svg><span>从本地档案刷新</span></button>
+          <div class="top-menu-sep"></div>
+          <div class="top-menu-sec">画板与帮助</div>
+          <button type="button" class="top-menu-item" onclick="closeTopMoreMenu(); openWorkspaceModal()"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 3 3 8 12 13 21 8 12 3"/><polyline points="3 13 12 18 21 13"/><polyline points="3 17.5 12 22 21 17.5"/></svg><span>切换 / 管理多个画板</span></button>
+          <button type="button" class="top-menu-item" onclick="closeTopMoreMenu(); syncAllCardColorsToStatus(true)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="15.8" cy="10.5" r="1" fill="currentColor" stroke="none"/><path d="M13 15.5a2 2 0 1 1 3.2 1.6"/></svg><span>全部按状态同步色</span></button>
+          <button type="button" class="top-menu-item" onclick="closeTopMoreMenu(); openHelpModal()"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.2"/><line x1="6.5" y1="10" x2="6.51" y2="10"/><line x1="10" y1="10" x2="10.01" y2="10"/><line x1="13.5" y1="10" x2="13.51" y2="10"/><line x1="17" y1="10" x2="17.01" y2="10"/><line x1="7.5" y1="14" x2="16.5" y2="14"/></svg><span>快捷键与操作说明</span><span class="top-menu-meta">?</span></button>
+          <div class="top-menu-sep"></div>
+          <button type="button" class="top-menu-item danger" onclick="closeTopMoreMenu(); resetBoard()"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><polyline points="4 6 4 11 9 11"/><path d="M4.5 11A8 8 0 1 1 6.5 17.5"/></svg><span>恢复初始白板</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="marqueeBox" class="hidden"></div>
+
+  <div id="connectBanner" class="connect-banner hidden">
+    <span id="connectHint">连线模式：点击起点元素</span>
+    <button class="tbtn" style="padding:3px 9px; font-size:11px;" onclick="setTool('select')">退出</button>
+  </div>
+
+  <div id="syncAlertBar" class="sync-alert-bar hidden" role="status" aria-live="polite"></div>
+
+  <div id="multiBar" class="multi-bar hidden">
+    <span id="multiCount">已选中 0 项</span>
+    <select id="multiFrameSel" class="mb-sel" onchange="batchAssignFrame(this.value); this.value='';" title="将选中卡片批量归入分区">
+      <option value="">归入分区...</option>
+    </select>
+    <div class="mb-align-wrap">
+      <button class="mb-btn" onclick="toggleAlignPop(event)" title="对齐、等距分布与一键网格整理"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="4" x2="4" y2="20"/><rect x="8" y="6" width="12" height="4" rx="1.2"/><rect x="8" y="14" width="8" height="4" rx="1.2"/></svg><span>排版</span><svg class="wb-ico" width="11" height="11" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></button>
+      <div id="mbAlignPop" class="mb-align-pop hidden" onclick="event.stopPropagation()">
+        <button class="mb-align-btn" onclick="alignSelected('left')"><span>⫷</span><span>左对齐</span></button>
+        <button class="mb-align-btn" onclick="alignSelected('cx')"><span>⫶</span><span>水平居中</span></button>
+        <button class="mb-align-btn" onclick="alignSelected('right')"><span>⫸</span><span>右对齐</span></button>
+        <button class="mb-align-btn" onclick="alignSelected('top')"><span>⊤</span><span>顶对齐</span></button>
+        <button class="mb-align-btn" onclick="alignSelected('cy')"><span>⊟</span><span>垂直居中</span></button>
+        <button class="mb-align-btn" onclick="alignSelected('bottom')"><span>⊥</span><span>底对齐</span></button>
+        <button class="mb-align-btn" onclick="distributeSelected('h')"><span>⫼</span><span>水平等距</span></button>
+        <button class="mb-align-btn" onclick="distributeSelected('v')"><span>☰</span><span>垂直等距</span></button>
+        <button class="mb-align-btn" onclick="tidyGridSelected()"><span>⊞</span><span>网格整理</span></button>
+      </div>
+    </div>
+    <button id="multiLockBtn" class="mb-btn" onclick="toggleSelectedLock()" title="锁定/解锁选中元素，锁定后防误拖误删"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span>锁定</span></button>
+    <button class="mb-btn" onclick="openPdfExportModal('selection')" title="直接按当前白板样式将框选内容导出为可复制文字的 PDF"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h8l4 4V20a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 20V5A1.5 1.5 0 0 1 6.5 3.5z"/><polyline points="14 3.5 14 8 18 8"/><line x1="8.5" y1="12" x2="15.5" y2="12"/><line x1="8.5" y1="15.5" x2="13.5" y2="15.5"/></svg><span>导出 PDF</span></button>
+    <button class="mb-btn" onclick="duplicateSelectedItems()" title="批量复制 (Cmd/Ctrl+D)"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/></svg><span>复制</span></button>
+    <button class="mb-btn danger" onclick="deleteSelectedItems()" title="批量删除 (Delete/Backspace)"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><polyline points="4 6.5 20 6.5"/><path d="M9 6.5V4.8A1.3 1.3 0 0 1 10.3 3.5h3.4A1.3 1.3 0 0 1 15 4.8v1.7"/><path d="M6.5 6.5l.8 12.2A1.8 1.8 0 0 0 9.1 20.5h5.8a1.8 1.8 0 0 0 1.8-1.8l.8-12.2"/></svg><span>删除</span></button>
+    <button class="mb-btn" onclick="clearSelection(true)">✕</button>
+  </div>
+
+  <!-- Left Collapsible Outline Panel -->
+  <aside id="outlinePanel" class="outline-panel hidden">
+    <div class="outline-hd">
+      <strong style="font-size:13px;"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="9" y1="4" x2="9" y2="20"/></svg><span>分区大纲目录</span></strong>
+      <div style="display:flex; gap:4px; align-items:center;">
+        <button type="button" class="tiny-btn" onclick="expandAllOutline(true)" title="全部展开">展开</button>
+        <button type="button" class="tiny-btn" onclick="expandAllOutline(false)" title="全部收起">收起</button>
+        <button type="button" class="tiny-btn" onclick="toggleOutlinePanel(false)">✕</button>
+      </div>
+    </div>
+    <div style="padding:7px 8px 4px;">
+      <input id="outlineSearch" class="outline-search" type="text" placeholder="快速过滤分区或标题..." oninput="renderOutline()" />
+    </div>
+    <div id="outlineBody" class="outline-body"></div>
+  </aside>
+
+  <!-- Right Decision / Sign-off Drawer -->
+  <aside id="decisionDrawer" class="decision-drawer hidden">
+    <div class="dec-hd">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+        <strong style="font-size:14px;"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="8.5 12.2 11 14.7 15.8 9.6"/></svg><span>拍板确认清单</span></strong>
+        <button type="button" class="tbtn" style="padding:3px 8px;" onclick="toggleDecisionDrawer(false)">✕</button>
+      </div>
+      <div class="dec-tabs">
+        <button type="button" class="dec-tab active" data-dtab="open" onclick="setDecisionTab('open')">待确认 <span id="decCntOpen">0</span></button>
+        <button type="button" class="dec-tab" data-dtab="q" onclick="setDecisionTab('q')">含问号 <span id="decCntQ">0</span></button>
+        <button type="button" class="dec-tab" data-dtab="confirmed" onclick="setDecisionTab('confirmed')">已拍板 <span id="decCntConf">0</span></button>
+      </div>
+      <div style="display:flex; gap:6px;">
+        <input id="decSearch" class="outline-search" type="text" placeholder="搜标题/对接方/问题..." oninput="renderDecisionDrawer()" />
+        <select id="decOwnerSel" class="outline-search" style="width:110px; flex-shrink:0;" onchange="renderDecisionDrawer()">
+          <option value="">全部对接方</option>
+        </select>
+      </div>
+    </div>
+    <div id="decisionBody" class="dec-body"></div>
+    <div class="dec-foot">
+      <span id="decFootHint" style="font-size:11px; color:var(--muted); font-weight:700;">点击卡片可定位画布</span>
+      <button type="button" class="tbtn primary" onclick="copyConfirmedDecisionsMd()"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/></svg><span>复制已拍板汇总</span></button>
+    </div>
+  </aside>
+
+  <!-- Bottom-Right Minimap -->
+  <div id="minimapBox" class="minimap-box">
+    <div id="minimapHoverTip" class="minimap-tip hidden"></div>
+    <div class="minimap-hd">
+      <span style="cursor:pointer; white-space:nowrap;" onclick="toggleMinimap()"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><polygon points="3.5 6 9 4 15 6.5 20.5 4.5 20.5 18 15 20 9 17.5 3.5 19.5 3.5 6"/><line x1="9" y1="4" x2="9" y2="17.5"/><line x1="15" y1="6.5" x2="15" y2="20"/></svg><span>缩略图</span></span>
+      <button type="button" class="tiny-btn" style="padding:0 5px; font-size:10px;" onclick="toggleMinimap()" id="minimapToggleBtn" title="展开/收起缩略图">−</button>
+    </div>
+    <canvas id="minimapCanvas" width="280" height="420"></canvas>
+  </div>
+
+  <!-- Presentation Mode HUD -->
+  <div id="presentRoutePop" class="present-route-pop hidden"></div>
+  <div id="presentHud" class="present-hud hidden">
+    <button type="button" class="pr-btn" onclick="presentStep(-1)" title="上一页 (←)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg></button>
+    <button type="button" id="presentTitleBtn" class="pr-title-btn" onclick="togglePresentRoutePop()" title="点击查看或调整汇报顺序">1 / 1</button>
+    <button type="button" class="pr-btn" onclick="presentStep(1)" title="下一页 (→ / Space)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></button>
+    <button type="button" class="pr-btn" onclick="togglePresentFullscreen()" title="全屏演示"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9"/><path d="M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9"/><path d="M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15"/><path d="M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/></svg><span>全屏</span></button>
+    <button type="button" class="pr-btn primary" onclick="exitPresentation()" title="退出回到编辑 (Esc)">退出演示</button>
+  </div>
+
+  <!-- Bottom Floating Dock -->
+  <div class="dock">
+    <button id="toolSelect" class="dock-btn active" onclick="setTool('select')" title="选择/拖拽/双击直接编辑 (V)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 4.2l12.8 6.4-5.4 1.7-2.2 5.4z"/></svg><span>选择</span></button>
+    <button id="toolMarquee" class="dock-btn" onclick="setTool('marquee')" title="拉框多选卡片批量删除或移动 (M，或按住 Shift 拖空白)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3.5H4a1 1 0 0 0-1 1v1"/><path d="M19 3.5h1a1 1 0 0 1 1 1v1"/><path d="M3 18.5v1a1 1 0 0 0 1 1h1"/><path d="M21 18.5v1a1 1 0 0 1-1 1h-1"/><line x1="9" y1="3.5" x2="15" y2="3.5"/><line x1="9" y1="20.5" x2="15" y2="20.5"/><line x1="3" y1="9.5" x2="3" y2="14.5"/><line x1="21" y1="9.5" x2="21" y2="14.5"/></svg><span>框选</span></button>
+    <button id="toolHand" class="dock-btn" onclick="setTool('hand')" title="平移画布 (H)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 12.5V8.5a1.5 1.5 0 0 0-3 0V6.5a1.5 1.5 0 0 0-3 0V5.5a1.5 1.5 0 0 0-3 0v7l-1.5-1.5a1.5 1.5 0 0 0-2.1 2.1l3.6 4.4A5 5 0 0 0 12.8 20H14a4.5 4.5 0 0 0 4-4.5v-3z"/></svg><span>抓手</span></button>
+    <div class="dock-sep"></div>
+    <button class="dock-btn" onclick="addFreeCardAtCenter()" title="新增自由卡片，正文支持 Markdown (N)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><line x1="3.5" y1="9.5" x2="20.5" y2="9.5"/><line x1="7.5" y1="13.5" x2="14.5" y2="13.5"/></svg><span>卡片</span></button>
+    <button class="dock-btn" onclick="addNoteBoxAtCenter()" title="新增纯 Markdown 文本框 (P)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><line x1="4.5" y1="6.5" x2="19.5" y2="6.5"/><line x1="4.5" y1="11.5" x2="16.5" y2="11.5"/><line x1="4.5" y1="16.5" x2="13" y2="16.5"/></svg><span>纯文本</span></button>
+    <button class="dock-btn" onclick="addTextMarkerAtCenter()" title="新增醒目模块横幅 / 章节大标题 / 提示条 (T)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><line x1="7" y1="10" x2="17" y2="10"/><line x1="7" y1="14" x2="13" y2="14"/></svg><span>横幅</span></button>
+    <button class="dock-btn" onclick="addTableAtCenter()" title="新增可直接在单元格编辑的表格卡片 (B)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><line x1="3.5" y1="9.5" x2="20.5" y2="9.5"/><line x1="3.5" y1="14.5" x2="20.5" y2="14.5"/><line x1="10" y1="9.5" x2="10" y2="19.5"/></svg><span>表格</span></button>
+    <button class="dock-btn" onclick="addFlowNodeAtCenter()" title="新增流程图节点：起止/步骤/菱形判断/异常，支持四向一键延伸箭头 (G)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="6.5" height="5.5" rx="1.5"/><rect x="14.5" y="14.5" width="6.5" height="5.5" rx="1.5"/><path d="M9.5 6.8H14a2 2 0 0 1 2 2v5.7"/><polyline points="13.8 12.4 16 14.6 18.2 12.4"/></svg><span>流程图</span></button>
+    <button class="dock-btn" onclick="addChildToSelected()" title="给选中节点添加导图分支 (Tab)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 4 6 14 18 14"/><polyline points="14 10 18 14 14 18"/></svg><span>子节点</span></button>
+    <button class="dock-btn" onclick="addNewMindRoot()" title="新建一棵思维导图"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="9" width="6" height="6" rx="1.5"/><rect x="15.5" y="4" width="5.5" height="4.5" rx="1.2"/><rect x="15.5" y="15.5" width="5.5" height="4.5" rx="1.2"/><path d="M9 12h3.5M12.5 12c1.2 0 1.2-5.8 3-5.8M12.5 12c1.2 0 1.2 5.8 3 5.8"/></svg><span>导图</span></button>
+    <button class="dock-btn" onclick="addGanttAtCenter()" title="在白板上新增一个可拖拽甘特进度图"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="4.5" x2="4" y2="19.5"/><rect x="7" y="6" width="9" height="3" rx="1.2"/><rect x="10" y="11" width="10" height="3" rx="1.2"/><rect x="7.5" y="16" width="6.5" height="3" rx="1.2"/></svg><span>甘特图</span></button>
+    <button class="dock-btn" onclick="addTimelineAtCenter()" title="新增项目里程碑时间线，支持横向/纵向切换与对齐 (X)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"/><circle cx="6.5" cy="12" r="2.2" fill="#FFFFFF"/><circle cx="12.5" cy="12" r="2.2" fill="#FFFFFF"/><circle cx="18.5" cy="12" r="2.2" fill="#FFFFFF"/></svg><span>时间线</span></button>
+    <button class="dock-btn" onclick="addTodoListAtCenter()" title="新增独立待办清单组件：支持优先级、责任人、截止超期提醒与进度条 (K)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><polyline points="7.5 11.8 9.6 14 13.4 9.6"/><line x1="15.5" y1="12" x2="17.5" y2="12"/></svg><span>待办</span></button>
+    <button class="dock-btn" onclick="document.getElementById('imgFileInput').click()" title="上传图片或直接 Cmd/Ctrl+V 粘贴截图"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.2"/><circle cx="8.8" cy="9.5" r="1.4"/><path d="M4.5 17l4.8-4.6 3.5 3.4 2.7-2.6 4 3.8"/></svg><span>图片</span></button>
+    <button class="dock-btn" onclick="document.getElementById('anyFileInput').click()" title="上传 PDF/Word/Excel/PPT/MD/HTML/ZIP 等任意项目文件（也支持直接拖进画布）"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 11.2l-8.4 8.4a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.6 1.6 0 0 1-2.3-2.3l7.8-7.8"/></svg><span>文件</span></button>
+    <button class="dock-btn" onclick="addFrameAtCenter()" title="新增分组框 (F)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5V5.5A1.5 1.5 0 0 1 5.5 4H10l1.5 2h7A1.5 1.5 0 0 1 20 7.5V18.5A1.5 1.5 0 0 1 18.5 20h-13A1.5 1.5 0 0 1 4 18.5z" stroke-dasharray="3.5 2"/></svg><span>分组框</span></button>
+    <button id="toolConnect" class="dock-btn" onclick="setTool('connect')" title="给任意元素拉连线 (L)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17c2.5-6 11.5-4 14-10"/><polyline points="15 7 19 7 19 11"/><circle cx="5" cy="17" r="1.8"/></svg><span>连线</span></button>
+    <div class="dock-sep"></div>
+    <button class="dock-btn" onclick="autoLayoutAllMindMaps(true)" title="一键理齐思维导图"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.6 4.9 4.9 1.6-4.9 1.6L12 16.5l-1.6-4.9L5.5 10l4.9-1.6z"/><path d="M18.5 15l.7 2.1 2.1.7-2.1.7-.7 2.1-.7-2.1-2.1-.7 2.1-.7z"/></svg><span>理齐导图</span></button>
+    <button id="undoBtn" class="dock-btn" onclick="undo()" title="撤销上一步 (Cmd/Ctrl+Z · 最多 100 步)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 7 4 11.5 9 16"/><path d="M4.5 11.5H15a5 5 0 0 1 0 10h-2"/></svg><span>撤销</span><span id="undoCnt" class="dock-cnt hidden">0</span></button>
+    <button id="redoBtn" class="dock-btn" onclick="redo()" title="重做下一步 (Cmd/Ctrl+Shift+Z)"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 7 20 11.5 15 16"/><path d="M19.5 11.5H9a5 5 0 0 0 0 10h2"/></svg><span>重做</span><span id="redoCnt" class="dock-cnt hidden">0</span></button>
+    <button class="dock-btn" onclick="fitView()" title="适配全图"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9"/><path d="M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9"/><path d="M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15"/><path d="M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/></svg><span>全图</span></button>
+  </div>
+
+  <div class="zoom-hud">
+    <button onclick="zoomStep(-0.15)">−</button>
+    <span id="zoomPct" class="zoom-pct" onclick="resetZoom()">100%</span>
+    <button onclick="zoomStep(0.15)">+</button>
+  </div>
+
+  <!-- Card Edit Modal -->
+  <div id="cardModal" class="backdrop hidden" onclick="if(event.target===this) closeCardModal()">
+    <div class="modal">
+      <div class="modal-hd"><strong style="font-size:16px;">编辑卡片 / 节点详情</strong><button class="tbtn" style="padding:3px 8px;" onclick="closeCardModal()">✕</button></div>
+      <form onsubmit="submitCardModal(event)" style="display:flex; flex-direction:column; gap:11px;">
+        <input type="hidden" id="cmId" />
+        <div class="field"><label>标题 *</label><input id="cmTitle" required type="text" /></div>
+        <div class="f-row">
+          <div class="field">
+            <label>状态</label>
+            <select id="cmStatus" onchange="syncCardColorWithStatus(this.value)">
+              <option value="idea">想法草稿</option><option value="open">待确认</option>
+              <option value="discussing">讨论中</option><option value="confirmed">已确认</option>
+              <option value="code">源码核实</option><option value="img">贴图</option>
+            </select>
+          </div>
+          <div class="field"><label>对接 / 责任人</label><input id="cmOwner" type="text" placeholder="如：线下业务 / 财务 / 后端" /></div>
+        </div>
+        <div class="f-row">
+          <div class="field"><label>挂接父节点（并入思维导图）</label><select id="cmParent"></select></div>
+          <div class="field"><label>所属分区（拖入框自动归属）</label><select id="cmFrame"></select></div>
+        </div>
+        <div class="f-row hidden" id="cmUploadRow">
+          <div class="field"><label>上传人（保存后记为默认上传人）</label><input id="cmUploadedBy" type="text" placeholder="如：产品 / 研发 / 设计" /></div>
+          <div class="field"><label>上传时间</label><input id="cmUploadedAt" type="text" placeholder="YYYY-MM-DD HH:mm" /></div>
+        </div>
+        <div class="field"><label>详细说明（支持 Markdown：**加粗**、- 列表、- [ ] 待办、`代码`、> 引用）</label><textarea id="cmBody" rows="5"></textarea></div>
+        <div class="field" id="cmColorWrap">
+          <label style="display:flex; justify-content:space-between; align-items:center;">
+            <span>卡片 / 节点颜色（切换状态自动匹配默认色，也可手动改）</span>
+            <button type="button" class="tbtn" style="padding:2px 7px; font-size:11px;" onclick="syncCardColorWithStatus(document.getElementById('cmStatus').value)">恢复状态默认色</button>
+            <button type="button" class="tbtn" style="padding:2px 7px; font-size:11px;" onclick="closeCardModal(); syncAllCardColorsToStatus(true);" title="一键把白板中所有普通卡片都按各自状态重置为默认配色">全部卡片按状态同步</button>
+          </label>
+          <div id="cp-card"></div>
+        </div>
+        <div class="modal-ft">
+          <button type="button" class="tbtn" style="color:var(--red); border-color:#FECACA;" onclick="deleteModalCard()">删除</button>
+          <button type="button" class="tbtn" onclick="duplicateModalCard()" title="复制一张同样式卡片 (Cmd/Ctrl+D)">复制</button>
+          <div style="display:flex; gap:8px; margin-left:auto;"><button type="button" class="tbtn" onclick="closeCardModal()">取消</button><button type="submit" class="tbtn primary">保存</button></div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Gantt Task Edit Modal -->
+  <div id="ganttTaskModal" class="backdrop hidden" onclick="if(event.target===this) closeGanttTaskModal()">
+    <div class="modal" style="max-width:460px;">
+      <div class="modal-hd"><strong id="gtmHeading" style="font-size:15.5px;">编辑进度任务</strong><button class="tbtn" style="padding:3px 8px;" onclick="closeGanttTaskModal()">✕</button></div>
+      <form onsubmit="submitGanttTask(event)" style="display:flex; flex-direction:column; gap:11px;">
+        <input type="hidden" id="gtmGanttId" />
+        <input type="hidden" id="gtmTaskId" />
+        <div class="field"><label>任务 / 里程碑名称 *</label><input id="gtmName" required type="text" placeholder="如：财务结算规则冻结" /></div>
+        <div class="f-row">
+          <div class="field"><label>开始日期 *</label><input id="gtmStart" required type="date" /></div>
+          <div class="field"><label>结束日期 *</label><input id="gtmEnd" required type="date" /></div>
+        </div>
+        <div class="f-row">
+          <div class="field"><label>负责人</label><input id="gtmOwner" type="text" placeholder="如：负责人 / 协作方" /></div>
+          <div class="field">
+            <label>状态标签</label>
+            <select id="gtmStatus" onchange="syncGanttStatusColor(this.value)">
+              <option value="todo">⬜ 规划中</option>
+              <option value="doing">进行中</option>
+              <option value="done">已完成</option>
+              <option value="risk">重点卡点 / 风险</option>
+              <option value="purple">专项里程碑</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>进度条颜色（支持自定义色彩板）</label>
+          <div id="cp-gantt-task"></div>
+        </div>
+        <div class="field">
+          <label style="display:flex; justify-content:space-between;"><span>完成进度</span><span id="gtmPctLabel" style="color:var(--blue);">0%</span></label>
+          <input id="gtmPct" type="range" min="0" max="100" step="5" value="0" oninput="document.getElementById('gtmPctLabel').textContent=this.value+'%'" style="padding:0; accent-color:var(--blue);" />
+        </div>
+        <div class="modal-ft">
+          <button type="button" id="gtmDelBtn" class="tbtn" style="color:var(--red); border-color:#FECACA;" onclick="deleteGanttTask()">删除</button>
+          <div id="gtmOrderBtns" style="display:flex; gap:4px;">
+            <button type="button" class="tbtn" style="padding:5px 8px;" onclick="moveGanttTask(-1)" title="上移一行">↑</button>
+            <button type="button" class="tbtn" style="padding:5px 8px;" onclick="moveGanttTask(1)" title="下移一行">↓</button>
+          </div>
+          <div style="display:flex; gap:8px; margin-left:auto;"><button type="button" class="tbtn" onclick="closeGanttTaskModal()">取消</button><button type="submit" class="tbtn primary">保存任务</button></div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Table Settings & Paste Modal -->
+  <div id="tableModal" class="backdrop hidden" onclick="if(event.target===this) closeTableModal()">
+    <div class="modal" style="max-width:480px;">
+      <div class="modal-hd"><strong style="font-size:15.5px;"><svg class="wb-ico" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><line x1="3.5" y1="9.5" x2="20.5" y2="9.5"/><line x1="3.5" y1="14.5" x2="20.5" y2="14.5"/><line x1="10" y1="9.5" x2="10" y2="19.5"/></svg><span>表格卡片设置与快速导入</span></strong><button class="tbtn" style="padding:3px 8px;" onclick="closeTableModal()">✕</button></div>
+      <form onsubmit="submitTableModal(event)" style="display:flex; flex-direction:column; gap:11px;">
+        <input type="hidden" id="tbmId" />
+        <div class="f-row">
+          <div class="field"><label>表格标题 *</label><input id="tbmTitle" required type="text" /></div>
+          <div class="field"><label>所属分区</label><select id="tbmFrame"></select></div>
+        </div>
+        <div class="field"><label>副标题 / 说明（可空）</label><input id="tbmSub" type="text" /></div>
+        <div class="field"><label>标题栏主题色（自定义色彩板）</label><div id="cp-table"></div></div>
+        <div class="field">
+          <label>一键粘贴导入（支持直接从 Excel / 飞书表格 / Markdown 表格粘贴）</label>
+          <textarea id="tbmPaste" rows="4" placeholder="直接 Ctrl/Cmd+V 贴入多行表格内容，再点下方「解析并覆盖表格」即可..."></textarea>
+          <div style="display:flex; justify-content:flex-end; margin-top:4px;">
+            <button type="button" class="tbtn" onclick="importPasteIntoTable()"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/></svg><span>解析并覆盖表格</span></button>
+          </div>
+        </div>
+        <div class="modal-ft">
+          <button type="button" class="tbtn" style="color:var(--red); border-color:#FECACA;" onclick="deleteModalTable()">删除表格</button>
+          <button type="button" class="tbtn" onclick="duplicateModalTable()">复制</button>
+          <div style="display:flex; gap:8px; margin-left:auto;"><button type="button" class="tbtn" onclick="closeTableModal()">取消</button><button type="submit" class="tbtn primary">保存</button></div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Gantt Header Edit Modal -->
+  <div id="ganttHeadModal" class="backdrop hidden" onclick="if(event.target===this) closeGanttHeadModal()">
+    <div class="modal" style="max-width:420px;">
+      <div class="modal-hd"><strong style="font-size:15.5px;">甘特图设置</strong><button class="tbtn" style="padding:3px 8px;" onclick="closeGanttHeadModal()">✕</button></div>
+      <form onsubmit="submitGanttHead(event)" style="display:flex; flex-direction:column; gap:11px;">
+        <input type="hidden" id="ghmId" />
+        <div class="field"><label>甘特图标题 *</label><input id="ghmTitle" required type="text" /></div>
+        <div class="field"><label>副标题 / 说明</label><input id="ghmSub" type="text" /></div>
+        <div class="field"><label>标题栏主题色（支持自定义色彩板）</label><div id="cp-gantt-head"></div></div>
+        <div class="modal-ft">
+          <button type="button" class="tbtn" style="color:var(--red); border-color:#FECACA;" onclick="deleteGanttCard()">删除整个甘特图</button>
+          <div style="display:flex; gap:8px; margin-left:auto;"><button type="button" class="tbtn" onclick="closeGanttHeadModal()">取消</button><button type="submit" class="tbtn primary">保存</button></div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Frame Modal -->
+  <div id="frameModal" class="backdrop hidden" onclick="if(event.target===this) closeFrameModal()">
+    <div class="modal" style="max-width:440px;">
+      <div class="modal-hd"><strong style="font-size:15.5px;">编辑分组框</strong><button class="tbtn" style="padding:3px 8px;" onclick="closeFrameModal()">✕</button></div>
+      <form onsubmit="submitFrameModal(event)" style="display:flex; flex-direction:column; gap:11px;">
+        <input type="hidden" id="fmId" />
+        <div class="f-row">
+          <div class="field"><label>分区编号 / 短徽章（可选）</label><input id="fmBadge" type="text" maxlength="12" placeholder="如：01 / 主流程 / 红线" /></div>
+          <div class="field"><label>标题 *</label><input id="fmTitle" required type="text" /></div>
+        </div>
+        <div class="chip-row" style="margin-top:-6px;">
+          <button type="button" class="quick-chip" onclick="document.getElementById('fmBadge').value='01'">01</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('fmBadge').value='02'">02</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('fmBadge').value='03'">03</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('fmBadge').value='主流程'">主流程</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('fmBadge').value='异常分支'">异常分支</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('fmBadge').value='红线'">红线</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('fmBadge').value=''">清空</button>
+        </div>
+        <div class="field"><label>说明</label><input id="fmSub" type="text" /></div>
+        <div class="field"><label>分组框颜色（支持自定义色彩板）</label><div id="cp-frame"></div></div>
+        <div class="modal-ft">
+          <button type="button" class="tbtn" style="color:var(--red); border-color:#FECACA;" onclick="deleteModalFrame()">删除框体</button>
+          <div style="display:flex; gap:8px; margin-left:auto;"><button type="button" class="tbtn" onclick="closeFrameModal()">取消</button><button type="submit" class="tbtn primary">保存</button></div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Pure Markdown Text Box Modal -->
+  <div id="noteModal" class="backdrop hidden" onclick="if(event.target===this) closeNoteModal()">
+    <div class="modal" style="max-width:520px;">
+      <div class="modal-hd"><strong style="font-size:15.5px;"><svg class="wb-ico" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h8l4 4V20a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 20V5A1.5 1.5 0 0 1 6.5 3.5z"/><polyline points="14 3.5 14 8 18 8"/><line x1="8.5" y1="12" x2="15.5" y2="12"/><line x1="8.5" y1="15.5" x2="13.5" y2="15.5"/></svg><span>编辑纯 Markdown 文本框</span></strong><button class="tbtn" style="padding:3px 8px;" onclick="closeNoteModal()">✕</button></div>
+      <form onsubmit="submitNoteModal(event)" style="display:flex; flex-direction:column; gap:11px;">
+        <input type="hidden" id="nmId" />
+        <div class="f-row">
+          <div class="field">
+            <label>字号大小</label>
+            <div class="seg-group" id="nmSizeGroup">
+              <button type="button" class="seg-btn" style="min-width:44px;padding:5px 4px;" data-nsize="sm" onclick="pickNoteSize('sm')">S</button>
+              <button type="button" class="seg-btn" style="min-width:44px;padding:5px 4px;" data-nsize="md" onclick="pickNoteSize('md')">M</button>
+              <button type="button" class="seg-btn" style="min-width:44px;padding:5px 4px;" data-nsize="lg" onclick="pickNoteSize('lg')">L</button>
+              <button type="button" class="seg-btn" style="min-width:44px;padding:5px 4px;" data-nsize="xl" onclick="pickNoteSize('xl')">XL</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>背景底板</label>
+            <div class="seg-group" id="nmBgGroup">
+              <button type="button" class="seg-btn" data-nbg="transparent" onclick="pickNoteBg('transparent')">透明无框</button>
+              <button type="button" class="seg-btn" data-nbg="soft" onclick="pickNoteBg('soft')">浅色底板</button>
+            </div>
+          </div>
+        </div>
+        <div class="field"><label>所属分区</label><select id="nmFrame"></select></div>
+        <div class="field">
+          <label>Markdown 内容（支持 # 标题、**加粗**、==高亮==、- 列表、- [ ] 勾选、> 引用、`代码`）</label>
+          <textarea id="nmBody" rows="7" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12.5px;" placeholder="## 说明标题&#10;- **重点规则**：...&#10;- [ ] 待办确认项"></textarea>
+        </div>
+        <div class="field"><label>文字主题色（自定义色彩板）</label><div id="cp-note"></div></div>
+        <div class="modal-ft">
+          <button type="button" class="tbtn" style="color:var(--red); border-color:#FECACA;" onclick="deleteModalNote()">删除</button>
+          <button type="button" class="tbtn" onclick="duplicateModalNote()">复制</button>
+          <div style="display:flex; gap:8px; margin-left:auto;"><button type="button" class="tbtn" onclick="closeNoteModal()">取消</button><button type="submit" class="tbtn primary">保存</button></div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Text / Banner / Callout Modal -->
+  <div id="textModal" class="backdrop hidden" onclick="if(event.target===this) closeTextModal()">
+    <div class="modal" style="max-width:480px;">
+      <div class="modal-hd"><strong style="font-size:15.5px;"><svg class="wb-ico" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><line x1="7" y1="10" x2="17" y2="10"/><line x1="7" y1="14" x2="13" y2="14"/></svg><span>编辑模块横幅 / 结构标识</span></strong><button class="tbtn" style="padding:3px 8px;" onclick="closeTextModal()">✕</button></div>
+      <form onsubmit="submitTextModal(event)" style="display:flex; flex-direction:column; gap:11px;">
+        <input type="hidden" id="tmId" />
+        <div class="field">
+          <label>展示形态</label>
+          <div class="seg-group" id="tmStyleGroup">
+            <button type="button" class="seg-btn" data-tstyle="banner" onclick="pickTextStyle('banner')"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><line x1="7" y1="10" x2="17" y2="10"/><line x1="7" y1="14" x2="13" y2="14"/></svg><span>实色横幅</span></button>
+            <button type="button" class="seg-btn" data-tstyle="header" onclick="pickTextStyle('header')"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><line x1="5" y1="6" x2="5" y2="18"/><line x1="13" y1="6" x2="13" y2="18"/><line x1="5" y1="12" x2="13" y2="12"/><line x1="17" y1="18" x2="20" y2="18"/></svg><span>章节大标题</span></button>
+            <button type="button" class="seg-btn" data-tstyle="callout" onclick="pickTextStyle('callout')"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.2"/><line x1="7.5" y1="5" x2="7.5" y2="19"/><line x1="11" y1="10" x2="17" y2="10"/><line x1="11" y1="14" x2="15.5" y2="14"/></svg><span>醒目提示条</span></button>
+          </div>
+        </div>
+        <div class="f-row">
+          <div class="field">
+            <label>字号大小</label>
+            <div class="seg-group" id="tmSizeGroup">
+              <button type="button" class="seg-btn" style="min-width:42px;padding:5px 4px;" data-tsize="sm" onclick="pickTextSize('sm')">S</button>
+              <button type="button" class="seg-btn" style="min-width:42px;padding:5px 4px;" data-tsize="md" onclick="pickTextSize('md')">M</button>
+              <button type="button" class="seg-btn" style="min-width:42px;padding:5px 4px;" data-tsize="lg" onclick="pickTextSize('lg')">L</button>
+              <button type="button" class="seg-btn" style="min-width:42px;padding:5px 4px;" data-tsize="xl" onclick="pickTextSize('xl')">XL</button>
+              <button type="button" class="seg-btn" style="min-width:44px;padding:5px 4px;" data-tsize="2xl" onclick="pickTextSize('2xl')">巨幅</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>对齐方式</label>
+            <div class="seg-group" id="tmAlignGroup">
+              <button type="button" class="seg-btn" data-talign="left" onclick="pickTextAlign('left')">左对齐</button>
+              <button type="button" class="seg-btn" data-talign="center" onclick="pickTextAlign('center')">居中</button>
+            </div>
+          </div>
+        </div>
+        <div class="f-row">
+          <div class="field"><label>前置徽章 / 图标（可空）</label><input id="tmBadge" type="text" maxlength="16" placeholder="如：01 / NOTE / TIP / Step 1" /></div>
+          <div class="field"><label>所属分区</label><select id="tmFrame"></select></div>
+        </div>
+        <div class="chip-row" style="margin-top:-6px;">
+          <button type="button" class="quick-chip" onclick="document.getElementById('tmBadge').value='01'">01</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('tmBadge').value='02'">02</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('tmBadge').value='03'">03</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('tmBadge').value='主流程'">主流程</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('tmBadge').value='📌'">📌</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('tmBadge').value='⚠️'">⚠️</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('tmBadge').value='💡'">💡</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('tmBadge').value='🎯'">🎯</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('tmBadge').value='✅'">✅</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('tmBadge').value=''">清空</button>
+        </div>
+        <div class="field"><label>主标题 / 核心文字 *</label><input id="tmTitle" required type="text" placeholder="如：01 · 核心业务主流程" /></div>
+        <div class="field"><label>补充说明（可空，适合写清楚这个分区或流程是干嘛的）</label><textarea id="tmBody" rows="3" placeholder="可不填；填写后会以清晰副标题展示在下方"></textarea></div>
+        <div class="field"><label>主题颜色（自定义色彩板）</label><div id="cp-text"></div></div>
+        <div class="modal-ft">
+          <button type="button" class="tbtn" style="color:var(--red); border-color:#FECACA;" onclick="deleteModalText()">删除</button>
+          <button type="button" class="tbtn" onclick="duplicateModalText()">复制</button>
+          <div style="display:flex; gap:8px; margin-left:auto;"><button type="button" class="tbtn" onclick="closeTextModal()">取消</button><button type="submit" class="tbtn primary">保存</button></div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Flowchart Node Modal -->
+  <div id="flowModal" class="backdrop hidden" onclick="if(event.target===this) closeFlowModal()">
+    <div class="modal" style="max-width:460px;">
+      <div class="modal-hd"><strong style="font-size:15.5px;"><svg class="wb-ico" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="6.5" height="5.5" rx="1.5"/><rect x="14.5" y="14.5" width="6.5" height="5.5" rx="1.5"/><path d="M9.5 6.8H14a2 2 0 0 1 2 2v5.7"/><polyline points="13.8 12.4 16 14.6 18.2 12.4"/></svg><span>编辑流程图节点</span></strong><button class="tbtn" style="padding:3px 8px;" onclick="closeFlowModal()">✕</button></div>
+      <form onsubmit="submitFlowModal(event)" style="display:flex; flex-direction:column; gap:11px;">
+        <input type="hidden" id="flmId" />
+        <div class="field">
+          <label>节点图形</label>
+          <div class="seg-group" id="flmShapeGroup">
+            <button type="button" class="seg-btn" data-fshape="start" onclick="pickFlowShape('start')"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="5"/></svg><span>开始 / 结束</span></button>
+            <button type="button" class="seg-btn" data-fshape="step" onclick="pickFlowShape('step')"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6" width="17" height="12" rx="2.2"/></svg><span>流程步骤</span></button>
+            <button type="button" class="seg-btn" data-fshape="decision" onclick="pickFlowShape('decision')"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 3.5 21 12 12 20.5 3 12"/></svg><span>菱形判断</span></button>
+            <button type="button" class="seg-btn" data-fshape="exception" onclick="pickFlowShape('exception')"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6" width="17" height="12" rx="2.2" stroke-dasharray="3.5 2.5"/></svg><span>异常 / 兜底</span></button>
+          </div>
+        </div>
+        <div class="f-row">
+          <div class="field"><label>执行角色 / 泳道标签（可空）</label><input id="flmRole" type="text" maxlength="16" placeholder="如：客户 / 骑手 / 系统 / 财务" /></div>
+          <div class="field"><label>所属分区</label><select id="flmFrame"></select></div>
+        </div>
+        <div class="chip-row" style="margin-top:-6px;">
+          <button type="button" class="quick-chip" onclick="document.getElementById('flmRole').value='客户'">客户</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('flmRole').value='骑手'">骑手</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('flmRole').value='系统'">系统</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('flmRole').value='调度'">调度</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('flmRole').value='财务'">财务</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('flmRole').value='网点'">网点</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('flmRole').value=''">清空</button>
+        </div>
+        <div class="field"><label>节点名称 / 判断条件 *</label><input id="flmTitle" required type="text" placeholder="如：骑手上门揽收 / 是否超重(>3kg)？" /></div>
+        <div class="field"><label>补充说明（可空）</label><textarea id="flmBody" rows="2" placeholder="可选：关键动作、耗时或接口名"></textarea></div>
+        <div class="field"><label>节点颜色（自定义色彩板）</label><div id="cp-flow"></div></div>
+        <div class="modal-ft">
+          <button type="button" class="tbtn" style="color:var(--red); border-color:#FECACA;" onclick="deleteModalFlow()">删除</button>
+          <button type="button" class="tbtn" onclick="duplicateModalFlow()">复制</button>
+          <div style="display:flex; gap:8px; margin-left:auto;"><button type="button" class="tbtn" onclick="closeFlowModal()">取消</button><button type="submit" class="tbtn primary">保存</button></div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Edge Modal -->
+  <div id="edgeModal" class="backdrop hidden" onclick="if(event.target===this) closeEdgeModal()">
+    <div class="modal" style="max-width:380px;">
+      <div class="modal-hd"><strong style="font-size:15px;">编辑连线关系</strong><button class="tbtn" style="padding:3px 8px;" onclick="closeEdgeModal()">✕</button></div>
+      <form onsubmit="submitEdgeModal(event)" style="display:flex; flex-direction:column; gap:11px;">
+        <input type="hidden" id="emId" />
+        <div class="field"><label>连线说明 / 判断分支（如：是 / 否 / 超时）</label><input id="emLabel" type="text" placeholder="如：是 / 否 / 触发改造" /></div>
+        <div class="chip-row" style="margin-top:-6px;">
+          <button type="button" class="quick-chip" onclick="document.getElementById('emLabel').value='是'">是</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('emLabel').value='否'">否</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('emLabel').value='通过'">通过</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('emLabel').value='异常/拦截'">异常/拦截</button>
+          <button type="button" class="quick-chip" onclick="document.getElementById('emLabel').value=''">无字</button>
+        </div>
+        <div class="field">
+          <label>线条样式</label>
+          <div class="seg-group" id="emStyleGroup">
+            <button type="button" class="seg-btn" data-estyle="solid" onclick="pickEdgeStyle('solid')">──→ 实线流程箭头</button>
+            <button type="button" class="seg-btn" data-estyle="dashed" onclick="pickEdgeStyle('dashed')">- -→ 虚线关联线</button>
+          </div>
+        </div>
+        <div class="field"><label>连线颜色（支持自定义色彩板）</label><div id="cp-edge"></div></div>
+        <div class="modal-ft">
+          <button type="button" class="tbtn" style="color:var(--red); border-color:#FECACA;" onclick="deleteModalEdge()">删除</button>
+          <button type="button" class="tbtn" onclick="flipModalEdge()" title="反转箭头方向">⇄ 反转</button>
+          <div style="display:flex; gap:8px; margin-left:auto;"><button type="button" class="tbtn" onclick="closeEdgeModal()">取消</button><button type="submit" class="tbtn primary">保存</button></div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Shortcuts & Custom Keybindings Modal -->
+  <div id="helpModal" class="backdrop hidden" onclick="if(event.target===this) closeHelpModal()">
+    <div class="modal" style="max-width:820px;">
+      <div class="modal-hd">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <strong style="font-size:16px;">⌨️ 快捷操作与自定义键位</strong>
+          <span id="kbSchemeTag" style="font-size:11.5px; padding:2px 8px; border-radius:99px; background:#EFF6FF; color:#2563EB; font-weight:800;">默认方案</span>
+        </div>
+        <button class="tbtn" style="padding:3px 8px;" onclick="closeHelpModal()">✕</button>
+      </div>
+      <div class="kb-presets">
+        <span style="font-size:12px; font-weight:800; color:var(--ink);">预设方案：</span>
+        <button type="button" class="kb-preset-btn" data-kb-preset="default" onclick="applyKeyPreset('default')"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><polygon points="13 3 5.5 13.5 12 13.5 11 21 18.5 10.5 12 10.5 13 3"/></svg><span>默认白板</span></button>
+        <button type="button" class="kb-preset-btn" data-kb-preset="feishu" onclick="applyKeyPreset('feishu')"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 3 3 8 12 13 21 8 12 3"/><polyline points="3 13 12 18 21 13"/><polyline points="3 17.5 12 22 21 17.5"/></svg><span>飞书方案</span></button>
+        <button type="button" class="kb-preset-btn" data-kb-preset="notion" onclick="applyKeyPreset('notion')">⬛ Notion 方案</button>
+        <button type="button" class="tbtn" style="margin-left:auto; padding:5px 9px; font-size:11.5px;" onclick="resetCurrentKeyPreset()" title="恢复当前所选方案的默认键位">↺ 恢复本方案默认</button>
+      </div>
+      <div id="kbPresetDesc" style="font-size:11.8px; color:var(--muted); margin-top:-5px; padding:0 2px;">
+        点击右侧任意键位按钮即可录制新快捷键（支持单键或 ⌘/Ctrl/Shift/Alt 组合键，按 Backspace 可解绑，冲突自动释放）。
+      </div>
+      <div id="kbEditorGrid" class="help-grid"></div>
+      <div class="help-grid">
+        <div class="help-sec" style="grid-column: 1 / -1;">
+          <div class="help-sec-title">通用手势与固定操作（所有方案通用）</div>
+          <div class="help-row"><span class="help-keys"><span class="kbd">双指滑动</span> / <span class="kbd">Space+拖动</span> / <span class="kbd">双指捏合</span></span><span>平移画布 / 临时抓手 / 缩放画布（8%–250%）</span></div>
+          <div class="help-row"><span class="help-keys"><span class="kbd">Shift+拖空白</span> / <span class="kbd">Shift+点卡片</span></span><span>拉框多选或逐张加选，支持整组拖动、归区与批量删除</span></div>
+          <div class="help-row"><span class="help-keys"><span class="kbd">双击卡片</span> / <span class="kbd">正文内 Tab</span> / <span class="kbd">Shift+Tab</span></span><span>行内改字 / 缩进下级列表或子编号 / 退回上一级</span></div>
+          <div class="help-row"><span class="help-keys"><span class="kbd">选中卡片 Tab</span> / <span class="kbd">Enter</span></span><span>思维导图长出子节点 / 新增同级节点</span></div>
+          <div class="help-row"><span class="help-keys"><span class="kbd">拖左上悬浮条</span> / <span class="kbd">⛶ 仅移框</span></span><span>分区整组移动 / 仅移动框体不带走卡片；拖入卡片自动归区</span></div>
+          <div class="help-row"><span class="help-keys"><span class="kbd">Cmd/Ctrl+C / V</span> / <span class="kbd">拖入任意文件</span></span><span>复制粘贴任意组件或整组分区 / 贴截图或上传 PDF/Office/MD 文件</span></div>
+        </div>
+      </div>
+      <div class="modal-ft">
+        <span style="font-size:12px; color:var(--muted);">快捷键方案保存在本机浏览器，切换方案后 `/` 菜单提示会同步更新</span>
+        <button type="button" class="tbtn primary" style="margin-left:auto;" onclick="closeHelpModal()">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Slash Command Quick-Create Menu (/) -->
+  <div id="slashMenu" class="slash-menu hidden" onclick="event.stopPropagation()">
+    <div class="slash-hd">
+      <span class="slash-badge">/</span>
+      <input id="slashInput" class="slash-input" type="text" placeholder="输入名称筛选（如 表格 / 判断 / 横幅）..."
+             oninput="renderSlashItems(this.value)" onkeydown="handleSlashKey(event)" />
+    </div>
+    <div id="slashList" class="slash-list"></div>
+    <div class="slash-ft"><span>↑↓ 选择 · Enter 在鼠标处创建</span><span>Esc 关闭</span></div>
+  </div>
+
+  <!-- Table Status Picker Popover -->
+  <div id="tblStatusPopover" class="tbl-status-popover hidden" onclick="event.stopPropagation()">
+    <div class="tsp-hd">
+      <span>选择状态（单击即改并同步）</span>
+      <button type="button" class="tbtn" style="padding:1px 7px; font-size:11px;" onclick="closeTableStatusPicker()">✕</button>
+    </div>
+    <div id="tspOptions" style="display:flex; flex-direction:column; gap:6px;"></div>
+    <div class="tsp-custom">
+      <input id="tspInput" type="text" maxlength="32" placeholder="或输入自定义状态，回车确定..."
+             onkeydown="if(event.key==='Enter'){ event.preventDefault(); applyTableStatusPicker(this.value); } else if(event.key==='Escape'){ closeTableStatusPicker(); }" />
+      <button type="button" class="tbtn primary" style="padding:4px 10px; font-size:11.5px;" onclick="applyTableStatusPicker(document.getElementById('tspInput').value)">确定</button>
+    </div>
+  </div>
+
+  <!-- Inline Badge / Icon Picker Popover -->
+  <div id="badgePopover" class="badge-popover hidden" onclick="event.stopPropagation()">
+    <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; font-weight:800; color:var(--ink);">
+      <span>点击切换图标 / 编号</span>
+      <button type="button" class="tbtn" style="padding:1px 7px; font-size:11px;" onclick="closeBadgePopover()">✕</button>
+    </div>
+    <div class="bp-grid" id="bpEmojiGrid"></div>
+    <div class="bp-tags" id="bpTagRow"></div>
+    <div class="bp-row">
+      <input id="bpInput" type="text" maxlength="16" placeholder="自定义图标或短字..." onkeydown="if(event.key==='Enter'){ event.preventDefault(); applyBadgePopover(this.value); }" />
+      <button type="button" class="tbtn primary" style="padding:5px 9px; font-size:11.5px;" onclick="applyBadgePopover(document.getElementById('bpInput').value)">确定</button>
+      <button type="button" class="tbtn" style="padding:5px 8px; font-size:11.5px; color:var(--muted);" onclick="applyBadgePopover('')" title="移除图标">清空</button>
+    </div>
+  </div>
+
+  <!-- Todo List Header Modal -->
+  <div id="todoHeadModal" class="backdrop hidden" onclick="if(event.target===this) closeTodoHeadModal()">
+    <div class="modal" style="max-width:460px;">
+      <div class="modal-hd">
+        <strong style="font-size:15px;"><svg class="wb-ico" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><polyline points="7.5 11.8 9.6 14 13.4 9.6"/><line x1="15.5" y1="12" x2="17.5" y2="12"/></svg><span>编辑待办清单设置</span></strong>
+        <button class="tbtn" style="padding:4px 9px;" onclick="closeTodoHeadModal()">✕</button>
+      </div>
+      <form onsubmit="submitTodoHeadModal(event)" style="display:flex; flex-direction:column; gap:11px;">
+        <input type="hidden" id="tdhmId" />
+        <div class="field"><label>清单标题 *</label><input id="tdhmTitle" type="text" required /></div>
+        <div class="field"><label>副标题 / 说明</label><input id="tdhmSub" type="text" placeholder="如：本阶段重点跟进事项" /></div>
+        <div class="field"><label>所属分区</label><select id="tdhmFrame"></select></div>
+        <div class="field"><label>顶栏与进度主色（自定义色彩板）</label><div id="cp-todo-head"></div></div>
+        <div style="display:flex; justify-content:space-between; gap:8px; padding-top:8px; border-top:1px solid var(--line);">
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="tbtn" style="color:var(--red); border-color:#FECACA;" onclick="deleteTodoCard()">删除清单</button>
+            <button type="button" class="tbtn" onclick="duplicateModalTodo()"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/></svg><span>复制</span></button>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="tbtn" onclick="closeTodoHeadModal()">取消</button>
+            <button type="submit" class="tbtn primary">保存</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Todo Item Modal -->
+  <div id="todoItemModal" class="backdrop hidden" onclick="if(event.target===this) closeTodoItemModal()">
+    <div class="modal" style="max-width:460px;">
+      <div class="modal-hd">
+        <strong id="tdimHead" style="font-size:15px;"><svg class="wb-ico" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><polyline points="7.5 11.8 9.6 14 13.4 9.6"/><line x1="15.5" y1="12" x2="17.5" y2="12"/></svg><span>编辑待办事项</span></strong>
+        <button class="tbtn" style="padding:4px 9px;" onclick="closeTodoItemModal()">✕</button>
+      </div>
+      <form onsubmit="submitTodoItemModal(event)" style="display:flex; flex-direction:column; gap:11px;">
+        <input type="hidden" id="tdimCardId" />
+        <input type="hidden" id="tdimItemId" />
+        <div class="field"><label>待办内容 *</label><input id="tdimText" type="text" required placeholder="输入需要跟进的具体事项..." /></div>
+        <div class="f-row">
+          <div class="field">
+            <label>优先级</label>
+            <select id="tdimPrio">
+              <option value="P0">P0 紧急</option>
+              <option value="P1">P1 重要</option>
+              <option value="P2">P2 普通</option>
+            </select>
+          </div>
+          <div class="field"><label>截止日期</label><input id="tdimDue" type="date" /></div>
+        </div>
+        <div class="f-row">
+          <div class="field"><label>责任人 / 对接方</label><input id="tdimOwner" type="text" placeholder="如：产品 / 研发 / 运营" /></div>
+          <div class="field" style="justify-content:flex-end;">
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer; padding:8px 10px; border:1px solid var(--line); border-radius:9px; background:#F8FAFC;">
+              <input id="tdimDone" type="checkbox" style="width:16px; height:16px; accent-color:#059669;" />
+              <span>标记为已完成</span>
+            </label>
+          </div>
+        </div>
+        <div class="field"><label>补充备注 / 进展</label><textarea id="tdimNote" rows="2" placeholder="可选：补充对接进展、卡点或结论..."></textarea></div>
+        <div style="display:flex; justify-content:space-between; gap:8px; padding-top:8px; border-top:1px solid var(--line);">
+          <div style="display:flex; gap:5px;">
+            <button type="button" id="tdimDelBtn" class="tbtn" style="color:var(--red); border-color:#FECACA;" onclick="deleteTodoItem()">删除</button>
+            <button type="button" id="tdimUpBtn" class="tbtn" onclick="moveModalTodoItem(-1)">↑</button>
+            <button type="button" id="tdimDnBtn" class="tbtn" onclick="moveModalTodoItem(1)">↓</button>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="tbtn" onclick="closeTodoItemModal()">取消</button>
+            <button type="submit" class="tbtn primary">保存</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Timeline Header Modal -->
+  <div id="timelineHeadModal" class="backdrop hidden" onclick="if(event.target===this) closeTimelineHeadModal()">
+    <div class="modal" style="max-width:480px;">
+      <div class="modal-hd">
+        <strong style="font-size:15px;">⏳ 编辑时间线设置</strong>
+        <button class="tbtn" style="padding:4px 9px;" onclick="closeTimelineHeadModal()">✕</button>
+      </div>
+      <form onsubmit="submitTimelineHeadModal(event)" style="display:flex; flex-direction:column; gap:11px;">
+        <input type="hidden" id="tlhmId" />
+        <div class="field"><label>时间线标题 *</label><input id="tlhmTitle" type="text" required /></div>
+        <div class="field"><label>副标题 / 对齐说明</label><input id="tlhmSub" type="text" placeholder="如：项目关键里程碑对齐" /></div>
+        <div class="f-row">
+          <div class="field">
+            <label>展示方向</label>
+            <select id="tlhmLayout">
+              <option value="horizontal">↔ 横向时间轴（适合汇报/对齐里程碑）</option>
+              <option value="vertical">↕ 纵向时间轴（适合按日期复盘/记录）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>所属分区</label>
+            <select id="tlhmFrame"></select>
+          </div>
+        </div>
+        <div class="field"><label>顶栏与进度主色（自定义色彩板）</label><div id="cp-tl-head"></div></div>
+        <div style="display:flex; justify-content:space-between; gap:8px; padding-top:8px; border-top:1px solid var(--line);">
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="tbtn" style="color:var(--red); border-color:#FECACA;" onclick="deleteTimelineCard()">删除时间线</button>
+            <button type="button" class="tbtn" onclick="duplicateModalTimeline()"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/></svg><span>复制</span></button>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="tbtn" onclick="closeTimelineHeadModal()">取消</button>
+            <button type="submit" class="tbtn primary">保存</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Timeline Node Modal -->
+  <div id="timelineNodeModal" class="backdrop hidden" onclick="if(event.target===this) closeTimelineNodeModal()">
+    <div class="modal" style="max-width:480px;">
+      <div class="modal-hd">
+        <strong id="tlnmTitleHead" style="font-size:15px;"><svg class="wb-ico" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"/><circle cx="6.5" cy="12" r="2.2" fill="#FFFFFF"/><circle cx="12.5" cy="12" r="2.2" fill="#FFFFFF"/><circle cx="18.5" cy="12" r="2.2" fill="#FFFFFF"/></svg><span>编辑时间线节点</span></strong>
+        <button class="tbtn" style="padding:4px 9px;" onclick="closeTimelineNodeModal()">✕</button>
+      </div>
+      <form onsubmit="submitTimelineNodeModal(event)" style="display:flex; flex-direction:column; gap:11px;">
+        <input type="hidden" id="tlnmCardId" />
+        <input type="hidden" id="tlnmNodeId" />
+        <div class="f-row">
+          <div class="field"><label>时间 / 阶段标签 *</label><input id="tlnmDate" type="text" required placeholder="如：12/20 冻结 / Week 2 / Phase 1" /></div>
+          <div class="field">
+            <label>节点状态</label>
+            <select id="tlnmStatus">
+              <option value="todo">待开始</option>
+              <option value="doing">进行中</option>
+              <option value="done">已完成</option>
+              <option value="risk">风险 / 卡点</option>
+            </select>
+          </div>
+        </div>
+        <div class="field"><label>里程碑标题 *</label><input id="tlnmTitle" type="text" required placeholder="如：9 项核心红线与财务口径拍板" /></div>
+        <div class="field"><label>责任人 / 对接方</label><input id="tlnmOwner" type="text" placeholder="如：负责人 / 研发 / 设计" /></div>
+        <div class="field"><label>交付物 / 详细说明（支持 Markdown）</label><textarea id="tlnmDesc" rows="3" placeholder="- 核心交付物 1&#10;- 核心交付物 2"></textarea></div>
+        <div class="field">
+          <label style="display:flex; justify-content:space-between; align-items:center;">
+            <span>节点自定义强调色（默认随状态变化）</span>
+            <button type="button" class="tbtn" style="padding:2px 7px; font-size:11px;" onclick="clearTimelineNodeCustomColor()">恢复跟随状态色</button>
+          </label>
+          <div id="cp-tl-node"></div>
+        </div>
+        <div style="display:flex; justify-content:space-between; gap:8px; padding-top:8px; border-top:1px solid var(--line);">
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="tbtn" id="tlnmDelBtn" style="color:var(--red); border-color:#FECACA;" onclick="deleteTimelineNode()">删除节点</button>
+            <button type="button" class="tbtn" id="tlnmPrevBtn" onclick="moveModalTimelineNode(-1)">← 前移</button>
+            <button type="button" class="tbtn" id="tlnmNextBtn" onclick="moveModalTimelineNode(1)">→ 后移</button>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="tbtn" onclick="closeTimelineNodeModal()">取消</button>
+            <button type="submit" class="tbtn primary">保存</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- File Preview Modal -->
+  <div id="filePreviewModal" class="backdrop hidden" onclick="if(event.target===this) closeFilePreview()">
+    <div class="modal" style="max-width:min(1160px,94vw); width:94vw;">
+      <div class="modal-hd">
+        <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+          <strong id="fpTitle" style="font-size:15px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">文件预览</strong>
+          <span id="fpMeta" style="font-size:11.5px; color:var(--muted); flex-shrink:0;"></span>
+        </div>
+        <div style="display:flex; gap:6px; flex-shrink:0;">
+          <button type="button" class="tbtn primary" onclick="downloadPreviewFile()"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V16"/><polyline points="8 11 12 15 16 11"/><line x1="12" y1="4" x2="12" y2="15"/></svg><span>下载原文件</span></button>
+          <button type="button" class="tbtn" style="padding:4px 9px;" onclick="closeFilePreview()">✕</button>
+        </div>
+      </div>
+      <div id="fpBody" class="fp-body"></div>
+    </div>
+  </div>
+
+  <!-- Full-Screen WYSIWYG Canvas PDF Export Preview -->
+  <div id="pdfPreviewOverlay" class="pdf-overlay hidden">
+    <div class="pdf-toolbar">
+      <div style="display:flex; align-items:center; gap:9px; min-width:0; flex:1;">
+        <strong style="font-size:13.5px; white-space:nowrap;"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h8l4 4V20a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 20V5A1.5 1.5 0 0 1 6.5 3.5z"/><polyline points="14 3.5 14 8 18 8"/><line x1="8.5" y1="12" x2="15.5" y2="12"/><line x1="8.5" y1="15.5" x2="13.5" y2="15.5"/></svg><span>文件名</span></strong>
+        <label class="pdf-fn-wrap" title="修改导出的 PDF 文件名（按回车可直接打印保存）">
+          <input id="pdfFileNameInp" class="pdf-fn-inp" type="text" placeholder="输入导出文件名..." onkeydown="if(event.key==='Enter'){ event.preventDefault(); triggerNativePdfPrint(); } else if(event.key==='Escape'){ this.blur(); closePdfPreview(); }" />
+          <span class="pdf-fn-ext">.pdf</span>
+        </label>
+        <span id="pdfCanvasMeta" class="hide-sm" style="font-size:11.5px; color:#94A3B8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></span>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+        <div class="pdf-mode-grp" role="group" aria-label="预览缩放">
+          <button type="button" class="pdf-mode-btn" onclick="stepPdfPreviewZoom(0.84)" title="缩小预览">−</button>
+          <button type="button" id="pdfPrevZoomLbl" class="pdf-mode-btn" onclick="resetPdfPreviewZoom()" title="恢复适配窗口大小">适配</button>
+          <button type="button" class="pdf-mode-btn" onclick="stepPdfPreviewZoom(1.18)" title="放大预览（也支持双指捏合）">+</button>
+        </div>
+        <div class="pdf-mode-grp" role="group" aria-label="PDF 页面尺寸">
+          <button type="button" class="pdf-mode-btn active" data-pmode="fit" onclick="setPdfPageMode('fit')" title="按框选区域原始比例一页完整输出，不切碎卡片"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9"/><path d="M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9"/><path d="M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15"/><path d="M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/></svg><span>原比例单页</span></button>
+          <button type="button" class="pdf-mode-btn" data-pmode="a4-land" onclick="setPdfPageMode('a4-land')" title="等比完整缩放到 A4 横向一页"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h8l4 4V20a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 20V5A1.5 1.5 0 0 1 6.5 3.5z"/><polyline points="14 3.5 14 8 18 8"/><line x1="8.5" y1="12" x2="15.5" y2="12"/><line x1="8.5" y1="15.5" x2="13.5" y2="15.5"/></svg><span>A4 横向</span></button>
+          <button type="button" class="pdf-mode-btn" data-pmode="a4-port" onclick="setPdfPageMode('a4-port')" title="等比完整缩放到 A4 纵向一页"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h8l4 4V20a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 20V5A1.5 1.5 0 0 1 6.5 3.5z"/><polyline points="14 3.5 14 8 18 8"/><line x1="8.5" y1="12" x2="15.5" y2="12"/><line x1="8.5" y1="15.5" x2="13.5" y2="15.5"/></svg><span>A4 纵向</span></button>
+        </div>
+        <label class="pdf-grid-chk"><input type="checkbox" id="pdfGridToggle" checked style="accent-color:#2563EB;" onchange="togglePdfGrid(this.checked)" /> 网格底纹</label>
+        <button type="button" class="tbtn primary" onclick="triggerNativePdfPrint()"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><polyline points="7 8 7 4 17 4 17 8"/><rect x="4" y="8" width="16" height="8" rx="2"/><rect x="7" y="14" width="10" height="6" rx="1"/></svg><span>打印 / 存储为 PDF</span></button>
+        <button type="button" class="tbtn" onclick="closePdfPreview()">✕ 返回白板</button>
+      </div>
+    </div>
+    <div id="pdfCanvasSheet" class="pdf-canvas-sheet">
+      <div id="canvasExportStage" class="canvas-export-stage with-grid"></div>
+    </div>
+  </div>
+  
+
+  <!-- Longe Multi-Board Manager Modal -->
+  <div id="workspaceModal" class="backdrop hidden" onclick="if(event.target===this) closeWorkspaceModal()">
+    <div class="modal" style="max-width:560px;">
+      <div class="modal-hd">
+        <strong style="font-size:15.5px; display:inline-flex; align-items:center; gap:7px;"><svg class="wb-ico" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 3 3 8 12 13 21 8 12 3"/><polyline points="3 13 12 18 21 13"/><polyline points="3 17.5 12 22 21 17.5"/></svg><span>我的画板（Longe 本地档案）</span></strong>
+        <button type="button" class="tbtn" style="padding:4px 9px;" onclick="closeWorkspaceModal()">✕</button>
+      </div>
+      <div id="wsStatusCard" class="ws-box">
+        <div class="ws-title" id="wsStatusTitle"><span class="wb-dot green"></span><span>已接入 Longe 本地私有存储</span></div>
+        <div class="ws-sub" id="wsStatusDesc">画板、粘贴截图、上传文档与每日备份均自动保存在 Longe 私有目录，支持在应用管理中一键导出。</div>
+        <div style="display:flex; flex-wrap:wrap; gap:7px; padding-top:2px;">
+          <button type="button" class="tbtn primary" onclick="syncNowToDisk(true)"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v12a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19V5.5A1.5 1.5 0 0 1 6.5 4z"/><polyline points="8 4 8 9 15 9 15 4"/><rect x="8.5" y="13.5" width="7" height="7" rx="0.8"/></svg><span>立即保存并写入今日备份</span></button>
+          <button type="button" class="tbtn" onclick="reloadFromProjectDirectory()"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.4"/><polyline points="4 4 4.8 7.8 8.6 7"/><path d="M4 13a8 8 0 0 0 14.6 4.4"/><polyline points="20 20 19.2 16.2 15.4 17"/></svg><span>重新读取当前画板</span></button>
+        </div>
+      </div>
+
+      <div class="ws-box">
+        <div class="ws-title"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5V5.5A1.5 1.5 0 0 1 5.5 4H10l1.5 2h7A1.5 1.5 0 0 1 20 7.5V18.5A1.5 1.5 0 0 1 18.5 20h-13A1.5 1.5 0 0 1 4 18.5z" stroke-dasharray="3.5 2"/></svg><span>已保存的画板（点击切换）</span></div>
+        <div id="wbBoardList" class="wb-board-list"></div>
+      </div>
+
+      <div class="ws-box">
+        <div class="ws-title"><svg class="wb-ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span>新建画板</span></div>
+        <div class="f-row">
+          <div class="field"><label>画板名称</label><input id="wsNewProjName" type="text" maxlength="64" placeholder="如：产品架构梳理 / 季度规划" /></div>
+          <div class="field">
+            <label>初始内容</label>
+            <select id="wsNewProjMode">
+              <option value="blank">空白画板（干净画布）</option>
+              <option value="template">项目规划模板（3 分区 + 待办 + 时间线）</option>
+              <option value="clone">复制当前画板（含全部卡片与连线）</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:flex; justify-content:flex-end;">
+          <button type="button" class="tbtn primary" onclick="createNewProjectWorkspace()"><svg class="wb-ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span>创建并切换</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lightbox -->
+  <div id="lightbox" class="backdrop hidden" onclick="this.classList.add('hidden')">
+    <img id="lightboxImg" src="" alt="大图预览" />
+  </div>
+
+  <div id="jumpReturnBar" class="jump-return-bar hidden" onclick="event.stopPropagation()"></div>
+  <div id="toast" class="toast hidden"></div>
+  <script>/* @longe-bridge.js */</script>
+  <script>/* @whiteboard.js */</script>
+</body>
+</html>
