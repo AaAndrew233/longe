@@ -503,6 +503,9 @@ internal static class HostRoutes
             if (input == null || string.IsNullOrWhiteSpace(input.Date) || string.IsNullOrWhiteSpace(input.Content))
                 throw new HostError("BAD_INPUT", 400);
             if (borrowDesk == null) throw new HostError("NO_APP", 409);
+            // Calendar R-4 §4. A local-only day stays local after it is remembered, whatever the page or the form says.
+            if (center.IsCalendarDayLocalOnly(input.Date.Trim()))
+                input = input with { SensitivityLevel = "Secret" };
             CalendarMemoryCreateResult result;
             var (desk, lease) = borrowDesk();
             if (desk == null) throw new HostError("NO_APP", 409);

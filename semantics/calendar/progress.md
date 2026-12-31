@@ -9,6 +9,8 @@
 | F-3 | 验收通过 | D-121 日志双轨接入桌面记忆（手选日志经宿主受信弹窗按日志日期锚定直存 `DesktopSqliteMemoryStore` 并盖「已入记忆」、一键带入工作台草稿由 Agent 提炼进 `PendingCandidate`、`search_calendar_journal` 按需只读回查与单日「仅本机 (`secret`)」锁），已在 macOS arm64 通过 `CalendarHostTests`、`CalendarAgentTests` 与 `calendar.test.mjs` 验收；真实外部云模型对话实测与 Linux/Windows 实机未验证。 |
 | F-4 | 验收通过 | D-121 本地提醒、农历年重复（含 2027/2028 春节跨年验证）、RFC 5545 `.ics` 导出、零拉起顶栏提醒徽章，以及 `longe.calendar.reminder@1` / `propose_calendar_reminder` 对话轻量确认卡与 50 条待收收件箱防冒充边界，已在 macOS arm64 通过 `CalendarHostTests`、`CalendarAgentTests` 与 `calendar.test.mjs` 验收；真实外部云模型触发对话卡片实测与 Linux/Windows 实机未验证。 |
 
+PR #382 评审后补齐草稿保留、同日冲突、按天完成提醒、「仅本机」即时生效与资源读写口径（A-11）。改动后在 Linux x64 通过 `CalendarHostTests`、`CalendarAgentTests`、`calendar-almanac.test.mjs` 与 `calendar.test.mjs`；上表 macOS 结果取自评审改动之前，改动后的 macOS/Windows 与真实云模型未验证。
+
 ## 场景
 
 | 场景 | 状态 | 备注 |

@@ -39,7 +39,7 @@ internal sealed partial class CalendarStore
         containers.Add(new { id = RemindersContainerId, name = "日历提醒", itemCount = activeRemCount, updatedAt = remUpdated });
 
         var byMonth = index.Days.Values
-            .Where(d => d.HasBody || d.MomentCount > 0)
+            .Where(d => d.HasBody || d.Title.Length > 0 || d.MomentCount > 0)
             .GroupBy(d => d.Date[..7], StringComparer.Ordinal)
             .OrderByDescending(g => g.Key, StringComparer.Ordinal);
         var room = ResourceRoom - 512;
@@ -51,7 +51,7 @@ internal sealed partial class CalendarStore
             {
                 id = "month_" + g.Key,
                 name = label,
-                itemCount = g.Count(),
+                itemCount = g.Sum(d => (d.HasBody || d.Title.Length > 0 ? 1 : 0) + (d.MomentCount > 0 ? 1 : 0)),
                 updatedAt = g.Max(x => x.UpdatedAt) ?? ""
             };
             var sz = Utf8WireBytes(row) + 1;
@@ -73,6 +73,50 @@ internal sealed partial class CalendarStore
         return true;
     }
 
+    /// <summary>
+    /// One readable journal entry. A day gives its own prose under the date id, and its moments as a separate
+    /// read-only entry, so what a confirmed write puts down is exactly what the next read gives back.
+    /// </summary>
+    private sealed record JournalUnit(string Id, string Title, string ListTitle, string Body, string Digest, string UpdatedAt, bool Secret);
+
+    private const string MomentsSuffix = "-moments";
+
+    private static string DayPlaceholderTitle(string date) => $"{date} 日志";
+
+    private static JournalUnit? DayUnit(DayDoc day)
+    {
+        if (string.IsNullOrWhiteSpace(day.Title) && string.IsNullOrWhiteSpace(day.Body)) return null;
+        var title = string.IsNullOrWhiteSpace(day.Title) ? DayPlaceholderTitle(day.Date) : day.Title;
+        return new JournalUnit(day.Date, title,
+            string.IsNullOrWhiteSpace(day.Title) ? title : $"{day.Date} · {day.Title}",
+            day.Body, ContentDigest(title, day.Body), day.UpdatedAt, NormalizeSensitivity(day.Sensitivity) == "secret");
+    }
+
+    private static List<JournalUnit> JournalUnits(MonthDoc month)
+    {
+        var units = new List<JournalUnit>();
+        foreach (var day in month.Days.Values.OrderBy(d => d.Date, StringComparer.Ordinal))
+        {
+            if (DayUnit(day) is { } unit) units.Add(unit);
+            if (day.Moments.Count == 0) continue;
+            var title = $"{day.Date} 随记";
+            var body = string.Join("\n", day.Moments.Select(m => $"[{m.Time}] {m.Text}"));
+            units.Add(new JournalUnit(day.Date + MomentsSuffix, title, title, body, ContentDigest(title, body),
+                day.UpdatedAt, NormalizeSensitivity(day.Sensitivity) == "secret"));
+        }
+        return units;
+    }
+
+    private static object MonthContainer(string monthKey, IReadOnlyCollection<JournalUnit> units) => new
+    {
+        id = "month_" + monthKey,
+        name = $"{monthKey[..4]}年{monthKey[5..]}月 日志",
+        itemCount = units.Count,
+        updatedAt = units.Count > 0 ? units.Max(u => u.UpdatedAt) ?? "" : ""
+    };
+
+    private static string SensitivityOf(IEnumerable<JournalUnit> units) => units.Any(u => u.Secret) ? "secret" : "public";
+
     private JsonElement ListItems(IndexDoc index, string? containerId)
     {
         if (containerId == RemindersContainerId)
@@ -92,27 +136,17 @@ internal sealed partial class CalendarStore
         if (!TryParseMonthContainer(containerId, out var monthKey))
             return Wire(new { container = (object?)null, items = Array.Empty<object>(), sensitivity = "public" });
 
-        var days = index.Days.Values
-            .Where(d => d.Date.StartsWith(monthKey + "-", StringComparison.Ordinal) && (d.HasBody || d.MomentCount > 0))
-            .OrderBy(d => d.Date, StringComparer.Ordinal)
-            .ToArray();
-        var parts = monthKey.Split('-');
-        var containerObj = new
+        var units = JournalUnits(LoadMonthForRead(monthKey));
+        var rows = new List<object>();
+        var room = ResourceRoom - 1024;
+        foreach (var u in units)
         {
-            id = containerId,
-            name = $"{parts[0]}年{parts[1]}月 日志",
-            itemCount = days.Length,
-            updatedAt = days.Length > 0 ? days.Max(x => x.UpdatedAt) ?? "" : ""
-        };
-        var anySecret = days.Any(d => NormalizeSensitivity(d.Sensitivity) == "secret");
-        var rows = days.Select(d => new
-        {
-            id = d.Date,
-            title = string.IsNullOrWhiteSpace(d.Title) ? $"{d.Date} 日志" : $"{d.Date} · {d.Title}",
-            updatedAt = d.UpdatedAt,
-            digest = d.Digest
-        }).ToArray();
-        return Wire(new { container = containerObj, items = rows, sensitivity = anySecret ? "secret" : "public" });
+            var row = new { id = u.Id, title = u.ListTitle, updatedAt = u.UpdatedAt, digest = u.Digest };
+            room -= Utf8WireBytes(row) + 1;
+            if (room < 0 && rows.Count > 0) break;
+            rows.Add(row);
+        }
+        return Wire(new { container = MonthContainer(monthKey, units), items = rows, sensitivity = SensitivityOf(units) });
     }
 
     private JsonElement ReadContainer(IndexDoc index, string? containerId)
@@ -149,42 +183,30 @@ internal sealed partial class CalendarStore
         if (!TryParseMonthContainer(containerId, out var monthKey))
             return Wire(new { container = (object?)null, items = Array.Empty<object>(), digest = "", sensitivity = "public" });
 
-        var monthDoc = LoadMonthForRead(monthKey);
-        var days = monthDoc.Days.Values.Where(d => !IsDayEmpty(d)).OrderBy(d => d.Date, StringComparer.Ordinal).ToArray();
-        var parts = monthKey.Split('-');
-        var containerObj = new
-        {
-            id = containerId,
-            name = $"{parts[0]}年{parts[1]}月 日志",
-            itemCount = days.Length,
-            updatedAt = days.Length > 0 ? days.Max(x => x.UpdatedAt) ?? "" : ""
-        };
-        var anySecret = days.Any(d => NormalizeSensitivity(d.Sensitivity) == "secret");
-        var monthDigest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("|", days.Select(d => d.Digest)))));
+        var units = JournalUnits(LoadMonthForRead(monthKey));
+        var containerObj = MonthContainer(monthKey, units);
+        var monthDigest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("|", units.Select(u => u.Id + ":" + u.Digest)))));
         var list = new List<object>();
         var budget = ResourceRoom - Utf8WireBytes(containerObj) - 512;
-        foreach (var d in days)
+        foreach (var u in units)
         {
-            var body = RenderDayPlainText(d);
-            var title = string.IsNullOrWhiteSpace(d.Title) ? $"{d.Date} 日志" : $"{d.Date} · {d.Title}";
-            var clipped = ClipUtf8(body, Math.Min(8000, Math.Max(512, budget - 300)));
-            var truncated = clipped.Length < body.Length;
+            var clipped = ClipUtf8(u.Body, Math.Min(8000, Math.Max(512, budget - 300)));
             var row = new
             {
-                id = d.Date,
-                title,
+                id = u.Id,
+                title = u.ListTitle,
                 body = clipped,
-                excerpt = ClipRunes(body, 200),
-                updatedAt = d.UpdatedAt,
-                digest = d.Digest,
-                truncated = truncated ? (bool?)true : null
+                excerpt = ClipRunes(u.Body, 200),
+                updatedAt = u.UpdatedAt,
+                digest = u.Digest,
+                truncated = clipped.Length < u.Body.Length ? (bool?)true : null
             };
             var sz = Utf8WireBytes(row) + 1;
             if (budget - sz < 0 && list.Count > 0) break;
             budget -= sz;
             list.Add(row);
         }
-        return Wire(new { container = containerObj, items = list, digest = monthDigest, sensitivity = anySecret ? "secret" : "public" });
+        return Wire(new { container = containerObj, items = list, digest = monthDigest, sensitivity = SensitivityOf(units) });
     }
 
     private JsonElement ReadItem(IndexDoc index, JsonElement input)
@@ -227,39 +249,31 @@ internal sealed partial class CalendarStore
             });
         }
 
-        if (!TryParseMonthContainer(containerId, out var monthKey) || string.IsNullOrWhiteSpace(itemId) || !DatePattern.IsMatch(itemId))
+        var units = TryParseMonthContainer(containerId, out var monthKey) ? JournalUnits(LoadMonthForRead(monthKey)) : [];
+        var unit = units.FirstOrDefault(u => u.Id == itemId);
+        if (unit == null)
             return Wire(new { container = (object?)null, item = (object?)null, digest = "", sensitivity = "public" });
 
-        var monthDoc = LoadMonthForRead(monthKey);
-        if (!monthDoc.Days.TryGetValue(itemId, out var day) || IsDayEmpty(day))
-            return Wire(new { container = (object?)null, item = (object?)null, digest = "", sensitivity = "public" });
-
-        var fullText = RenderDayPlainText(day);
-        var dayTitle = string.IsNullOrWhiteSpace(day.Title) ? $"{day.Date} 日志" : $"{day.Date} · {day.Title}";
-        var sens = NormalizeSensitivity(day.Sensitivity);
-        var contentDigest = ContentDigest(dayTitle, fullText);
-        var parts = monthKey.Split('-');
-        var containerObj = new { id = containerId, name = $"{parts[0]}年{parts[1]}月 日志", itemCount = monthDoc.Days.Count, updatedAt = day.UpdatedAt };
-        var (seg, sStart, sEnd, totalLength, nextStartCp) = SliceByCodePoints(fullText, startCp, endCp, ResourceRoom - 1500);
+        var (seg, sStart, sEnd, totalLength, nextStartCp) = SliceByCodePoints(unit.Body, startCp, endCp, ItemBodyRoom);
         return Wire(new
         {
-            container = containerObj,
+            container = MonthContainer(monthKey, units),
             item = new
             {
-                id = day.Date,
-                title = dayTitle,
+                id = unit.Id,
+                title = unit.Title,
                 body = seg,
-                excerpt = ClipRunes(fullText, 200),
-                updatedAt = day.UpdatedAt,
-                digest = day.Digest,
-                contentDigest,
+                excerpt = ClipRunes(unit.Body, 200),
+                updatedAt = unit.UpdatedAt,
+                digest = unit.Digest,
+                contentDigest = unit.Digest,
                 truncated = (sStart > 0 || nextStartCp != null) ? (bool?)true : null
             },
-            digest = day.Digest,
+            digest = unit.Digest,
             range = new { start = sStart, end = sEnd },
             totalLength,
             nextStart = nextStartCp,
-            sensitivity = sens
+            sensitivity = unit.Secret ? "secret" : "public"
         });
     }
 
@@ -280,31 +294,25 @@ internal sealed partial class CalendarStore
         if (!TryParseMonthContainer(containerId, out var monthKey))
             return Wire(new { container = (object?)null, hits = Array.Empty<object>(), nextCursor = (string?)null, sensitivity = "public" });
 
-        var monthDoc = LoadMonthForRead(monthKey);
-        var days = monthDoc.Days.Values.Where(d => !IsDayEmpty(d)).OrderBy(d => d.Date, StringComparer.Ordinal).ToArray();
-        var parts = monthKey.Split('-');
-        var containerObj = new { id = containerId, name = $"{parts[0]}年{parts[1]}月 日志", itemCount = days.Length, updatedAt = days.Length > 0 ? days.Max(x => x.UpdatedAt) ?? "" : "" };
-        var anySecret = days.Any(d => NormalizeSensitivity(d.Sensitivity) == "secret");
+        var units = JournalUnits(LoadMonthForRead(monthKey));
 
         var hits = new List<object>();
         string? nextCursor = null;
         var room = ResourceRoom - 1024;
-        for (var i = startIdx; i < days.Length; i++)
+        for (var i = startIdx; i < units.Count; i++)
         {
-            var d = days[i];
-            var text = RenderDayPlainText(d);
-            var pos = text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+            var u = units[i];
+            var pos = u.Body.IndexOf(query, StringComparison.OrdinalIgnoreCase);
             if (pos < 0) continue;
-            var startCp = CountCodePoints(text[..pos]);
-            var endCp = startCp + CountCodePoints(query);
+            var startCp = CountCodePoints(u.Body[..pos]);
             var row = new
             {
-                itemId = d.Date,
-                itemTitle = string.IsNullOrWhiteSpace(d.Title) ? $"{d.Date} 日志" : $"{d.Date} · {d.Title}",
+                itemId = u.Id,
+                itemTitle = u.ListTitle,
                 start = startCp,
-                end = endCp,
-                snippet = ExtractSnippet(text, query, 220),
-                digest = d.Digest
+                end = startCp + CountCodePoints(query),
+                snippet = ExtractSnippet(u.Body, query, 220),
+                digest = u.Digest
             };
             var sz = Utf8WireBytes(row) + 1;
             if (hits.Count >= MaxSearchHits || (room - sz < 0 && hits.Count > 0))
@@ -315,7 +323,7 @@ internal sealed partial class CalendarStore
             room -= sz;
             hits.Add(row);
         }
-        return Wire(new { container = containerObj, hits, nextCursor, sensitivity = anySecret ? "secret" : "public" });
+        return Wire(new { container = MonthContainer(monthKey, units), hits, nextCursor, sensitivity = SensitivityOf(units) });
     }
 
     // ---- longe.resource.write@1 (Diff-confirmed journal writes) ----
@@ -335,35 +343,66 @@ internal sealed partial class CalendarStore
         finally { gate.Release(); }
     }
 
+    private static JsonElement WriteRefused(string code, string detail, string? currentDigest = null) =>
+        Wire(new { ok = false, code, detail, currentDigest });
+
+    /// <summary>Checks shared by propose and apply. Null when the target and mode are usable.</summary>
+    private static JsonElement? CheckWriteTarget(string? containerId, string? itemId, string mode, string? title, string proposedDigest)
+    {
+        if (mode == "delete") return WriteRefused("DELETE_FORBIDDEN", "外部资源写入接口禁止删除条目。");
+        if (mode is not ("update" or "create")) return WriteRefused("BAD_MODE", "仅支持修改（update）与新增（create）。");
+        if (!TryParseMonthContainer(containerId, out var monthKey))
+            return WriteRefused("BAD_INPUT", "日志容器编号应为 month_YYYY-MM；提醒请用提醒提议。");
+        if (itemId?.EndsWith(MomentsSuffix, StringComparison.Ordinal) == true)
+            return WriteRefused("BAD_INPUT", "随记只能在日历里修改。");
+        if (!IsRealDate(itemId) || !itemId!.StartsWith(monthKey + "-", StringComparison.Ordinal))
+            return WriteRefused("BAD_INPUT", "日志条目编号须为该月内的日期（YYYY-MM-DD）；新增时请显式给出日期编号。");
+        if (title is not { Length: > 0 and <= MaxDayTitleChars } || title != title.Trim() || HasControlChars(title))
+            return WriteRefused("BAD_INPUT", "标题须为 1 至 120 字符，首尾不含空白，且不含换行或控制字符。");
+        if (proposedDigest.Length != 64 || !proposedDigest.All(char.IsAsciiHexDigitLower))
+            return WriteRefused("BAD_INPUT", "改后摘要无效。");
+        return null;
+    }
+
+    private static JsonElement? CheckWriteBase(JournalUnit? current, string mode, string expectedDigest, string proposedDigest)
+    {
+        if (mode == "create")
+            return current != null ? WriteRefused("CONFLICT", "当天已有日志，请先读取再修改。") : null;
+        if (current == null) return WriteRefused("NOT_FOUND", "未找到当天的日志。");
+        if (!string.Equals(current.Digest, expectedDigest, StringComparison.Ordinal))
+            return WriteRefused("DIGEST_MISMATCH", "该日日志已变化，请重新读取后再提议。", current.Digest);
+        return string.Equals(current.Digest, proposedDigest, StringComparison.Ordinal)
+            ? WriteRefused("NO_CHANGE", "改后内容与原文完全一致，无需写入。", current.Digest)
+            : null;
+    }
+
     private JsonElement ProposeResourceWrite(JsonElement input)
     {
         var containerId = OptionalText(input, "containerId");
         var itemId = OptionalText(input, "itemId");
-        var mode = OptionalText(input, "mode") ?? "replace";
+        var mode = OptionalText(input, "mode") ?? "";
         var expectedDigest = OptionalText(input, "expectedDigest") ?? "";
-        var proposedBytes = OptionalInt(input, "proposedBytes", 0);
+        var title = OptionalText(input, "title");
+        var proposedDigest = OptionalText(input, "proposedDigest") ?? "";
+        var proposedBytes = OptionalInt(input, "proposedBytes", -1);
 
-        if (proposedBytes > MaxResourceWriteBytes)
-            return Wire(new { ok = false, code = "TOO_LARGE", detail = "单次写入超出 64 KiB 上限。" });
-        if (!TryParseMonthContainer(containerId, out var monthKey) || string.IsNullOrWhiteSpace(itemId) || !DatePattern.IsMatch(itemId) || !itemId.StartsWith(monthKey + "-", StringComparison.Ordinal))
-            return Wire(new { ok = false, code = "NOT_FOUND", detail = "未找到对应的月份日志容器或日期。" });
-        if (mode is not ("create" or "replace" or "append"))
-            return Wire(new { ok = false, code = "BAD_INPUT", detail = "写入模式仅支持 create、replace 或 append。" });
+        if (CheckWriteTarget(containerId, itemId, mode, title, proposedDigest) is { } bad) return bad;
+        if (proposedBytes < 0 || proposedBytes > ItemBodyRoom)
+            return WriteRefused("PAYLOAD_TOO_LARGE", "改后正文过长，请在日历里直接编辑。");
 
-        var monthDoc = LoadMonthForRead(monthKey);
-        var exists = monthDoc.Days.TryGetValue(itemId, out var day) && !IsDayEmpty(day);
-        var currentDigest = exists ? day!.Digest : "";
-        if (mode != "create" && !string.IsNullOrEmpty(expectedDigest) && currentDigest != expectedDigest)
-            return Wire(new { ok = false, code = "DIGEST_CHANGED", currentDigest, detail = "该日日志已更新，请重新读取后再提议。" });
+        var monthKey = itemId![..7];
+        var month = LoadMonthForRead(monthKey);
+        var current = month.Days.TryGetValue(itemId, out var day) ? DayUnit(day) : null;
+        if (CheckWriteBase(current, mode, expectedDigest, proposedDigest) is { } refused) return refused;
 
-        var parts = monthKey.Split('-');
+        // The proposed title goes back, never the stored one: a proposal is answered before anything is read as secret.
         return Wire(new
         {
             ok = true,
             code = "OK",
-            container = new { id = containerId, name = $"{parts[0]}年{parts[1]}月 日志" },
-            item = new { id = itemId, title = exists && !string.IsNullOrWhiteSpace(day!.Title) ? day.Title : $"{itemId} 日志" },
-            currentDigest
+            container = MonthContainer(monthKey, JournalUnits(month)),
+            item = new { id = itemId, title, updatedAt = current?.UpdatedAt ?? "", digest = current?.Digest ?? "" },
+            currentDigest = current?.Digest ?? ""
         });
     }
 
@@ -371,77 +410,62 @@ internal sealed partial class CalendarStore
     {
         var containerId = OptionalText(input, "containerId");
         var itemId = OptionalText(input, "itemId");
-        var mode = OptionalText(input, "mode") ?? "replace";
+        var mode = OptionalText(input, "mode") ?? "";
         var expectedDigest = OptionalText(input, "expectedDigest") ?? "";
+        var proposedDigest = OptionalText(input, "proposedDigest") ?? "";
         var receiptId = OptionalText(input, "receiptId") ?? "";
         var title = OptionalText(input, "title");
-        var body = OptionalText(input, "body") ?? "";
+        var body = OptionalText(input, "body");
 
-        if (Encoding.UTF8.GetByteCount(body) > MaxResourceWriteBytes)
-            return Wire(new { ok = false, code = "TOO_LARGE", detail = "写入正文超出 64 KiB 上限。" });
-        if (!TryParseMonthContainer(containerId, out var monthKey) || string.IsNullOrWhiteSpace(itemId) || !DatePattern.IsMatch(itemId) || !itemId.StartsWith(monthKey + "-", StringComparison.Ordinal))
-            return Wire(new { ok = false, code = "NOT_FOUND", detail = "目标日志容器或日期无效。" });
+        if (CheckWriteTarget(containerId, itemId, mode, title, proposedDigest) is { } bad) return bad;
+        if (receiptId.Length is 0 or > 128 || HasControlChars(receiptId))
+            return WriteRefused("BAD_INPUT", "回执编号无效。");
+        if (body == null || body.Contains('\0') || body.Contains('\r'))
+            return WriteRefused("BAD_INPUT", "正文无效：不能含空字符，换行请用 \\n。");
+        // A body the next read cannot give back whole could never be checked against what the user accepted.
+        if (WireTextBytes(body) > ItemBodyRoom)
+            return WriteRefused("PAYLOAD_TOO_LARGE", "改后正文过长，请在日历里直接编辑。");
+        if (!string.Equals(ContentDigest(title!, body), proposedDigest, StringComparison.Ordinal))
+            return WriteRefused("CONTENT_MISMATCH", "待写入内容与用户接受的摘要不一致。");
 
         var index = LoadIndex();
         index.AppliedReceipts ??= [];
+        if (index.AppliedReceipts.Contains(receiptId, StringComparer.Ordinal))
+            return WriteRefused("RECEIPT_SPENT", "该一次性落盘回执已使用。");
+
+        var monthKey = itemId![..7];
         var monthDoc = LoadMonth(monthKey);
-        monthDoc.Days.TryGetValue(itemId, out var existing);
-        var prevDigest = existing != null && !IsDayEmpty(existing) ? existing.Digest : "";
+        monthDoc.Days.TryGetValue(itemId, out var day);
+        var current = day == null ? null : DayUnit(day);
+        if (CheckWriteBase(current, mode, expectedDigest, proposedDigest) is { } refused) return refused;
 
-        if (!string.IsNullOrEmpty(receiptId) && index.AppliedReceipts.Contains(receiptId, StringComparer.Ordinal))
-        {
-            return Wire(new
-            {
-                ok = true,
-                code = "OK",
-                container = new { id = containerId, name = $"{monthKey} 日志" },
-                item = new { id = itemId, title = existing?.Title ?? $"{itemId} 日志" },
-                previousDigest = prevDigest,
-                newDigest = prevDigest,
-                contentDigest = prevDigest
-            });
-        }
-
-        if (mode != "create" && !string.IsNullOrEmpty(expectedDigest) && prevDigest != expectedDigest)
-            return Wire(new { ok = false, code = "DIGEST_CHANGED", detail = "该日日志已更新，已拒绝写入。" });
-
-        if (existing == null)
-        {
-            existing = new DayDoc { Date = itemId, CreatedAt = NowIso() };
-            monthDoc.Days[itemId] = existing;
-        }
-
-        if (!string.IsNullOrWhiteSpace(title))
-            existing.Title = SanitizeInline(title, MaxDayTitleChars);
-        existing.Body = mode == "append" && !string.IsNullOrWhiteSpace(existing.Body)
-            ? existing.Body + "\n\n" + NormalizeNewlines(body)
-            : NormalizeNewlines(body);
-        existing.UpdatedAt = NowIso();
-        existing.Digest = ComputeDayDigest(existing);
-
-        index.Days[itemId] = BuildDaySummary(existing);
-        if (!string.IsNullOrEmpty(receiptId))
-        {
-            index.AppliedReceipts.Add(receiptId);
-            if (index.AppliedReceipts.Count > MaxAppliedReceipts)
-                index.AppliedReceipts.RemoveRange(0, index.AppliedReceipts.Count - MaxAppliedReceipts);
-        }
+        // Moments, mood, tags, links and the local-only mark stay as they are; only title and prose change.
+        var now = NowIso();
+        day ??= monthDoc.Days[itemId] = new DayDoc { Date = itemId, CreatedAt = now };
+        day.Title = title == DayPlaceholderTitle(itemId) ? "" : title!;
+        day.Body = body;
+        day.UpdatedAt = now;
+        day.Digest = ComputeDayDigest(day);
+        index.Days[itemId] = BuildDaySummary(day);
+        index.AppliedReceipts.Add(receiptId);
+        if (index.AppliedReceipts.Count > MaxAppliedReceipts)
+            index.AppliedReceipts.RemoveRange(0, index.AppliedReceipts.Count - MaxAppliedReceipts);
 
         WriteMonthAtomic(monthDoc);
         index.Revision++;
         WriteIndexAtomic(index);
         WriteReadableExportsAtomic(index, LoadRemindersForRead());
 
-        var contentDigest = ContentDigest(existing.Title, RenderDayPlainText(existing));
+        var written = ContentDigest(title!, day.Body);
         return Wire(new
         {
             ok = true,
             code = "OK",
-            container = new { id = containerId, name = $"{monthKey} 日志" },
-            item = new { id = itemId, title = string.IsNullOrWhiteSpace(existing.Title) ? $"{itemId} 日志" : existing.Title },
-            previousDigest = prevDigest,
-            newDigest = existing.Digest,
-            contentDigest
+            container = MonthContainer(monthKey, JournalUnits(monthDoc)),
+            item = new { id = itemId, title, updatedAt = now, digest = written },
+            previousDigest = current?.Digest ?? "",
+            newDigest = written,
+            contentDigest = written
         });
     }
 
@@ -474,8 +498,7 @@ internal sealed partial class CalendarStore
             return Wire(new { status = "refused", refused = "bad_input", detail = "提醒标题不能为空。" });
 
         var dateRaw = OptionalText(input, "date") ?? "";
-        if (!DatePattern.IsMatch(dateRaw.Trim()) ||
-            !DateOnly.TryParseExact(dateRaw.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+        if (!IsRealDate(dateRaw.Trim()))
             return Wire(new { status = "refused", refused = "bad_input", detail = "日期格式应为 YYYY-MM-DD。" });
         var date = dateRaw.Trim();
 
@@ -606,8 +629,8 @@ internal sealed partial class CalendarStore
     private JsonElement ListUpcoming(JsonElement input)
     {
         var fromDateRaw = OptionalText(input, "fromDate")?.Trim();
-        var fromDate = !string.IsNullOrEmpty(fromDateRaw) && DatePattern.IsMatch(fromDateRaw)
-            ? fromDateRaw
+        var fromDate = IsRealDate(fromDateRaw)
+            ? fromDateRaw!
             : DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var days = Math.Clamp(OptionalInt(input, "days", 7), 1, 31);
 
@@ -615,36 +638,48 @@ internal sealed partial class CalendarStore
         var remFile = LoadRemindersForRead();
         var start = DateOnly.ParseExact(fromDate, "yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-        var dueToday = remFile.Items
-            .Where(r => r.Status == "active" && ReminderMatchesDate(r, fromDate))
-            .OrderBy(r => r.Time, StringComparer.Ordinal)
-            .Select(ProjectReminder)
-            .ToArray();
-
-        var upcoming = new List<object>();
-        for (var offset = 0; offset < days; offset++)
+        var room = ResourceRoom - 1024;
+        object[] Fit(IEnumerable<ReminderDoc> source, string? occurrence, int share)
         {
-            var dStr = start.AddDays(offset).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            foreach (var r in remFile.Items.Where(x => x.Status == "active" && ReminderMatchesDate(x, dStr)).OrderBy(x => x.Time, StringComparer.Ordinal))
+            var rows = new List<object>();
+            foreach (var r in source)
             {
-                if (upcoming.Count >= 30) break;
-                upcoming.Add(new { matchDate = dStr, id = r.Id, title = r.Title, date = r.Date, time = r.Time, source = r.Source, sourceLabel = r.SourceLabel, recurrence = r.Recurrence });
+                var row = ProjectReminder(r, occurrence);
+                var sz = Utf8WireBytes(row) + 1;
+                if (sz > share && rows.Count > 0) break;
+                share -= sz;
+                room -= sz;
+                rows.Add(row);
             }
-            if (upcoming.Count >= 30) break;
+            return [.. rows];
         }
 
-        var pending = remFile.Items
-            .Where(r => r.Status == "pending")
-            .OrderByDescending(r => r.CreatedAt, StringComparer.Ordinal)
-            .Select(ProjectReminder)
-            .ToArray();
+        var due = remFile.Items.Where(r => IsOpenOn(r, fromDate)).OrderBy(r => r.Time, StringComparer.Ordinal).ToArray();
+        var waiting = remFile.Items.Where(r => r.Status == "pending").OrderByDescending(r => r.CreatedAt, StringComparer.Ordinal).ToArray();
+        // Counts cover everything; the lists hold what fits in one answer.
+        var dueToday = Fit(due, fromDate, room / 3);
+        var pending = Fit(waiting, null, room / 2);
+
+        var upcoming = new List<object>();
+        for (var offset = 0; offset < days && upcoming.Count < 30 && room > 0; offset++)
+        {
+            if (start.DayNumber + offset > DateOnly.MaxValue.DayNumber) break;
+            var dStr = start.AddDays(offset).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            foreach (var r in remFile.Items.Where(x => IsOpenOn(x, dStr)).OrderBy(x => x.Time, StringComparer.Ordinal))
+            {
+                var row = new { matchDate = dStr, id = r.Id, title = r.Title, date = r.Date, time = r.Time, source = r.Source, sourceLabel = r.SourceLabel, recurrence = r.Recurrence };
+                room -= Utf8WireBytes(row) + 1;
+                if (upcoming.Count >= 30 || room < 0) break;
+                upcoming.Add(row);
+            }
+        }
 
         index.Days.TryGetValue(fromDate, out var todayMeta);
         return Wire(new
         {
             date = fromDate,
-            dueTodayCount = dueToday.Length,
-            pendingCount = pending.Length,
+            dueTodayCount = due.Length,
+            pendingCount = waiting.Length,
             hasTodayJournal = todayMeta != null && (todayMeta.HasBody || todayMeta.MomentCount > 0),
             todayMomentCount = todayMeta?.MomentCount ?? 0,
             dueToday,
@@ -659,9 +694,9 @@ internal sealed partial class CalendarStore
         var fromDate = OptionalText(input, "fromDate")?.Trim();
         var toDate = OptionalText(input, "toDate")?.Trim();
         var limit = Math.Clamp(OptionalInt(input, "limit", 5), 1, 10);
-        if (!string.IsNullOrEmpty(fromDate) && !DatePattern.IsMatch(fromDate))
+        if (!string.IsNullOrEmpty(fromDate) && !IsRealDate(fromDate))
             return Wire(new { hits = Array.Empty<object>(), skippedSecret = 0 });
-        if (!string.IsNullOrEmpty(toDate) && !DatePattern.IsMatch(toDate))
+        if (!string.IsNullOrEmpty(toDate) && !IsRealDate(toDate))
             return Wire(new { hits = Array.Empty<object>(), skippedSecret = 0 });
 
         var maxSens = (OptionalText(input, "maxSensitivity") ?? "public").Trim().ToLowerInvariant();
@@ -698,6 +733,13 @@ internal sealed partial class CalendarStore
                 monthCache[monthKey] = monthDoc;
             }
             if (!monthDoc.Days.TryGetValue(meta.Date, out var day)) continue;
+            // The month file is written before the index, so its mark is the newer of the two after an interrupted save.
+            isSecret |= NormalizeSensitivity(day.Sensitivity) == "secret";
+            if (isSecret && !allowSecret)
+            {
+                skippedSecret++;
+                continue;
+            }
 
             var fullText = RenderDayPlainText(day);
             if (queryTerms.Length > 0)
@@ -737,7 +779,7 @@ internal sealed partial class CalendarStore
 
         var dateRaw = OptionalText(input, "date")?.Trim() ?? "";
         var memoryId = SanitizeInline(OptionalText(input, "memoryId") ?? "", 96);
-        if (!DatePattern.IsMatch(dateRaw) || string.IsNullOrEmpty(memoryId))
+        if (!IsRealDate(dateRaw) || string.IsNullOrEmpty(memoryId))
             return Wire(new { status = "refused", refused = "bad_input", detail = "参数无效。" });
 
         var excerpt = SanitizeInline(OptionalText(input, "excerpt") ?? "", 200);
@@ -793,7 +835,7 @@ internal sealed partial class CalendarStore
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{r.Id}|{r.Date}|{r.Time}|{r.Title}|{r.Notes}|{r.Status}|{r.Recurrence}")));
 
     private static string ContentDigest(string title, string body) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(title + "\n---\n" + body)));
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(title + "\0" + body)));
 
     private static int CountCodePoints(string text)
     {
@@ -818,7 +860,7 @@ internal sealed partial class CalendarStore
             if (idx >= startCp)
             {
                 var s = rune.ToString();
-                var b = Encoding.UTF8.GetByteCount(s);
+                var b = WireRuneBytes(rune);
                 if (bytes + b > maxUtf8Bytes && actualEnd > startCp) break;
                 sb.Append(s);
                 bytes += b;

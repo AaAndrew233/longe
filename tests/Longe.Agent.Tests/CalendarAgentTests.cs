@@ -124,4 +124,16 @@ public sealed class CalendarAgentTests : IDisposable
         Assert.Contains("search_calendar_journal", instWithBoth);
         Assert.Contains("propose_memory", instWithBoth);
     }
+
+    // R-5. "明天" can only be worked out by a model that is told today's date.
+    [Fact]
+    public void R5_GuideStatesTheLocalDateAndImpossibleDatesAreRefused()
+    {
+        Assert.Contains("今天是 2027-02-28，星期日", CalendarTools.BuildGuide(true, false, new DateTime(2027, 2, 28, 23, 0, 0)));
+        Assert.Equal("", CalendarTools.BuildGuide(false, false));
+        Assert.False(CalendarTools.TryValidate(new ToolCall("c1", "propose_calendar_reminder",
+            "{\"title\":\"不存在的一天\",\"date\":\"2027-02-30\"}"), out _));
+        Assert.False(CalendarTools.TryValidate(new ToolCall("c2", "search_calendar_journal",
+            "{\"fromDate\":\"2027-02-30\"}"), out _));
+    }
 }

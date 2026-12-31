@@ -235,6 +235,7 @@ button.danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--dang
   font-size: var(--text-xs);
   color: var(--muted);
   padding: 0 4px;
+  max-width: 18em;
 }
 .statusLine.ok { color: var(--jade); }
 .statusLine.error { color: var(--danger); }

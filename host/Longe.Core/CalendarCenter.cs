@@ -201,13 +201,16 @@ public sealed partial class ApplicationCenter
                 else
                     callee!.Deliver(new WiringRequest(flight.Id, Admission.CalendarReminderInterface, operation, input.Clone(), dispatched.CallerIdentity));
             }
-            var result = await flight.Done.Task.WaitAsync(WiringLimit, token).ConfigureAwait(false);
+            JsonElement result;
+            try { result = await flight.Done.Task.WaitAsync(WiringLimit, token).ConfigureAwait(false); }
+            catch (Exception error) when (error is TimeoutException or OperationCanceledException)
+            {
+                // Its answer is no longer wanted. Left in place it would count against the limit for good.
+                lock (crossApp) flights.Remove(flight.Id);
+                throw error is TimeoutException ? new HostError("PROVIDER_FAILED", 504) : new HostError("REVOKED", 403);
+            }
             receipt = RearviewSlotEvent.ObserveOk;
             return result;
-        }
-        catch (TimeoutException)
-        {
-            throw new HostError("PROVIDER_FAILED", 504);
         }
         catch (HostError err)
         {
@@ -225,6 +228,32 @@ public sealed partial class ApplicationCenter
         }
     }
 
+    private string CalendarPrivateFolder => Path.Combine(home, "bundled-" + CalendarPackageId + "-v1", "private");
+
+    /// <summary>
+    /// Calendar R-4 §4. Whether the user marked this day as local-only, read from the month file itself. The answer is
+    /// yes whenever the file is there but cannot be understood.
+    /// </summary>
+    public bool IsCalendarDayLocalOnly(string date)
+    {
+        if (!DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)) return true;
+        try
+        {
+            var file = Path.Combine(CalendarPrivateFolder, "days", date[..7] + ".json");
+            if (!File.Exists(file)) return false;
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(file));
+            if (!doc.RootElement.TryGetProperty("days", out var days) || days.ValueKind != JsonValueKind.Object) return true;
+            if (!days.TryGetProperty(date, out var day)) return false;
+            return day.ValueKind != JsonValueKind.Object ||
+                day.TryGetProperty("sensitivity", out var mark) &&
+                !(mark.ValueKind == JsonValueKind.String && mark.ValueEquals("public"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return true;
+        }
+    }
+
     /// <summary>
     /// R-38, R-46, D-121. Zero-spawn read-only summary of today's due reminders, pending inbox count,
     /// and journal presence read directly from the bundled Calendar's private folder without starting its worker.
@@ -239,7 +268,7 @@ public sealed partial class ApplicationCenter
             return new(false, false, status.CalendarKey, today, 0, 0, false, [], []);
 
         var running = status.State is "ready" or "wiring_missing" or "wiring_reconfirm";
-        var privDir = Path.Combine(home, "bundled-" + CalendarPackageId + "-v1", "private");
+        var privDir = CalendarPrivateFolder;
         var hasTodayJournal = false;
         var dueToday = new List<CalendarSummaryReminderView>();
         var pending = new List<CalendarSummaryReminderView>();
@@ -283,7 +312,7 @@ public sealed partial class ApplicationCenter
                         {
                             pending.Add(row);
                         }
-                        else if (st == "active" && MatchesDateNoSpawn(el, date, recurrence, targetDate))
+                        else if (st == "active" && !DoneOnNoSpawn(el, recurrence, today) && MatchesDateNoSpawn(el, date, recurrence, targetDate))
                         {
                             dueToday.Add(row);
                         }
@@ -304,6 +333,9 @@ public sealed partial class ApplicationCenter
             o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? fallback : fallback;
         static string? OptStr(JsonElement o, string name) =>
             o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        static bool DoneOnNoSpawn(JsonElement el, string recurrence, string date) =>
+            recurrence != "none" && el.TryGetProperty("doneDates", out var done) && done.ValueKind == JsonValueKind.Array &&
+            done.EnumerateArray().Any(d => d.ValueKind == JsonValueKind.String && d.ValueEquals(date));
         static bool MatchesDateNoSpawn(JsonElement el, string dateStr, string recurrence, DateOnly target)
         {
             if (!DateOnly.TryParseExact(dateStr, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var origin))

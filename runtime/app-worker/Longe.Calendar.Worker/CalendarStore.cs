@@ -24,7 +24,6 @@ internal sealed partial class CalendarStore
     internal const string CalendarReminderInterface = "longe.calendar.reminder@1";
 
     internal const int MaxInboxPending = 50;
-    internal const int MaxResourceWriteBytes = 64 * 1024;
     private const int MaxDayBodyChars = 256 * 1024;
     private const int MaxMomentTextChars = 4000;
     private const int MaxMomentsPerDay = 200;
@@ -38,6 +37,9 @@ internal sealed partial class CalendarStore
     private const int MaxUploads = 32;
     private const int TextRoom = 36 * 1024;
     private const int ResourceRoom = 46 * 1024;
+    private const int ItemBodyRoom = ResourceRoom - 1500;
+    private const int DayRoom = 58 * 1024;
+    private const int MaxDoneDates = 4000;
     private const int MaxSearchHits = 20;
     private const int MaxSearchQueryCodePoints = 256;
     private const int MaxSearchCursorLength = 128;
@@ -167,6 +169,8 @@ internal sealed partial class CalendarStore
         public int? LunarDay { get; set; }
         public bool? LunarLeap { get; set; }
         public string Status { get; set; } = "active"; // "pending" | "active" | "done"
+        // Dates on which one occurrence of a repeating reminder was ticked off. "done" above ends the whole series.
+        public List<string>? DoneDates { get; set; }
         public string Source { get; set; } = "manual"; // "manual" | "agent" | "imported"
         public string SourceLabel { get; set; } = "我建的";
         public string? SessionPointer { get; set; }
@@ -233,6 +237,7 @@ internal sealed partial class CalendarStore
                 "updateMoment" => await UpdateMomentAsync(input, stop).ConfigureAwait(false),
                 "recordMemoryLink" => await RecordMemoryLinkAsync(input, stop).ConfigureAwait(false),
                 "saveReminder" => await SaveReminderAsync(input, stop).ConfigureAwait(false),
+                "completeOccurrence" => await CompleteOccurrenceAsync(input, stop).ConfigureAwait(false),
                 "resolveInboxReminder" => await ResolveInboxReminderAsync(input, stop).ConfigureAwait(false),
                 "deleteReminder" => await DeleteReminderAsync(input, stop).ConfigureAwait(false),
                 "search" => await SearchOwnAsync(input, stop).ConfigureAwait(false),
@@ -263,24 +268,26 @@ internal sealed partial class CalendarStore
             var monthPrefix = $"{year:0000}-{month:00}-";
             var yearPrefix = $"{year:0000}-";
 
-            var monthDays = index.Days.Values
+            var monthMetas = index.Days.Values
                 .Where(d => d.Date.StartsWith(monthPrefix, StringComparison.Ordinal))
                 .OrderBy(d => d.Date, StringComparer.Ordinal)
-                .Select(d => new
-                {
-                    date = d.Date,
-                    title = d.Title,
-                    mood = d.Mood,
-                    tags = d.Tags,
-                    sensitivity = d.Sensitivity,
-                    hasBody = d.HasBody,
-                    bodyChars = d.BodyChars,
-                    momentCount = d.MomentCount,
-                    memoryLinkCount = d.MemoryLinkCount,
-                    excerpt = d.Excerpt,
-                    updatedAt = d.UpdatedAt
-                })
                 .ToArray();
+            object[] MonthRows(int excerptRunes, int tagCount) => monthMetas.Select(d => (object)new
+            {
+                date = d.Date,
+                title = d.Title,
+                mood = d.Mood,
+                tags = d.Tags.Take(tagCount).ToArray(),
+                sensitivity = d.Sensitivity,
+                hasBody = d.HasBody,
+                bodyChars = d.BodyChars,
+                momentCount = d.MomentCount,
+                memoryLinkCount = d.MemoryLinkCount,
+                excerpt = ClipRunes(d.Excerpt, excerptRunes),
+                updatedAt = d.UpdatedAt
+            }).ToArray();
+            var monthDays = MonthRows(200, MaxTagCount);
+            if (Utf8WireBytes(monthDays) > 24 * 1024) monthDays = MonthRows(24, 2);
 
             var yearHeatmap = index.Days.Values
                 .Where(d => d.Date.StartsWith(yearPrefix, StringComparison.Ordinal) && (d.HasBody || d.MomentCount > 0))
@@ -348,7 +355,8 @@ internal sealed partial class CalendarStore
     {
         var date = NormalizeDate(RequiredText(input, "date"));
         var from = OptionalInt(input, "from", 0);
-        if (from < 0) throw new Refusal("bad_input", "偏移量无效。");
+        var momentsFrom = OptionalInt(input, "momentsFrom", 0);
+        if (from < 0 || momentsFrom < 0) throw new Refusal("bad_input", "偏移量无效。");
 
         await gate.WaitAsync(stop).ConfigureAwait(false);
         try
@@ -358,14 +366,11 @@ internal sealed partial class CalendarStore
             monthDoc.Days.TryGetValue(date, out var day);
             var remFile = LoadRemindersForRead();
 
-            var body = day?.Body ?? "";
-            var totalLength = body.Length;
-            var start = Math.Min(from, totalLength);
-            var slice = SliceUtf16ForWire(body, start, TextRoom, out var next);
-
             // Same day in previous/other years ("那年今日", T-10).
             var mdSuffix = date[4..]; // "-MM-DD"
-            var sameDayHistory = index.Days.Values
+            // The page asks again for the rest of a long day; only its first request carries the side lists.
+            var first = from == 0 && momentsFrom == 0;
+            var sameDayHistory = !first ? [] : index.Days.Values
                 .Where(d => d.Date != date && d.Date.EndsWith(mdSuffix, StringComparison.Ordinal) && (d.HasBody || d.MomentCount > 0))
                 .OrderByDescending(d => d.Date, StringComparer.Ordinal)
                 .Take(10)
@@ -380,54 +385,64 @@ internal sealed partial class CalendarStore
                 })
                 .ToArray();
 
-            var dayReminders = remFile.Items
-                .Where(r => r.Status != "pending" && ReminderMatchesDate(r, date))
-                .OrderBy(r => r.Status == "done" ? 1 : 0)
-                .ThenBy(r => r.Time, StringComparer.Ordinal)
-                .Select(ProjectReminder)
-                .ToArray();
-
-            var dayView = day == null
-                ? new
+            var room = DayRoom - Utf8WireBytes(sameDayHistory);
+            List<object> Fit(IEnumerable<object> source, int share, out bool cut)
+            {
+                var rows = new List<object>();
+                cut = false;
+                foreach (var row in source)
                 {
-                    date,
-                    title = "",
-                    mood = "",
-                    tags = Array.Empty<string>(),
-                    sensitivity = "public",
-                    moments = Array.Empty<object>(),
-                    memoryLinks = Array.Empty<object>(),
-                    createdAt = "",
-                    updatedAt = "",
-                    digest = ""
+                    var sz = Utf8WireBytes(row) + 1;
+                    if (sz > share && rows.Count > 0) { cut = true; break; }
+                    share -= sz;
+                    room -= sz;
+                    rows.Add(row);
                 }
-                : new
-                {
-                    date = day.Date,
-                    title = day.Title,
-                    mood = day.Mood,
-                    tags = day.Tags.ToArray(),
-                    sensitivity = NormalizeSensitivity(day.Sensitivity),
-                    moments = day.Moments.Select(m => (object)new
-                    {
-                        id = m.Id,
-                        time = m.Time,
-                        text = m.Text,
-                        createdAt = m.CreatedAt,
-                        memoryId = m.MemoryId
-                    }).ToArray(),
-                    memoryLinks = day.MemoryLinks.Select(l => (object)new
-                    {
-                        memoryId = l.MemoryId,
-                        excerpt = l.Excerpt,
-                        category = l.Category,
-                        momentId = l.MomentId,
-                        linkedAt = l.LinkedAt
-                    }).ToArray(),
-                    createdAt = day.CreatedAt,
-                    updatedAt = day.UpdatedAt,
-                    digest = day.Digest
-                };
+                return rows;
+            }
+
+            var dayReminders = Fit(!first ? [] : remFile.Items
+                .Where(r => r.Status != "pending" && ReminderMatchesDate(r, date))
+                .OrderBy(r => IsDoneOn(r, date) ? 1 : 0)
+                .ThenBy(r => r.Time, StringComparer.Ordinal)
+                .Select(r => ProjectReminder(r, date)), 12 * 1024, out var remindersCut);
+            var links = Fit(!first || day == null ? [] : day.MemoryLinks.AsEnumerable().Reverse().Select(l => (object)new
+            {
+                memoryId = l.MemoryId,
+                excerpt = l.Excerpt,
+                category = l.Category,
+                momentId = l.MomentId,
+                linkedAt = l.LinkedAt
+            }), 6 * 1024, out var linksCut);
+            links.Reverse();
+            var moments = Fit(day == null ? [] : day.Moments.Skip(momentsFrom).Select(m => (object)new
+            {
+                id = m.Id,
+                time = m.Time,
+                text = m.Text,
+                createdAt = m.CreatedAt,
+                memoryId = m.MemoryId
+            }), 16 * 1024, out var momentsCut);
+            int? nextMoment = momentsCut ? momentsFrom + moments.Count : null;
+
+            var dayView = new
+            {
+                date,
+                title = day?.Title ?? "",
+                mood = day?.Mood ?? "",
+                tags = day?.Tags.ToArray() ?? [],
+                sensitivity = NormalizeSensitivity(day?.Sensitivity),
+                moments,
+                memoryLinks = links,
+                createdAt = day?.CreatedAt ?? "",
+                updatedAt = day?.UpdatedAt ?? "",
+                digest = day?.Digest ?? ""
+            };
+            room -= Utf8WireBytes(dayView) - Utf8WireBytes(moments) - Utf8WireBytes(links);
+
+            var body = day?.Body ?? "";
+            var totalLength = body.Length;
+            var slice = SliceUtf16ForWire(body, Math.Min(from, totalLength), Math.Clamp(room - 512, 1024, TextRoom), out var next);
 
             return Wire(new
             {
@@ -436,8 +451,10 @@ internal sealed partial class CalendarStore
                 body = slice,
                 next,
                 totalLength,
+                nextMoment,
                 sameDayHistory,
-                reminders = dayReminders
+                reminders = dayReminders,
+                partial = remindersCut || linksCut ? (bool?)true : null
             });
         }
         finally { gate.Release(); }
@@ -460,7 +477,7 @@ internal sealed partial class CalendarStore
             if (index.Revision != expectedRev)
                 throw new Refusal("STALE", "日历内容已在别处更新，请刷新后重试。");
 
-            string finalBody;
+            string? finalBody;
             if (chunk != null)
             {
                 var offset = OptionalInt(input, "offset", 0);
@@ -496,8 +513,9 @@ internal sealed partial class CalendarStore
             }
             else
             {
-                finalBody = bodyDirect ?? "";
-                if (finalBody.Length > MaxDayBodyChars)
+                // Without a body only the other fields change, so marking a day local-only never touches its prose.
+                finalBody = bodyDirect;
+                if (finalBody?.Length > MaxDayBodyChars)
                     throw new Refusal("too_large", "单日日志正文超出 256 KiB 上限。");
             }
 
@@ -537,7 +555,7 @@ internal sealed partial class CalendarStore
                 day.Tags = tags;
             }
 
-            day.Body = NormalizeNewlines(finalBody);
+            if (finalBody != null) day.Body = NormalizeNewlines(finalBody);
             day.UpdatedAt = NowIso();
             if (string.IsNullOrEmpty(day.CreatedAt)) day.CreatedAt = day.UpdatedAt;
             day.Digest = ComputeDayDigest(day);
@@ -841,6 +859,7 @@ internal sealed partial class CalendarStore
             var idx = remFile.Items.FindIndex(r => r.Id == id);
             if (idx < 0) throw new Refusal("not_found", "未找到该条待收提醒。");
             var item = remFile.Items[idx];
+            if (item.Status != "pending") throw new Refusal("not_found", "该条提醒已经处理过。");
 
             if (action == "dismiss")
             {
@@ -884,6 +903,50 @@ internal sealed partial class CalendarStore
             WriteReadableExportsAtomic(index, remFile);
 
             return Wire(new { revision = index.Revision, status = "accepted", reminder = ProjectReminder(item) });
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>Ticks one day of a repeating reminder on or off. The series itself keeps going.</summary>
+    private async Task<JsonElement> CompleteOccurrenceAsync(JsonElement input, CancellationToken stop)
+    {
+        var id = RequiredText(input, "id").Trim();
+        var date = NormalizeDate(RequiredText(input, "date"));
+        var done = OptionalBool(input, "done", true);
+        var expectedRev = RequiredLong(input, "revision");
+
+        await gate.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var index = LoadIndex();
+            if (index.Revision != expectedRev)
+                throw new Refusal("STALE", "日历内容已在别处更新，请刷新后重试。");
+
+            var remFile = LoadReminders();
+            var item = remFile.Items.FirstOrDefault(r => r.Id == id && r.Status != "pending")
+                ?? throw new Refusal("not_found", "未找到该条提醒。");
+            if (!ReminderMatchesDate(item, date)) throw new Refusal("bad_input", "这条提醒不在这一天。");
+
+            if (item.Recurrence == "none")
+            {
+                item.Status = done ? "done" : "active";
+            }
+            else
+            {
+                if (item.Status == "done") throw new Refusal("bad_input", "这条重复提醒已整体结束，请先在提醒列表里恢复。");
+                item.DoneDates ??= [];
+                item.DoneDates.Remove(date);
+                if (done) item.DoneDates.Add(date);
+                item.DoneDates.Sort(StringComparer.Ordinal);
+                if (item.DoneDates.Count > MaxDoneDates) item.DoneDates.RemoveRange(0, item.DoneDates.Count - MaxDoneDates);
+            }
+            item.UpdatedAt = NowIso();
+
+            WriteRemindersAtomic(remFile);
+            index.Revision++;
+            WriteIndexAtomic(index);
+            WriteReadableExportsAtomic(index, remFile);
+            return Wire(new { revision = index.Revision, reminder = ProjectReminder(item, date) });
         }
         finally { gate.Release(); }
     }
@@ -1007,12 +1070,14 @@ internal sealed partial class CalendarStore
             var index = LoadIndexForRead();
             var items = new List<object>();
             var skippedSecret = 0;
+            var omitted = 0;
             var room = ResourceRoom - 1024;
             var monthCache = new Dictionary<string, MonthDoc>(StringComparer.Ordinal);
 
             foreach (var meta in index.Days.Values
                 .Where(d => string.CompareOrdinal(d.Date, fromDate) >= 0 && string.CompareOrdinal(d.Date, toDate) <= 0)
-                .OrderBy(d => d.Date, StringComparer.Ordinal))
+                // Newest first, so what does not fit is the oldest.
+                .OrderByDescending(d => d.Date, StringComparer.Ordinal))
             {
                 if (!includeSecret && NormalizeSensitivity(meta.Sensitivity) == "secret")
                 {
@@ -1026,6 +1091,16 @@ internal sealed partial class CalendarStore
                     monthCache[monthKey] = monthDoc;
                 }
                 if (!monthDoc.Days.TryGetValue(meta.Date, out var day) || IsDayEmpty(day)) continue;
+                if (!includeSecret && NormalizeSensitivity(day.Sensitivity) == "secret")
+                {
+                    skippedSecret++;
+                    continue;
+                }
+                if (omitted > 0)
+                {
+                    omitted++;
+                    continue;
+                }
 
                 var text = RenderDayPlainText(day);
                 var clipped = ClipUtf8(text, 6000);
@@ -1040,12 +1115,17 @@ internal sealed partial class CalendarStore
                     truncated = clipped.Length < text.Length ? (bool?)true : null
                 };
                 var sz = Utf8WireBytes(row) + 1;
-                if (room - sz < 0 && items.Count > 0) break;
+                if (room - sz < 0 && items.Count > 0)
+                {
+                    omitted++;
+                    continue;
+                }
                 room -= sz;
                 items.Add(row);
             }
 
-            return Wire(new { fromDate, toDate, days = items, skippedSecret });
+            items.Reverse();
+            return Wire(new { fromDate, toDate, days = items, skippedSecret, omittedDays = omitted });
         }
         finally { gate.Release(); }
     }
@@ -1084,7 +1164,10 @@ internal sealed partial class CalendarStore
         digest = day.Digest
     };
 
-    private static object ProjectReminder(ReminderDoc r) => new
+    private static object ProjectReminder(ReminderDoc r) => ProjectReminder(r, null);
+
+    /// <param name="occurrence">The day being shown, when the row stands for one day of the reminder.</param>
+    private static object ProjectReminder(ReminderDoc r, string? occurrence) => new
     {
         id = r.Id,
         title = r.Title,
@@ -1096,6 +1179,7 @@ internal sealed partial class CalendarStore
         lunarDay = r.LunarDay,
         lunarLeap = r.LunarLeap,
         status = r.Status,
+        occurrenceDone = occurrence == null ? (bool?)null : IsDoneOn(r, occurrence),
         source = r.Source,
         sourceLabel = r.SourceLabel,
         sessionPointer = r.SessionPointer,
@@ -1104,6 +1188,12 @@ internal sealed partial class CalendarStore
         createdAt = r.CreatedAt,
         updatedAt = r.UpdatedAt
     };
+
+    private static bool IsDoneOn(ReminderDoc r, string date) =>
+        r.Status == "done" || (r.Recurrence != "none" && r.DoneDates?.Contains(date, StringComparer.Ordinal) == true);
+
+    private static bool IsOpenOn(ReminderDoc r, string date) =>
+        r.Status == "active" && ReminderMatchesDate(r, date) && !IsDoneOn(r, date);
 
     private static bool ReminderMatchesDate(ReminderDoc r, string targetDate)
     {
@@ -1213,11 +1303,14 @@ internal sealed partial class CalendarStore
     private static string NormalizeSensitivity(string? s) =>
         string.Equals(s?.Trim(), "secret", StringComparison.OrdinalIgnoreCase) ? "secret" : "public";
 
+    private static bool IsRealDate(string? value) =>
+        value != null && DatePattern.IsMatch(value) &&
+        DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+
     private static string NormalizeDate(string raw)
     {
         var trimmed = raw.Trim();
-        if (!DatePattern.IsMatch(trimmed) ||
-            !DateOnly.TryParseExact(trimmed, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+        if (!IsRealDate(trimmed))
             throw new Refusal("bad_input", "日期格式应为 YYYY-MM-DD。");
         return trimmed;
     }
@@ -1421,40 +1514,97 @@ internal sealed partial class CalendarStore
     private static string BuildIcsContent(RemindersFileDoc remFile)
     {
         var sb = new StringBuilder();
-        sb.Append("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Longe//Calendar 1.0//ZH\r\nCALSCALE:GREGORIAN\r\n");
+        void Line(string text) => sb.Append(FoldIcsLine(text)).Append("\r\n");
+        Line("BEGIN:VCALENDAR");
+        Line("VERSION:2.0");
+        Line("PRODID:-//Longe//Calendar 1.0//ZH");
+        Line("CALSCALE:GREGORIAN");
         var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+
+        void Event(ReminderDoc r, string uid, string date, string? rule)
+        {
+            var digits = date.Replace("-", "", StringComparison.Ordinal);
+            Line("BEGIN:VEVENT");
+            Line($"UID:{uid}@calendar.longe.ai");
+            Line("DTSTAMP:" + stamp);
+            Line(string.IsNullOrEmpty(r.Time)
+                ? "DTSTART;VALUE=DATE:" + digits
+                : $"DTSTART:{digits}T{r.Time.Replace(":", "", StringComparison.Ordinal)}00");
+            Line("SUMMARY:" + EscapeIcs(r.Title));
+            if (!string.IsNullOrWhiteSpace(r.Notes)) Line("DESCRIPTION:" + EscapeIcs(r.Notes));
+            if (rule != null) Line("RRULE:" + rule);
+            Line("END:VEVENT");
+        }
+
         foreach (var r in remFile.Items.Where(x => x.Status is "active" or "done"))
         {
-            var dateDigits = r.Date.Replace("-", "", StringComparison.Ordinal);
-            sb.Append("BEGIN:VEVENT\r\n");
-            sb.Append("UID:").Append(r.Id).Append("@calendar.longe.ai\r\n");
-            sb.Append("DTSTAMP:").Append(stamp).Append("\r\n");
-            if (string.IsNullOrEmpty(r.Time))
+            // An ended series leaves only its first day, so another calendar does not bring it back to life.
+            if (r.Status == "done" || r.Recurrence == "none") Event(r, r.Id, r.Date, null);
+            else if (r.Recurrence == "lunar_yearly")
             {
-                sb.Append("DTSTART;VALUE=DATE:").Append(dateDigits).Append("\r\n");
+                // iCalendar has no lunar rule: write the dates out, one event for each year.
+                foreach (var date in LunarOccurrences(r)) Event(r, $"{r.Id}-{date}", date, null);
             }
-            else
-            {
-                var timeDigits = r.Time.Replace(":", "", StringComparison.Ordinal) + "00";
-                sb.Append("DTSTART:").Append(dateDigits).Append('T').Append(timeDigits).Append("\r\n");
-            }
-            sb.Append("SUMMARY:").Append(EscapeIcs(r.Title)).Append("\r\n");
-            if (!string.IsNullOrWhiteSpace(r.Notes))
-                sb.Append("DESCRIPTION:").Append(EscapeIcs(r.Notes)).Append("\r\n");
-            if (r.Status == "done")
-                sb.Append("STATUS:COMPLETED\r\n");
-            var rrule = r.Recurrence switch
-            {
-                "daily" => "FREQ=DAILY",
-                "weekly" => "FREQ=WEEKLY",
-                "monthly" => "FREQ=MONTHLY",
-                "yearly" => "FREQ=YEARLY",
-                _ => null
-            };
-            if (rrule != null) sb.Append("RRULE:").Append(rrule).Append("\r\n");
-            sb.Append("END:VEVENT\r\n");
+            else Event(r, r.Id, r.Date, IcsRule(r));
         }
-        sb.Append("END:VCALENDAR\r\n");
+        Line("END:VCALENDAR");
+        return sb.ToString();
+    }
+
+    /// <summary>Same clamp as <see cref="ReminderMatchesDate"/>: the 31st falls on the last day of a shorter month.</summary>
+    private static string? IcsRule(ReminderDoc r)
+    {
+        var month = int.Parse(r.Date.AsSpan(5, 2), CultureInfo.InvariantCulture);
+        var day = int.Parse(r.Date.AsSpan(8, 2), CultureInfo.InvariantCulture);
+        var lastDays = day > 28 ? string.Join(',', Enumerable.Range(28, day - 27)) : "";
+        return r.Recurrence switch
+        {
+            "daily" => "FREQ=DAILY",
+            "weekly" => "FREQ=WEEKLY",
+            "monthly" => day > 28 ? $"FREQ=MONTHLY;BYMONTHDAY={lastDays};BYSETPOS=-1" : "FREQ=MONTHLY",
+            "yearly" => month == 2 && day == 29 ? "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=28,29;BYSETPOS=-1" : "FREQ=YEARLY",
+            _ => null
+        };
+    }
+
+    private const int LunarExportYears = 10;
+
+    private static SortedSet<string> LunarOccurrences(ReminderDoc r)
+    {
+        var dates = new SortedSet<string>(StringComparer.Ordinal) { r.Date };
+        if (r.LunarMonth is not { } lm || r.LunarDay is not { } ld) return dates;
+        var cal = new ChineseLunisolarCalendar();
+        var origin = int.Parse(r.Date.AsSpan(0, 4), CultureInfo.InvariantCulture);
+        var from = Math.Max(origin, DateTime.Now.Year) - 1;
+        for (var year = from; year <= from + LunarExportYears + 1; year++)
+        {
+            if (year < cal.GetYear(cal.MinSupportedDateTime) || year >= cal.GetYear(cal.MaxSupportedDateTime)) continue;
+            var leap = cal.GetLeapMonth(year);
+            if (r.LunarLeap == true && leap != lm + 1) continue;
+            var raw = r.LunarLeap == true ? leap : leap > 0 && lm >= leap ? lm + 1 : lm;
+            var date = cal.ToDateTime(year, raw, Math.Min(ld, cal.GetDaysInMonth(year, raw)), 0, 0, 0, 0)
+                .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            if (string.CompareOrdinal(date, r.Date) > 0) dates.Add(date);
+        }
+        return dates;
+    }
+
+    /// <summary>RFC 5545 §3.1: at most 75 octets on a line, never splitting a character.</summary>
+    private static string FoldIcsLine(string line)
+    {
+        if (Encoding.UTF8.GetByteCount(line) <= 75) return line;
+        var sb = new StringBuilder();
+        var used = 0;
+        foreach (var rune in line.EnumerateRunes())
+        {
+            if (used + rune.Utf8SequenceLength > 75)
+            {
+                sb.Append("\r\n ");
+                used = 1;
+            }
+            sb.Append(rune.ToString());
+            used += rune.Utf8SequenceLength;
+        }
         return sb.ToString();
     }
 
@@ -1463,6 +1613,21 @@ internal sealed partial class CalendarStore
         .Replace(";", "\\;", StringComparison.Ordinal)
         .Replace(",", "\\,", StringComparison.Ordinal)
         .Replace("\n", "\\n", StringComparison.Ordinal);
+
+    /// <summary>Bytes this character takes inside a JSON string, escapes included.</summary>
+    private static int WireRuneBytes(Rune rune) => rune.Value switch
+    {
+        '"' or '\\' or '\b' or '\f' or '\n' or '\r' or '\t' => 2,
+        _ when !JavaScriptEncoder.UnsafeRelaxedJsonEscaping.WillEncode(rune.Value) => rune.Utf8SequenceLength,
+        _ => rune.IsBmp ? 6 : 12
+    };
+
+    private static int WireTextBytes(string text)
+    {
+        var bytes = 0;
+        foreach (var rune in text.EnumerateRunes()) bytes += WireRuneBytes(rune);
+        return bytes;
+    }
 
     private static string SliceUtf16ForWire(string text, int start, int maxUtf8Bytes, out int? next)
     {
@@ -1473,7 +1638,9 @@ internal sealed partial class CalendarStore
         {
             var isPair = char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]);
             var step = isPair ? 2 : 1;
-            var runeBytes = Encoding.UTF8.GetByteCount(text.AsSpan(i, step));
+            var runeBytes = isPair
+                ? WireRuneBytes(new Rune(text[i], text[i + 1]))
+                : WireRuneBytes(Rune.TryCreate(text[i], out var single) ? single : Rune.ReplacementChar);
             if (bytes + runeBytes > maxUtf8Bytes && i > start) break;
             bytes += runeBytes;
             i += step;
@@ -1498,13 +1665,13 @@ internal sealed partial class CalendarStore
 
     private static string ClipUtf8(string text, int maxBytes)
     {
-        if (Encoding.UTF8.GetByteCount(text) <= maxBytes) return text;
+        if (WireTextBytes(text) <= maxBytes) return text;
         var sb = new StringBuilder();
         var used = 0;
         foreach (var r in text.EnumerateRunes())
         {
             var s = r.ToString();
-            var b = Encoding.UTF8.GetByteCount(s);
+            var b = WireRuneBytes(r);
             if (used + b > maxBytes) break;
             sb.Append(s);
             used += b;

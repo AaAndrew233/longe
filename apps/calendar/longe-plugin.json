@@ -39,16 +39,17 @@
     "entry": "Longe.Calendar.Worker.dll",
     "operations": [
       { "name": "state", "effect": "read", "input": ["year", "month"], "output": ["revision", "year", "month", "monthDays", "yearHeatmap", "reminders", "pendingReminders", "stats", "refused", "detail"] },
-      { "name": "day", "effect": "read", "input": ["date", "from"], "output": ["revision", "day", "body", "next", "totalLength", "sameDayHistory", "reminders", "refused", "detail"] },
+      { "name": "day", "effect": "read", "input": ["date", "from", "momentsFrom"], "output": ["revision", "day", "body", "next", "totalLength", "nextMoment", "sameDayHistory", "reminders", "partial", "refused", "detail"] },
       { "name": "saveDay", "effect": "write", "input": ["date", "title", "mood", "tags", "sensitivity", "body", "chunk", "offset", "total", "uploadId", "commit", "revision"], "output": ["revision", "uploadId", "day", "refused", "detail"] },
       { "name": "addMoment", "effect": "write", "input": ["date", "time", "text", "revision"], "output": ["revision", "moment", "day", "refused", "detail"] },
       { "name": "updateMoment", "effect": "write", "input": ["date", "momentId", "text", "deleted", "revision"], "output": ["revision", "day", "refused", "detail"] },
       { "name": "recordMemoryLink", "effect": "write", "input": ["date", "memoryId", "excerpt", "category", "momentId", "revision"], "output": ["revision", "day", "refused", "detail"] },
       { "name": "saveReminder", "effect": "write", "input": ["id", "title", "date", "time", "notes", "recurrence", "lunarMonth", "lunarDay", "lunarLeap", "status", "revision"], "output": ["revision", "reminder", "refused", "detail"] },
+      { "name": "completeOccurrence", "effect": "write", "input": ["id", "date", "done", "revision"], "output": ["revision", "reminder", "refused", "detail"] },
       { "name": "resolveInboxReminder", "effect": "write", "input": ["id", "action", "title", "date", "time", "notes", "recurrence", "revision"], "output": ["revision", "status", "reminder", "refused", "detail"] },
       { "name": "deleteReminder", "effect": "write", "input": ["id", "revision"], "output": ["revision", "refused", "detail"] },
       { "name": "search", "effect": "read", "input": ["query", "fromDate", "toDate"], "output": ["hits", "reminders", "refused", "detail"] },
-      { "name": "rangeDays", "effect": "read", "input": ["fromDate", "toDate", "includeSecret"], "output": ["fromDate", "toDate", "days", "skippedSecret", "refused", "detail"] },
+      { "name": "rangeDays", "effect": "read", "input": ["fromDate", "toDate", "includeSecret"], "output": ["fromDate", "toDate", "days", "skippedSecret", "omittedDays", "refused", "detail"] },
       { "name": "exportIcs", "effect": "read", "input": ["from"], "output": ["text", "next", "totalLength", "refused", "detail"] }
     ]
   }

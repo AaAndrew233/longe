@@ -430,4 +430,170 @@ public sealed class CalendarHostTests : IDisposable
             await runtime.DisposeAsync();
         }
     }
+
+    private static string Digest(string title, string body) =>
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(title + "\0" + body)));
+
+    private async Task WithCalendarAsync(Func<ApplicationCenter, string, string, Task> body, StorageHealth? health = null)
+    {
+        var (runtime, services, center) = await StartHostAsync(health);
+        try
+        {
+            var (wbKey, calKey) = await LaunchBundledAsync(center, services);
+            await body(center, wbKey, calKey);
+        }
+        finally
+        {
+            await center.DisposeAsync();
+            await runtime.DisposeAsync();
+        }
+    }
+
+    // R-3. A day larger than one reply is read in parts, and each part fits the wire.
+    [Fact]
+    public Task R3_DayPagesBodyAndMomentsWithinTheWireLimit() => WithCalendarAsync(async (center, _, calKey) =>
+    {
+        const string date = "2027-03-01";
+        var rev = 0L;
+        for (var i = 0; i < 12; i++)
+            rev = (await AskCalAsync(center, calKey, "addMoment", new { date, time = "08:00", text = $"{i:00}" + new string('记', 3900), revision = rev })).GetProperty("revision").GetInt64();
+        var body = string.Concat(Enumerable.Repeat("换行\n\"引号\"😀", 900));
+        await AskCalAsync(center, calKey, "saveDay", new { date, title = "长日", body, commit = true, revision = rev });
+
+        var text = new StringBuilder();
+        var moments = new List<string>();
+        int from = 0, momentsFrom = 0;
+        for (var guard = 0; ; guard++)
+        {
+            Assert.True(guard < 30);
+            var page = await AskCalAsync(center, calKey, "day", new { date, from, momentsFrom });
+            Assert.True(JsonSerializer.SerializeToUtf8Bytes(page, RelaxedJson).Length <= 64 * 1024);
+            text.Append(page.GetProperty("body").GetString());
+            moments.AddRange(page.GetProperty("day").GetProperty("moments").EnumerateArray().Select(m => m.GetProperty("text").GetString()![..2]));
+            int? next = page.TryGetProperty("next", out var nextAt) ? nextAt.GetInt32() : null;
+            int? nextMoment = page.TryGetProperty("nextMoment", out var nextMomentAt) ? nextMomentAt.GetInt32() : null;
+            if (next == null && nextMoment == null) break;
+            from = next ?? page.GetProperty("totalLength").GetInt32();
+            momentsFrom = nextMoment ?? moments.Count;
+        }
+        Assert.Equal(body, text.ToString());
+        Assert.Equal(Enumerable.Range(0, 12).Select(i => $"{i:00}"), moments);
+    });
+
+    // R-4. The lock is saved by itself: the words stay, and everything that reads the day sees it at once.
+    [Fact]
+    public Task R4_LockAloneKeepsTheProseAndHidesTheDay() => WithCalendarAsync(async (center, _, calKey) =>
+    {
+        const string date = "2027-03-02";
+        var rev = (await AskCalAsync(center, calKey, "saveDay", new { date, title = "原题", body = "原文不能丢。", commit = true, revision = 0 })).GetProperty("revision").GetInt64();
+        Assert.False(center.IsCalendarDayLocalOnly(date));
+        await AskCalAsync(center, calKey, "saveDay", new { date, sensitivity = "secret", revision = rev });
+
+        var day = await AskCalAsync(center, calKey, "day", new { date });
+        Assert.Equal("原文不能丢。", day.GetProperty("body").GetString());
+        Assert.Equal("原题", day.GetProperty("day").GetProperty("title").GetString());
+        Assert.True(center.IsCalendarDayLocalOnly(date));
+        var range = await AskCalAsync(center, calKey, "rangeDays", new { fromDate = date, toDate = date, includeSecret = false });
+        Assert.Empty(range.GetProperty("days").EnumerateArray());
+        Assert.Equal(1, range.GetProperty("skippedSecret").GetInt32());
+
+        // An unreadable month is treated as locked, never as open.
+        File.WriteAllText(Directory.GetFiles(home, "2027-03.json", SearchOption.AllDirectories).Single(), "{");
+        Assert.True(center.IsCalendarDayLocalOnly(date));
+    });
+
+    // R-3. Finishing one day of a repeating reminder leaves the other days alone.
+    [Fact]
+    public Task R3_CompletingOneOccurrenceKeepsTheSeries() => WithCalendarAsync(async (center, _, calKey) =>
+    {
+        var made = await AskCalAsync(center, calKey, "saveReminder", new { title = "每天喝水", date = "2027-03-01", recurrence = "daily", status = "active", revision = 0 });
+        var id = made.GetProperty("reminder").GetProperty("id").GetString();
+        var done = await AskCalAsync(center, calKey, "completeOccurrence", new { id, date = "2027-03-03", done = true, revision = made.GetProperty("revision").GetInt64() });
+
+        Assert.Equal(1, center.ReadCalendarSummaryNoSpawn("2027-03-02").DueTodayCount);
+        Assert.Equal(0, center.ReadCalendarSummaryNoSpawn("2027-03-03").DueTodayCount);
+        Assert.Equal(1, center.ReadCalendarSummaryNoSpawn("2027-03-04").DueTodayCount);
+        var row = Assert.Single((await AskCalAsync(center, calKey, "day", new { date = "2027-03-03" })).GetProperty("reminders").EnumerateArray());
+        Assert.True(row.GetProperty("occurrenceDone").GetBoolean());
+        Assert.Equal("active", row.GetProperty("status").GetString());
+
+        await AskCalAsync(center, calKey, "completeOccurrence", new { id, date = "2027-03-03", done = false, revision = done.GetProperty("revision").GetInt64() });
+        Assert.Equal(1, center.ReadCalendarSummaryNoSpawn("2027-03-03").DueTodayCount);
+    });
+
+    // R-4. What a confirmed write puts down is what the next read gives, and moments are never folded into it.
+    [Fact]
+    public Task R4_ConfirmedWriteRoundTripsAndKeepsMoments() => WithCalendarAsync(async (center, wbKey, calKey) =>
+    {
+        const string date = "2027-03-05", month = "month_2027-03";
+        var rev = (await AskCalAsync(center, calKey, "addMoment", new { date, time = "09:30", text = "随手一记", revision = 0 })).GetProperty("revision").GetInt64();
+        await AskCalAsync(center, calKey, "saveDay", new { date, title = "标题", mood = "calm", tags = new[] { "甲" }, sensitivity = "public", body = "第一稿", commit = true, revision = rev });
+
+        var opened = await center.OpenAsync(wbKey);
+        var bridge = new HostResourceBridge(center, wbKey, opened.Generation);
+        var generation = (await center.OpenAsync(calKey)).Generation;
+        var token = CancellationToken.None;
+        var before = (await bridge.ReadItemAsync(calKey, generation, month, date, null, token)).Item!;
+        Assert.Equal(("标题", "第一稿"), (before.Title, before.Body));
+        Assert.Equal(Digest("标题", "第一稿"), before.Digest);
+        Assert.Contains("随手一记", (await bridge.ReadItemAsync(calKey, generation, month, date + "-moments", null, token)).Item!.Body);
+
+        var next = Digest("标题", "第二稿");
+        var stale = await bridge.ProposeWriteAsync(calKey, generation, month, date, "update", Digest("标题", "别的"), "标题", next, 9, null, token);
+        Assert.Equal("DIGEST_MISMATCH", stale.Code);
+        var delete = await bridge.ProposeWriteAsync(calKey, generation, month, date, "delete", before.Digest, "标题", next, 9, null, token);
+        Assert.False(delete.Ok);
+        var proposed = await bridge.ProposeWriteAsync(calKey, generation, month, date, "update", before.Digest, "标题", next, 9, null, token);
+        Assert.True(proposed.Ok, proposed.Code);
+        var applied = await bridge.ApplyWriteAsync(calKey, generation, month, date, "update", before.Digest, next, new string('a', 32), "标题", "第二稿", null, token);
+        Assert.True(applied.Ok, applied.Code + applied.Detail);
+
+        var after = (await bridge.ReadItemAsync(calKey, generation, month, date, null, token)).Item!;
+        Assert.Equal((next, "第二稿"), (after.Digest, after.Body));
+        var day = (await AskCalAsync(center, calKey, "day", new { date })).GetProperty("day");
+        Assert.Equal("calm", day.GetProperty("mood").GetString());
+        Assert.Equal("甲", Assert.Single(day.GetProperty("tags").EnumerateArray()).GetString());
+        Assert.Equal("随手一记", Assert.Single(day.GetProperty("moments").EnumerateArray()).GetProperty("text").GetString());
+    });
+
+    // R-7. With the disk full, the calendar's own page can still turn a waiting reminder away, and nothing else.
+    [Fact]
+    public async Task R7_OwnPageCanOnlyDismissWhileStorageIsPaused()
+    {
+        await using var health = new StorageHealth(home);
+        await WithCalendarAsync(async (center, wbKey, calKey) =>
+        {
+            var opened = await center.OpenAsync(wbKey);
+            var bridge = new HostCalendarBridge(center, wbKey, opened.Generation);
+            var ids = new List<string>();
+            foreach (var n in new[] { "一", "二" })
+                ids.Add((await bridge.ProposeReminderAsync(new CalendarReminderProposalInput("待收" + n, "2027-03-06", "", "", "none",
+                    null, null, null, null, n, "Longe Agent"), CancellationToken.None)).Reminder!.Id);
+            Assert.True(health.Report(new IOException("No space left on device", 28), "applications"));
+
+            var rev = (await AskCalAsync(center, calKey, "state", new { year = 2027, month = 3 })).GetProperty("revision").GetInt64();
+            await AskCalAsync(center, calKey, "resolveInboxReminder", new { id = ids[0], action = "dismiss", revision = rev });
+            Assert.Equal(1, center.ReadCalendarSummaryNoSpawn("2027-03-06").PendingCount);
+            foreach (var (op, input) in new (string, object)[]
+            {
+                ("resolveInboxReminder", new { id = ids[1], action = "accept", revision = rev + 1 }),
+                ("deleteReminder", new { id = ids[1], revision = rev + 1 })
+            })
+                Assert.Equal("STORAGE_PAUSED", (await Assert.ThrowsAsync<HostError>(() => AskCalAsync(center, calKey, op, input))).Code);
+            Assert.Equal(1, center.ReadCalendarSummaryNoSpawn("2027-03-06").PendingCount);
+        }, health);
+    }
+
+    // A-8. Exported lines are folded by bytes, and a month-end reminder keeps to the last day of short months.
+    [Fact]
+    public Task A8_IcsFoldsByBytesAndClampsMonthEnd() => WithCalendarAsync(async (center, _, calKey) =>
+    {
+        var title = string.Concat(Enumerable.Repeat("月底对账", 20));
+        await AskCalAsync(center, calKey, "saveReminder", new { title, date = "2027-01-31", recurrence = "monthly", status = "active", revision = 0 });
+        var ics = (await AskCalAsync(center, calKey, "exportIcs", new { from = 0 })).GetProperty("text").GetString()!;
+        Assert.All(ics.Split("\r\n"), line => Assert.True(Encoding.UTF8.GetByteCount(line) <= 75));
+        var unfolded = ics.Replace("\r\n ", "", StringComparison.Ordinal);
+        Assert.Contains(title, unfolded);
+        Assert.Contains("BYSETPOS=-1", unfolded);
+    });
 }

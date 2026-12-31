@@ -635,7 +635,9 @@ public sealed partial class ApplicationCenter
         if (!Shaped(input,operation.Input) || worker != null && !Written(input)) throw new HostError("BAD_INPUT",400);
         // R-27. A worker writes its files itself, so a change is refused before it hears of it. A page saves
         // through Longe and is refused there.
-        if (worker != null && operation.Effect == "write") storage?.Require(StorageWork.Change);
+        // Calendar R-7 lets its own page still dismiss a waiting reminder: that only takes something away.
+        if (worker != null && operation.Effect == "write" && !(name.Length == 0 && DismissesCalendarReminder(user,operation.Name,input)))
+            storage?.Require(StorageWork.Change);
         if (flights.Values.Count(f => f.Caller == page) >= MaxFlights) throw new HostError("UNAVAILABLE",429);
         var callerIdentity = call?.Consent.User ?? user;
         var flight = new Flight(++flightSequence,user,page,callee,worker,call,name,operation);
@@ -658,6 +660,10 @@ public sealed partial class ApplicationCenter
         else callee!.Deliver(new WiringRequest(flight.Id,name,operation.Name,input.Clone(),callerIdentity));
         return flight;
     }
+
+    private bool DismissesCalendarReminder(string user, string operation, JsonElement input) =>
+        operation == "resolveInboxReminder" && input.TryGetProperty("action",out var action) &&
+        action.ValueKind == JsonValueKind.String && action.ValueEquals("dismiss") && user == BundledCalendarIdentity();
 
     private async Task<JsonElement> LandAsync(Flight flight)
     {

@@ -3813,13 +3813,16 @@ async function refreshCalendarAlert() {
 if (el('calendarAlert')) {
   el('calendarAlert').onclick = () => {
     const cal = bundledCalendarApp()
-    if (cal && cal.running) openApp(cal).catch(report)
+    if (!cal || !cal.running) return
+    // 新打开的页面本来就停在今天，已经开着的要请它翻回今天。
+    openApp(cal).then(() => notifyBundledCalendar({ openToday:true })).catch(report)
   }
 }
 
 async function handleCalendarSaveToMemory(input) {
   const date = typeof input?.date === 'string' ? input.date.trim() : ''
   const rawContent = typeof input?.content === 'string' ? input.content.trim() : ''
+  const localOnly = input?.localOnly === true
   const momentId = typeof input?.momentId === 'string' ? input.momentId.trim() : null
   if (!/^20\d{2}-\d{2}-\d{2}$/.test(date) || !rawContent) throw failure('BAD_INPUT')
   const dlg = el('modal')
@@ -3841,7 +3844,8 @@ async function handleCalendarSaveToMemory(input) {
     const textArea = node('textarea')
     textArea.rows = 4
     textArea.maxLength = 4000
-    textArea.value = rawContent
+    const clipped = rawContent.length > 4000
+    textArea.value = clipped ? rawContent.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, '') : rawContent
     const textLabel = node('label', `拟存入全局个人记忆的正文（按 ${date} 锚定相对日期）`)
     textLabel.append(textArea)
 
@@ -3856,7 +3860,8 @@ async function handleCalendarSaveToMemory(input) {
     catLabel.append(catSelect)
 
     const sensSelect = node('select')
-    for (const [val, txt] of [['Public','公开（已配模型均可召回）'],['Internal','内部（仅本机/高信任模型）'],['Confidential','机密（仅高信任/本机模型）']]) {
+    // 「仅本机」的日志记住以后仍然只留在本机，宿主落库时会再核对一次。
+    for (const [val, txt] of localOnly ? [['Secret','仅本机（这篇日志已加锁）']] : [['Public','公开（已配模型均可召回）'],['Internal','内部（仅本机/高信任模型）'],['Confidential','机密（仅高信任/本机模型）']]) {
       const opt = node('option', txt)
       opt.value = val
       sensSelect.append(opt)
@@ -3873,6 +3878,7 @@ async function handleCalendarSaveToMemory(input) {
     form.append(textLabel, grid, pinWrap)
     modal('将日志存入 Longe 记忆', [
       node('p', `确认后将作为你主动保存的长期记忆写入桌面统一记忆库，原日志保留在日历并标上「已入记忆」印记。`),
+      ...(clipped ? [node('p', '原文较长，这里只带入了前 4000 字，请改写成要点后再存。')] : []),
       form
     ], [
       button('取消', () => finish(null), 'secondary'),
@@ -3905,6 +3911,16 @@ async function handleCalendarDistillWithAgent(input) {
   const toDate = typeof input?.toDate === 'string' ? input.toDate.trim() : ''
   const days = Array.isArray(input?.days) ? input.days : []
   const skippedSecret = Number(input?.skippedSecret || 0)
+  // 只放完整的篇目。放不下时先舍较早的，并在确认前说明少了几篇。
+  const blocks = []
+  let room = 21000
+  for (const d of [...days].reverse()) {
+    const block = `### ${d.date}${d.title ? ' · ' + d.title : ''}\n${d.text || ''}${d.truncated ? '\n（本篇较长，后文未带入）' : ''}`
+    if (blocks.length && block.length + 2 > room) break
+    room -= block.length + 2
+    blocks.unshift(block)
+  }
+  const omitted = Number(input?.omittedDays || 0) + days.length - blocks.length
   if (!/^20\d{2}-\d{2}-\d{2}$/.test(fromDate) || !/^20\d{2}-\d{2}-\d{2}$/.test(toDate)) throw failure('BAD_INPUT')
   if (days.length === 0) return { empty: true }
   const dlg = el('modal')
@@ -3923,9 +3939,10 @@ async function handleCalendarDistillWithAgent(input) {
     }, { once: true })
 
     const info = [
-      node('p', `将把 ${fromDate} 至 ${toDate} 共 ${days.length} 篇日志整理为工作台草稿，由你核对后再发送给 Agent 提炼。`),
+      node('p', `将把 ${fromDate} 至 ${toDate} 共 ${blocks.length} 篇日志整理为工作台草稿，由你核对后再发送给 Agent 提炼。`),
       node('p', 'Agent 提炼出的长期记忆只会进入「建议记住」待确认队列，不会直接写入正式记忆；本操作不会自动发送或消耗模型额度。')
     ]
+    if (omitted > 0) info.push(node('p', `篇幅有限，另有 ${omitted} 篇较早的日志未带入，可缩小日期范围后再试。`))
     if (skippedSecret > 0) {
       info.push(node('p', `已自动跳过 ${skippedSecret} 篇标记为「仅本机」的高敏日志。`))
     }
@@ -3936,16 +3953,15 @@ async function handleCalendarDistillWithAgent(input) {
   })
 
   if (!confirmed) return { cancelled: true }
-  const blocks = days.map(d => `### ${d.date}${d.title ? ' · ' + d.title : ''}\n${d.text || ''}`).join('\n\n')
   const draftText = [
     `请帮我审阅以下 ${fromDate} 至 ${toDate} 的日历日志，提炼出值得长期保留的个人偏好（preference）、个人/项目背景（context）、经验避坑（lesson）或重要阶段状态（status）。`,
     `请逐条使用 propose_memory 提交到「建议记住」待确认队列（不要使用 save_memory），流水账和一次性琐事无需入库；如发现明确的待办截止事项，可用 propose_calendar_reminder 提议提醒。`,
     '',
-    blocks
-  ].join('\n').slice(0, 22000)
+    blocks.join('\n\n')
+  ].join('\n')
 
   await openAgent(null, draftText)
-  return { ok: true, count: days.length }
+  return { ok: true, count: blocks.length }
 }
 
 // M15 #332, Shiye R-9. Host-trusted cross-identity migration UI. Only the Host window inspects legacy

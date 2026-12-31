@@ -139,14 +139,23 @@ internal static class CalendarTools
     private static readonly Regex DateRx = new(@"^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$", RegexOptions.Compiled);
     private static readonly Regex TimeRx = new(@"^([01]\d|2[0-3]):([0-5]\d)$", RegexOptions.Compiled);
 
+    private static bool IsDate(string value) => DateRx.IsMatch(value) &&
+        DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+
     internal static bool Known(string name) => name is ProposeReminder or SearchJournal;
 
-    internal static string BuildGuide(bool reminder, bool journal)
+    internal static string BuildGuide(bool reminder, bool journal) => BuildGuide(reminder, journal, DateTime.Now);
+
+    internal static string BuildGuide(bool reminder, bool journal, DateTime localNow)
     {
         if (!reminder && !journal) return "";
-        var parts = new List<string>(2);
+        // Nothing else in the prompt tells the model the date, and "明天" cannot be worked out without it.
+        var parts = new List<string>(3)
+        {
+            $"今天是 {localNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}，星期{"日一二三四五六"[(int)localNow.DayOfWeek]}（用户本地日期）。"
+        };
         if (reminder)
-            parts.Add("日历提醒：用户交代日程、截止时间、纪念日或农历周期事项时，可按当前本地日期调用 propose_calendar_reminder 提议提醒（单轮最多 5 条；仅进入日历「待收提醒」并在对话弹出确认卡，未经用户点确认前不得声称已正式激活）。");
+            parts.Add("日历提醒：用户交代日程、截止时间、纪念日或农历周期事项时，按上面的本地日期推算后调用 propose_calendar_reminder 提议提醒（单轮最多 5 条；仅进入日历「待收提醒」并在对话弹出确认卡，未经用户点确认前不得声称已正式激活）。");
         if (journal)
             parts.Add("日历日志：用户询问往日日记、近期复盘或要求从日志提炼记忆时，可调用 search_calendar_journal 按需只读检索（单日开启「仅本机」锁的日志在外部云模型下自动跳过）；从日志提炼出的长期记忆必须用 propose_memory 进「建议记住」待确认队列，禁止用 save_memory 直接落库。");
         return string.Join("\n", parts);
@@ -236,7 +245,7 @@ internal static class CalendarTools
                 return false;
             }
             var date = args.Date?.Trim() ?? "";
-            if (!DateRx.IsMatch(date) || !DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            if (!IsDate(date))
             {
                 error = "date 必须是有效的 YYYY-MM-DD 日期。";
                 return false;
@@ -275,12 +284,12 @@ internal static class CalendarTools
                 error = "至少需要提供 query 或 fromDate/toDate 之一。";
                 return false;
             }
-            if (!string.IsNullOrWhiteSpace(args.FromDate) && !DateRx.IsMatch(args.FromDate.Trim()))
+            if (!string.IsNullOrWhiteSpace(args.FromDate) && !IsDate(args.FromDate.Trim()))
             {
                 error = "fromDate 应为 YYYY-MM-DD。";
                 return false;
             }
-            if (!string.IsNullOrWhiteSpace(args.ToDate) && !DateRx.IsMatch(args.ToDate.Trim()))
+            if (!string.IsNullOrWhiteSpace(args.ToDate) && !IsDate(args.ToDate.Trim()))
             {
                 error = "toDate 应为 YYYY-MM-DD。";
                 return false;
@@ -311,8 +320,18 @@ public sealed partial class AgentDesk
     {
         var s = job.Session;
         var cal = binding.Calendar;
-        if (cal == null)
-            return "{\"ok\":false,\"errorCode\":\"UNAVAILABLE\",\"error\":\"日历未就绪或未接线。\"}";
+
+        // A refused call leaves its own result behind too, so the session never shows a tool without an end.
+        string Refuse(string code, string error)
+        {
+            lock (sync)
+            {
+                Check(job);
+                log.Append(s, new Note("toolResult", error, job.Id, Step: stepKey, Code: code, Generation: binding.Generation));
+            }
+            return Wire.Text(new CalendarProposalResult(false, "refused", null, code, error));
+        }
+        if (cal == null) return Refuse("UNAVAILABLE", "日历未就绪或未接线。");
 
         if (call.Name == CalendarTools.ProposeReminder)
         {
@@ -323,12 +342,12 @@ public sealed partial class AgentDesk
             {
                 Check(job);
                 if (s.Incognito)
-                    return "{\"ok\":false,\"errorCode\":\"INCOGNITO\",\"error\":\"无痕会话禁止向日历提议提醒。\"}";
+                    return Refuse("INCOGNITO", "无痕会话禁止向日历提议提醒。");
                 if (job.TurnCalendarReminderProposals >= CalendarTools.MaxReminderProposalsPerTurn)
-                    return "{\"ok\":false,\"errorCode\":\"TURN_LIMIT\",\"error\":\"单轮最多提议 5 条日历提醒。\"}";
+                    return Refuse("TURN_LIMIT", "单轮最多提议 5 条日历提醒。");
                 binding.Space.RequireChange();
                 sessionId = s.Id;
-                dedupeKey = Wire.Hash(Encoding.UTF8.GetBytes($"{s.Id}|{job.Id}|{args.Date.Trim()}|{args.Time?.Trim() ?? ""}|{args.Title.Trim()}"));
+                dedupeKey = Wire.Hash(Encoding.UTF8.GetBytes($"{s.Id}|{job.Id}|{args.Date.Trim()}|{args.Time?.Trim() ?? ""}|{args.Title.Trim()}|{args.Recurrence?.Trim()}|{args.LunarMonth}|{args.LunarDay}|{args.LunarLeap}"));
             }
 
             var req = new CalendarReminderProposalInput(
@@ -382,7 +401,7 @@ public sealed partial class AgentDesk
             {
                 Check(job);
                 if (s.Incognito)
-                    return "{\"ok\":false,\"errorCode\":\"INCOGNITO\",\"error\":\"无痕会话禁止检索日历日志。\"}";
+                    return Refuse("INCOGNITO", "无痕会话禁止检索日历日志。");
                 job.TurnHadExternalOrToolOutput = true;
                 var maxSens = DesktopEgressTrustMapper.MaxAllowedSensitivity(job.Model);
                 maxSensTag = maxSens >= SensitivityLevel.Secret ? "secret" : "public";

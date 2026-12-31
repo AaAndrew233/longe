@@ -166,6 +166,80 @@ test('D-121 / Bundled Calendar E2E: auto-install, 2027 scenes, journal, moments,
   await page.waitForTimeout(300)
   await page.screenshot({ path: join(report, 'calendar-2027-spring-dark.png') })
 
+  // A-11. A half-written day survives everything done around it.
+  const body = frame.locator('#journalBody'), status = frame.locator('#statusLine')
+  const cell = date => frame.locator(`.dayCell[data-date="${date}"]`)
+  // Asks the app's own worker, the way another window would.
+  const other = (op, input) => frame.locator('body').evaluate(async (_, [op, input]) => {
+    const { revision } = await window.Longe.worker('state', { year: 2027, month: 2 })
+    const res = await window.Longe.worker(op, op === 'day' ? input : { ...input, revision })
+    if (res?.refused) throw new Error(res.refused)
+    return res
+  }, [op, input])
+  const stored = async date => (await other('day', { date })).body
+
+  await cell('2027-02-10').click()
+  await frame.locator('#journalBody:not([readonly])').waitFor()
+  await body.fill('写到一半的草稿')
+  await frame.locator('#momentInput').fill('中途记一条')
+  await frame.locator('#momentAddBtn').click()
+  await frame.locator('.momentRow').filter({ hasText: '中途记一条' }).waitFor()
+  await frame.locator('#quickRemTitle').fill('每天喝水')
+  await frame.locator('#quickRemRecur').selectOption('daily')
+  await frame.locator('#quickRemAddBtn').click()
+  const water = frame.locator('#dayRemList .remRow').filter({ hasText: '每天喝水' })
+  await water.waitFor()
+  assert.equal(await body.inputValue(), '写到一半的草稿')
+  assert.equal(await stored('2027-02-10'), '')
+
+  // The lock takes effect at once and does not save the draft.
+  await frame.locator('#sensitivityBtn').click()
+  await status.filter({ hasText: '已设为仅本机' }).waitFor()
+  assert.equal((await other('day', { date: '2027-02-10' })).day.sensitivity, 'secret')
+  assert.equal(await body.inputValue(), '写到一半的草稿')
+  assert.equal(await stored('2027-02-10'), '')
+
+  // A change to another day is no conflict. A change to this day is, and only a second save replaces it.
+  await other('saveDay', { date: '2027-02-20', title: '', body: '别的一天', commit: true })
+  await frame.locator('#saveDayBtn').click()
+  await status.filter({ hasText: /^已保存/ }).waitFor()
+  assert.equal(await stored('2027-02-10'), '写到一半的草稿')
+  await body.fill('我的第二稿')
+  await other('saveDay', { date: '2027-02-10', body: '别处写的', commit: true })
+  await cell('2027-02-11').click()
+  await status.filter({ hasText: '已在别处改过' }).waitFor()
+  assert.equal(await body.inputValue(), '我的第二稿')
+  assert.equal(await stored('2027-02-10'), '别处写的')
+  await frame.locator('#saveDayBtn').click()
+  await status.filter({ hasText: '再按一次保存' }).waitFor()
+  await page.screenshot({ path: join(report, 'calendar-conflict.png') })
+  assert.equal(await stored('2027-02-10'), '别处写的')
+  await frame.locator('#saveDayBtn').click()
+  await status.filter({ hasText: /^已保存/ }).waitFor()
+  assert.equal(await stored('2027-02-10'), '我的第二稿')
+
+  // Giving the draft up shows what is stored.
+  await body.fill('不要了')
+  await other('saveDay', { date: '2027-02-10', body: '最新内容', commit: true })
+  await frame.locator('#saveDayBtn').click()
+  await frame.locator('#discardDraftBtn').click()
+  await status.filter({ hasText: '已放弃草稿' }).waitFor()
+  assert.equal(await body.inputValue(), '最新内容')
+
+  // One day of a repeating reminder is done, the next one is not.
+  await water.locator('input[type=checkbox]').click()
+  await frame.locator('#dayRemList .remRow.done').filter({ hasText: '每天喝水' }).waitFor()
+
+  // Clicking through days quickly ends on the last one, with its own words, and saves the draft on the way out.
+  await body.fill('离开前写的')
+  await cell('2027-02-11').click()
+  await cell('2027-02-20').click()
+  await frame.locator('#journalBody:not([readonly])').waitFor()
+  for (let i = 0; i < 50 && await body.inputValue() !== '别的一天'; i++) await page.waitForTimeout(100)
+  assert.equal(await body.inputValue(), '别的一天')
+  assert.equal(await stored('2027-02-10'), '离开前写的')
+  assert.equal(await frame.locator('#dayRemList .remRow:not(.done)').filter({ hasText: '每天喝水' }).count(), 1)
+
   // Switch to 岁时足迹 (Year Heatmap + 24 Solar Terms) and verify 24 term cards
   await frame.locator('#tabYear').click()
   assert.equal(await frame.locator('#termsGallery .termCard').count(), 24)
