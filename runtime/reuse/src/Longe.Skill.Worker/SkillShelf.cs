@@ -193,7 +193,7 @@ internal sealed partial class SkillShelf
             var known = Known(state,skill.Location);
             return ValueTask.FromResult<object?>(new
             {
-                source=skill.Location,name,description=Short(skill.Description),known,
+                source=skill.Location,id=skill.Identity,documentDigest=skill.DocumentDigest,name,description=Short(skill.Description),known,
                 taken=known == null && Taken(names,name,null) is var (code,_) ? code : null,
                 tools=skill.Installations.Select(i => i.Provider).Distinct().ToArray(),
                 places=skill.Installations.Select(i => Shown(i.Location)).Distinct().ToArray(),
@@ -216,7 +216,7 @@ internal sealed partial class SkillShelf
         var taken = known == null ? Taken(await NamesAsync(state,stop),reading.Name,null) : null;
         return new
         {
-            source,place=Shown(source),name=reading.Name,description=Short(reading.Description,2000),version=reading.Version,digest=reading.Digest,
+            source,place=Shown(source),documentDigest=reading.DocumentDigest,name=reading.Name,description=Short(reading.Description,2000),version=reading.Version,digest=reading.Digest,
             others=reading.Files.Count,size=reading.Bytes,known,taken=taken?.Code,detail=taken?.Detail
         };
     }

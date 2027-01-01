@@ -119,7 +119,7 @@ internal static class Contracts
             ..executor=="longe" && dialogue && calendarReminderTool ? new[]{CalendarTools.ProposeReminder} : Array.Empty<string>(),
             ..executor=="longe" && dialogue && calendarJournalTool ? new[]{CalendarTools.SearchJournal} : Array.Empty<string>(),
             ..executor=="longe" && dialogue && method==null && stage==Stage.Answer && localSkillTools
-                ? new[]{LocalSkillTools.List,LocalSkillTools.Read,LocalSkillTools.Propose} : Array.Empty<string>(),
+                ? new[]{LocalSkillTools.List,LocalSkillTools.Read,LocalSkillTools.Propose,LocalSkillTools.Review,LocalSkillTools.Publish} : Array.Empty<string>(),
             ..executor=="longe" && dialogue && project!=null && !project.ProbesOnly && project.Mode==AccessMode.Plan ? new[]{ProjectPlan.Tool} : Array.Empty<string>(),
             ..executor=="longe" && dialogue && project!=null && !project.ProbesOnly && hasActivePlan ? new[]{ProjectPlan.AmendTool} : Array.Empty<string>(),
             ..executor=="longe" && dialogue && webTools && method==null ? new[]{WebTools.Search,WebTools.Fetch} : Array.Empty<string>(),
@@ -455,6 +455,8 @@ internal static class Contracts
             else if (LocalSkillTools.Known(call.Name))
             {
                 if (turn.Executor!="longe") errors[call.Id]="当前执行者不能查阅或提议技能。";
+                else if (LocalSkillTools.RequiresOwnStep(call.Name) && reply.Calls.Length!=1)
+                    errors[call.Id]="请单独调用此工具，先看上一批结果再作判断。";
                 else if (!LocalSkillTools.TryValidate(call,out var err)) errors[call.Id]="错误："+err;
             }
             else if (WebTools.Known(call.Name))
@@ -570,7 +572,8 @@ internal static class Contracts
             else if (LocalSkillTools.Known(call.Name))
             {
                 if (turn.Executor!="longe") throw new ModelError("DENIED",true);
-                if (!LocalSkillTools.TryValidate(call,out _)) throw new ModelError("INVALID_TOOL_ARGUMENTS",true);
+                if (LocalSkillTools.RequiresOwnStep(call.Name) && reply.Calls.Length!=1 || !LocalSkillTools.TryValidate(call,out _))
+                    throw new ModelError("INVALID_TOOL_ARGUMENTS",true);
             }
             else if (WebTools.Known(call.Name))
             {

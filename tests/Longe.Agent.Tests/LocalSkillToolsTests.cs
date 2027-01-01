@@ -13,7 +13,7 @@ public sealed class LocalSkillToolsTests
     private sealed class Library : ILibrarySource
     {
         internal LibraryLink? Connected=new("ai.longe.skills@fixture",1,2,3,true);
-        internal bool Changed,Disconnect,InvalidOffset;
+        internal bool Changed,Disconnect,InvalidOffset,ChangeAfterListing;
         internal readonly List<(string Name,JsonElement Input)> Requests=[];
         public LibraryLink? Current()=>Connected;
         public object AtBoundary(LibraryLink link,Func<bool,object> finish)=>finish(link==Connected);
@@ -24,7 +24,9 @@ public sealed class LocalSkillToolsTests
             if (operation is "list" or "localList")
                 return Task.FromResult(JsonSerializer.SerializeToElement(new {
                     revision=19,partial=true,
-                    skills=new[]{new {id=Id,digest=Digest,name="写周报",description="汇总一周",tools=new[]{"Codex"},
+                    skills=new[]{new {id=Id,digest=ChangeAfterListing && Requests.Count>1 ? new string('c',64) : Digest,
+                        name="写周报",description="汇总一周",tools=new[]{"Codex"},estimatedTokens=930,repeatedTokens=120,
+                        signals=new[]{"重复指令"},
                         path="/private/not-disclosed",ticket="not-delivered"}}
                 }));
             if (Disconnect) Connected=Connected! with {Serial=3};
@@ -35,7 +37,7 @@ public sealed class LocalSkillToolsTests
         }
     }
 
-    private sealed class Model(params ToolCall[] steps) : IModel
+    private sealed class Model(params ToolCall?[] steps) : IModel
     {
         internal readonly List<Turn> Turns=[];
         public ModelProfile Profile { get; }=new("skill-test","对话","local",false,262144,2048,Dialogue:true);
@@ -43,7 +45,7 @@ public sealed class LocalSkillToolsTests
         {
             var index=Turns.Count;
             Turns.Add(turn);
-            return Task.FromResult(index<steps.Length ? new Completion("",[steps[index]],new(1,1)) : new("完成",[],new(1,1)));
+            return Task.FromResult(index<steps.Length && steps[index] is { } step ? new Completion("",[step],new(1,1)) : new("完成",[],new(1,1)));
         }
     }
 
@@ -160,6 +162,98 @@ public sealed class LocalSkillToolsTests
     [InlineData("propose_skill","{\"markdown\":null}")]
     public void R10_R11_InvalidOrUnexpectedInputIsRejected(string name,string json)=>
         Assert.False(LocalSkillTools.TryValidate(new("case",name,json),out _));
+
+    private static ToolCall Report(int number=1)=>Use(LocalSkillTools.Publish,new { summary="可合并周报说明。",
+        findings=new[]{new { @ref=number,action="improve",reason="同一段出现多次",suggestion="合并成一段" }} });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A33_ReviewReferencesOnlyDeliveredRowsAndCountsCompleteDocuments(bool finish)
+    {
+        var library=new Library();
+        var steps=new List<ToolCall>{Use(LocalSkillTools.Review,new {}), Use(LocalSkillTools.Read,new { @ref=1 })};
+        if (finish) steps.Add(Use(LocalSkillTools.Read,new { @ref=1,from=Body.Length }));
+        steps.Add(Report());
+        steps.Add(Report());
+        var model=new Model([..steps]);
+        await using var t=Open(library,model);
+        t.Call("submit",t.Request("审查本机技能") with { SkillReview=new() });
+        await t.Wait();
+        var inventory=LastResult(model.Turns[1]);
+        Assert.DoesNotContain(Id,inventory.GetRawText());
+        Assert.DoesNotContain("not-disclosed",inventory.GetRawText());
+        Assert.DoesNotContain("reference-only",inventory.GetRawText());
+        var report=Assert.Single(t.Notes("skillReviewed")).GetProperty("skillReview");
+        Assert.True(report.GetProperty("partial").GetBoolean());
+        Assert.Equal(1,report.GetProperty("total").GetInt32());
+        Assert.Equal(1,report.GetProperty("examined").GetInt32());
+        Assert.Equal(finish ? 1 : 0,report.GetProperty("readCount").GetInt32());
+        var item=Assert.Single(report.GetProperty("findings").EnumerateArray());
+        Assert.Equal(Id,item.GetProperty("id").GetString());
+        Assert.Equal(Digest,item.GetProperty("digest").GetString());
+        Assert.Equal(930,item.GetProperty("estimatedTokens").GetInt32());
+        Assert.Equal(120,item.GetProperty("repeatedTokens").GetInt32());
+        Assert.Equal(finish,item.GetProperty("read").GetBoolean());
+        Assert.DoesNotContain("reference-only",t.History().GetRawText());
+    }
+
+    [Theory]
+    [InlineData(false,2)]
+    [InlineData(true,1)]
+    public async Task A33_RefuseInventedOrReplacedReferences(bool replaced,int number)
+    {
+        var library=new Library { ChangeAfterListing=replaced };
+        var model=new Model(Use(LocalSkillTools.Review,new {}),Report(number));
+        await using var t=Open(library,model);
+        t.Call("submit",t.Request("审查本机技能") with { SkillReview=new() });
+        await t.Wait();
+        Assert.Empty(t.Notes("skillReviewed"));
+        Assert.False(LastResult(model.Turns[^1]).GetProperty("ok").GetBoolean());
+    }
+
+    [Fact]
+    public async Task A33_AnEmptyRecommendationListIsValid()
+    {
+        var model=new Model(Use(LocalSkillTools.Review,new {}),Use(LocalSkillTools.Publish,
+            new { summary="暂无建议",findings=Array.Empty<object>() }));
+        await using var t=Open(new Library(),model);
+        t.Call("submit",t.Request("审查本机技能") with { SkillReview=new() });
+        await t.Wait();
+        var report=Assert.Single(t.Notes("skillReviewed")).GetProperty("skillReview");
+        Assert.Empty(report.GetProperty("findings").EnumerateArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A34_TargetedImprovementRechecksTheOriginalBeforeProposing(bool replaced)
+    {
+        var library=new Library();
+        var model=new Model(Use(LocalSkillTools.Review,new {}),Report(),null,Use(LocalSkillTools.Review,new {}),
+            Use(LocalSkillTools.Read,new { @ref=1 }),Use(LocalSkillTools.Read,new { @ref=1,from=Body.Length }),
+            Use(LocalSkillTools.Propose,new { markdown=Draft }));
+        await using var t=Open(library,model);
+        t.Call("submit",t.Request("审查本机技能") with { SkillReview=new() });
+        await t.Wait();
+        var seq=t.History().EnumerateArray().Single(e=>e.GetProperty("item").GetProperty("kind").GetString()=="skillReviewed").GetProperty("seq").GetInt64();
+        library.ChangeAfterListing=replaced;
+        t.Call("submit",t.Request("帮我改进") with { SkillReview=new(seq,0) });
+        await t.Wait();
+        Assert.Equal(!replaced,t.Notes("skillProposed").Any());
+        Assert.All(library.Requests,r=>Assert.True(r.Name is "localList" or "localRead"));
+    }
+
+    [Fact]
+    public void A33_RefuseRepeatedRefsAndForgedFields()
+    {
+        var row=new { @ref=1,action="delete",reason="重复",suggestion="保留另一份" };
+        Assert.False(LocalSkillTools.TryValidate(Use(LocalSkillTools.Publish,
+            new { summary="重复",findings=new[]{row,row} }),out _));
+        Assert.False(LocalSkillTools.TryValidate(Use(LocalSkillTools.Publish,
+            new { summary="重复",findings=new[]{new { @ref=1,row.action,row.reason,row.suggestion,path="/not/a/target" }} }),out _));
+        Assert.False(LocalSkillTools.TryValidate(Use(LocalSkillTools.Read,new { @ref=1,id=Id,digest=Digest }),out _));
+    }
 
     [Fact]
     public void R10_DraftLimitIsOnUtf8Bytes()

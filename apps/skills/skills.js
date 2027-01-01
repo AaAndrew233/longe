@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id)
 const wide = matchMedia('(min-width:760px)')
 const tools = { Universal:'通用目录',Claude:'Claude Code',Codex:'Codex',OpenCode:'OpenCode',Longe:'旧版 Longe',Cindy:'Cindy',CindyGlobal:'Cindy Global',Gemini:'Gemini CLI',Cursor:'Cursor',Copilot:'GitHub Copilot' }
 
-let total = null, pendingDraft = null, readMode = 'formatted'
+let total = null, pendingSelection = null, readMode = 'formatted'
 let library = null          // { revision, skills } as last read, or null when that failed
 let found = null            // { skills, issues } as last scanned
 let failed = null           // why there is nothing to show
@@ -13,7 +13,7 @@ let tab = 'library'
 let view = null             // the right side: { kind:'kept', id } or { kind:'found', path }, plus what was read for it
 let enabling = true         // 导入后启用
 let unfolded = { away:false,missed:false }
-let changing = false
+let changing = false, navigation = 0
 const chosen = { library:null,discover:null }
 
 // ---- Asking the worker ----
@@ -403,6 +403,7 @@ function foundSheet() {
 
 function foundBar() {
   const { seen } = view
+  if (view.stale) return [el('p',null,'报告中的版本已失效，没有改动文件。')]
   if (view.trouble) return [el('span',{ class:'space' }),button('重新读一遍',() => openFound(view.path,view.hint),'side','again')]
   if (!seen) return [el('p')]
   const own = library.skills.find(s => s.source === seen.source)
@@ -441,6 +442,7 @@ function difference(row) {
 // ---- Opening ----
 
 function show(next,picked) {
+  navigation++
   if (picked) quiet()
   view = next
   chosen[tab] = next.id ?? next.path
@@ -473,11 +475,16 @@ function openBundled(id,picked) {
   const skill = bundledOf()
   if (skill) forView(async mine => { mine.text = await readText(skill.digest) })
 }
-function openFound(path,hint,picked) {
+function openFound(path,hint,picked,expectedDigest) {
   show({ kind:'found',path,hint },picked)
   forView(async mine => {
     const seen = await ask('look',{ path })
     if (view !== mine) return
+    if (expectedDigest && (seen.documentDigest !== expectedDigest || path !== seen.source)) {
+      mine.trouble = '这份技能在审查后已改变，请返回工作台重新审查。'
+      mine.stale = true
+      return
+    }
     Object.assign(mine,{ seen,path:seen.source })
     chosen.discover = seen.source
     drawRows()
@@ -489,6 +496,7 @@ function openTyped() {
   openFound(typed(),null,true)
 }
 function turnTo(name,id) {
+  navigation++
   if (tab !== name) refreshCount()
   tab = name
   $('filter').value = ''
@@ -538,7 +546,7 @@ async function change(operation,input,done,act) {
   drawRows()
   if (view?.kind === 'kept' && !refused && ['update','rollback'].includes(operation)) openKept(view.id)
   else drawDetail()
-  if (pendingDraft && library) { openDraft(); return refused }
+  if (pendingSelection && library) { receiveSelection(); return refused }
   if (library && refused === 'stale') words += '列表已经是现在的样子，再点一次。'
   say(words,{ act:library && !refused && act,stay:!!refused })
   return refused
@@ -588,9 +596,11 @@ const remove = skill => change('remove',{ id:skill.id },quoted(skill.name) + '�
 const restore = skill => change('restore',{ id:skill.id },quoted(skill.name) + (skill.enabled ? '已恢复，在工作台输入 / 就能选。' : '已恢复，还没有启用。'))
 
 // R-10. The workbench can propose a document. Only an explicit click in this page can keep it.
-function openDraft() {
-  const markdown = pendingDraft
-  pendingDraft = null
+function receiveSelection() {
+  const selected = pendingSelection
+  pendingSelection = null
+  if (selected.action === 'locateSkill') return locateSkill(selected)
+  const { markdown } = selected
   $('filter').value = ''
   tab = 'library'
   enabling = true
@@ -616,6 +626,32 @@ function draftBar() {
     }
   },'main','importDraft')
   return [el('p',null,'确认后加入技能库并启用。'),cancel,add]
+}
+
+// R-13. Resolve against a fresh scan, then check the exact document again at preview time.
+async function locateSkill({ id,digest }) {
+  tab = 'discover'
+  $('filter').value = ''
+  chosen.discover = view = null
+  found = null
+  drawTop()
+  drawRows()
+  drawDetail()
+  const generation = ++navigation
+  try {
+    await Promise.all([scan(),loadLocations()])
+    if (Longe.signal.aborted || generation !== navigation || tab !== 'discover' || view) return
+    scanFailed = null
+    drawRows()
+    const item = found.skills.find(row => row.id === id && row.documentDigest === digest)
+    if (!item) return say('报告中的技能已改变或找不到了，请返回工作台重新审查。',{ stay:true })
+    openFound(item.source,item,true,digest)
+    $('rows').querySelector('[aria-current]')?.scrollIntoView({ block:'nearest' })
+  } catch (error) {
+    if (generation !== navigation) return
+    scanFailed = why(error)
+    drawRows()
+  }
 }
 
 // ---- Starting ----
@@ -648,7 +684,7 @@ async function start() {
   drawTop()
   drawRows()
   reopen()
-  if (pendingDraft && library) openDraft()
+  if (pendingSelection && library) return receiveSelection()
   if (tab === 'discover' && library) await rescan()
 }
 
@@ -691,9 +727,11 @@ $('sheet').onkeydown = event => { if (event.key === 'Escape' && !wide.matches &&
 document.addEventListener('visibilitychange',refreshCount)
 window.addEventListener('focus',refreshCount)
 window.addEventListener('longe:workspace',({ detail }) => {
-  if (detail.selection?.action === 'previewSkill' && typeof detail.selection.markdown === 'string') {
-    pendingDraft = detail.selection.markdown
-    if (library && !changing) openDraft()
+  const selection = detail.selection
+  if (selection?.action === 'previewSkill' && typeof selection.markdown === 'string' ||
+      selection?.action === 'locateSkill' && /^[a-f0-9]{64}$/.test(selection.id) && /^[a-f0-9]{64}$/.test(selection.digest)) {
+    pendingSelection = selection
+    if (library && !changing) receiveSelection()
   }
   if (detail.active === true) refreshCount()
   if (detail.preferences?.theme) document.documentElement.dataset.theme = detail.preferences.theme

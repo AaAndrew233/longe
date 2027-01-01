@@ -191,7 +191,7 @@ async function loopbackModel(t){
       const offered=new Set((payload.tools||[]).map(x=>x.function?.name))
       // D-45. A step runs only while its tool is offered.
       const work=tools.steps[(messages.length-asked-1)/2]
-      if(String(messages[asked]?.content).includes('动手')&&work&&offered.has(work[0])){
+      if((tools.skillReview||String(messages[asked]?.content).includes('动手'))&&work&&offered.has(work[0])){
         if(work[2])part({choices:[{index:0,delta:{content:work[2]}}]})
         part({choices:[{index:0,delta:{tool_calls:[{index:0,id:'call_'+messages.length,type:'function',
           function:{name:work[0],arguments:JSON.stringify(work[1])}}]}}]})

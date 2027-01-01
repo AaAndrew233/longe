@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -7,9 +7,10 @@ import { press } from './apps-harness.mjs'
 import { app, row, button, entry, loopbackModel, management, openApp, say, shot } from './workbench-harness.mjs'
 
 // Skills S-8, A-29 / A-30. Real signed applications, real Host, synthetic HOME and a local model.
-async function setup(t) {
+async function setup(t,seed) {
   const home = mkdtempSync(join(tmpdir(),'longe-skill-creator-'))
   t.after(() => rmSync(home,{recursive:true,force:true}))
+  seed?.(home)
   const own = await entry(t,{HOME:home,LONGE_DEV_PORT:'0'})
   const page = await own.launch(), desk = await openApp(page)
   return {...own,page,desk}
@@ -87,4 +88,32 @@ test('S-8 A-29 / a fresh window opens the creator, then losing the wire selects 
   assert.equal(await desk.locator('#record [data-kind=accepted]').count(),0)
   assert.deepEqual(outside,[])
   assert.deepEqual(errors,[])
+})
+
+// R-13. The model judges the numbered source. The resulting link and digest come from Longe.
+test('S-9 A-32 A-33 A-34 / one click produces a review in the workbench and opens the exact local copy', {timeout:180000}, async t => {
+  const original = '---\nname: meeting-notes\ndescription: 汇总会议。\n---\n# 整理会议\n'+
+    '只列原文中有依据的结论。\n'.repeat(3)
+  let source
+  const {page,desk} = await setup(t,home => {
+    const directory = join(home,'.claude','skills','meeting-notes')
+    mkdirSync(directory,{recursive:true})
+    source = join(directory,'SKILL.md')
+    writeFileSync(source,original)
+  })
+  const model = await loopbackModel(t)
+  model.tools.skillReview = true
+  model.tools.steps = [['review_local_skills',{}],['read_local_skill',{ref:1}],['publish_skill_review',{
+    summary:'同一条要求写了三次。',findings:[{ref:1,action:'improve',reason:'核对原文的要求重复。',suggestion:'只保留一次。'}]
+  }]]
+  await model.connect(page)
+  await press(page,button(desk,'审查本机技能'))
+  const report = desk.locator('[data-kind="skillReviewed"]')
+  await report.getByText('meeting-notes',{exact:true}).waitFor()
+  assert.match(await report.innerText(),/已读完正文 1 份/)
+  assert.equal(await report.getByRole('link').getAttribute('href'),'longe://app/ai.longe.skills')
+  await press(page,button(report,'建议改进 1'))
+  await press(page,button(report,'去技能库查看'))
+  await app(page).locator('#sheet h2').filter({hasText:'meeting-notes'}).waitFor()
+  assert.equal(readFileSync(source,'utf8'),original)
 })

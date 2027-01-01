@@ -265,6 +265,7 @@ function renderSkillProposal(entry){
 }
 function renderEvent(entry,replay=false){
   const e=entry.item,doc=e.document
+  if(e.kind==='skillReviewed')return renderSkillReview(entry)
   if(e.kind==='skillProposed')return renderSkillProposal(entry)
   if(e.kind==='steerDelivered'||e.kind==='steerNotDelivered')return updateSteerStatus(e)
   if(e.kind==='toolResult'&&e.finding)return renderFinding(entry,replay)

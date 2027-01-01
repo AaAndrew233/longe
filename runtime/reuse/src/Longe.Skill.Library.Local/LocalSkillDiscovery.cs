@@ -42,8 +42,9 @@ internal static class LocalSkillDiscovery
 
     private static StringComparer PathComparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    internal static async ValueTask<SkillDiscoverySnapshot> ScanAsync(IReadOnlyList<SkillDiscoveryLocation> roots, CancellationToken cancellation = default)
-        => (await ScanCoreAsync(roots, null, cancellation).ConfigureAwait(false)).Snapshot;
+    internal static async ValueTask<SkillDiscoverySnapshot> ScanAsync(IReadOnlyList<SkillDiscoveryLocation> roots,
+        CancellationToken cancellation = default, SkillReviewAnalysis? review = null)
+        => (await ScanCoreAsync(roots, null, cancellation, review).ConfigureAwait(false)).Snapshot;
 
     internal static async ValueTask<SkillDocumentPreview> PreviewAsync(IReadOnlyList<SkillDiscoveryLocation> roots, string identity, CancellationToken cancellation = default)
     {
@@ -53,7 +54,7 @@ internal static class LocalSkillDiscovery
     }
 
     private static async ValueTask<(SkillDiscoverySnapshot Snapshot, SkillDocumentPreview? Preview)> ScanCoreAsync(
-        IReadOnlyList<SkillDiscoveryLocation> roots, string? previewIdentity, CancellationToken cancellation)
+        IReadOnlyList<SkillDiscoveryLocation> roots, string? previewIdentity, CancellationToken cancellation, SkillReviewAnalysis? review = null)
     {
         SkillDocumentPreview? preview = null;
         // 分类目录遍历有界，遇到 SKILL.md 后不再进入 examples/references 等内容目录。
@@ -98,13 +99,16 @@ internal static class LocalSkillDiscovery
                     bytes += content.TotalBytes;
                     if (bytes > maximumBytes) { Limit(path); return; }
                     var name = Path.GetFileName(canonical);
-                    var parsed = SkillDocument.Parse(content.ReadText("SKILL.md"));
+                    var text = content.ReadText("SKILL.md");
+                    var parsed = SkillDocument.Parse(text);
                     var summary = parsed.Summarize(name, provider);
                     OwnerOnlyPath.ValidateDirectory(canonical, identity, tightenPermissions: false);
                     var digest = Convert.ToHexStringLower(SHA256.HashData(content.ReadBytes("SKILL.md")));
-                    skills.Add(canonical, new(name, Truncate(summary.Title, 128), Truncate(summary.Description, 512), canonical,
+                    // The UI may use a first-line fallback. Do not disclose a body excerpt to an Agent listing metadata.
+                    var description = review == null ? summary.Description : parsed.Description ?? "（未声明）";
+                    skills.Add(canonical, new(name, Truncate(summary.Title, 128), Truncate(description, 512), canonical,
                         [installation], LocalSkillLibrary.Identity(new(SkillSourceKind.Local, canonical)), parsed.Name, digest,
-                        OwnerOnlyPath.DescribeIdentity(identity)));
+                        OwnerOnlyPath.DescribeIdentity(identity), review?.Measure(digest, text, parsed, content.TotalBytes)));
                     // 正文来自与发现记录相同的 exact 文件快照，避免再次按路径读取的竞态。
                     if (skills[canonical].Identity == previewIdentity) preview = new(Truncate(summary.Title, 128), parsed.Body);
                     return;

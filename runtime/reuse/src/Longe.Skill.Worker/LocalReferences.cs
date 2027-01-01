@@ -11,12 +11,20 @@ internal sealed partial class SkillShelf
     // model never supplies a file name. Never pass a physical location across this wire.
     private async Task<object> LocalListAsync(int from, CancellationToken stop)
     {
-        var snapshot = await lookout.DiscoverAsync(stop);
-        var (skills,next) = await PageAsync(snapshot.Skills,from,item => ValueTask.FromResult<object?>(new
+        var snapshot = await lookout.DiscoverForReviewAsync(stop);
+        // R-13. Discovery already merged aliases. Only distinct source directories count as copies.
+        var copies = snapshot.Skills.GroupBy(s => s.DocumentDigest).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        var (skills,next) = await PageAsync(snapshot.Skills,from,item =>
         {
-            id=item.Identity,name=Short(item.Declared ?? item.Name,128),description=Short(item.Description),
-            digest=item.DocumentDigest,tools=item.Installations.Select(i => i.Provider).Distinct().ToArray()
-        }));
+            var review = item.Review!;
+            IReadOnlyList<string> signals = copies.Contains(item.DocumentDigest) ? [..review.Signals,"文档内容相同"] : review.Signals;
+            return ValueTask.FromResult<object?>(new
+            {
+                id=item.Identity,name=Short(item.Declared ?? item.Name,128),description=Short(item.Description),
+                digest=item.DocumentDigest,tools=item.Installations.Select(i => i.Provider).Distinct().ToArray(),
+                estimatedTokens=review.EstimatedTokens,repeatedTokens=review.RepeatedTokens,signals
+            });
+        });
         return new { skills,next,partial=snapshot.Issues.Count != 0 };
     }
 

@@ -29,7 +29,7 @@
       { "name": "install", "effect": "write", "input": ["id", "digest", "revision", "target", "alias"], "output": ["place", "refused", "detail"] },
       { "name": "uninstall", "effect": "write", "input": ["id", "digest"], "output": ["id", "place", "refused", "detail"] },
       { "name": "reinstall", "effect": "write", "input": ["id", "digest"], "output": ["place", "refused", "detail"] },
-      { "name": "look", "effect": "read", "input": ["path"], "output": ["source", "place", "name", "description", "version", "digest", "others", "size", "known", "taken", "refused", "detail"] },
+      { "name": "look", "effect": "read", "input": ["path"], "output": ["source", "place", "documentDigest", "name", "description", "version", "digest", "others", "size", "known", "taken", "refused", "detail"] },
       { "name": "text", "effect": "read", "input": ["digest", "from"], "output": ["text", "next", "refused", "detail"] },
       { "name": "check", "effect": "read", "input": ["id"], "output": ["digest", "name", "version", "others", "added", "removed", "changed", "more", "refused", "detail"] },
       { "name": "import", "effect": "write", "input": ["source", "digest", "enable", "revision"], "output": ["revision", "count", "refused", "detail"] },

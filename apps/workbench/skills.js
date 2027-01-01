@@ -103,6 +103,7 @@ function renderSkillSuggestions(){
     })
     list.append(row)
   }
+  if(reviewAllowed())head.replaceChildren(node('span','推荐技能 · 语义化软件设计'),reviewStartButton())
   host.replaceChildren(head,list)
 }
 function syncActiveTags(){

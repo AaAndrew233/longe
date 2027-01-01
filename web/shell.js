@@ -2594,6 +2594,7 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false,
         // Skills S-8. No caller-supplied prompt, target, path or document crosses this bridge.
         createSkill:()=>call('createSkill'),
         previewSkill:(session,seq)=>call('previewSkill',{session,seq}),
+        openReviewedSkill:(session,seq,index)=>call('openReviewedSkill',{session,seq,index}),
         // D-121. Host-trusted Calendar <-> Memory, Footprint, Session & Reminder confirmation bridges.
         calendarFootprint:date=>call('calendarFootprint',{date}),
         calendarSaveToMemory:payload=>call('calendarSaveToMemory',payload),
@@ -3299,7 +3300,7 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
       if (relayWiring(target.wiring,data,reply)) return
       if (!Number.isSafeInteger(data?.id)) return
       const operation = data.operation
-      if (operation==='createSkill' || operation==='previewSkill') {
+      if (operation==='createSkill' || operation==='previewSkill' || operation==='openReviewedSkill') {
         if ((target!==active && target!==companion) || target.pane.hidden || !userActed() || document.querySelector('dialog[open]'))
           return reply({error:'DENIED'})
         try {
@@ -3563,15 +3564,26 @@ async function openSkillView(source,operation,input) {
     if (typeof session!=='string' || !/^[a-f0-9]{32}$/.test(session) || session!==source.selected || !Number.isSafeInteger(seq) || seq<=0)
       throw failure('BAD_INPUT')
     const journal = await api('service',{...source.lease,operation:'snapshot',input:{session,after:seq-1}})
-    const entry = journal.history?.[0], markdown = entry?.item?.skillProposal?.markdown
-    if (entry?.seq!==seq || entry.item.kind!=='skillProposed' || typeof markdown!=='string' || !markdown || new TextEncoder().encode(markdown).length>12*1024)
-      throw failure('BAD_INPUT')
+    const entry = journal.history?.[0]
+    if (entry?.seq!==seq) throw failure('BAD_INPUT')
+    if (operation==='openReviewedSkill') {
+      // R-13. The page can point only to a finding in this session. Never resolve caller-supplied paths.
+      const index = input.index
+      if (entry.item.kind!=='skillReviewed' || !Number.isSafeInteger(index) || index<0) throw failure('BAD_INPUT')
+      const row = entry.item.skillReview?.findings?.[index]
+      if (!row || !/^[a-f0-9]{64}$/.test(row.id) || !/^[a-f0-9]{64}$/.test(row.digest)) throw failure('BAD_INPUT')
+      selection = {action:'locateSkill',id:row.id,digest:row.digest}
+    } else {
+      const markdown = entry.item.skillProposal?.markdown
+      if (entry.item.kind!=='skillProposed' || typeof markdown!=='string' || !markdown || new TextEncoder().encode(markdown).length>12*1024)
+        throw failure('BAD_INPUT')
+      selection = {action:'previewSkill',markdown}
+    }
     const wiring = await api('wiring')
     if (!wiring.rows.some(r => r.interface==='ai.longe.skills.library@1' && r.user.key===source.key && r.provider?.key===library.key && r.code==='OK'))
       throw failure('REVOKED')
     if (source.selected!==session || source!==homePage() || source.pane.hidden) throw failure('STALE')
     destination = library
-    selection = {action:'previewSkill',markdown}
   }
   if (!pages.has(source) || source.expired) throw failure('STALE')
   await openApp(destination)
@@ -3613,6 +3625,11 @@ async function handleOpenReference(uri,sourcePage) {
     matched = apps.find(a =>
       a.id === spec.owner.packageId &&
       matchesReferenceOwner(spec,a.id,a.installation?.fingerprint || ''))
+  } else if (ref.kind === 'app' && ref.id === 'ai.longe.skills') {
+    // Skills R-13. This URL is navigation only, never a general package launcher or a write.
+    requiredPkg = 'ai.longe.skills'
+    requiredName = '技能库'
+    matched = apps.find(a => a.id === requiredPkg && snapshot.bundled.some(b => b.key === a.key))
   } else if (ref.kind === 'note') {
     requiredPkg = 'ai.longe.shiye'
     requiredName = '拾页笔记'

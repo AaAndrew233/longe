@@ -155,6 +155,9 @@ public sealed partial class AgentDesk
         internal readonly Dictionary<(string Source,string Id),(string Digest,long Revision)> SkillReferences=new();
         internal bool HasSkillData;
         internal bool ProposedSkill;
+        internal SkillReviewIntent? ReviewIntent { get; init; }
+        internal SkillReviewSession? Review;
+        internal LocalSkillTools.SkillReviewArgs? ImprovementTarget;
         internal int TurnCalendarReminderProposals;
         // D-108, R-9 (#273): spans the entire task including post-#64 checkpoint continuation and Full access mode.
         internal readonly Longe.Agent.Core.RepeatedCallGuard RepeatedCalls=
@@ -221,6 +224,7 @@ public sealed partial class AgentDesk
         private string SystemInstruction()
         {
             var baseText=Contracts.Instruction(Stage,Grant,Skill,Method,UsesDialogue,ActiveProject,ExtraGraphStamps,Executor,ActivePlan,OfferedResources,OffersWeb,CalendarReminderToolEnabled,CalendarJournalToolEnabled,SkillLink!=null);
+            if (ReviewIntent!=null) baseText+="\n"+ReviewIntent.Guide;
             if (PinnedInstructions==null || string.IsNullOrEmpty(PinnedInstructions.PinnedBlock)) return baseText;
             return baseText+"\n\n"+PinnedInstructions.PinnedBlock;
         }
@@ -235,12 +239,20 @@ public sealed partial class AgentDesk
             var receipt=SkillCatalog.Instruction(Skill,record:true);
             return sent.Contains(section,StringComparison.Ordinal) ? sent.Replace(section,receipt,StringComparison.Ordinal) : receipt;
         }
+        private string[] AvailableTools()
+        {
+            var available=Contracts.Tools(Stage,Grant,Method,UsesDialogue,ActiveProject,ExtraGraphStamps.Length>0,Executor,ActivePlan!=null,MemoryToolsEnabled,OfferedResources,OffersWeb,CalendarReminderToolEnabled,CalendarJournalToolEnabled,SkillLink!=null);
+            // Keep ordinary conversations free of the report schema. A review can't run commands or change files.
+            if (ReviewIntent==null) return available.Where(t=>t is not (LocalSkillTools.Review or LocalSkillTools.Publish)).ToArray();
+            var finish=ImprovementTarget==null ? LocalSkillTools.Publish : LocalSkillTools.Propose;
+            return available.Where(t=>t is LocalSkillTools.Review or LocalSkillTools.Read || t==finish).ToArray();
+        }
         private Turn BuildTurn(Line[]? overrideMessages=null)=>Case is { } c ? LoadingTurn(c,overrideMessages) :
             new(Session.Id,Id,Step,Stage,Question,
             [new("system",SystemInstruction()),..(overrideMessages ?? Messages.ToArray()),
                 ..AutoCompacted && overrideMessages==null ? new[]{new Line("system",Longe.Agent.Core.ActiveWorkCompactor.AutoContinuationHint)} : Array.Empty<Line>()],
             TurnSources,Stage==Stage.Propose ? Grant.TargetId : null,
-            Contracts.Tools(Stage,Grant,Method,UsesDialogue,ActiveProject,ExtraGraphStamps.Length>0,Executor,ActivePlan!=null,MemoryToolsEnabled,OfferedResources,OffersWeb,CalendarReminderToolEnabled,CalendarJournalToolEnabled,SkillLink!=null),
+            AvailableTools(),
             Skill==null ? null : Contracts.Use(Skill),Method,Executor,BoundResources);
 
         // R-40. Only the tools of the move the program allows this round.

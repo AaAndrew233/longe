@@ -63,6 +63,14 @@ public sealed class LocalSkillLibrary : ISkillLibrary, IDisposable, IAsyncDispos
     public ValueTask<SkillDiscoverySnapshot> DiscoverAsync(CancellationToken cancellation = default)
         => RunAsync(token => LocalSkillDiscovery.ScanAsync(DiscoveryRoots(), token), cancellation);
 
+    // R-13. RunAsync serializes access. Reuse only derived facts across pages, never an old
+    // folder list or source bytes. A changed document gets a new key on the next scan.
+    private readonly SkillReviewAnalysis _review = new();
+
+    /// <summary>R-13。扫描时同时计算摘要线索。仍按目录真实来源去重。</summary>
+    public ValueTask<SkillDiscoverySnapshot> DiscoverForReviewAsync(CancellationToken cancellation = default)
+        => RunAsync(token => LocalSkillDiscovery.ScanAsync(DiscoveryRoots(), token, _review), cancellation);
+
     /// <inheritdoc />
     public ValueTask<SkillDocumentPreview> PreviewDiscoveredAsync(string identity, CancellationToken cancellation = default)
         => RunAsync(token => LocalSkillDiscovery.PreviewAsync(DiscoveryRoots(), identity, token), cancellation);

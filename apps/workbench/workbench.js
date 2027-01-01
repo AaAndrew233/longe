@@ -5,7 +5,7 @@ const effortNames={off:'关闭',minimal:'极低',low:'低',medium:'中',high:'�
 let preferredModel=null
 const phases={accepted:'已受理',running:'运行中',waiting:'等待你的决定',completed:'已完成',failed:'执行中断',
   stopped:'已终止',stopping:'正在停止',interrupted:'上次执行已中断',declined:'未采纳'}
-const causes={NO_TURN:'当前会话还没有已结束的轮次。',WORKSPACE:'项目与当前会话不一致，请在对应项目下新建会话。',BAD_INPUT:'请核对输入。',DRAFT_CHANGED:'另一个窗口已修改草稿，已保留当前输入。',BUSY:'会话正在执行任务。',
+const causes={SKILL_REVIEW_UNAVAILABLE:'请使用支持工具调用的 Longe Agent 模型，确认已授权并连接技能库。',NO_TURN:'当前会话还没有已结束的轮次。',WORKSPACE:'项目与当前会话不一致，请在对应项目下新建会话。',BAD_INPUT:'请核对输入。',DRAFT_CHANGED:'另一个窗口已修改草稿，已保留当前输入。',BUSY:'会话正在执行任务。',
   CHANGED:'材料或目标文件已变化。请重新选择并核对版本。',CAPACITY:'可用容量不足。请缩小材料范围或选择可用的模型。',
   LIMIT:'内容超出可用范围。',NO_EDITOR:'当前无法写入目标文档。',DENIED:'当前操作未获授权或会话状态已变化，请核对项目目录与权限后再试。',
   OFFLINE:'暂时连不上 Longe，已保留输入。',NO_ROUTE:'请在输入框旁重新选择模型，确认发送范围。',NO_SOURCE:'这条智能路由现在没有可用的来源。请核对来源或另选模型。',SUSPENDED:'这个模型提供方已停用。请另选模型，或在模型提供方里启用。',
@@ -306,6 +306,7 @@ function actions(){
   syncSendHint()
   $('model').disabled=locked||spacePaused()||state.readOnly||state.busy||!!pending
   $('clearSkill').disabled=locked||state.readOnly||state.busy||!!pending
+  for(const b of document.querySelectorAll('.reviewStart,.reviewImprove'))b.disabled=!reviewAllowed()||!!reviewLocked()
   if($('clearPlanCarry'))$('clearPlanCarry').disabled=locked||state.readOnly||state.busy||!!pending
   if($('clearPendingOrg'))$('clearPendingOrg').disabled=locked||spacePaused()||state.readOnly||state.busy||!!pending
   if($('pendingOrgEdit'))$('pendingOrgEdit').disabled=locked||spacePaused()||state.readOnly||state.busy||!!pending
@@ -875,7 +876,7 @@ async function continueAnnounced(){
   }
   await send()
 }
-async function send(){
+async function send({skillReview=null,expectedText,owner}={}){
   const steeringMode=canSteerNow()
   if(sending||presenting||opening||starting||pending||conflict||spacePaused()||!state||(state.busy&&!steeringMode)||steerQueueFull()||steeringMode&&materialCards.length||adding.length||!input.value.trim()&&!draftFiles().length||imageRefused()||oversizeImages().length>0||aborted||composing)return
   sending=true
@@ -933,11 +934,15 @@ async function send(){
     if(materialCards.length)await readyMaterials()
     pinToBottom()
     const exec=activeAgentId()
-    const writeMode=exec!=='liupei'&&!isLocalAgent(exec)&&!!state.canWrite&&(!skill||!!skill.library)
+    if(skillReview&&(owner!==session||expectedText!==input.value||!reviewAllowed()||skill||continuePlanSeq!=null||materialCards.length||draftFiles().length)){
+      alertBox('会话或草稿已变化，没有发起审查。请核对输入后再试。')
+      return
+    }
+    const writeMode=!skillReview&&exec!=='liupei'&&!isLocalAgent(exec)&&!!state.canWrite&&(!skill||!!skill.library)
     const carry=continuePlanSeq!=null&&exec==='longe'&&!writeMode&&!skill&&state.bound?continuePlanSeq:null
     pending={session,cards:materialCards.length?materialCards.map(({caller,pointer,status,text,guide,sensitivity})=>
       ({caller,pointer,binding:status.binding,text,guide,sensitivity})):undefined,request:id(),expected:state.seq,draftVersion:version,revision:state.revision,
-      model:state.model,text:input.value,write:writeMode,
+      model:state.model,text:input.value,write:writeMode,...(skillReview?{skillReview}:{}),
       skill:skill?{id:skill.id,digest:skill.digest,catalog:skill.catalog||catalog.catalog,
         ...(skill.library?{library:skill.library}:{})}:null,method:null,
       attachments:draftFiles().length?draftFiles().map(f=>f.id):null,

@@ -18,7 +18,7 @@ internal sealed record DraftInput(string Session,long Version,string Text);
 internal sealed record Submission(string Session,string Request,long Expected,long DraftVersion,string Revision,
     string Model,string Text,bool Write=false,SkillChoice? Skill=null,string? Method=null,
     string[]? Attachments=null,string? Executor=null,LiupeiOptions? MethodOptions=null,
-    long? ContinuePlanSeq=null, OfferedSegment[]? Cards=null);
+    long? ContinuePlanSeq=null, OfferedSegment[]? Cards=null, SkillReviewIntent? SkillReview=null);
 // R-2, R-3, D-109 (#278). Minimal steering payload: Wire.Json rejects any authority-escalating field.
 internal sealed record SteerInput(string Session,string Task,string Request,long DraftVersion,string Revision,
     string Text,string[]? Attachments=null);
@@ -1039,6 +1039,16 @@ public sealed partial class AgentDesk : IAsyncDisposable
         bool offersWeb=webSession!=null && s.Mode!=AccessMode.Plan;
         var snapshot=ResolveSnapshot(model,grant,input.Write,editor,method,extraGraph:hasExtraGraph,executor:executor,memoryTools:memoryToolsEnabled,externalResources:extResources,webTools:offersWeb,calendarReminderTool:calendarReminderEnabled,calendarJournalTool:calendarJournalEnabled,localSkillTools:skillLink!=null);
         ValidateModel(model,snapshot,grant,input.Write,s.Id);
+        // Skills R-13. A review is a dialogue with only the audit tools, never a pending edit or a skill invocation.
+        LocalSkillTools.SkillReviewArgs? improve=null;
+        if (input.SkillReview is { } review)
+        {
+            if (skillLink==null || snapshot.Capabilities.ToolCalling.Availability==CapabilityAvailability.Unavailable)
+                throw new DeskError("SKILL_REVIEW_UNAVAILABLE");
+            if (input.Skill!=null || input.ContinuePlanSeq!=null || files.Length!=0 || input.Cards is { Length:>0 })
+                throw new DeskError("BAD_INPUT");
+            improve=review.Target(s);
+        }
         // D-107. All executors can carry history, even without memory tools.
         if (model is not GroupModel) RequireMemoryEgress(s,model);
         if (files.Any(f=>f.Image) && !model.Profile.Images) throw new DeskError("NO_IMAGES");
@@ -1088,6 +1098,7 @@ public sealed partial class AgentDesk : IAsyncDisposable
         var job=new Job(s,Wire.Id(),grant,model,snapshot,input.Text,input.Write,editor.Revision,skill,method,project,files,executor,methodOptions,graphInputs,pinnedInstructions,carriedPlan,memoryToolsEnabled,referencesBlock,binding.GuardSettings?.Invoke(),calendarReminderEnabled,calendarJournalEnabled)
         {
             Web=webSession, Clock=groupClock, Notes=notes, SkillLink=skillLink,
+            ReviewIntent=input.SkillReview, ImprovementTarget=improve,
             TurnHadExternalOrToolOutput=HasExternalOrToolContext(s,files) || referencesBlock.Entries.Any(e=>e.Status==ReferenceOutcomeStatus.Card)
         };
         if (pinnedInstructions!=null) lockedInstructions[s.Id]=pinnedInstructions;
