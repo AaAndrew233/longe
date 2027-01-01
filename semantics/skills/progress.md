@@ -22,3 +22,4 @@
 | S-7 | 进行中 | #389　已实现本机安装、可恢复删除与 Markdown 阅读，整体验收未验证。 |
 | S-8 | 进行中 | #389　已实现工作台创建和确认导入，完整流程未验证。 |
 | S-9 | 进行中 | #389　已实现工作台一键审查、报告筛选、跳转与改进草稿。整体验收未验证。 |
+| S-10 | 完成 | D-135　第一期 A-35 至 A-37。本机 `.git/config` / 合集子目录 / lockfile / frontmatter 识别、非公开仓库隔离、规范公开地址手动关联与解除清缓存、宿主只读代发 `GET https://api.github.com/repos/...`（`User-Agent: http-client/1.0`）与 24 小时本机缓存、限流降级保留缓存均已通过 `SkillOriginTests`（4/4）与 `skills-github-star.test.mjs` 真实 Chromium 验收（macOS arm64；真实公网 `api.github.com`、Linux/Windows 与全仓 `verify.sh` 未验证）。 |

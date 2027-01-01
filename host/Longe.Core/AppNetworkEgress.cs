@@ -194,9 +194,11 @@ internal sealed class AppNetworkClient(
                 VersionPolicy = HttpVersionPolicy.RequestVersionExact,
             };
             // R-80: isolated, cookieless, identity-free outbound request; no custom app headers.
+            // D-135: fixed generic User-Agent (zero Longe/OS/user/app identity) satisfies RFC 9110 APIs like GitHub REST API.
             // R-85: when an account slot is active, Longe blind-injects ONLY the audience-scoped access token.
             outbound.Headers.Clear();
             outbound.Headers.TryAddWithoutValidation("Accept", "application/json, text/*;q=0.9");
+            outbound.Headers.TryAddWithoutValidation("User-Agent", "http-client/1.0");
             if (!string.IsNullOrEmpty(authorizationBearer))
             {
                 outbound.Headers.Authorization = new AuthenticationHeaderValue("Bearer", authorizationBearer);

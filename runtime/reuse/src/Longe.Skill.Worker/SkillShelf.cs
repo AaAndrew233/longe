@@ -33,14 +33,16 @@ internal sealed partial class SkillShelf
     private readonly SkillManagementIntent intent;
     private readonly string home;
     private readonly string[] homes;
+    private readonly TimeProvider clock;
     private readonly SemaphoreSlim changing = new(1,1);
     // What the user is looking at and has not taken in, newest last.
     private readonly List<Reading> looked = [];
     private SkillDiscoverySnapshot found = new([],[]);
 
-    internal SkillShelf(string home)
+    internal SkillShelf(string home, TimeProvider? clock = null)
     {
         this.home = home;
+        this.clock = clock ?? TimeProvider.System;
         var folder = Path.Combine(home,"library");
         library = new LocalSkillLibrary(folder);
         lookout = new LocalSkillLibrary(folder);
@@ -55,6 +57,7 @@ internal sealed partial class SkillShelf
     {
         var input = request.Input;
         string Text(string field) => input.GetProperty(field).GetString() ?? throw new ArgumentException(field);
+        string? OptionalText(string field) => input.TryGetProperty(field,out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
         long Revision() => input.GetProperty("revision").GetInt64();
         var from = input.TryGetProperty("from",out var at) && at.ValueKind == JsonValueKind.Number ? Math.Max(at.GetInt32(),0) : 0;
         if (request.Interface != null)
@@ -80,6 +83,14 @@ internal sealed partial class SkillShelf
                 "uninstall" => await AtLocationsAsync(() => UninstallAsync(Text("id"),Text("digest"),stop),stop),
                 "reinstall" => await AtLocationsAsync(() => ReinstallAsync(Text("id"),Text("digest"),stop),stop),
                 "look" => await LookAsync(Text("path"),stop),
+                "origin" => await OriginAsync(OptionalText("id"),OptionalText("path"),stop),
+                "bindRepo" => await BindRepoAsync(OptionalText("id"),OptionalText("path"),OptionalText("url"),stop),
+                "saveRepoMeta" => await SaveRepoMetaAsync(
+                    Text("repo"),
+                    input.TryGetProperty("stars",out var starsEl) && starsEl.ValueKind == JsonValueKind.Number && starsEl.TryGetInt32(out var stars) ? stars : throw new Refusal("repoMeta"),
+                    OptionalText("updatedAt"),
+                    input.TryGetProperty("archived",out var arch) && arch.ValueKind == JsonValueKind.True,
+                    stop),
                 "text" => await TextAsync(Text("digest"),from,stop),
                 "check" => await CheckAsync(Text("id"),stop),
                 "import" => await ChangeAsync(Revision(),state => ImportAsync(state,Text("source"),Text("digest"),input.GetProperty("enable").GetBoolean(),stop),stop),

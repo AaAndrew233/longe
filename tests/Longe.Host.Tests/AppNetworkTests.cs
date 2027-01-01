@@ -456,16 +456,19 @@ public sealed class AppNetworkTests : IDisposable
         Assert.False(r1.Headers.ContainsKey("set-cookie2"));
         Assert.False(r1.Headers.ContainsKey("x-secret-server"));
 
-        // Second call verifies server receives NO Cookie, NO User-Agent, NO Authorization, NO X-Longe-*!
+        // Second call verifies server receives NO Cookie, NO Authorization, NO X-Longe-*,
+        // and only the fixed identity-free generic User-Agent ("http-client/1.0", D-135).
         var r2 = await center.ProxyNetworkRequestAsync(
             new AppNetworkRequest(key, open.Generation, open.Token, "mock", "/open/v1/books", Method: "GET"),
             CancellationToken.None);
         Assert.Equal(200, r2.Status);
         var lowerKeys = mock.LastRequest!.Headers.Keys.Select(k => k.ToLowerInvariant()).ToArray();
         Assert.DoesNotContain("cookie", lowerKeys);
-        Assert.DoesNotContain("user-agent", lowerKeys);
         Assert.DoesNotContain("authorization", lowerKeys);
         Assert.DoesNotContain(lowerKeys, k => k.StartsWith("x-longe", StringComparison.Ordinal));
+        var uaHeader = mock.LastRequest.Headers.FirstOrDefault(kv => kv.Key.Equals("user-agent", StringComparison.OrdinalIgnoreCase)).Value;
+        Assert.Equal("http-client/1.0", uaHeader);
+        Assert.DoesNotContain("longe", uaHeader ?? "", StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

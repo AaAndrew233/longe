@@ -94,7 +94,10 @@ const refusals = {
   known:() => '已经在技能库里了。',
   removed:() => '以前收进来过，现在在「已移出」里。',
   broken:() => '存着的内容坏了，用不了。检查更新可以从原来的文件夹重新取一份。',
-  registry:() => '技能库的登记读不了。收进来的技能都没有动过，先到应用管理里导出数据留一份。'
+  registry:() => '技能库的登记读不了。收进来的技能都没有动过，先到应用管理里导出数据留一份。',
+  repoUrl:() => '请输入规范的公开 GitHub 仓库地址，例如 https://github.com/owner/repo（不含账号密码、查询参数或子路径）。',
+  repoFixed:() => '这份技能已在本机识别到仓库来源，无需手动关联。',
+  repoMeta:() => '返回的仓库信息格式异常，没有保存。'
 }
 const host = {
   LIBRARY_CHANGING:'技能库一直在别处改动，列表没读完。请稍后再试。',
@@ -358,6 +361,7 @@ function keptSheet(skill) {
     skill.broken && el('div',{ class:'say' },icon('alert'),el('p',null,'存着的内容和收进来时对不上，工作台已经不用它了。检查更新可以从原来的文件夹重新取一份。')),
     el('dl',null,
       ...fact('来源',el('code',null,skill.place)),
+      ...originFacts(view),
       ...fact('当前版',version(skill,skill.acquired),short(skill.digest)),
       ...fact('上一版',skill.previous && version(skill.previous,skill.previous.acquired),skill.previous && short(skill.previous.digest),skill.previous?.broken && ' · 内容坏了'),
       ...fact('文件',!skill.broken && others(skill.others))),
@@ -392,6 +396,7 @@ function foundSheet() {
     heading(seen.name,seen.description),
     el('dl',null,
       ...fact('文件夹',el('code',null,seen.place)),
+      ...originFacts(view),
       ...fact('出现在',hint?.tools?.map(t => tools[t] ?? t).join('、')),
       ...fact('版本',seen.version),
       ...fact('摘要',short(seen.digest)),
@@ -467,6 +472,7 @@ async function forView(read) {
 function openKept(id,picked) {
   show({ kind:'kept',id },picked)
   const skill = skillOf()
+  if (skill) loadOrigin(view,{ id:skill.id })
   if (skill?.broken) { view.trouble = '读不出来了。'; drawDetail() }
   else if (skill) forView(async mine => { mine.text = await readText(skill.digest) })
 }
@@ -487,6 +493,7 @@ function openFound(path,hint,picked,expectedDigest) {
     }
     Object.assign(mine,{ seen,path:seen.source })
     chosen.discover = seen.source
+    loadOrigin(mine,{ path:seen.source })
     drawRows()
     drawDetail()
     mine.text = await readText(seen.digest)
