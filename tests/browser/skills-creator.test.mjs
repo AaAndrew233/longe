@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { press } from './apps-harness.mjs'
-import { app, row, button, entry, loopbackModel, management, openApp, say, shot } from './workbench-harness.mjs'
+import { app, row, button, choose, entry, loopbackModel, management, models, openApp, say, shot } from './workbench-harness.mjs'
 
 // Skills S-8, A-29 / A-30. Real signed applications, real Host, synthetic HOME and a local model.
 async function setup(t,seed) {
@@ -107,6 +107,10 @@ test('S-9 A-32 A-33 A-34 / one click produces a review in the workbench and open
     summary:'同一条要求写了三次。',findings:[{ref:1,action:'improve',reason:'核对原文的要求重复。',suggestion:'只保留一次。'}]
   }]]
   await model.connect(page)
+  await press(page,desk.locator('#model'))
+  await choose(page,'回环模型')
+  await models(page).waitFor({state:'hidden'})
+  await desk.locator('#label').filter({hasText:'回环模型'}).waitFor()
   await press(page,button(desk,'审查本机技能'))
   const report = desk.locator('[data-kind="skillReviewed"]')
   await report.getByText('meeting-notes',{exact:true}).waitFor()
