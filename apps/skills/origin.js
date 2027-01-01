@@ -1,11 +1,12 @@
 // Skills R-14, D-135. Pure local origin display, manual public GitHub repository binding,
-// and explicit on-demand GitHub Star lookup via Host-proxied window.Longe.request('github', ...)
-// with automatic read-only fallback to window.Longe.request('github_web', ...) when api.github.com is rate-limited.
-// Never sends any network request on open, scan, tab switch, or detail view.
+// and automatic detail-view GitHub Star lookup directly from public https://github.com/<owner>/<repo>
+// over Host-proxied window.Longe.request('github', ...) without using rate-limited api.github.com.
+// Never sends any network request on app open or list scan; deduplicates concurrent fetches per repo.
 const starNumber = new Intl.NumberFormat('en-US')
 const cacheClock = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
 const validRepoSlug = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\/[A-Za-z0-9._-]{1,100}$/
 const embeddedJsonScriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi
+const inFlightStarFetches = new Map()
 
 const networkErrors = {
   NETWORK_RATE_LIMITED: '请求过于频繁，请稍后再试。',
@@ -19,7 +20,13 @@ const networkErrors = {
   OFFLINE: '和 Longe 的连接断了，连上以后再试一次。'
 }
 
-// Pure-text parser for public GitHub repository HTML fallback (never uses innerHTML or DOM execution).
+function formatIsoDay(iso) {
+  if (!iso) return ''
+  const ts = Date.parse(iso)
+  return Number.isFinite(ts) ? day(ts) : iso.slice(0, 10)
+}
+
+// Pure-text parser for public GitHub repository HTML (never uses innerHTML or DOM execution).
 function parseGitHubWebRepo(html, repo) {
   if (typeof html !== 'string' || !html) return null
   const expectedStargazersPath = '/' + repo.toLowerCase() + '/stargazers'
@@ -65,12 +72,6 @@ function parseGitHubWebRepo(html, repo) {
   return null
 }
 
-function formatIsoDay(iso) {
-  if (!iso) return ''
-  const ts = Date.parse(iso)
-  return Number.isFinite(ts) ? day(ts) : iso.slice(0, 10)
-}
-
 function loadOrigin(mine, target) {
   mine.originTarget = target
   ask('origin', target).then(origin => {
@@ -78,6 +79,9 @@ function loadOrigin(mine, target) {
     mine.origin = origin
     mine.starError = null
     drawDetail()
+    if (origin?.kind === 'github' && !origin.cache?.fresh) {
+      fetchGitHubStars(mine)
+    }
   }).catch(() => {
     // Source metadata is auxiliary; never block reading or managing the skill.
   })
@@ -103,9 +107,12 @@ function originFacts(mine) {
     const starText = cache
       ? (origin.collection ? '所属仓库 ★ ' : '★ ') + starNumber.format(cache.stars)
       : null
-    const fetchLabel = mine.starLoading ? '查询中…' : (cache ? '刷新' : '查看 Star')
-    const fetchBtn = button(fetchLabel, () => fetchGitHubStars(mine), 'side repoBtn', 'fetchStars')
-    fetchBtn.disabled = !!mine.starLoading
+    const showAction = !!mine.starLoading || !!cache || !!mine.starError
+    const fetchLabel = mine.starLoading ? '获取中…' : (cache ? '刷新' : '重试')
+    const fetchBtn = showAction
+      ? button(fetchLabel, () => fetchGitHubStars(mine), 'side repoBtn', 'fetchStars')
+      : null
+    if (fetchBtn) fetchBtn.disabled = !!mine.starLoading
 
     const unbindBtn = origin.manual
       ? button('解除关联', () => unbindGitHubRepo(mine), 'quiet repoBtn', 'unbindRepo')
@@ -132,6 +139,25 @@ function originFacts(mine) {
   return []
 }
 
+async function fetchRepoStarsOnce(repo) {
+  const res = await Longe.request('github', { path: '/' + repo, method: 'GET' })
+  if (Longe.signal.aborted) return { aborted: true }
+  if (res.status === 200) {
+    const parsed = parseGitHubWebRepo(res.body, repo)
+    if (!parsed) return { error: '无法解析 GitHub 仓库页面中的 Star 信息，请稍后再试。' }
+    const saved = await ask('saveRepoMeta', {
+      repo,
+      stars: parsed.stars,
+      updatedAt: parsed.updatedAt,
+      archived: parsed.archived
+    })
+    return { cache: saved.cache }
+  }
+  if (res.status === 404) return { error: '未找到该公开仓库，可能为私有仓库或地址有误。' }
+  if (res.status === 403 || res.status === 429) return { error: 'GitHub 暂时限流，请稍后再试。' }
+  return { error: 'GitHub 返回了异常状态（HTTP ' + res.status + '），请稍后再试。' }
+}
+
 async function fetchGitHubStars(mine) {
   const origin = mine?.origin
   if (!origin || origin.kind !== 'github' || mine.starLoading) return
@@ -143,79 +169,26 @@ async function fetchGitHubStars(mine) {
   if (view === mine) drawDetail()
 
   const keepNote = () => origin.cache ? '已保留上次缓存。' : ''
+  const key = repo.toLowerCase()
+  let pending = inFlightStarFetches.get(key)
+  if (!pending) {
+    pending = fetchRepoStarsOnce(repo).catch(error => ({
+      error: networkErrors[error?.message] ?? '暂时查不到 Star，请稍后再试。'
+    })).finally(() => {
+      if (inFlightStarFetches.get(key) === pending) inFlightStarFetches.delete(key)
+    })
+    inFlightStarFetches.set(key, pending)
+  }
+
   try {
-    const res = await Longe.request('github', { path: '/repos/' + repo, method: 'GET' })
-    if (Longe.signal.aborted) return
-    if (res.status === 200) {
-      let data = null
-      try { data = JSON.parse(res.body) } catch {}
-      if (!data || !Number.isSafeInteger(data.stargazers_count) || data.stargazers_count < 0) {
-        if (view === mine) mine.starError = 'GitHub 返回的数据格式异常，请稍后再试。' + keepNote()
-        return
-      }
-      const updatedAt = typeof data.pushed_at === 'string' && data.pushed_at
-        ? data.pushed_at
-        : (typeof data.updated_at === 'string' && data.updated_at ? data.updated_at : null)
-      const archived = data.archived === true
-      const saved = await ask('saveRepoMeta', { repo, stars: data.stargazers_count, updatedAt, archived })
-      if (view === mine) {
-        mine.origin = { ...mine.origin, cache: saved.cache }
-        mine.starError = null
-      }
-      return
-    }
-    if (res.status === 403 || res.status === 429) {
-      // Unauthenticated api.github.com is limited to 60 req/hr per exit IP (often exhausted on shared IPs).
-      // Automatically fall back to the public github.com repository page over Host's read-only proxy.
-      try {
-        const webRes = await Longe.request('github_web', { path: '/' + repo, method: 'GET' })
-        if (Longe.signal.aborted) return
-        if (webRes.status === 200) {
-          const parsed = parseGitHubWebRepo(webRes.body, repo)
-          if (parsed) {
-            const saved = await ask('saveRepoMeta', {
-              repo,
-              stars: parsed.stars,
-              updatedAt: parsed.updatedAt,
-              archived: parsed.archived
-            })
-            if (view === mine) {
-              mine.origin = { ...mine.origin, cache: saved.cache }
-              mine.starError = null
-            }
-            return
-          }
-          if (view === mine) mine.starError = 'GitHub API 已限流，且无法解析仓库页面中的 Star 信息，请稍后再试。' + keepNote()
-          return
-        }
-        if (view !== mine) return
-        if (webRes.status === 404) {
-          mine.starError = '未找到该公开仓库，可能为私有仓库或地址有误。' + keepNote()
-        } else if (webRes.status === 403 || webRes.status === 429) {
-          mine.starError = 'GitHub 已限流，请稍后再试。' + keepNote()
-        } else {
-          mine.starError = 'GitHub API 已限流，网页回退查询失败（HTTP ' + webRes.status + '），请稍后再试。' + keepNote()
-        }
-      } catch (fallbackError) {
-        if (view === mine) {
-          const detail = networkErrors[fallbackError?.message]
-          mine.starError = detail
-            ? 'GitHub API 已限流，网页回退失败：' + detail + keepNote()
-            : 'GitHub API 已限流，请稍后再试。' + keepNote()
-        }
-      }
-      return
-    }
-    if (view !== mine) return
-    if (res.status === 404) {
-      mine.starError = '未找到该公开仓库，可能为私有仓库或地址有误。' + keepNote()
-    } else {
-      mine.starError = 'GitHub 返回了异常状态（HTTP ' + res.status + '），请稍后再试。' + keepNote()
-    }
-  } catch (error) {
-    if (view === mine) {
-      const msg = networkErrors[error?.message] ?? '暂时查不到 Star，请稍后再试。'
-      mine.starError = msg + keepNote()
+    const result = await pending
+    if (Longe.signal.aborted || result?.aborted) return
+    if (view !== mine || mine.origin?.repo !== repo) return
+    if (result?.cache) {
+      mine.origin = { ...mine.origin, cache: result.cache }
+      mine.starError = null
+    } else if (result?.error) {
+      mine.starError = result.error + keepNote()
     }
   } finally {
     mine.starLoading = false
@@ -227,7 +200,7 @@ function openBindRepoDialog(mine) {
   if (changing || !mine?.originTarget) return
   const { fields, apply, message } = dialog(
     '关联 GitHub 仓库',
-    '输入规范的公开仓库地址（例如 https://github.com/owner/repo）。仅在你点击「查看 Star」时才会联网查询。',
+    '输入规范的公开仓库地址（例如 https://github.com/owner/repo）。保存后会自动查询该仓库的 Star 并缓存 24 小时。',
     '保存',
     async () => {
       const updated = await ask('bindRepo', { ...mine.originTarget, url: input.value.trim() })
@@ -236,6 +209,9 @@ function openBindRepoDialog(mine) {
           mine.origin = updated
           mine.starError = null
           drawDetail()
+          if (updated?.kind === 'github' && !updated.cache?.fresh) {
+            fetchGitHubStars(mine)
+          }
         }
         say('已关联 GitHub 仓库 ' + updated.repo + '。')
       }

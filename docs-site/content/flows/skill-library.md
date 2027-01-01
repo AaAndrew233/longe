@@ -32,7 +32,7 @@ order: 72
 
 ### 查看仓库来源与 GitHub Star
 
-打开技能详情时，技能库只在本机读取 `.git/config`、lockfile 或 `SKILL.md` 声明来识别公开 GitHub 仓库，不自动联网。识别为公开仓库时，可手动点击「查看 Star」经宿主代发只读 `GET https://api.github.com/repos/<owner>/<repo>` 请求（遇到未认证 API 限流时自动回退公开仓库页 `GET https://github.com/<owner>/<repo>` 纯文本解析），结果在本地缓存 24 小时，合集仓库子目录标为「所属仓库 ★」。未记录来源的技能可手动关联标准公开地址 `https://github.com/<owner>/<repo>`，也可随时解除关联并清空缓存。非公开或非 GitHub 仓库只标注来源类型，不发出任何请求。
+打开技能库与扫描列表时只在本机读取 `.git/config`、lockfile 或 `SKILL.md` 声明，不发任何网络请求。点开已识别为公开 GitHub 仓库的技能详情且本地无有效 24 小时缓存时，页面经宿主只读代发直接请求公开仓库页 `GET https://github.com/<owner>/<repo>`（不走易限流的 REST API），纯文本解析 Star 与归档状态并缓存 24 小时，合集仓库子目录标为「所属仓库 ★」；命中缓存直接显示，点击「刷新」才重新获取。未记录来源的技能可手动关联标准公开地址 `https://github.com/<owner>/<repo>`，保存后自动查出 Star，也可随时解除关联并清空缓存。非公开或非 GitHub 仓库只标注来源类型，永不发请求。
 
 ### 审查本机技能
 
