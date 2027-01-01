@@ -1,19 +1,68 @@
 // Skills R-14, D-135. Pure local origin display, manual public GitHub repository binding,
-// and explicit on-demand GitHub Star lookup via Host-proxied window.Longe.request('github', ...).
+// and explicit on-demand GitHub Star lookup via Host-proxied window.Longe.request('github', ...)
+// with automatic read-only fallback to window.Longe.request('github_web', ...) when api.github.com is rate-limited.
 // Never sends any network request on open, scan, tab switch, or detail view.
 const starNumber = new Intl.NumberFormat('en-US')
 const cacheClock = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
 const validRepoSlug = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\/[A-Za-z0-9._-]{1,100}$/
+const embeddedJsonScriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi
 
 const networkErrors = {
   NETWORK_RATE_LIMITED: '请求过于频繁，请稍后再试。',
   NETWORK_REDIRECT_REFUSED: '仓库地址已重定向，请检查或更新仓库地址。',
+  NETWORK_RESPONSE_TOO_LARGE: '仓库主页内容过大，请稍后再试。',
   NETWORK_TIMEOUT: '连接 GitHub 超时，请稍后再试。',
   NETWORK_UNREACHABLE: '暂时连不上 GitHub，请检查网络后再试。',
   NETWORK_PROXY_FAILED: '暂时连不上 GitHub，请检查网络代理后再试。',
   NETWORK_CERT_INVALID: 'GitHub 证书校验未通过，请检查网络环境后再试。',
   NETWORK_CANCELLED: '本次查询已取消。',
   OFFLINE: '和 Longe 的连接断了，连上以后再试一次。'
+}
+
+// Pure-text parser for public GitHub repository HTML fallback (never uses innerHTML or DOM execution).
+function parseGitHubWebRepo(html, repo) {
+  if (typeof html !== 'string' || !html) return null
+  const expectedStargazersPath = '/' + repo.toLowerCase() + '/stargazers'
+  let fallbackCandidate = null
+
+  embeddedJsonScriptRe.lastIndex = 0
+  let match
+  while ((match = embeddedJsonScriptRe.exec(html)) !== null) {
+    const attrs = match[1] || ''
+    if (!/\btype\s*=\s*["']application\/json["']/i.test(attrs)) continue
+    const body = match[2]
+    if (!body || !body.includes('stargazerCount')) continue
+    let doc = null
+    try { doc = JSON.parse(body) } catch { continue }
+    const sidebar = doc?.payload?.sidebarAbout
+      ?? doc?.payload?.codeViewRepoRoute?.overview?.sidebarAboutData
+    if (!sidebar || !Number.isSafeInteger(sidebar.stargazerCount) || sidebar.stargazerCount < 0) continue
+    if (typeof sidebar.stargazersPath === 'string' && sidebar.stargazersPath.toLowerCase() !== expectedStargazersPath) {
+      continue
+    }
+    const archived = sidebar.repo?.isArchived === true
+      || doc?.payload?.codeViewLayoutRoute?.repo?.isArchived === true
+    const parsed = { stars: sidebar.stargazerCount, updatedAt: null, archived }
+    if (/\bdata-target\s*=\s*["']react-app\.embeddedData["']/i.test(attrs)) {
+      return parsed
+    }
+    fallbackCandidate ??= parsed
+  }
+  if (fallbackCandidate) return fallbackCandidate
+
+  // Secondary fallback for classic GitHub HTML star counter attribute.
+  const counterTag = html.match(/<[^>]*\bid=["']repo-stars-counter-star["'][^>]*>/i)?.[0]
+  if (counterTag) {
+    const title = counterTag.match(/\btitle=["']([0-9,]+)["']/i)?.[1]
+    if (title) {
+      const stars = Number.parseInt(title.replace(/,/g, ''), 10)
+      if (Number.isSafeInteger(stars) && stars >= 0) {
+        const archived = html.includes('This repository has been archived by the owner')
+        return { stars, updatedAt: null, archived }
+      }
+    }
+  }
+  return null
 }
 
 function formatIsoDay(iso) {
@@ -115,10 +164,50 @@ async function fetchGitHubStars(mine) {
       }
       return
     }
-    if (view !== mine) return
     if (res.status === 403 || res.status === 429) {
-      mine.starError = 'GitHub API 已限流，请稍后再试。' + keepNote()
-    } else if (res.status === 404) {
+      // Unauthenticated api.github.com is limited to 60 req/hr per exit IP (often exhausted on shared IPs).
+      // Automatically fall back to the public github.com repository page over Host's read-only proxy.
+      try {
+        const webRes = await Longe.request('github_web', { path: '/' + repo, method: 'GET' })
+        if (Longe.signal.aborted) return
+        if (webRes.status === 200) {
+          const parsed = parseGitHubWebRepo(webRes.body, repo)
+          if (parsed) {
+            const saved = await ask('saveRepoMeta', {
+              repo,
+              stars: parsed.stars,
+              updatedAt: parsed.updatedAt,
+              archived: parsed.archived
+            })
+            if (view === mine) {
+              mine.origin = { ...mine.origin, cache: saved.cache }
+              mine.starError = null
+            }
+            return
+          }
+          if (view === mine) mine.starError = 'GitHub API 已限流，且无法解析仓库页面中的 Star 信息，请稍后再试。' + keepNote()
+          return
+        }
+        if (view !== mine) return
+        if (webRes.status === 404) {
+          mine.starError = '未找到该公开仓库，可能为私有仓库或地址有误。' + keepNote()
+        } else if (webRes.status === 403 || webRes.status === 429) {
+          mine.starError = 'GitHub 已限流，请稍后再试。' + keepNote()
+        } else {
+          mine.starError = 'GitHub API 已限流，网页回退查询失败（HTTP ' + webRes.status + '），请稍后再试。' + keepNote()
+        }
+      } catch (fallbackError) {
+        if (view === mine) {
+          const detail = networkErrors[fallbackError?.message]
+          mine.starError = detail
+            ? 'GitHub API 已限流，网页回退失败：' + detail + keepNote()
+            : 'GitHub API 已限流，请稍后再试。' + keepNote()
+        }
+      }
+      return
+    }
+    if (view !== mine) return
+    if (res.status === 404) {
       mine.starError = '未找到该公开仓库，可能为私有仓库或地址有误。' + keepNote()
     } else {
       mine.starError = 'GitHub 返回了异常状态（HTTP ' + res.status + '），请稍后再试。' + keepNote()

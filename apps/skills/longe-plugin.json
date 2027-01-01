@@ -12,6 +12,12 @@
       "origin": "https://api.github.com",
       "paths": ["/repos"],
       "methods": ["GET"]
+    },
+    {
+      "id": "github_web",
+      "origin": "https://github.com",
+      "paths": ["/"],
+      "methods": ["GET"]
     }
   ],
   "provides": [

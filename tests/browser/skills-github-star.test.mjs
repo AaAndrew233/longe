@@ -21,7 +21,8 @@ function startMockGitHub() {
   return new Promise(resolve => {
     const requests = []
     const state = {
-      mode: 'ok',
+      apiMode: 'ok',
+      webMode: 'ok',
       repos: {
         'acme/weekly-skill': { full_name: 'acme/weekly-skill', stargazers_count: 1234, pushed_at: '2026-12-20T10:00:00Z', archived: false },
         'acme/skill-pack': { full_name: 'acme/skill-pack', stargazers_count: 8900, pushed_at: '2026-12-28T08:00:00Z', archived: false },
@@ -31,19 +32,47 @@ function startMockGitHub() {
     const server = http.createServer((req, res) => {
       requests.push({ method: req.method, url: req.url, headers: { ...req.headers } })
       const url = new URL(req.url || '/', 'http://127.0.0.1')
-      if (state.mode === 'rate_limit') {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': '60' })
-        res.end(JSON.stringify({ message: 'API rate limit exceeded' }))
+      const apiMatch = /^\/repos\/([^/]+\/[^/]+)$/.exec(url.pathname)
+      if (apiMatch) {
+        if (state.apiMode === 'rate_limit') {
+          res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': '60' })
+          res.end(JSON.stringify({ message: 'API rate limit exceeded' }))
+          return
+        }
+        if (req.method === 'GET' && state.repos[apiMatch[1]]) {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify(state.repos[apiMatch[1]]))
+          return
+        }
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ message: 'Not Found' }))
         return
       }
-      const match = /^\/repos\/([^/]+\/[^/]+)$/.exec(url.pathname)
-      if (req.method === 'GET' && match && state.repos[match[1]]) {
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
-        res.end(JSON.stringify(state.repos[match[1]]))
-        return
+      const webMatch = /^\/([^/]+\/[^/]+)$/.exec(url.pathname)
+      if (webMatch) {
+        if (state.webMode === 'rate_limit') {
+          res.writeHead(429, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end('<html><body>Too Many Requests</body></html>')
+          return
+        }
+        const entry = state.repos[webMatch[1]]
+        if (req.method === 'GET' && entry) {
+          const payload = {
+            payload: {
+              sidebarAbout: {
+                stargazerCount: entry.stargazers_count,
+                stargazersPath: `/${webMatch[1]}/stargazers`,
+                repo: { isArchived: entry.archived }
+              }
+            }
+          }
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><body><article>README decoy "stargazerCount":999999</article><script type="application/json" data-target="react-app.embeddedData">${JSON.stringify(payload)}</script></body></html>`)
+          return
+        }
       }
-      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({ message: 'Not Found' }))
+      res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end('<html><body>Not Found</body></html>')
     })
     server.listen(0, '127.0.0.1', () => {
       const { port } = server.address()
@@ -92,7 +121,7 @@ test('S-10, R-14, A-35..A-37 / local source detection, on-demand GitHub Star loo
   const own = await begin(t, {
     extra: {
       HOME: home,
-      LONGE_DEV_ORIGIN_MAP: `https://api.github.com=${mock.origin}`
+      LONGE_DEV_ORIGIN_MAP: `https://api.github.com=${mock.origin};https://github.com=${mock.origin}`
     },
     samples: false
   })
@@ -157,11 +186,22 @@ test('S-10, R-14, A-35..A-37 / local source detection, on-demand GitHub Star loo
   await fact(page, 'GitHub 仓库').filter({ hasText: '★ 1,299' }).waitFor()
   assert.equal(mock.requests.length, 3)
 
-  // A-36: Rate limit 403 preserves existing cached Star and does not block local import
-  mock.state.mode = 'rate_limit'
+  // A-36: When api.github.com returns 403 rate limit, automatically fall back to github.com HTML and ignore README decoy!
+  mock.state.apiMode = 'rate_limit'
+  mock.state.webMode = 'ok'
+  mock.state.repos['acme/weekly-skill'].stargazers_count = 1350
   await press(page, fact(page, 'GitHub 仓库').getByRole('button', { name: '刷新', exact: true }))
-  await fact(page, 'GitHub 仓库').filter({ hasText: 'GitHub API 已限流' }).waitFor()
-  assert.ok((await fact(page, 'GitHub 仓库').innerText()).includes('★ 1,299'))
+  await fact(page, 'GitHub 仓库').filter({ hasText: '★ 1,350' }).waitFor()
+  assert.equal(mock.requests.length, 5)
+  assert.equal(mock.requests[3].url, '/repos/acme/weekly-skill')
+  assert.equal(mock.requests[4].url, '/acme/weekly-skill')
+
+  // A-36: When BOTH api.github.com (403) and github.com (429) are rate-limited, preserve cached Star and keep local import working
+  mock.state.apiMode = 'rate_limit'
+  mock.state.webMode = 'rate_limit'
+  await press(page, fact(page, 'GitHub 仓库').getByRole('button', { name: '刷新', exact: true }))
+  await fact(page, 'GitHub 仓库').filter({ hasText: 'GitHub 已限流' }).waitFor()
+  assert.ok((await fact(page, 'GitHub 仓库').innerText()).includes('★ 1,350'))
   assert.ok((await fact(page, 'GitHub 仓库').innerText()).includes('已保留上次缓存'))
   // Local import still works normally under rate limit!
   await press(page, lib(page).locator('#bar').getByRole('button', { name: '导入', exact: true }))
@@ -169,7 +209,8 @@ test('S-10, R-14, A-35..A-37 / local source detection, on-demand GitHub Star loo
   await lib(page).locator('#count').filter({ hasText: /^1$/ }).waitFor()
 
   // A-37: Manual binding rejects invalid URL, accepts valid https://github.com/<owner>/<repo>, fetches Star, and unbind clears cache
-  mock.state.mode = 'ok'
+  mock.state.apiMode = 'ok'
+  mock.state.webMode = 'ok'
   await pick(page, '手写模板')
   await press(page, fact(page, 'GitHub 仓库').getByRole('button', { name: '关联 GitHub 仓库', exact: true }))
   const dlg = lib(page).locator('dialog[open]')
