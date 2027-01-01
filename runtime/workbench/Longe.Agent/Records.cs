@@ -188,7 +188,9 @@ internal sealed record Note(string Kind, string Text="", string? Task=null, JobS
     // M15-11 (#339 Part 2), Workbench R-65. Manuscript typeset evidence (format version, digest, issue count, in-place action hint; never body prose).
     TypesetEvidenceRecord? Typeset=null,
     // D-121. Lightweight confirmation card metadata for Agent-proposed calendar reminders.
-    CalendarReminderNoticeRecord? CalendarReminder=null);
+    CalendarReminderNoticeRecord? CalendarReminder=null,
+    // Skills R-10. User-visible draft only. Never a skill selection, a library write or a grant.
+    SkillProposal? SkillProposal=null);
 internal sealed record MemoryNoticeRecord(
     string Kind,
     string? MemoryId=null,

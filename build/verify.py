@@ -316,7 +316,7 @@ def formal():
                                 ("memory-delivery-vectors.json", "MemoryDeliveryFormalVectorTests", 64),
                                 ("wiring-vectors.json", "WiringFormalVectorTests", 285),
                                 ("references-vectors.json", "ReferencesFormalVectorTests", 374),
-                                ("library-skill-vectors.json", "LibrarySkillFormalVectorTests", 40),
+                                ("library-skill-vectors.json", "LibrarySkillFormalVectorTests", 48),
                                 ("app-worker-vectors.json", "AppWorkerFormalVectorTests", 1209),
                                 ("remote-access-vectors.json", "RemoteAccessFormalVectorTests", 333),
                                 ("workbench-modules-vectors.json", "WorkbenchModulesFormalVectorTests", 220)):
@@ -638,11 +638,12 @@ def browser():
         raise ValueError("Missing bundled application checks in real pages")
     # semantics/skills F-1, F-2. The signed skill library that comes with this build, in the product's own Host. The
     # home folder it looks into is a throwaway one.
-    run(["node","--test","--test-reporter=junit",
-         "--test-reporter-destination=" + str(OUT / "skills.xml"),"tests/browser/skills.test.mjs"],
+    run(["node","--test","--test-concurrency=1","--test-reporter=junit",
+         "--test-reporter-destination=" + str(OUT / "skills.xml"),"tests/browser/skills.test.mjs",
+         "tests/browser/skills-creator.test.mjs"],
         env=dict(os.environ, LONGE_DEV_PREBUILT="1"))
     run(["python3","-B","build/check-results.py","skills.xml"])
-    if len(list(ET.parse(output("skills.xml")).iter("testcase"))) < 6:
+    if len(list(ET.parse(output("skills.xml")).iter("testcase"))) < 9:
         raise ValueError("Missing skill library checks in real pages")
     # semantics/whiteboard F-1 to F-3 (D-128). The signed whiteboard in the product's own Host: long boards, two windows
     # and a save that fails. Then its page without a Host, so that single calls can be held back, and what it shows of

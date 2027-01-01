@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Longe.LocalStorage;
 using Longe.Workspace;
 
@@ -16,6 +17,9 @@ internal static class LocalSkillDiscovery
             new("Claude", Path.Combine(home, ".claude", "skills")),
             new("Codex", Path.Combine(home, ".codex", "skills")),
             new("OpenCode", Path.Combine(config, "opencode", "skills")),
+            new("Gemini", Path.Combine(home, ".gemini", "skills")),
+            new("Cursor", Path.Combine(home, ".cursor", "skills")),
+            new("Copilot", Path.Combine(home, ".copilot", "skills")),
             new("Longe", Path.Combine(config, "longe", "skills")),
             new("Longe", Path.Combine(home, ".config", "longe", "skills")),
         };
@@ -24,6 +28,7 @@ internal static class LocalSkillDiscovery
         var appData = OperatingSystem.IsMacOS() ? Path.Combine(home, "Library", "Application Support")
             : OperatingSystem.IsWindows() ? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData) : config;
         roots.Add(new("Cindy", Path.Combine(appData, "Cindy", "codex-home", "skills")));
+        roots.Add(new("CindyGlobal", Path.Combine(appData, "CindyGlobal", "codex-home", "skills")));
         // 取不到绝对的用户主目录（HOME 为相对路径，或系统也查不到）时，拼出的根是相对路径，
         // 扫描会跟着当前工作目录走到项目里的技能目录（技能库 R-1 不扫项目）。只留绝对路径的根。
         return roots.Where(item => Path.IsPathFullyQualified(item.Location)).DistinctBy(item => item.Location, PathComparer).ToArray();
@@ -96,7 +101,10 @@ internal static class LocalSkillDiscovery
                     var parsed = SkillDocument.Parse(content.ReadText("SKILL.md"));
                     var summary = parsed.Summarize(name, provider);
                     OwnerOnlyPath.ValidateDirectory(canonical, identity, tightenPermissions: false);
-                    skills.Add(canonical, new(name, Truncate(summary.Title, 128), Truncate(summary.Description, 512), canonical, [installation], LocalSkillLibrary.Identity(new(SkillSourceKind.Local, canonical)), parsed.Name));
+                    var digest = Convert.ToHexStringLower(SHA256.HashData(content.ReadBytes("SKILL.md")));
+                    skills.Add(canonical, new(name, Truncate(summary.Title, 128), Truncate(summary.Description, 512), canonical,
+                        [installation], LocalSkillLibrary.Identity(new(SkillSourceKind.Local, canonical)), parsed.Name, digest,
+                        OwnerOnlyPath.DescribeIdentity(identity)));
                     // 正文来自与发现记录相同的 exact 文件快照，避免再次按路径读取的竞态。
                     if (skills[canonical].Identity == previewIdentity) preview = new(Truncate(summary.Title, 128), parsed.Body);
                     return;

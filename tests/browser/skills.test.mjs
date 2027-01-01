@@ -58,7 +58,12 @@ const count = (page,number) => lib(page).locator('#count').filter({ hasText:new 
 // The value beside a label on the right.
 const fact = (page,label) => lib(page).locator('#sheet dt',{ hasText:new RegExp('^' + label + '$') }).locator('xpath=following-sibling::dd[1]')
 const shown = page => lib(page).locator('#sheet .text > div').evaluateAll(lines => lines.map(line => line.textContent).join('\n'))
-const reads = (page,text) => until(async () => await shown(page) === text,'the whole document is shown')
+const reads = async (page,text) => {
+  const raw = lib(page).getByRole('button',{ name:'原始 Markdown' })
+  await raw.waitFor()
+  if (await raw.getAttribute('aria-pressed') !== 'true') await raw.click()
+  await until(async () => await shown(page) === text,'the whole document is shown')
+}
 const quiet = own => { assert.deepEqual(own.outside,[]); assert.deepEqual(own.errors,[]) }
 
 test('S-1, A-1, A-2, A-4, A-5, A-13 / a folder on this computer becomes one skill in the library, once its owner has seen it', { timeout:240000 }, async t => {
@@ -401,6 +406,7 @@ test('A-18 / a busy library never shows a partial list and retry only reads', as
   page.on('pageerror',error => errors.push(error.message))
   let reads = 0, writes = 0
   await page.exposeFunction('worker',(operation,{ from }) => {
+    if (operation === 'summary') return { count:2,revision:1 }
     if (operation === 'disable') {
       writes++
       return { refused:'stale' }
@@ -475,4 +481,49 @@ test('S-1, 05-ui / characters nobody would see are named, and the declaration, h
   assert.deepEqual(plain(kindsOf(linesOf('---\nname: x\n---\n# 标题\n正文\n```js\n# 不是标题\n```\n| a | b |\n#也不是'))),
     ['told','told','told','head','','code','code','code','code',''])
   assert.deepEqual(plain(kindsOf(linesOf('---\n没有收尾'))),['',''])
+})
+
+// R-9 / R-12. Start from a real local directory, publish to another Agent and move only the new copy.
+test('S-7, A-25, A-27 / read and manage an Agent copy without changing the source', { timeout:240000 }, async t => {
+  const original = skill('weekly-plan','每周整理计划。','# 计划
+
+- **日期**
+- 任务
+
+> 仅供参考
+
+|项目|进度|
+|---|---|
+|书稿|初稿|
+
+![外部图片](https://example.invalid/tracker)')
+  const { page,home,own } = await start(t,put => put('.claude/skills/weekly-plan/SKILL.md',original))
+  const ui = lib(page)
+  await pick(page,'weekly-plan')
+  await ui.locator('.prose h3').waitFor()
+  assert.equal(await ui.locator('.prose li strong').innerText(),'日期')
+  assert.equal(await ui.locator('.prose tbody tr').count(),1)
+  assert.equal(await ui.locator('.prose img').count(),0)
+  await reads(page,original)
+  await tap(page,'导入')
+  await tap(page,'去技能库看')
+  await tap(page,'添加到 Agent')
+  const dialog = ui.getByRole('dialog')
+  await dialog.getByRole('button',{name:'Codex',exact:true}).click()
+  await dialog.getByRole('button',{name:'确认添加'}).click()
+  await said(page,'已添加到')
+  const path = join(home,'.codex/skills/weekly-plan/SKILL.md')
+  assert.equal(readFileSync(path,'utf8'),original)
+  await turn(page,'发现')
+  await pick(page,'weekly-plan','Codex')
+  await ui.getByRole('button',{name:'从Codex删除'}).click()
+  await dialog.getByRole('button',{name:'确认删除'}).click()
+  await said(page,'已删除')
+  assert.equal(existsSync(path),false)
+  assert.equal(readFileSync(join(home,'.claude/skills/weekly-plan/SKILL.md'),'utf8'),original)
+  await ui.locator('#note').getByRole('button',{name:'恢复'}).click()
+  await said(page,'已恢复到')
+  assert.equal(readFileSync(path,'utf8'),original)
+  await count(page,1)
+  quiet(own)
 })

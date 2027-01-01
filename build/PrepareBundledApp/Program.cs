@@ -65,7 +65,7 @@ async Task SkillLibraryAsync()
     const string project = "runtime/reuse/src/Longe.Skill.Worker/Longe.Skill.Worker.csproj";
     string[] wanted = ["Longe.AppWorker.dll","Longe.Core.Contracts.dll","Longe.Http.dll","Longe.LocalStorage.dll","Longe.Skill.dll","Longe.Skill.Library.dll",
         "Longe.Skill.Library.Local.dll","Longe.Skill.Worker.dll","Longe.Subprocess.dll","Longe.Workspace.Contracts.dll","Microsoft.Extensions.AI.Abstractions.dll","YamlDotNet.dll"];
-    await WorkerBundledAsync("skill library","apps/skills",["skills.css","compare.js","skills.js"],
+    await WorkerBundledAsync("skill library","apps/skills",["skills.css","compare.js","markdown.js","locations.js","skills.js"],
         file,archive,"apps/retired-skills-identities.json",project,wanted);
 }
 

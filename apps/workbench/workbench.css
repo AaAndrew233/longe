@@ -694,6 +694,14 @@ dialog textarea{min-height:130px}
 .rwMsg{font-size:var(--text-xs);color:var(--ink);line-height:var(--leading-ui);overflow-wrap:anywhere}
 .rwActions{justify-content:space-between;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--hair)}
 .rwOpenBtn{min-height:30px;padding:0 12px;font-size:var(--text-xs)}
+/* Skills R-10. The proposal stays in the conversation until the owner chooses to preview it. */
+.skillProposal{padding:16px;gap:8px}
+#record .skillProposal h3{margin:0}
+.skillProposal summary{padding-block:8px;cursor:pointer;color:var(--muted)}
+.skillProposal pre{padding:12px;max-height:20em;overflow:auto;background:var(--sunken);border-radius:8px;font-family:var(--font-mono);line-height:var(--leading-reading)}
+.skillProposal .secondary:empty{display:none}
+.skillProposal .row{gap:8px;flex-wrap:wrap}
+.skillProposal button{min-height:40px}
 .refLink{display:inline-flex;align-items:center;min-height:22px;padding:0 6px;margin:0 1px;border:1px solid var(--hair);border-radius:5px;background:var(--soft);color:var(--accent);font-family:var(--font-mono);font-size:var(--text-xs);line-height:var(--leading-tight);vertical-align:baseline}
 .refLink:hover:not(:disabled){background:var(--tint);border-color:var(--accent)}
 @media(max-width:495px){

@@ -56,13 +56,16 @@ public sealed class LocalSkillLibrary : ISkillLibrary, IDisposable, IAsyncDispos
         _beforeSync = beforeSync;
     }
 
+    /// <summary>技能库 R-9。发现和按位置管理共用的用户级入口，不接受页面提供的路径。</summary>
+    public static IReadOnlyList<SkillDiscoveryLocation> DiscoveryRoots() => LocalSkillDiscovery.DefaultRoots();
+
     /// <inheritdoc />
     public ValueTask<SkillDiscoverySnapshot> DiscoverAsync(CancellationToken cancellation = default)
-        => RunAsync(token => LocalSkillDiscovery.ScanAsync(LocalSkillDiscovery.DefaultRoots(), token), cancellation);
+        => RunAsync(token => LocalSkillDiscovery.ScanAsync(DiscoveryRoots(), token), cancellation);
 
     /// <inheritdoc />
     public ValueTask<SkillDocumentPreview> PreviewDiscoveredAsync(string identity, CancellationToken cancellation = default)
-        => RunAsync(token => LocalSkillDiscovery.PreviewAsync(LocalSkillDiscovery.DefaultRoots(), identity, token), cancellation);
+        => RunAsync(token => LocalSkillDiscovery.PreviewAsync(DiscoveryRoots(), identity, token), cancellation);
 
     /// <inheritdoc />
     public ValueTask<SkillLibrarySnapshot> ReadAsync(CancellationToken cancellation = default)
@@ -114,20 +117,39 @@ public sealed class LocalSkillLibrary : ISkillLibrary, IDisposable, IAsyncDispos
             ValidateName(alias);
             ValidateDigest(expectedDigest);
             source = NormalizeSource(source);
-            var identity = Identity(source);
             var content = await AcquireAsync(source, token).ConfigureAwait(false);
             if (content.Content.Digest != expectedDigest) throw Conflict("Source changed since it was looked at; look again.");
-            return await MutateAsync(expectedRevision, async (state, ct) =>
-            {
-                if (state.Entries.Any(entry => entry.Identity == identity)) throw Conflict("Source is already imported.");
-                var revision = await StoreContentAsync(content, ct).ConfigureAwait(false);
-                return state with
-                {
-                    Entries = [.. state.Entries, new LibraryEntry(identity, alias, source, revision, null)],
-                    Activations = enable ? [.. state.Activations, new(null, alias, identity)] : state.Activations,
-                };
-            }, token).ConfigureAwait(false);
+            return await AddContentAsync(source, alias, content, enable, expectedRevision, token).ConfigureAwait(false);
         }, cancellation);
+
+    /// <summary>R-10. Store a confirmed single-document proposal directly, without a temporary directory or a model-supplied path.</summary>
+    public ValueTask<SkillLibrarySnapshot> AddDraftAsync(LocalContentSnapshot draft, string alias, bool enable,
+        long expectedRevision, SkillManagementIntent intent, CancellationToken cancellation = default)
+        => RunAsync(async token =>
+        {
+            ValidateIntent(intent);
+            ValidateName(alias);
+            if (draft.Paths.Count != 1) throw new ArgumentException("One SKILL.md is required.");
+            SkillDocument.Parse(draft.ReadText("SKILL.md")).Summarize("validation", "library");
+            var source = new SkillSource(SkillSourceKind.Workbench, draft.Digest);
+            return await AddContentAsync(source, alias, new(draft, null), enable, expectedRevision, token).ConfigureAwait(false);
+        }, cancellation);
+
+    private ValueTask<SkillLibrarySnapshot> AddContentAsync(SkillSource source, string alias, Acquired content, bool enable,
+        long expectedRevision, CancellationToken token)
+    {
+        var identity = Identity(source);
+        return MutateAsync(expectedRevision, async (state, ct) =>
+        {
+            if (state.Entries.Any(entry => entry.Identity == identity)) throw Conflict("Source is already imported.");
+            var revision = await StoreContentAsync(content, ct).ConfigureAwait(false);
+            return state with
+            {
+                Entries = [.. state.Entries, new LibraryEntry(identity, alias, source, revision, null)],
+                Activations = enable ? [.. state.Activations, new(null, alias, identity)] : state.Activations,
+            };
+        }, token);
+    }
 
     /// <inheritdoc />
     public ValueTask<SkillLibrarySnapshot> EnableAsync(string identity, string alias, bool userLevel, long expectedRevision,
@@ -409,6 +431,7 @@ public sealed class LocalSkillLibrary : ISkillLibrary, IDisposable, IAsyncDispos
     {
         LocalContentSnapshot snapshot;
         string? commit = null;
+        if (source.Kind == SkillSourceKind.Workbench) throw Conflict("A confirmed draft has no external source.");
         if (source.Kind == SkillSourceKind.Git)
         {
             if (_git is null) throw new InvalidOperationException("Git source acquisition requires the optional subprocess runtime.");
@@ -492,6 +515,11 @@ public sealed class LocalSkillLibrary : ISkillLibrary, IDisposable, IAsyncDispos
     private static SkillSource NormalizeSource(SkillSource source)
     {
         ArgumentNullException.ThrowIfNull(source);
+        if (source.Kind == SkillSourceKind.Workbench && source.Subdirectory == "" && source.RequestedRef is null)
+        {
+            ValidateDigest(source.Location);
+            return source;
+        }
         if (source.Kind == SkillSourceKind.Local)
         {
             if (!Path.IsPathFullyQualified(source.Location) || source.Subdirectory != "" || source.RequestedRef is not null)

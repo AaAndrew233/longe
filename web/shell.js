@@ -2591,6 +2591,9 @@ function applicationDocument(html,nonce,checking,startNew=false,workbench=false,
         // M15 #333. User-triggered one-click capture of one Workbench Q&A answer into Shiye Notes via trusted Host flow.
         replayMaterial:(session,uri,acceptedSeq,open)=>call('replayMaterial',{session,uri,acceptedSeq,open}),
         captureNote:(session,answerSeq)=>call('noteCapture',{session,answerSeq}),
+        // Skills S-8. No caller-supplied prompt, target, path or document crosses this bridge.
+        createSkill:()=>call('createSkill'),
+        previewSkill:(session,seq)=>call('previewSkill',{session,seq}),
         // D-121. Host-trusted Calendar <-> Memory, Footprint, Session & Reminder confirmation bridges.
         calendarFootprint:date=>call('calendarFootprint',{date}),
         calendarSaveToMemory:payload=>call('calendarSaveToMemory',payload),
@@ -3296,6 +3299,15 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
       if (relayWiring(target.wiring,data,reply)) return
       if (!Number.isSafeInteger(data?.id)) return
       const operation = data.operation
+      if (operation==='createSkill' || operation==='previewSkill') {
+        if ((target!==active && target!==companion) || target.pane.hidden || !userActed() || document.querySelector('dialog[open]'))
+          return reply({error:'DENIED'})
+        try {
+          await openSkillView(target,operation,data.text)
+          reply({value:{ok:true}})
+        } catch (e) { reply({error:e.code || 'UNAVAILABLE'}) }
+        return
+      }
       if (operation==='storage') {
         if (target !== homePage()) return reply({error:'DENIED'})
         if (data.text==='recheck') {
@@ -3531,6 +3543,43 @@ async function openApp(app,side=false,startNew=false,keepRailFocus=false) {
   pane.append(banner,frame)
   el('surface').append(pane)
   activate(target,side,keepRailFocus && railKeys.held)
+}
+// Skills R-10. Only the signed pair can open these views. The workbench gets its own
+// live selection ticket. A return trip reads the exact proposal from the owner journal.
+async function openSkillView(source,operation,input) {
+  const library = snapshot.applications.find(a => a.id==='ai.longe.skills' && snapshot.bundled.some(b => b.key===a.key))
+  const creating = operation==='createSkill'
+  if (creating ? !library || source.key!==library.key || source.generation!==library.installation.generation : source!==homePage())
+    throw failure('DENIED')
+  if (!library || !activeEntry(library)) throw failure('UNAVAILABLE')
+  let destination,selection
+  if (creating) {
+    if (!homeApp() && snapshot.home?.action==='prepare') await launchHome()
+    destination = homeApp()
+    if (!destination) throw failure('UNAVAILABLE')
+    selection = {action:'createSkill',provider:library.id+'@'+library.installation.fingerprint}
+  } else {
+    const {session,seq} = input || {}
+    if (typeof session!=='string' || !/^[a-f0-9]{32}$/.test(session) || session!==source.selected || !Number.isSafeInteger(seq) || seq<=0)
+      throw failure('BAD_INPUT')
+    const journal = await api('service',{...source.lease,operation:'snapshot',input:{session,after:seq-1}})
+    const entry = journal.history?.[0], markdown = entry?.item?.skillProposal?.markdown
+    if (entry?.seq!==seq || entry.item.kind!=='skillProposed' || typeof markdown!=='string' || !markdown || new TextEncoder().encode(markdown).length>12*1024)
+      throw failure('BAD_INPUT')
+    const wiring = await api('wiring')
+    if (!wiring.rows.some(r => r.interface==='ai.longe.skills.library@1' && r.user.key===source.key && r.provider?.key===library.key && r.code==='OK'))
+      throw failure('REVOKED')
+    if (source.selected!==session || source!==homePage() || source.pane.hidden) throw failure('STALE')
+    destination = library
+    selection = {action:'previewSkill',markdown}
+  }
+  if (!pages.has(source) || source.expired) throw failure('STALE')
+  await openApp(destination)
+  const page = active
+  if (!page || page.expired || page.key!==destination.key || page.generation!==destination.installation.generation || source.expired || !pages.has(source))
+    throw failure('UNAVAILABLE')
+  if (page.port) page.port.postMessage({selection})
+  else page.pendingSelection = selection
 }
 // M15 #334 (S-82, R-56, R-87, A-143). Dispatch pointer clicks through the kind registry,
 // strictly verifying package ID + publisher fingerprint ownership; never opens spoofed apps.

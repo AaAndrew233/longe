@@ -32,7 +32,7 @@ Longe.Llm 是旧的模型客户端抽象，写作的生成模型和传记提取�
 
 远征的 Definitions 原样整包迁入，账本、哨兵和扩展来源的接口一并带来，这里只有营地存储有实现。哨兵配方的 `GrantId` 指向旧 Credentials 的授权，解析它的哨兵实现没有迁入，接入前要按 R-8 重定凭据来源。哨兵配方里有两种不随类型一起接进来：定时运行命令的 `SensorRecipe.Command` 在 D-51 的拒绝名单里，带凭据授权外发的配方（如带 `GrantId` 的 `HttpJson`）也还没有规则，两种都要先定规则再接。
 
-技能库的引擎照 D-72 放在技能库应用自己的后台程序 `Longe.Skill.Worker` 里（[技能库规则](../../semantics/skills/03-rules.md) R-7），Longe 的进程里没有它。迁入时按 #122 收紧了三处：库目录和导出记录目录只收绝对路径，本机发现在取不到绝对的用户主目录时不留相对路径的根。本机发现仍照旧仓读 `XDG_CONFIG_HOME`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`，后台程序拿不到这几个变量，所以应用里只看默认位置。外部副本和 Git 来源的代码留在引擎里，后台程序没有接：副本是第二期的事，Git 来源照旧仓直接起 git 子进程，要等出站请求改经 Longe 发出（D-78 第④点）。
+技能库的引擎照 D-72 放在技能库应用自己的后台程序 `Longe.Skill.Worker` 里（[技能库规则](../../semantics/skills/03-rules.md) R-7），Longe 的进程里没有它。迁入时按 #122 收紧了三处：库目录和导出记录目录只收绝对路径，本机发现在取不到绝对的用户主目录时不留相对路径的根。本机发现仍照旧仓读 `XDG_CONFIG_HOME`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`，后台程序拿不到这几个变量，所以应用里只看默认位置。按 D-133，用户级副本由技能库后台程序按安装位置管理，删除先移入私有目录，可恢复。原来的项目外部副本和 Git 来源的代码留在引擎里，后台程序没有接：副本是第二期的事，Git 来源照旧仓直接起 git 子进程，要等出站请求改经 Longe 发出（D-78 第④点）。
 
 `OfficeToPdf` 迁入时按 #122 收紧了私有临时目录：`OfficeToPdfOptions` 新增显式 `ScratchBaseDirectory`，`OfficeToPdfProvider` 只接受宿主显式传入的绝对路径，拒绝空值、空白和相对路径，去掉旧实现里回退到 `LONGE_HOME`、`~/.longe` 与系统临时目录的路径。`Longe.Sandbox.Local` 只在 Linux 本机或显式指定 `LongeLinuxCc` 编译 `linux-*` 目标时构建 `longe-landlock-run`，macOS 上不会混入宿主产物。两批代码均未接入宿主和工作台。
 

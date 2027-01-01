@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { press } from './apps-harness.mjs'
+import { app, row, button, entry, loopbackModel, management, openApp, say, shot } from './workbench-harness.mjs'
+
+// Skills S-8, A-29 / A-30. Real signed applications, real Host, synthetic HOME and a local model.
+async function setup(t) {
+  const home = mkdtempSync(join(tmpdir(),'longe-skill-creator-'))
+  t.after(() => rmSync(home,{recursive:true,force:true}))
+  const own = await entry(t,{HOME:home,LONGE_DEV_PORT:'0'})
+  const page = await own.launch(), desk = await openApp(page)
+  return {...own,page,desk}
+}
+
+async function openLibrary(page) {
+  if (!await page.locator('#library').isVisible()) await management(page)
+  await button(row(page,'技能库'),'打开').click({timeout:30000})
+  const library = app(page)
+  await library.locator('#count').filter({hasText:/^\d+$/}).waitFor()
+  return library
+}
+
+test('S-8 A-29 A-30 / creation leaves the old draft intact and only the owner imports the proposed skill', {timeout:180000}, async t => {
+  const {page,desk,errors,outside} = await setup(t)
+  const model = await loopbackModel(t)
+  const markdown = '---\nname: weekly-brief\ndescription: 按负责人写一份周报。\n---\n# 本周进度\n\n只列已经完成的工作。\n'
+  model.tools.steps = [['propose_skill',{markdown}]]
+  await model.connect(page)
+  const input = desk.locator('#input'), previous = '上次还没写完的草稿\n请保留这一行。'
+  await input.fill(previous)
+  await desk.locator('#draft').filter({hasText:'草稿已保存'}).waitFor()
+  const library = await openLibrary(page)
+  const initial = await library.locator('#count').textContent()
+  await press(page,button(library,'创建技能'))
+  await desk.locator('#skillChip').filter({hasText:'skills-creator'}).waitFor()
+  assert.equal(await desk.locator('#agentLabel').innerText(),'Longe Agent')
+  assert.equal(await input.inputValue(),'')
+  assert.equal(await desk.locator('#record [data-kind=accepted]').count(),0)
+  assert.equal(model.bodies.length,0)
+  await say(page,'动手写一个按负责人整理记录的技能')
+  const proposal = desk.locator('#record [data-kind=skillProposed]')
+  await button(proposal,'查看并导入').waitFor()
+  assert.equal(await proposal.locator('pre').textContent(),markdown)
+  assert.ok(model.bodies.some(body=>body.tools?.some(tool=>tool.function.name==='propose_skill')))
+  await shot(page,'skill-proposal')
+  await button(proposal,'暂不导入').click()
+  await proposal.getByRole('status').filter({hasText:'草稿保留'}).waitFor()
+  await proposal.locator('summary').click()
+  await button(proposal,'查看并导入').click()
+  const confirm = library.locator('#bar').getByRole('button',{name:/^(确认)?导入/})
+  await confirm.waitFor()
+  assert.equal(await library.locator('#count').textContent(),initial)
+  await library.locator('#sheet').filter({hasText:'只列已经完成的工作。'}).waitFor()
+  await press(page,confirm)
+  await library.locator('#count').filter({hasText:new RegExp('^'+(Number(initial)+1)+'$')}).waitFor()
+
+  await management(page)
+  await button(row(page),'打开').click()
+  await input.fill('/weekly-brief')
+  await desk.locator('#suggestions .fromLibrary').filter({hasText:'weekly-brief'}).waitFor()
+  await input.press('Enter')
+  await desk.locator('#skillChip').filter({hasText:'weekly-brief'}).waitFor()
+  await page.locator('#newSession').click()
+  await desk.locator('#toast').filter({hasText:'已找回'}).waitFor()
+  assert.equal(await input.inputValue(),previous)
+  assert.deepEqual(outside,[])
+  assert.deepEqual(errors,[])
+})
+
+test('S-8 A-29 / a fresh window opens the creator, then losing the wire selects no fallback skill', {timeout:120000}, async t => {
+  const {launch,errors,outside} = await setup(t)
+  const page = await launch('应用管理')
+  const library = await openLibrary(page)
+  await press(page,button(library,'创建技能'))
+  const desk = app(page)
+  await desk.locator('#skillChip').filter({hasText:'skills-creator'}).waitFor()
+  await management(page)
+  await page.getByRole('button',{name:/^撤回，Agent 工作台用技能库/}).click()
+  await page.locator('#note').filter({hasText:'已撤回'}).waitFor()
+  await openLibrary(page)
+  await press(page,button(library,'创建技能'))
+  await desk.locator('#banner').filter({hasText:'检查工作台与技能库的接线'}).waitFor()
+  assert.equal(await desk.locator('#skillChip').isVisible(),false)
+  assert.equal(await desk.locator('#record [data-kind=accepted]').count(),0)
+  assert.deepEqual(outside,[])
+  assert.deepEqual(errors,[])
+})

@@ -2,8 +2,9 @@
 // this application (host R-39), and the worker answers in codes. The words are on this side.
 const $ = id => document.getElementById(id)
 const wide = matchMedia('(min-width:760px)')
-const tools = { Universal:'通用目录',Claude:'Claude Code',Codex:'Codex',OpenCode:'OpenCode',Longe:'旧版 Longe',Cindy:'Cindy' }
+const tools = { Universal:'通用目录',Claude:'Claude Code',Codex:'Codex',OpenCode:'OpenCode',Longe:'旧版 Longe',Cindy:'Cindy',CindyGlobal:'Cindy Global',Gemini:'Gemini CLI',Cursor:'Cursor',Copilot:'GitHub Copilot' }
 
+let total = null, pendingDraft = null, readMode = 'formatted'
 let library = null          // { revision, skills } as last read, or null when that failed
 let found = null            // { skills, issues } as last scanned
 let failed = null           // why there is nothing to show
@@ -27,6 +28,7 @@ async function load() {
   // A-18, R-3. Publish only after the last page of one revision.
   for (let round = 0; round < 5; round++) {
     let answer = await ask('state',{ from:0 })
+    setCount(answer.count)
     const { revision } = answer, skills = [...answer.skills], bundled = [...(answer.bundled ?? [])]
     while (answer.next != null && (answer = await ask('state',{ from:answer.next })).revision === revision) skills.push(...answer.skills)
     // Changed between two parts of the answer. Read it again from the start.
@@ -34,6 +36,7 @@ async function load() {
     skills.sort((a,b) => order.compare(a.name,b.name) || order.compare(a.place,b.place))
     bundled.sort((a,b) => order.compare(a.name,b.name))
     library = { revision,skills,bundled }
+    setCount(skills.filter(s => !s.removed).length)
     return
   }
   throw new Error('LIBRARY_CHANGING')
@@ -68,6 +71,13 @@ const bytes = size => size < 1024 ? size + ' 字节' : size < 1024 * 1024 ? Math
 
 // R-1. Why a folder does not come in, and what would help.
 const refusals = {
+  alias:() => '文件夹名称请用字母、汉字或数字开头，可含短横线、下划线，最多 64 个字。',
+  occupied:() => '这个位置已被占用，没有覆盖原文件。',
+  location:() => '安装位置已改变或只读。请重新扫描。',
+  archive:() => '删除后的文件已改变，无法恢复。',
+  draft:() => '工作台创建的技能没有外部来源。',
+  draftBody:() => '技能正文是空的。请回工作台补充。',
+  draftSize:() => '技能草稿超过 12 KiB。请回工作台精简内容。',
   gone:() => '找不到这个文件夹。核对一下路径。',
   absent:() => '这个文件夹里没有 SKILL.md。要选到放着 SKILL.md 的那一层。',
   undeclared:() => 'SKILL.md 的开头没有写名称或说明。补上 name 和 description 再来。',
@@ -168,13 +178,29 @@ function matching(skills) {
 }
 const nothing = (title,words,act) => el('div',{ class:'hint' },el('h3',null,title),words && el('p',null,words),act)
 
+// R-12. Use an authoritative total, never the length of a partial or filtered page.
+function setCount(value) {
+  if (!Number.isSafeInteger(value) || value < 0) return
+  total = value
+  $('count').textContent = String(value)
+}
+// Resuming a hidden window should update the number without silently rebasing a pending edit.
+let summaryRequest = 0
+async function refreshCount() {
+  if (!library || changing || failed || Longe.signal.aborted || document.hidden) return
+  const current = library, request = ++summaryRequest
+  try {
+    const result = await ask('summary')
+    if (!changing && library === current && request === summaryRequest && result.revision >= current.revision) setCount(result.count)
+  } catch { /* Preserve the last confirmed total until the next successful read. */ }
+}
 function drawTop() {
   for (const [id,name] of [['tabLibrary','library'],['tabDiscover','discover']]) {
     $(id).setAttribute('aria-selected',String(tab === name))
     $(id).tabIndex = tab === name ? 0 : -1
   }
   $('side').setAttribute('aria-labelledby',tab === 'library' ? 'tabLibrary' : 'tabDiscover')
-  $('count').textContent = library ? String(library.skills.filter(s => !s.removed).length) : ''
+  $('count').textContent = failed ? '' : total == null ? '' : String(total)
   $('rescan').hidden = tab !== 'discover' || !library
   const label = tab === 'library' ? '筛选技能' : '筛选，或粘贴文件夹的路径'
   $('filter').placeholder = label
@@ -253,7 +279,7 @@ function discoverRows() {
     out.push(fold('missed',found.issues.length + ' 个文件夹没有列出来',unfolded.missed))
     if (unfolded.missed) out.push(el('ul',null,...found.issues.map(issue => el('li',{ class:'missed' },el('code',null,issue.place),el('span',null,missed[issue.kind] ?? missed.unreadable)))))
   }
-  return out
+  return [...out,...deletedRows()]
 }
 
 const enableSwitch = skill => {
@@ -281,8 +307,8 @@ function drawDetail() {
     fill($('bar'))
     return fill($('sheet'),failed || !library ? [] : el('div',{ class:'hint' },el('p',null,tab === 'library' ? '选一份技能，在这里看全文、版本和来源。' : '选一份技能，先在这里看全文再导入。导入只是复制一份，原来的文件夹不会变。')))
   }
-  fill($('sheet'),skill ? keptSheet(skill) : bundled ? bundledSheet(bundled) : foundSheet())
-  fill($('bar'),skill ? keptBar(skill) : bundled ? [el('p',null,'随附技能随 Longe 技能库一起提供，仅支持启用或停用，不修改原文件。')] : foundBar())
+  fill($('sheet'),view.kind === 'draft' ? draftSheet() : skill ? keptSheet(skill) : bundled ? bundledSheet(bundled) : foundSheet())
+  fill($('bar'),view.kind === 'draft' ? draftBar() : skill ? keptBar(skill) : bundled ? [el('p',null,'随附技能可随时启用或停用。'),installButton(bundled)] : foundBar())
 }
 
 function bundledSheet(skill) {
@@ -311,9 +337,17 @@ const marked = line => pieces(line).map(piece => typeof piece === 'string' ? pie
 function contents() {
   if (view.trouble) return [el('div',{ class:'text' },el('p',null,view.trouble))]
   if (view.text == null) return [el('div',{ class:'text' },waiting([38,72,90,84,60,88]))]
-  view.written ??= written(view.text)
-  const hidden = view.written.querySelectorAll('.unseen').length
-  return [hidden > 0 && el('div',{ class:'say' },icon('alert'),el('p',null,'里面有 ' + hidden + ' 处看不见的字符，下面都标出来了。模型会照样读到它们，弄清用途再用。')),view.written]
+  const raw = readMode === 'raw'
+  const mode = (label,value) => {
+    const item = button(label,() => { readMode = value; drawDetail() },'mode')
+    item.setAttribute('aria-pressed',String(readMode === value))
+    return item
+  }
+  const controls = el('div',{ class:'readingMode',role:'group','aria-label':'阅读方式' },
+    el('span',null,'SKILL.md'),mode('排版','formatted'),mode('原始 Markdown','raw'))
+  const document = raw ? (view.written ??= written(view.text)) : (view.typeset ??= typeset(view.text))
+  const hidden = document.querySelectorAll('.unseen').length
+  return [controls,hidden > 0 && el('div',{ class:'say' },icon('alert'),el('p',null,'里面有 ' + hidden + ' 处看不见的字符，下面都标出来了。模型会照样读到它们，弄清用途再用。')),document]
 }
 
 function keptSheet(skill) {
@@ -331,6 +365,7 @@ function keptSheet(skill) {
   ]
 }
 
+const installButton = skill => button('添加到 Agent',() => installAt(skill),'side','install')
 function keptBar(skill) {
   if (view.compare) return [
     el('span',{ class:'space' }),
@@ -341,7 +376,8 @@ function keptBar(skill) {
   const check = button('检查更新',() => compare(skill),skill.broken ? 'main' : 'side','check')
   check.disabled = view.checking
   return [
-    check,
+    !skill.broken && installButton(skill),
+    !skill.draft && check,
     skill.previous && !skill.previous.broken && button('退回上一版',() => change('rollback',{ id:skill.id },quoted(skill.name) + '已退回上一版。'),'side','rollback'),
     el('span',{ class:'space' }),
     button('移出',() => remove(skill),'quiet','remove')
@@ -360,6 +396,7 @@ function foundSheet() {
       ...fact('版本',seen.version),
       ...fact('摘要',short(seen.digest)),
       ...fact('文件',others(seen.others,seen.size))),
+    installedAt(hint,seen),
     ...contents()
   ]
 }
@@ -452,6 +489,7 @@ function openTyped() {
   openFound(typed(),null,true)
 }
 function turnTo(name,id) {
+  if (tab !== name) refreshCount()
   tab = name
   $('filter').value = ''
   if (id) chosen[name] = id
@@ -484,7 +522,8 @@ async function change(operation,input,done,act) {
   document.body.setAttribute('data-busy','')
   let refused = null, words = done
   try {
-    await ask(operation,{ ...input,revision:library.revision })
+    const result = await ask(operation,{ ...input,revision:library.revision })
+    setCount(result.count)
   } catch (error) {
     refused = error.message
     words = error.message === 'stale' ? '技能库刚在别处改过，这一次没有做。' :
@@ -499,6 +538,7 @@ async function change(operation,input,done,act) {
   drawRows()
   if (view?.kind === 'kept' && !refused && ['update','rollback'].includes(operation)) openKept(view.id)
   else drawDetail()
+  if (pendingDraft && library) { openDraft(); return refused }
   if (library && refused === 'stale') words += '列表已经是现在的样子，再点一次。'
   say(words,{ act:library && !refused && act,stay:!!refused })
   return refused
@@ -547,6 +587,37 @@ async function update(skill) {
 const remove = skill => change('remove',{ id:skill.id },quoted(skill.name) + '已移出，工作台里选不到了。',button('恢复',() => restore(skill),'link'))
 const restore = skill => change('restore',{ id:skill.id },quoted(skill.name) + (skill.enabled ? '已恢复，在工作台输入 / 就能选。' : '已恢复，还没有启用。'))
 
+// R-10. The workbench can propose a document. Only an explicit click in this page can keep it.
+function openDraft() {
+  const markdown = pendingDraft
+  pendingDraft = null
+  $('filter').value = ''
+  tab = 'library'
+  enabling = true
+  drawTop()
+  show({ kind:'draft',text:markdown },true)
+  forView(async mine => { mine.seen = await ask('previewDraft',{ markdown }) })
+}
+function draftSheet() {
+  const { seen } = view
+  return [heading(seen?.name ?? '工作台草稿',seen?.description),
+    el('dl',null,...fact('来源','工作台创建'),...fact('摘要',seen && short(seen.digest))),...contents()]
+}
+function draftBar() {
+  const { seen,text,trouble } = view
+  const cancel = button('暂不导入',() => turnTo('library'),'quiet')
+  const reason = trouble || (seen?.taken || seen?.known) && refusals[seen.taken ?? seen.known]?.(seen.detail)
+  if (!seen || reason) return [el('p',null,reason || '正在检查草稿…'),cancel]
+  const add = button('导入到工作台',async () => {
+    const refused = await change('importDraft',{ markdown:text,digest:seen.digest,enable:true },quoted(seen.name) + '已导入，在工作台输入 / 就能选。')
+    if (!refused && library && view?.text === text) {
+      const saved = library.skills.find(s => s.draft && s.digest === seen.digest)
+      if (saved) openKept(saved.id)
+    }
+  },'main','importDraft')
+  return [el('p',null,'确认后加入技能库并启用。'),cancel,add]
+}
+
 // ---- Starting ----
 
 async function rescan() {
@@ -554,7 +625,7 @@ async function rescan() {
   if (box.getAttribute('aria-busy') === 'true') return
   box.setAttribute('aria-busy','true')
   try {
-    await scan()
+    await Promise.all([scan(),loadLocations()])
     scanFailed = null
   } catch (error) { if (!found) scanFailed = why(error); else say(why(error),{ stay:true }) }
   box.setAttribute('aria-busy','false')
@@ -565,17 +636,37 @@ async function start() {
   failed = null
   drawTop()
   drawRows()
-  try { await load() } catch (error) { failed = why(error) }
+  try {
+    const summary = await ask('summary')
+    setCount(summary.count)
+    if (!library && summary.count === 0) tab = 'discover'
+    drawTop()
+    await load()
+  } catch (error) { failed = why(error); library = null; total = null }
   if (Longe.signal.aborted) return
   if (library && !library.skills.length) tab = 'discover'
   drawTop()
   drawRows()
   reopen()
+  if (pendingDraft && library) openDraft()
   if (tab === 'discover' && library) await rescan()
 }
 
 $('field').prepend(icon('search'))
-$('rescan').append(icon('refresh'),'重新扫描')
+$('rescan').append(icon('refresh'),el('span',null,'重新扫描'))
+$('addSkill').onclick = () => {
+  turnTo('discover')
+  $('filter').focus()
+  say('选择下方的技能，或粘贴带有 SKILL.md 的文件夹路径。')
+}
+$('createSkill').onclick = async () => {
+  const item = $('createSkill')
+  if (item.disabled || changing) return
+  item.disabled = true
+  try { await Longe.createSkill() }
+  catch (error) { say(error.message === 'UNAVAILABLE' ? '工作台暂不可用。请先在应用管理中启用工作台。' : why(error),{ stay:true }) }
+  finally { if (!Longe.signal.aborted) item.disabled = false }
+}
 $('rescan').onclick = rescan
 $('tabLibrary').onclick = () => turnTo('library')
 $('tabDiscover').onclick = () => turnTo('discover')
@@ -597,7 +688,14 @@ $('rows').onkeydown = event => {
 }
 $('sheet').onkeydown = event => { if (event.key === 'Escape' && !wide.matches && view) $('back').click() }
 
+document.addEventListener('visibilitychange',refreshCount)
+window.addEventListener('focus',refreshCount)
 window.addEventListener('longe:workspace',({ detail }) => {
+  if (detail.selection?.action === 'previewSkill' && typeof detail.selection.markdown === 'string') {
+    pendingDraft = detail.selection.markdown
+    if (library && !changing) openDraft()
+  }
+  if (detail.active === true) refreshCount()
   if (detail.preferences?.theme) document.documentElement.dataset.theme = detail.preferences.theme
 })
 // This window of it is over. What is written here can still be copied.

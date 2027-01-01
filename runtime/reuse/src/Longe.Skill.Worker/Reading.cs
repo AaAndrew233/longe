@@ -42,6 +42,11 @@ internal sealed record Reading(string Digest, string Name, string Description, s
         catch (Exception error) when (error is DirectoryNotFoundException or FileNotFoundException) { throw new Refusal("gone"); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { throw new Refusal("unreadable"); }
 
+        return Validate(content);
+    }
+
+    internal static Reading Validate(LocalContentSnapshot content)
+    {
         if (!content.Paths.Contains(Document)) throw new Refusal("absent");
         if (content.ReadBytes(Document).Length > MaxDocument) throw new Refusal("long");
         var reading = Of(content) ?? throw new Refusal("malformed");
