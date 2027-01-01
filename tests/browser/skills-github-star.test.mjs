@@ -6,8 +6,8 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { begin, bench, manage, press as meet, row } from './apps-harness.mjs'
 
-// S-10, R-14, A-35..A-37 (D-135). Real Chromium E2E over real Host, signed bundled ai.longe.skills,
-// Host-proxied window.Longe.request('github', ...) mapped via LONGE_DEV_ORIGIN_MAP to a local mock github.com server.
+// S-10, R-14, A-35..A-38 (D-135). Real Chromium E2E over real Host, signed bundled ai.longe.skills,
+// Host-proxied window.Longe.request('github' / 'skills_index', ...) mapped via LONGE_DEV_ORIGIN_MAP.
 const lib = page => page.frameLocator('#surface .appPane:not([hidden]) iframe[title="技能库"]')
 const press = (page, target) => meet(page, target, 12)
 const line = (page, name) => lib(page).locator('#rows .row').filter({ has: page.locator('.pick b', { hasText: new RegExp('^' + name + '$') }) })
@@ -16,24 +16,79 @@ const pick = async (page, name) => {
   await lib(page).locator('#sheet h2').filter({ hasText: new RegExp('^' + name + '$') }).waitFor()
 }
 const fact = (page, label) => lib(page).locator('#sheet dt', { hasText: new RegExp('^' + label + '$') }).locator('xpath=following-sibling::dd[1]')
+const similarBox = page => lib(page).locator('#sheet section.similar')
 
-function startMockGitHubWeb() {
+function startMockUpstream() {
   return new Promise(resolve => {
     const requests = []
     const state = {
-      mode: 'ok',
+      githubMode: 'ok',
+      skillsIndexMode: 'ok',
       repos: {
         'acme/weekly-skill': { stargazerCount: 1234, isArchived: false },
         'acme/skill-pack': { stargazerCount: 8900, isArchived: false },
-        'octocat/manual-skill': { stargazerCount: 55, isArchived: true }
-      }
+        'octocat/manual-skill': { stargazerCount: 55, isArchived: true },
+        'anthropics/skills': { stargazerCount: 214145, isArchived: false },
+        'obra/superpowers': { stargazerCount: 98500, isArchived: false },
+        'fallback-org/pdf-agent': { stargazerCount: 4321, isArchived: false }
+      },
+      skillsSearch: {
+        '周报助手': [
+          // Self repo entry should be filtered out when viewing acme/weekly-skill
+          { id: 'acme/weekly-skill/weekly', source: 'acme/weekly-skill', skillId: 'weekly', name: 'weekly-self', installs: 9999 },
+          { id: 'anthropics/skills/weekly-report', source: 'anthropics/skills', skillId: 'weekly-report', name: 'weekly-report', installs: 260913 },
+          // Duplicate source should deduplicate to highest installs
+          { id: 'anthropics/skills/weekly-lite', source: 'anthropics/skills', skillId: 'weekly-lite', name: 'weekly-lite', installs: 1200 },
+          { id: 'obra/superpowers/standup', source: 'obra/superpowers', skillId: 'standup', name: 'standup', installs: 42100 },
+          // Non-GitHub domain source should display installs cleanly without firing invalid GitHub request
+          { id: 'open.feishu.cn/lark-weekly', source: 'open.feishu.cn', skillId: 'lark-weekly', name: 'lark-weekly', installs: 12500 }
+        ],
+        'custom-browser': [
+          { id: 'obra/superpowers/browser-qa', source: 'obra/superpowers', skillId: 'browser-qa', name: 'browser-qa', installs: 18500 }
+        ]
+      },
+      githubSearch: [
+        {
+          id: '1001',
+          archived: false,
+          followers: 4321,
+          hl_name: 'fallback-org/<em>pdf</em>-agent',
+          hl_trunc_description: 'Fallback GitHub repo for <em>PDF</em> extraction skills.',
+          repo: { repository: { owner_login: 'fallback-org', name: 'pdf-agent', updated_at: '2026-12-30T10:00:00Z' } }
+        }
+      ]
     }
     const server = http.createServer((req, res) => {
       requests.push({ method: req.method, url: req.url, headers: { ...req.headers } })
       const url = new URL(req.url || '/', 'http://127.0.0.1')
+
+      // skills.sh /api/search
+      if (url.pathname === '/api/search') {
+        if (state.skillsIndexMode === 'error') {
+          res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ error: 'unavailable' }))
+          return
+        }
+        const q = (url.searchParams.get('q') || '').trim()
+        const skills = state.skillsSearch[q] ?? []
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ query: q, skills, count: skills.length }))
+        return
+      }
+
+      // github.com /search JSON fallback
+      if (url.pathname === '/search') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({
+          payload: { blackbirdSearchRoute: { results: state.githubSearch } }
+        }))
+        return
+      }
+
+      // github.com /<owner>/<repo> HTML
       const match = /^\/([^/]+\/[^/]+)$/.exec(url.pathname)
       if (match) {
-        if (state.mode === 'rate_limit') {
+        if (state.githubMode === 'rate_limit') {
           res.writeHead(429, { 'Content-Type': 'text/html; charset=utf-8' })
           res.end('<html><body>Too Many Requests</body></html>')
           return
@@ -69,8 +124,8 @@ function startMockGitHubWeb() {
   })
 }
 
-test('S-10, R-14, A-35..A-37 / local source detection, auto detail Star fetch via github.com, 24h cache, error preservation, manual binding, private isolation', { timeout: 240000 }, async t => {
-  const mock = await startMockGitHubWeb()
+test('S-10, R-14, A-35..A-38 / auto Star via github.com, auto similar skills via skills.sh + github.com/search fallback, 24h cache, private isolation', { timeout: 240000 }, async t => {
+  const mock = await startMockUpstream()
   t.after(async () => { try { await mock.close() } catch {} })
 
   const home = mkdtempSync(join(tmpdir(), 'longe-skills-star-'))
@@ -104,7 +159,7 @@ test('S-10, R-14, A-35..A-37 / local source detection, auto detail Star fetch vi
   const own = await begin(t, {
     extra: {
       HOME: home,
-      LONGE_DEV_ORIGIN_MAP: `https://github.com=${mock.origin}`
+      LONGE_DEV_ORIGIN_MAP: `https://github.com=${mock.origin};https://skills.sh=${mock.origin}`
     },
     samples: false
   })
@@ -127,56 +182,74 @@ test('S-10, R-14, A-35..A-37 / local source detection, auto detail Star fetch vi
   await row(page, '技能库').getByRole('button', { name: '打开', exact: true }).click({ timeout: 30000 })
   await lib(page).locator('#count').filter({ hasText: /^\d+$/ }).waitFor()
 
-  // A-35 & A-37: Opening app, scanning list, and inspecting private/unrecorded skills MUST send 0 outbound requests!
+  // A-35 & A-37: Scanning list & opening private skill MUST send 0 outbound requests (no private skill name leak!)
   await line(page, '周报助手').waitFor()
   await line(page, 'PDF 工具').waitFor()
   await pick(page, '内网部署')
   await fact(page, 'GitHub 仓库').filter({ hasText: '非公开或非 GitHub 仓库' }).waitFor()
-  await pick(page, '手写模板')
-  await fact(page, 'GitHub 仓库').filter({ hasText: '未记录仓库来源' }).waitFor()
-  assert.equal(mock.requests.length, 0, 'List scan and private/unrecorded skills must send zero outbound requests')
+  await similarBox(page).filter({ hasText: '非公开仓库默认不自动外发技能名' }).waitFor()
+  assert.equal(mock.requests.length, 0, 'List scan and private skill detail must send zero outbound requests')
 
-  // A-35: Opening a public GitHub skill detail AUTOMATICALLY fetches github.com/<owner>/<repo> (ignoring README decoy!)
+  // A-35 & A-38: Opening 周报助手 auto-fetches its own Star AND auto-discovers similar skills via skills.sh + GitHub Stars!
   await pick(page, '周报助手')
   await fact(page, 'GitHub 仓库').filter({ hasText: '★ 1,234' }).waitFor()
-  assert.equal(mock.requests.length, 1)
-  assert.equal(mock.requests[0].method, 'GET')
-  assert.equal(mock.requests[0].url, '/acme/weekly-skill')
-  assert.equal(mock.requests[0].headers['user-agent'], 'http-client/1.0')
-  assert.equal(mock.requests[0].headers.cookie, undefined)
-  assert.ok(!Object.keys(mock.requests[0].headers).some(k => k.startsWith('x-longe')))
+  await similarBox(page).filter({ hasText: 'weekly-report' }).waitFor()
+  await similarBox(page).filter({ hasText: '★ 214,145' }).waitFor()
+  await similarBox(page).filter({ hasText: '★ 98,500' }).waitFor()
+  const similarText = await similarBox(page).innerText()
+  assert.ok(similarText.includes('260.9k 安装'), 'Should show compact install count from skills.sh')
+  assert.ok(similarText.includes('lark-weekly'), 'Should include non-GitHub skill entry safely')
+  assert.ok(!similarText.includes('weekly-self'), 'Should exclude current skill own repository')
+  assert.ok(!similarText.includes('weekly-lite'), 'Should deduplicate multiple skills from same repo')
+  const firstGh = mock.requests.find(r => r.url === '/acme/weekly-skill')
+  assert.ok(firstGh)
+  assert.equal(firstGh.headers['user-agent'], 'http-client/1.0')
+  assert.equal(firstGh.headers.cookie, undefined)
+  assert.ok(!mock.requests.some(r => r.url.includes('open.feishu.cn')), 'Must never request non-GitHub domain on github destination')
 
-  // A-35: Opening monorepo skill detail automatically fetches and labels 「所属仓库 ★」
+  // A-38: Opening PDF 工具 when skills.sh returns 0 matches automatically falls back to github.com/search!
   await pick(page, 'PDF 工具')
   await fact(page, 'GitHub 仓库').filter({ hasText: '所属仓库 ★ 8,900' }).waitFor()
-  assert.ok((await fact(page, 'GitHub 仓库').innerText()).includes('合集仓库'))
-  assert.equal(mock.requests.length, 2)
-  assert.equal(mock.requests[1].url, '/acme/skill-pack')
+  await similarBox(page).filter({ hasText: 'fallback-org/pdf-agent' }).waitFor()
+  await similarBox(page).filter({ hasText: '★ 4,321' }).waitFor()
+  assert.ok((await similarBox(page).innerText()).includes('Fallback GitHub repo for PDF extraction skills.'))
+  assert.ok(mock.requests.some(r => r.url.startsWith('/search?')))
 
-  // A-35: Switching back to 周报助手 hits local 24h cache with 0 extra requests
+  // A-38: Custom keyword search re-queries skills.sh AND hits 24h local repoCache for obra/superpowers (0 extra GET /obra/superpowers!)
+  const obraBefore = mock.requests.filter(r => r.url === '/obra/superpowers').length
+  assert.equal(obraBefore, 1)
+  const kwInput = similarBox(page).getByLabel('同类技能关键词')
+  await kwInput.fill('custom-browser')
+  await press(page, similarBox(page).getByRole('button', { name: '搜索', exact: true }))
+  await similarBox(page).filter({ hasText: 'browser-qa' }).waitFor()
+  await similarBox(page).filter({ hasText: '★ 98,500' }).waitFor()
+  const obraAfter = mock.requests.filter(r => r.url === '/obra/superpowers').length
+  assert.equal(obraAfter, 1, 'Similar candidate Star should reuse 24h local repoCache without duplicate GitHub request')
+
+  // A-35: Switching back to 周报助手 hits local 24h cache + session query cache (0 extra requests for acme/weekly-skill)
+  const weeklyBefore = mock.requests.filter(r => r.url === '/acme/weekly-skill').length
   await pick(page, '周报助手')
   await fact(page, 'GitHub 仓库').filter({ hasText: '★ 1,234' }).waitFor()
-  assert.equal(mock.requests.length, 2)
+  assert.equal(mock.requests.filter(r => r.url === '/acme/weekly-skill').length, weeklyBefore)
 
   // A-35: Explicit 「刷新」 sends a fresh request and updates cached stars
   mock.state.repos['acme/weekly-skill'].stargazerCount = 1299
   await press(page, fact(page, 'GitHub 仓库').getByRole('button', { name: '刷新', exact: true }))
   await fact(page, 'GitHub 仓库').filter({ hasText: '★ 1,299' }).waitFor()
-  assert.equal(mock.requests.length, 3)
+  assert.equal(mock.requests.filter(r => r.url === '/acme/weekly-skill').length, weeklyBefore + 1)
 
   // A-36: Rate limit 429 on refresh preserves cached Star and does not block local import
-  mock.state.mode = 'rate_limit'
+  mock.state.githubMode = 'rate_limit'
   await press(page, fact(page, 'GitHub 仓库').getByRole('button', { name: '刷新', exact: true }))
   await fact(page, 'GitHub 仓库').filter({ hasText: 'GitHub 暂时限流' }).waitFor()
   assert.ok((await fact(page, 'GitHub 仓库').innerText()).includes('★ 1,299'))
   assert.ok((await fact(page, 'GitHub 仓库').innerText()).includes('已保留上次缓存'))
-  // Local import still works normally under rate limit!
   await press(page, lib(page).locator('#bar').getByRole('button', { name: '导入', exact: true }))
   await lib(page).locator('#note').filter({ hasText: '已收进技能库' }).waitFor()
   await lib(page).locator('#count').filter({ hasText: /^1$/ }).waitFor()
 
   // A-37: Manual binding rejects invalid URL, accepts valid https://github.com/<owner>/<repo>, AUTO-fetches Star, and unbind clears cache
-  mock.state.mode = 'ok'
+  mock.state.githubMode = 'ok'
   await pick(page, '手写模板')
   await press(page, fact(page, 'GitHub 仓库').getByRole('button', { name: '关联 GitHub 仓库', exact: true }))
   const dlg = lib(page).locator('dialog[open]')

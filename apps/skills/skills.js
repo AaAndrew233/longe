@@ -365,6 +365,7 @@ function keptSheet(skill) {
       ...fact('当前版',version(skill,skill.acquired),short(skill.digest)),
       ...fact('上一版',skill.previous && version(skill.previous,skill.previous.acquired),skill.previous && short(skill.previous.digest),skill.previous?.broken && ' · 内容坏了'),
       ...fact('文件',!skill.broken && others(skill.others))),
+    similarSection(view),
     ...contents()
   ]
 }
@@ -402,6 +403,7 @@ function foundSheet() {
       ...fact('摘要',short(seen.digest)),
       ...fact('文件',others(seen.others,seen.size))),
     installedAt(hint,seen),
+    similarSection(view),
     ...contents()
   ]
 }
@@ -472,7 +474,7 @@ async function forView(read) {
 function openKept(id,picked) {
   show({ kind:'kept',id },picked)
   const skill = skillOf()
-  if (skill) loadOrigin(view,{ id:skill.id })
+  if (skill) loadOrigin(view,{ id:skill.id },{ name:skill.name,description:skill.description })
   if (skill?.broken) { view.trouble = '读不出来了。'; drawDetail() }
   else if (skill) forView(async mine => { mine.text = await readText(skill.digest) })
 }
@@ -493,7 +495,7 @@ function openFound(path,hint,picked,expectedDigest) {
     }
     Object.assign(mine,{ seen,path:seen.source })
     chosen.discover = seen.source
-    loadOrigin(mine,{ path:seen.source })
+    loadOrigin(mine,{ path:seen.source },{ name:seen.name,description:seen.description })
     drawRows()
     drawDetail()
     mine.text = await readText(seen.digest)

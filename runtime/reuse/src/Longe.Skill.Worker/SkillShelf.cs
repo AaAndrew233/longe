@@ -85,6 +85,11 @@ internal sealed partial class SkillShelf
                 "look" => await LookAsync(Text("path"),stop),
                 "origin" => await OriginAsync(OptionalText("id"),OptionalText("path"),stop),
                 "bindRepo" => await BindRepoAsync(OptionalText("id"),OptionalText("path"),OptionalText("url"),stop),
+                "repoCache" => await RepoCacheAsync(
+                    input.TryGetProperty("repos",out var reposEl) && reposEl.ValueKind == JsonValueKind.Array
+                        ? reposEl.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToArray()
+                        : throw new Refusal("repoUrl"),
+                    stop),
                 "saveRepoMeta" => await SaveRepoMetaAsync(
                     Text("repo"),
                     input.TryGetProperty("stars",out var starsEl) && starsEl.ValueKind == JsonValueKind.Number && starsEl.TryGetInt32(out var stars) ? stars : throw new Refusal("repoMeta"),

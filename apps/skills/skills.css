@@ -140,6 +140,22 @@ code,.path{font-family:var(--font-mono);font-size:0.92em;overflow-wrap:anywhere}
 .repoMeta{color:var(--muted);font-size:var(--text-xs);font-variant-numeric:tabular-nums}
 .repoError{color:var(--danger);font-size:var(--text-xs)}
 button.repoBtn{padding:0 12px;font-size:var(--text-xs)}
+.similar{display:grid;gap:10px;padding:0 24px 18px}
+.similarHead{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.similarHead h3{font-size:var(--text-sm);font-weight:var(--weight-semibold);color:var(--ink)}
+.similarVia{margin-left:auto}
+.similarForm{display:flex;align-items:center;gap:8px;min-width:0}
+.similarInput{flex:1 1 120px;min-width:0;height:40px;padding:0 12px;border:1px solid var(--control);border-radius:8px;background:var(--sheet);color:var(--ink);font:inherit;font-size:var(--text-sm)}
+.similarInput:focus{outline:2px solid var(--ink);outline-offset:-1px}
+.similarHint{color:var(--muted);font-size:var(--text-sm);text-wrap:pretty}
+.similarList{display:grid;border-top:1px solid var(--hair)}
+.similarRow{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:6px 12px;padding-block:10px;border-bottom:1px solid var(--hair);font-size:var(--text-sm)}
+.similarInfo{display:grid;flex:1 1 180px;min-width:0;gap:2px;overflow-wrap:anywhere}
+.similarTitle{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.similarTitle b{font-weight:var(--weight-medium)}
+.similarInfo code,.similarInfo small{color:var(--muted);font-size:var(--text-xs)}
+.similarInfo small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.similarMetrics{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;flex:none;font-variant-numeric:tabular-nums}
 .say{display:flex;gap:10px;margin:0 24px 16px;padding:10px 14px;border-radius:8px;background:var(--caution);font-size:var(--text-sm)}
 .say svg{margin-top:2px;color:var(--warning)}
 .hint{display:grid;place-content:center;justify-items:center;gap:8px;min-height:100%;padding:32px;text-align:center;color:var(--muted)}
@@ -260,7 +276,7 @@ button.same{width:100%;border-radius:0;color:var(--muted);font-weight:var(--weig
   .reading #detail{display:flex}
   .reading #back{display:inline-flex}
   #sheet>header{padding-inline:20px}
-  #sheet dl,.files{padding-inline:20px}
+  #sheet dl,.files,.similar{padding-inline:20px}
   .say{margin-inline:20px}
   .text{padding-inline:20px}
   #bar{padding-inline:20px}

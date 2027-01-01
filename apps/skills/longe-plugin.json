@@ -12,6 +12,12 @@
       "origin": "https://github.com",
       "paths": ["/"],
       "methods": ["GET"]
+    },
+    {
+      "id": "skills_index",
+      "origin": "https://skills.sh",
+      "paths": ["/api/search"],
+      "methods": ["GET"]
     }
   ],
   "provides": [
@@ -40,6 +46,7 @@
       { "name": "look", "effect": "read", "input": ["path"], "output": ["source", "place", "documentDigest", "name", "description", "version", "digest", "others", "size", "known", "taken", "refused", "detail"] },
       { "name": "origin", "effect": "read", "input": ["id", "path"], "output": ["skillId", "kind", "repo", "url", "collection", "detectedFrom", "manual", "cache", "refused", "detail"] },
       { "name": "bindRepo", "effect": "write", "input": ["id", "path", "url"], "output": ["skillId", "kind", "repo", "url", "collection", "detectedFrom", "manual", "cache", "refused", "detail"] },
+      { "name": "repoCache", "effect": "read", "input": ["repos"], "output": ["caches", "refused", "detail"] },
       { "name": "saveRepoMeta", "effect": "write", "input": ["repo", "stars", "updatedAt", "archived"], "output": ["cache", "refused", "detail"] },
       { "name": "text", "effect": "read", "input": ["digest", "from"], "output": ["text", "next", "refused", "detail"] },
       { "name": "check", "effect": "read", "input": ["id"], "output": ["digest", "name", "version", "others", "added", "removed", "changed", "more", "refused", "detail"] },

@@ -93,6 +93,29 @@ internal sealed partial class SkillShelf
         finally { originGate.Release(); }
     }
 
+    private async Task<object> RepoCacheAsync(IReadOnlyList<string> rawRepos, CancellationToken stop)
+    {
+        if (rawRepos.Count > 32) throw new Refusal("repoUrl");
+        await originGate.WaitAsync(stop);
+        try
+        {
+            var cache = ReadStarCache();
+            var now = clock.GetUtcNow().ToUnixTimeMilliseconds();
+            var found = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (var raw in rawRepos)
+            {
+                if (!TryNormalizeOwnerRepo(raw, out var normalized)) continue;
+                var key = normalized.ToLowerInvariant();
+                if (!found.ContainsKey(key) && cache.Repos.TryGetValue(key, out var entry))
+                {
+                    found[key] = FormatCache(entry, now);
+                }
+            }
+            return new { caches = found };
+        }
+        finally { originGate.Release(); }
+    }
+
     private async Task<object> SaveRepoMetaAsync(string repo, int stars, string? updatedAt, bool archived, CancellationToken stop)
     {
         if (!TryNormalizeOwnerRepo(repo, out var normalizedRepo)) throw new Refusal("repoUrl");

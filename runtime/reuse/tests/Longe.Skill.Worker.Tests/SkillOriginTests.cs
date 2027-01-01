@@ -206,9 +206,26 @@ public sealed partial class SkillLibraryTests
     }
 
     [Fact]
-    public async Task A37_Wired_callers_cannot_call_origin_bindRepo_or_saveRepoMeta()
+    public async Task A38_RepoCache_returns_batch_cached_stars_and_rejects_oversized_batches()
     {
-        foreach (var op in new[] { "origin", "bindRepo", "saveRepoMeta" })
+        await Own("saveRepoMeta", new { repo = "anthropics/skills", stars = 214145, archived = false });
+        await Own("saveRepoMeta", new { repo = "obra/superpowers", stars = 98500, archived = true });
+
+        var batch = await Own("repoCache", new { repos = new[] { "Anthropics/Skills", "obra/superpowers", "missing/repo", "not-a-repo" } });
+        var caches = batch.GetProperty("caches");
+        Assert.Equal(214145, caches.GetProperty("anthropics/skills").GetProperty("stars").GetInt32());
+        Assert.True(caches.GetProperty("anthropics/skills").GetProperty("fresh").GetBoolean());
+        Assert.True(caches.GetProperty("obra/superpowers").GetProperty("archived").GetBoolean());
+        Assert.False(caches.TryGetProperty("missing/repo", out _));
+
+        var tooMany = Enumerable.Range(0, 33).Select(i => $"acme/repo-{i}").ToArray();
+        Assert.Equal("repoUrl", Said(await Own("repoCache", new { repos = tooMany }), "refused"));
+    }
+
+    [Fact]
+    public async Task A37_Wired_callers_cannot_call_origin_bindRepo_repoCache_or_saveRepoMeta()
+    {
+        foreach (var op in new[] { "origin", "bindRepo", "repoCache", "saveRepoMeta" })
         {
             var err = await Assert.ThrowsAsync<HostError>(() => Wired(op, new { }));
             Assert.Equal("INTERFACE_NOT_DECLARED", err.Code);
