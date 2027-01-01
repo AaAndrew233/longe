@@ -1,21 +1,28 @@
 // Skills R-14, D-135. Pure local origin display, manual public GitHub repository binding,
 // automatic detail-view GitHub Star lookup directly from public https://github.com/<owner>/<repo>,
-// and automatic similar-skill discovery via skills.sh with github.com/search fallback & 24h Star cache.
-// Never sends any network request on app open or list scan, and never auto-sends private repo skill names.
+// side-by-side similar-skill discovery via skills.sh (with github.com/search fallback & 24h Star cache),
+// and R-1 preview-and-confirm direct install of recommended GitHub skills via raw.githubusercontent.com.
 const starNumber = new Intl.NumberFormat('en-US')
 const cacheClock = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
 const validRepoSlug = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\/[A-Za-z0-9._-]{1,100}$/
+const validSkillSlug = /^[A-Za-z0-9._-]{1,100}$/
 const embeddedJsonScriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi
 const inFlightStarFetches = new Map()
 const inFlightSimilarFetches = new Map()
+const inFlightRemoteSkillFetches = new Map()
 const similarQueryCache = new Map()
+const repoDescriptionCache = new Map()
+const remoteSkillCache = new Map()
 const maxSimilarItems = 5
+const maxSkillDocumentBytes = 128 * 1024
 const fatalTransportErrors = new Set(['OFFLINE', 'NETWORK_CANCELLED', 'UNAUTHORIZED'])
+const stopEnrichErrors = new Set(['OFFLINE', 'NETWORK_CANCELLED', 'UNAUTHORIZED', 'NETWORK_TIMEOUT', 'NETWORK_UNREACHABLE', 'NETWORK_PROXY_FAILED'])
+const errorCodeOf = error => (typeof error?.code === 'string' && error.code) || (typeof error?.message === 'string' && error.message) || ''
 
 const networkErrors = {
   NETWORK_RATE_LIMITED: '请求过于频繁，请稍后再试。',
   NETWORK_REDIRECT_REFUSED: '仓库地址已重定向，请检查或更新仓库地址。',
-  NETWORK_RESPONSE_TOO_LARGE: '仓库主页内容过大，请稍后再试。',
+  NETWORK_RESPONSE_TOO_LARGE: '仓库内容过大，请稍后再试。',
   NETWORK_TIMEOUT: '连接超时，请稍后再试。',
   NETWORK_UNREACHABLE: '暂时连不上网络，请检查网络后再试。',
   NETWORK_PROXY_FAILED: '暂时连不上网络，请检查代理后再试。',
@@ -59,10 +66,106 @@ function buildSimilarQuery(meta) {
   return cleanedDesc.slice(0, 48)
 }
 
+function isSafeRepoFilePath(path) {
+  if (typeof path !== 'string' || !path || path.length > 240 || path.startsWith('/') || path.includes('\\') || path.includes('%')) return false
+  const parts = path.split('/')
+  return parts.length > 0 && parts.every(seg => seg.length > 0 && seg !== '.' && seg !== '..' && !/[\x00-\x20\x7f?#]/.test(seg))
+}
+
+function cleanSummaryText(raw, maxLen = 180) {
+  if (typeof raw !== 'string') return ''
+  const compact = raw.replace(/\s+/g, ' ').trim()
+  if (!compact) return ''
+  return compact.length > maxLen ? compact.slice(0, maxLen - 1).trimEnd() + '…' : compact
+}
+
+function unquoteYamlScalar(raw) {
+  const s = raw.trim()
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    return s.slice(1, -1).replace(/\\n/g, ' ').replace(/\\(["\\])/g, '$1')
+  }
+  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
+    return s.slice(1, -1).replace(/''/g, "'")
+  }
+  return s
+}
+
+function extractSkillDescription(markdown) {
+  if (typeof markdown !== 'string' || !markdown.trim()) return ''
+  const text = markdown.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  const lines = text.split('\n')
+  let bodyStart = 0
+
+  if (lines[0]?.trim() === '---') {
+    let end = -1
+    for (let i = 1; i < lines.length; i++) {
+      const trimmed = lines[i].trim()
+      if (trimmed === '---' || trimmed === '...') {
+        end = i
+        break
+      }
+    }
+    if (end > 0) {
+      bodyStart = end + 1
+      for (let i = 1; i < end; i++) {
+        const match = /^description\s*:\s*(.*)$/i.exec(lines[i])
+        if (!match) continue
+        const head = match[1].trim()
+        const isBlock = !head || /^[>|][+-]?$/.test(head)
+        const parts = isBlock ? [] : [head]
+        let j = i + 1
+        while (j < end && (/^[ \t]+/.test(lines[j]) || (isBlock && !lines[j].trim()))) {
+          const piece = lines[j].trim()
+          if (piece) parts.push(piece)
+          j++
+        }
+        const combined = unquoteYamlScalar(parts.join(' '))
+        const cleaned = cleanSummaryText(combined)
+        if (cleaned) return cleaned
+        break
+      }
+    }
+  }
+
+  let inFence = false
+  for (let i = bodyStart; i < lines.length; i++) {
+    const trimmed = lines[i].trim()
+    if (/^```|^~~~/.test(trimmed)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence || !trimmed || /^#+\s/.test(trimmed) || /^[-*_]{3,}$/.test(trimmed) || /^<!--/.test(trimmed)) {
+      continue
+    }
+    const plain = trimmed
+      .replace(/^>\s*/, '')
+      .replace(/^[-*+]\s+/, '')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/[`*_~]/g, '')
+    const cleaned = cleanSummaryText(plain)
+    if (cleaned) return cleaned
+  }
+  return ''
+}
+
+function extractMetaDescription(html, repo) {
+  const metaTag = html.match(/<meta\b[^>]*\bname\s*=\s*["']description["'][^>]*>/i)?.[0]
+  if (!metaTag) return ''
+  const content = metaTag.match(/\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+  const raw = stripHtmlText(content?.[1] ?? content?.[2] ?? '')
+  if (!raw) return ''
+  const suffix = ' - ' + repo
+  const trimmed = raw.toLowerCase().endsWith(suffix.toLowerCase())
+    ? raw.slice(0, -suffix.length)
+    : raw
+  return cleanSummaryText(trimmed)
+}
+
 // Pure-text parser for public GitHub repository HTML (never uses innerHTML or DOM execution).
 function parseGitHubWebRepo(html, repo) {
   if (typeof html !== 'string' || !html) return null
   const expectedStargazersPath = '/' + repo.toLowerCase() + '/stargazers'
+  const metaDescription = extractMetaDescription(html, repo)
   let fallbackCandidate = null
 
   embeddedJsonScriptRe.lastIndex = 0
@@ -82,7 +185,12 @@ function parseGitHubWebRepo(html, repo) {
     }
     const archived = sidebar.repo?.isArchived === true
       || doc?.payload?.codeViewLayoutRoute?.repo?.isArchived === true
-    const parsed = { stars: sidebar.stargazerCount, updatedAt: null, archived }
+    const description = cleanSummaryText(
+      typeof sidebar.description === 'string' && sidebar.description.trim()
+        ? sidebar.description
+        : metaDescription
+    )
+    const parsed = { stars: sidebar.stargazerCount, updatedAt: null, archived, description: description || null }
     if (/\bdata-target\s*=\s*["']react-app\.embeddedData["']/i.test(attrs)) {
       return parsed
     }
@@ -98,16 +206,11 @@ function parseGitHubWebRepo(html, repo) {
       const stars = Number.parseInt(title.replace(/,/g, ''), 10)
       if (Number.isSafeInteger(stars) && stars >= 0) {
         const archived = html.includes('This repository has been archived by the owner')
-        return { stars, updatedAt: null, archived }
+        return { stars, updatedAt: null, archived, description: metaDescription || null }
       }
     }
   }
   return null
-}
-
-function redrawUnlessEditingSimilar() {
-  if (document.activeElement?.classList?.contains('similarInput')) return
-  drawDetail()
 }
 
 function loadOrigin(mine, target, meta) {
@@ -122,7 +225,7 @@ function loadOrigin(mine, target, meta) {
     } else if (origin?.kind !== 'bundled') {
       mine.similarInput ??= buildSimilarQuery(mine.skillMeta)
     }
-    redrawUnlessEditingSimilar()
+    drawDetail()
     if (origin?.kind === 'github' && !origin.cache?.fresh) {
       fetchGitHubStars(mine)
     }
@@ -194,13 +297,16 @@ async function fetchRepoStarsOnce(repo) {
   if (res.status === 200) {
     const parsed = parseGitHubWebRepo(res.body, repo)
     if (!parsed) return { error: '无法解析 GitHub 仓库页面中的 Star 信息，请稍后再试。' }
+    if (parsed.description) {
+      repoDescriptionCache.set(repo.toLowerCase(), parsed.description)
+    }
     const saved = await ask('saveRepoMeta', {
       repo,
       stars: parsed.stars,
       updatedAt: parsed.updatedAt,
       archived: parsed.archived
     })
-    return { cache: saved.cache }
+    return { cache: saved.cache, description: parsed.description }
   }
   if (res.status === 404) return { error: '未找到该公开仓库，可能为私有仓库或地址有误。' }
   if (res.status === 403 || res.status === 429) return { error: 'GitHub 暂时限流，请稍后再试。' }
@@ -211,10 +317,13 @@ function getOrStartRepoStarFetch(repo) {
   const key = repo.toLowerCase()
   let pending = inFlightStarFetches.get(key)
   if (!pending) {
-    pending = fetchRepoStarsOnce(repo).catch(error => ({
-      code: error?.message,
-      error: networkErrors[error?.message] ?? '暂时查不到 Star，请稍后再试。'
-    })).finally(() => {
+    pending = fetchRepoStarsOnce(repo).catch(error => {
+      const code = errorCodeOf(error)
+      return {
+        code,
+        error: networkErrors[code] ?? '暂时查不到 Star，请稍后再试。'
+      }
+    }).finally(() => {
       if (inFlightStarFetches.get(key) === pending) inFlightStarFetches.delete(key)
     })
     inFlightStarFetches.set(key, pending)
@@ -230,7 +339,7 @@ async function fetchGitHubStars(mine) {
 
   mine.starLoading = true
   mine.starError = null
-  if (view === mine) redrawUnlessEditingSimilar()
+  if (view === mine) drawDetail()
 
   const keepNote = () => origin.cache ? '已保留上次缓存。' : ''
   try {
@@ -245,7 +354,7 @@ async function fetchGitHubStars(mine) {
     }
   } finally {
     mine.starLoading = false
-    if (view === mine && !Longe.signal.aborted) redrawUnlessEditingSimilar()
+    if (view === mine && !Longe.signal.aborted) drawDetail()
   }
 }
 
@@ -257,9 +366,8 @@ function normalizeSkillsShItems(data, currentRepoLower) {
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue
     const source = typeof entry.source === 'string' ? entry.source.trim() : ''
-    const name = typeof entry.name === 'string' && entry.name.trim()
-      ? entry.name.trim()
-      : (typeof entry.skillId === 'string' ? entry.skillId.trim() : '')
+    const skillId = typeof entry.skillId === 'string' ? entry.skillId.trim() : ''
+    const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : skillId
     if (!source || !name) continue
     const sourceLower = source.toLowerCase()
     if (currentRepoLower && sourceLower === currentRepoLower) continue
@@ -268,7 +376,8 @@ function normalizeSkillsShItems(data, currentRepoLower) {
     const existing = bySource.get(sourceLower)
     if (existing && (existing.installs ?? -1) >= (installs ?? -1)) continue
     bySource.set(sourceLower, {
-      key: sourceLower + '/' + name.toLowerCase(),
+      key: sourceLower + '/' + (skillId || name).toLowerCase(),
+      skillId: skillId || name,
       name,
       repo: isGitHub ? source : null,
       sourceLabel: source,
@@ -307,9 +416,11 @@ function normalizeGitHubSearchItems(data, currentRepoLower) {
     const updatedAt = typeof entry.repo?.repository?.updated_at === 'string' ? entry.repo.repository.updated_at : null
     const archived = entry.archived === true
     const description = stripHtmlText(entry.hl_trunc_description || '')
+    const repoName = repo.split('/')[1] || repo
     out.push({
       key: lower,
-      name: repo.split('/')[1] || repo,
+      skillId: repoName,
+      name: repoName,
       repo,
       sourceLabel: repo,
       installs: null,
@@ -343,10 +454,11 @@ async function querySimilarRemote(query, currentRepoLower) {
       primaryError = 'HTTP ' + res.status
     }
   } catch (error) {
-    if (Longe.signal.aborted || fatalTransportErrors.has(error?.message)) {
-      return { aborted: error?.message === 'NETWORK_CANCELLED', error: networkErrors[error?.message] ?? '暂时查不到同类推荐，请稍后再试。' }
+    const code = errorCodeOf(error)
+    if (Longe.signal.aborted || fatalTransportErrors.has(code)) {
+      return { aborted: code === 'NETWORK_CANCELLED', error: networkErrors[code] ?? '暂时查不到同类推荐，请稍后再试。' }
     }
-    primaryError = networkErrors[error?.message] ?? '无法连接推荐索引'
+    primaryError = networkErrors[code] ?? '无法连接推荐索引'
   }
 
   // Fallback to github.com/search JSON (same read-only https://github.com origin, no api.github.com limit).
@@ -361,7 +473,6 @@ async function querySimilarRemote(query, currentRepoLower) {
       let data = null
       try { data = JSON.parse(ghRes.body) } catch {}
       const items = normalizeGitHubSearchItems(data, currentRepoLower)
-      // Persist returned GitHub repo Stars into the shared 24h local cache in background.
       for (const item of items) {
         if (item.repo && Number.isSafeInteger(item.stars)) {
           ask('saveRepoMeta', {
@@ -376,15 +487,28 @@ async function querySimilarRemote(query, currentRepoLower) {
     }
     return { error: primaryError ? '暂时查不到同类推荐，请稍后再试。' : '推荐检索返回异常（HTTP ' + ghRes.status + '），请稍后再试。' }
   } catch (error) {
-    const msg = networkErrors[error?.message]
-    return { aborted: error?.message === 'NETWORK_CANCELLED', error: msg ?? '暂时查不到同类推荐，请稍后再试。' }
+    const code = errorCodeOf(error)
+    const msg = networkErrors[code]
+    return { aborted: code === 'NETWORK_CANCELLED', error: msg ?? '暂时查不到同类推荐，请稍后再试。' }
   }
 }
 
 async function enrichSimilarStars(mine, searchSeq, items) {
-  const githubItems = items.filter(item => item.repo && !Number.isSafeInteger(item.stars))
+  const githubItems = items.filter(item => item.repo)
   if (githubItems.length === 0) return
   const uniqueRepos = Array.from(new Set(githubItems.map(item => item.repo)))
+
+  // Apply any already-cached skill or repo descriptions immediately.
+  for (const item of githubItems) {
+    const skillCached = remoteSkillCache.get(remoteSkillCacheKey(item))
+    if (skillCached?.description) {
+      item.description = skillCached.description
+      item.descriptionFromSkill = true
+    } else if (!item.description) {
+      const repoDesc = repoDescriptionCache.get(item.repo.toLowerCase())
+      if (repoDesc) item.description = repoDesc
+    }
+  }
 
   let cachedMap = {}
   try {
@@ -395,6 +519,10 @@ async function enrichSimilarStars(mine, searchSeq, items) {
 
   const missingRepos = []
   for (const item of githubItems) {
+    if (Number.isSafeInteger(item.stars)) {
+      item.starLoading = false
+      continue
+    }
     const cached = cachedMap[item.repo.toLowerCase()]
     if (cached?.fresh) {
       item.stars = cached.stars
@@ -410,35 +538,67 @@ async function enrichSimilarStars(mine, searchSeq, items) {
   }
   updateSimilarDisplay(mine)
 
-  // Fetch uncached GitHub repo Stars with bounded concurrency (2) reusing shared inFlightStarFetches & 24h cache.
-  let cursor = 0
   let stopEarly = false
-  const workerCount = Math.min(2, missingRepos.length)
-  const runWorker = async () => {
-    while (!stopEarly && cursor < missingRepos.length) {
+
+  // 1. Fetch missing GitHub Stars (and fallback repo descriptions) with concurrency 2.
+  let repoCursor = 0
+  const starWorker = async () => {
+    while (!stopEarly && repoCursor < missingRepos.length) {
       if (Longe.signal.aborted || view !== mine || mine.similarSeq !== searchSeq) return
-      const repo = missingRepos[cursor++]
+      const repo = missingRepos[repoCursor++]
       const result = await getOrStartRepoStarFetch(repo)
       if (Longe.signal.aborted || view !== mine || mine.similarSeq !== searchSeq) return
-      if (result?.aborted || fatalTransportErrors.has(result?.code)) {
+      if (result?.aborted || stopEnrichErrors.has(result?.code)) {
         stopEarly = true
         for (const item of githubItems) item.starLoading = false
         updateSimilarDisplay(mine)
         return
       }
       const lower = repo.toLowerCase()
+      const repoDesc = result?.description || repoDescriptionCache.get(lower) || null
       for (const item of githubItems) {
         if (item.repo.toLowerCase() !== lower) continue
         if (result?.cache) {
           item.stars = result.cache.stars
           item.archived = result.cache.archived === true
         }
+        if (!item.descriptionFromSkill && !item.description && repoDesc) {
+          item.description = repoDesc
+        }
         item.starLoading = false
       }
       updateSimilarDisplay(mine)
     }
   }
-  await Promise.all(Array.from({ length: workerCount }, runWorker))
+
+  // 2. Fetch concise skill-specific descriptions from canonical SKILL.md path (1 request max, pre-warms install preview).
+  const needSummaryItems = githubItems.filter(item =>
+    item.via === 'skills.sh' && !item.descriptionFromSkill && !remoteSkillCache.has(remoteSkillCacheKey(item))
+  )
+  let summaryCursor = 0
+  const summaryWorker = async () => {
+    while (!stopEarly && summaryCursor < needSummaryItems.length) {
+      if (Longe.signal.aborted || view !== mine || mine.similarSeq !== searchSeq) return
+      const item = needSummaryItems[summaryCursor++]
+      const fetched = await getOrStartRemoteSkill(item, { canonicalOnly: true })
+      if (Longe.signal.aborted || view !== mine || mine.similarSeq !== searchSeq) return
+      if (fetched?.aborted || stopEnrichErrors.has(fetched?.code)) {
+        stopEarly = true
+        return
+      }
+      if (fetched?.description) {
+        item.description = fetched.description
+        item.descriptionFromSkill = true
+        updateSimilarDisplay(mine)
+      }
+    }
+  }
+
+  await Promise.all([
+    ...Array.from({ length: Math.min(2, missingRepos.length) }, starWorker),
+    ...Array.from({ length: Math.min(2, needSummaryItems.length) }, summaryWorker)
+  ])
+  return !stopEarly
 }
 
 function updateSimilarDisplay(mine) {
@@ -447,18 +607,24 @@ function updateSimilarDisplay(mine) {
     const items = mine.similar?.items ?? []
     for (const item of items) {
       const slot = document.querySelector('[data-similar-star="' + CSS.escape(item.key) + '"]')
-      if (!slot) continue
-      if (Number.isSafeInteger(item.stars)) {
-        slot.textContent = '★ ' + starNumber.format(item.stars)
-      } else if (item.starLoading) {
-        slot.textContent = '★ …'
-      } else {
-        slot.textContent = ''
+      if (slot) {
+        if (Number.isSafeInteger(item.stars)) {
+          slot.textContent = '★ ' + starNumber.format(item.stars)
+        } else if (item.starLoading) {
+          slot.textContent = '★ …'
+        } else {
+          slot.textContent = ''
+        }
+      }
+      const descSlot = document.querySelector('[data-similar-desc="' + CSS.escape(item.key) + '"]')
+      if (descSlot && item.description) {
+        descSlot.textContent = item.description
+        descSlot.hidden = false
       }
     }
     return
   }
-  drawDetail()
+  drawSimilarPane()
 }
 
 async function searchSimilarSkills(mine, rawQuery, options = {}) {
@@ -474,15 +640,23 @@ async function searchSimilarSkills(mine, rawQuery, options = {}) {
 
   if (!options.force && similarQueryCache.has(cacheKey)) {
     const cached = similarQueryCache.get(cacheKey)
-    const cloned = cached.items.map(item => ({ ...item, starLoading: !!item.repo && !Number.isSafeInteger(item.stars) }))
+    const cloned = cached.items.map(item => ({
+      ...item,
+      starLoading: !cached.enriched && !!item.repo && !Number.isSafeInteger(item.stars)
+    }))
     mine.similar = { query, via: cached.via, items: cloned, loading: false, error: null }
-    if (view === mine) redrawUnlessEditingSimilar()
-    enrichSimilarStars(mine, searchSeq, cloned)
+    if (view === mine) updateSimilarDisplay(mine)
+    if (!cached.enriched) {
+      const done = await enrichSimilarStars(mine, searchSeq, cloned)
+      if (done && view === mine && mine.similarSeq === searchSeq && similarQueryCache.has(cacheKey)) {
+        similarQueryCache.set(cacheKey, { via: cached.via, enriched: true, items: cloned.map(item => ({ ...item })) })
+      }
+    }
     return
   }
 
   mine.similar = { query, via: null, items: [], loading: true, error: null }
-  if (view === mine) redrawUnlessEditingSimilar()
+  if (view === mine) updateSimilarDisplay(mine)
 
   let pending = !options.force ? inFlightSimilarFetches.get(cacheKey) : null
   if (!pending) {
@@ -497,7 +671,7 @@ async function searchSimilarSkills(mine, rawQuery, options = {}) {
 
   if (result.error) {
     mine.similar = { query, via: null, items: [], loading: false, error: result.error }
-    redrawUnlessEditingSimilar()
+    updateSimilarDisplay(mine)
     return
   }
 
@@ -509,12 +683,36 @@ async function searchSimilarSkills(mine, rawQuery, options = {}) {
   }
 
   mine.similar = { query, via: result.via, items, loading: false, error: null }
-  redrawUnlessEditingSimilar()
-  await enrichSimilarStars(mine, searchSeq, items)
-  // Keep stars in session cache once enriched.
+  updateSimilarDisplay(mine)
+  const done = await enrichSimilarStars(mine, searchSeq, items)
   if (view === mine && mine.similarSeq === searchSeq && similarQueryCache.has(cacheKey)) {
-    similarQueryCache.set(cacheKey, { via: result.via, items: items.map(item => ({ ...item })) })
+    similarQueryCache.set(cacheKey, { via: result.via, enriched: !!done, items: items.map(item => ({ ...item })) })
   }
+}
+
+function installedSkillForSimilar(item) {
+  if (!library?.skills) return null
+  const nameLower = (item.name || '').toLocaleLowerCase()
+  const idLower = (item.skillId || '').toLocaleLowerCase()
+  return library.skills.find(s => !s.removed && (
+    s.name.toLocaleLowerCase() === nameLower || (idLower && s.name.toLocaleLowerCase() === idLower)
+  )) ?? null
+}
+
+function drawSimilarPane() {
+  const pane = $('similarPane')
+  if (!pane) return
+  const mine = view
+  const show = !!(library && mine && (mine.kind === 'kept' || mine.kind === 'found') && !mine.compare && mine.origin && mine.origin.kind !== 'bundled')
+  pane.hidden = !show
+  if (!show) {
+    pane.replaceChildren()
+    return
+  }
+  if (pane.contains(document.activeElement) && document.activeElement.classList?.contains('similarInput')) {
+    return
+  }
+  fill(pane, similarSection(mine))
 }
 
 function similarSection(mine) {
@@ -524,7 +722,7 @@ function similarSection(mine) {
   const currentCache = origin.kind === 'github' ? origin.cache : null
   const currentStarBadge = currentCache
     ? el('span', { class: 'repoTag similarCurrent' },
-        (origin.collection ? '当前所属仓库 ★ ' : '当前 ★ ') + starNumber.format(currentCache.stars))
+        (origin.collection ? '当前仓库 ★ ' : '当前 ★ ') + starNumber.format(currentCache.stars))
     : null
 
   const input = el('input', {
@@ -579,14 +777,28 @@ function similarSection(mine) {
         const installsEl = Number.isSafeInteger(item.installs)
           ? el('span', { class: 'repoTag' }, formatCompactCount(item.installs) + ' 安装')
           : null
+        const existing = installedSkillForSimilar(item)
+        const actionBtn = existing
+          ? button('查看已装', () => turnTo('library', existing.id), 'quiet repoBtn', 'openInstalled:' + item.key)
+          : (item.repo
+              ? button('安装', () => openRemoteInstall(item, mine), 'side repoBtn', 'installSimilar:' + item.key)
+              : null)
+        const descEl = el('small', {
+          class: 'similarDesc',
+          'data-similar-desc': item.key,
+          hidden: !item.description
+        }, item.description || '')
         return el('li', { class: 'similarRow' },
           el('div', { class: 'similarInfo' },
             el('div', { class: 'similarTitle' },
               el('b', null, item.name),
+              existing && el('span', { class: 'repoTag' }, '已安装'),
               item.archived && el('span', { class: 'repoTag' }, '已归档')),
             el('code', null, item.sourceLabel),
-            item.description && el('small', null, item.description)),
-          el('div', { class: 'similarMetrics' }, starEl, installsEl))
+            descEl),
+          el('div', { class: 'similarFoot' },
+            el('div', { class: 'similarMetrics' }, starEl, installsEl),
+            actionBtn))
       }))
   }
 
@@ -594,13 +806,227 @@ function similarSection(mine) {
     ? '来自 skills.sh · Star 来自 GitHub'
     : (state?.via === 'github' ? '来自 GitHub 公开仓库搜索' : null)
 
-  return el('section', { class: 'similar', 'aria-label': '同类推荐' },
+  return el('div', { class: 'similar' },
     el('div', { class: 'similarHead' },
-      el('h3', null, '同类推荐'),
-      currentStarBadge,
-      viaLabel && el('span', { class: 'repoMeta similarVia' }, viaLabel)),
+      el('div', { class: 'similarHeadRow' }, el('h3', null, '同类推荐'), currentStarBadge),
+      viaLabel && el('span', { class: 'repoMeta' }, viaLabel)),
     el('div', { class: 'similarForm' }, input, searchBtn),
     body)
+}
+
+// ---- Direct R-1 preview & install of recommended GitHub skills ----
+
+function pickBestSkillMdPath(paths, skillId) {
+  const candidates = paths.filter(p => typeof p === 'string' && /(?:^|\/)SKILL\.md$/i.test(p) && isSafeRepoFilePath(p))
+  if (candidates.length === 0) return null
+  const slug = (skillId || '').toLowerCase()
+  if (slug) {
+    const exactDir = candidates.find(p => {
+      const parts = p.toLowerCase().split('/')
+      return parts.length >= 2 && parts[parts.length - 2] === slug
+    })
+    if (exactDir) return exactDir
+    const looseDir = candidates.find(p => p.toLowerCase().includes(slug))
+    if (looseDir) return looseDir
+  }
+  const root = candidates.find(p => p.toLowerCase() === 'skill.md')
+  if (root) return root
+  return candidates.sort((a, b) => a.length - b.length)[0]
+}
+
+async function fetchRawSkillFile(repo, filePath) {
+  const res = await Longe.request('github_raw', { path: '/' + repo + '/HEAD/' + filePath, method: 'GET' })
+  if (Longe.signal.aborted) return { aborted: true }
+  if (res.status === 200 && typeof res.body === 'string' && res.body.trim()) {
+    if (new TextEncoder().encode(res.body).length > maxSkillDocumentBytes) {
+      return { error: '该技能的 SKILL.md 超过 128 KiB 上限，按安全规则不能导入。' }
+    }
+    return { markdown: res.body, filePath }
+  }
+  if (res.status === 404) return { notFound: true }
+  return { error: '读取 SKILL.md 失败（HTTP ' + res.status + '），请稍后再试。' }
+}
+
+function remoteSkillCacheKey(item) {
+  const repo = (item?.repo || '').toLowerCase()
+  const slug = (item?.skillId || item?.name || '').toLowerCase()
+  return repo + '/' + slug
+}
+
+async function fetchRemoteSkillMarkdown(item, options = {}) {
+  const canonicalOnly = options.canonicalOnly === true
+  const skipCanonical = options.skipCanonical === true
+  const repo = item?.repo
+  if (!repo || !validRepoSlug.test(repo)) return { error: '该推荐项未对应公开 GitHub 仓库，暂不支持直接安装。' }
+
+  const slug = typeof item.skillId === 'string' && validSkillSlug.test(item.skillId) ? item.skillId : ''
+  const canonicalPath = slug ? 'skills/' + slug + '/SKILL.md' : 'SKILL.md'
+  const fastPaths = canonicalOnly
+    ? [canonicalPath]
+    : [
+        ...(skipCanonical ? [] : [canonicalPath]),
+        ...(slug ? ['.agents/skills/' + slug + '/SKILL.md', slug + '/SKILL.md', 'SKILL.md'] : [])
+      ]
+
+  for (const path of fastPaths) {
+    try {
+      const attempt = await fetchRawSkillFile(repo, path)
+      if (attempt.aborted) return attempt
+      if (attempt.markdown) {
+        return { ...attempt, description: extractSkillDescription(attempt.markdown) }
+      }
+      if (attempt.error) return attempt
+    } catch (error) {
+      const code = errorCodeOf(error)
+      if (Longe.signal.aborted || fatalTransportErrors.has(code)) {
+        return { aborted: code === 'NETWORK_CANCELLED', code, error: networkErrors[code] ?? '连接已中断。' }
+      }
+      return { code, error: networkErrors[code] ?? '暂时无法拉取该技能的 SKILL.md，请稍后再试。' }
+    }
+  }
+
+  if (canonicalOnly) {
+    return { notFoundCanonical: true }
+  }
+
+  // Fallback: inspect repository file tree via github.com/<owner>/<repo>/tree-list/HEAD to locate SKILL.md.
+  try {
+    const treeRes = await Longe.request('github', { path: '/' + repo + '/tree-list/HEAD', method: 'GET' })
+    if (Longe.signal.aborted) return { aborted: true }
+    if (treeRes.status === 200) {
+      let data = null
+      try { data = JSON.parse(treeRes.body) } catch {}
+      const best = Array.isArray(data?.paths) ? pickBestSkillMdPath(data.paths, slug) : null
+      if (best) {
+        const fetched = await fetchRawSkillFile(repo, best)
+        if (fetched.aborted) return fetched
+        if (fetched.markdown) {
+          return { ...fetched, description: extractSkillDescription(fetched.markdown) }
+        }
+        if (fetched.error) return fetched
+      }
+    }
+  } catch (error) {
+    const code = errorCodeOf(error)
+    if (Longe.signal.aborted || fatalTransportErrors.has(code)) {
+      return { aborted: code === 'NETWORK_CANCELLED', code, error: networkErrors[code] ?? '连接已中断。' }
+    }
+  }
+
+  return { error: '在这个仓库里没有找到对应的 SKILL.md 文件，可能不是标准技能格式或已改名。' }
+}
+
+function getOrStartRemoteSkill(item, options = {}) {
+  const canonicalOnly = options.canonicalOnly === true
+  const key = remoteSkillCacheKey(item)
+  const cached = remoteSkillCache.get(key)
+  if (cached?.markdown) return Promise.resolve(cached)
+  if (canonicalOnly && cached?.notFoundCanonical) return Promise.resolve(cached)
+
+  const flightKey = key + (canonicalOnly ? ':canonical' : ':full')
+  let pending = inFlightRemoteSkillFetches.get(flightKey)
+  if (!pending) {
+    pending = fetchRemoteSkillMarkdown(item, { canonicalOnly, skipCanonical: !canonicalOnly && cached?.notFoundCanonical === true }).then(result => {
+      if (result?.markdown) {
+        remoteSkillCache.set(key, result)
+        if (remoteSkillCache.size > 64) {
+          const oldest = remoteSkillCache.keys().next().value
+          if (oldest !== undefined) remoteSkillCache.delete(oldest)
+        }
+      } else if (result?.notFoundCanonical && !remoteSkillCache.has(key)) {
+        remoteSkillCache.set(key, { notFoundCanonical: true })
+      }
+      return result
+    }).finally(() => {
+      if (inFlightRemoteSkillFetches.get(flightKey) === pending) {
+        inFlightRemoteSkillFetches.delete(flightKey)
+      }
+    })
+    inFlightRemoteSkillFetches.set(flightKey, pending)
+  }
+  return pending
+}
+
+function returnFromRemote(backView) {
+  if (!backView) return turnTo(tab)
+  if (backView.kind === 'kept') return openKept(backView.id, true)
+  if (backView.kind === 'found') return openFound(backView.path, backView.hint, true)
+  return turnTo(tab)
+}
+
+function openRemoteInstall(item, backView) {
+  if (changing || !item?.repo) return
+  const next = {
+    kind: 'remote',
+    item,
+    backView,
+    filePath: null,
+    seen: null,
+    text: null,
+    enable: true,
+    trouble: null
+  }
+  show(next, true)
+  forView(async mine => {
+    const fetched = await getOrStartRemoteSkill(item, { allowTreeList: true })
+    if (Longe.signal.aborted || view !== mine || fetched?.aborted) return
+    if (fetched?.error || !fetched?.markdown) {
+      mine.trouble = fetched?.error ?? '在这个仓库里没有找到对应的 SKILL.md 文件，可能不是标准技能格式或已改名。'
+      return
+    }
+    mine.filePath = fetched.filePath
+    mine.text = fetched.markdown
+    const seen = await ask('previewDraft', { markdown: fetched.markdown, remote: true })
+    if (Longe.signal.aborted || view !== mine) return
+    mine.seen = seen
+  })
+}
+
+function remoteSheet() {
+  const { item, seen, filePath } = view
+  const starText = Number.isSafeInteger(item?.stars) ? ' · ★ ' + starNumber.format(item.stars) : ''
+  const repoLabel = item?.repo ? item.repo + (filePath ? ' / ' + filePath : '') : ''
+  return [
+    heading(seen?.name ?? item?.name ?? '读取推荐技能…', seen?.description ?? item?.description),
+    el('dl', null,
+      ...fact('GitHub 仓库', repoLabel && el('code', null, repoLabel), starText),
+      ...fact('版本', seen?.version),
+      ...fact('摘要', seen?.digest && short(seen.digest))),
+    ...contents()
+  ]
+}
+
+function remoteBar() {
+  const { item, seen, text, trouble, backView } = view
+  const back = button('返回', () => returnFromRemote(backView), 'quiet', 'backRemote')
+  const reason = trouble || (seen?.taken || seen?.known) && refusals[seen.taken ?? seen.known]?.(seen.detail)
+  if (!seen || reason) {
+    return [el('p', null, reason || '正在从 GitHub 读取 SKILL.md 并校验…'), back]
+  }
+  const enableToggle = toggle('checkbox', 'check', '导入后启用', view.enable !== false, () => {
+    view.enable = view.enable === false
+    drawDetail()
+  }, 'remoteEnable')
+  const confirm = button('确认安装', async () => {
+    const enable = view.enable !== false
+    const refused = await change(
+      'importDraft',
+      { markdown: text, digest: seen.digest, enable, remote: true },
+      quoted(seen.name) + (enable ? '已安装并启用，在工作台输入 / 就能选。' : '已安装到技能库。')
+    )
+    if (!refused && library) {
+      const saved = library.skills.find(s => s.draft && s.digest === seen.digest)
+      if (saved) {
+        if (item?.repo && validRepoSlug.test(item.repo)) {
+          await ask('bindRepo', { id: saved.id, url: 'https://github.com/' + item.repo }).catch(() => {})
+        }
+        tab = 'library'
+        drawTop()
+        openKept(saved.id, true)
+      }
+    }
+  }, 'main', 'confirmRemoteInstall')
+  return [enableToggle, el('span', { class: 'space' }), back, confirm]
 }
 
 function openBindRepoDialog(mine) {

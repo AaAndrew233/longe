@@ -14,6 +14,12 @@
       "methods": ["GET"]
     },
     {
+      "id": "github_raw",
+      "origin": "https://raw.githubusercontent.com",
+      "paths": ["/"],
+      "methods": ["GET"]
+    },
+    {
       "id": "skills_index",
       "origin": "https://skills.sh",
       "paths": ["/api/search"],
@@ -35,8 +41,8 @@
     "entry": "Longe.Skill.Worker.dll",
     "operations": [
       { "name": "summary", "effect": "read", "input": [], "output": ["revision", "count", "refused", "detail"] },
-      { "name": "previewDraft", "effect": "read", "input": ["markdown"], "output": ["name", "description", "version", "digest", "size", "known", "taken", "refused", "detail"] },
-      { "name": "importDraft", "effect": "write", "input": ["markdown", "digest", "enable", "revision"], "output": ["revision", "count", "refused", "detail"] },
+      { "name": "previewDraft", "effect": "read", "input": ["markdown", "remote"], "output": ["name", "description", "version", "digest", "size", "known", "taken", "refused", "detail"] },
+      { "name": "importDraft", "effect": "write", "input": ["markdown", "digest", "enable", "revision", "remote"], "output": ["revision", "count", "refused", "detail"] },
       { "name": "state", "effect": "read", "input": ["from"], "output": ["revision", "count", "skills", "bundled", "next", "refused", "detail"] },
       { "name": "scan", "effect": "read", "input": ["from"], "output": ["skills", "next", "issues", "refused", "detail"] },
       { "name": "locations", "effect": "read", "input": ["from"], "output": ["targets", "deleted", "next", "refused", "detail"] },

@@ -16,7 +16,7 @@ const pick = async (page, name) => {
   await lib(page).locator('#sheet h2').filter({ hasText: new RegExp('^' + name + '$') }).waitFor()
 }
 const fact = (page, label) => lib(page).locator('#sheet dt', { hasText: new RegExp('^' + label + '$') }).locator('xpath=following-sibling::dd[1]')
-const similarBox = page => lib(page).locator('#sheet section.similar')
+const similarBox = page => lib(page).locator('#similarPane')
 
 function startMockUpstream() {
   return new Promise(resolve => {
@@ -25,12 +25,23 @@ function startMockUpstream() {
       githubMode: 'ok',
       skillsIndexMode: 'ok',
       repos: {
-        'acme/weekly-skill': { stargazerCount: 1234, isArchived: false },
-        'acme/skill-pack': { stargazerCount: 8900, isArchived: false },
-        'octocat/manual-skill': { stargazerCount: 55, isArchived: true },
-        'anthropics/skills': { stargazerCount: 214145, isArchived: false },
-        'obra/superpowers': { stargazerCount: 98500, isArchived: false },
-        'fallback-org/pdf-agent': { stargazerCount: 4321, isArchived: false }
+        'acme/weekly-skill': { stargazerCount: 1234, isArchived: false, description: 'Weekly git commit summarizer.' },
+        'acme/skill-pack': { stargazerCount: 8900, isArchived: false, description: 'Collection of productivity skills.' },
+        'octocat/manual-skill': { stargazerCount: 55, isArchived: true, description: 'Archived manual skill repo.' },
+        'anthropics/skills': { stargazerCount: 214145, isArchived: false, description: 'Official Anthropic agent skills collection.' },
+        'obra/superpowers': { stargazerCount: 98500, isArchived: false, description: 'Curated workflow skills for daily engineering standups.' },
+        'fallback-org/pdf-agent': { stargazerCount: 4321, isArchived: false, description: 'Fallback GitHub repo for PDF extraction skills.' }
+      },
+      rawFiles: {
+        // > 14 KiB SKILL.md proves remote GitHub install uses R-1 128 KiB limit (not 12 KiB workbench draft limit).
+        '/anthropics/skills/HEAD/skills/weekly-report/SKILL.md':
+          '---\nname: weekly-report\ndescription: Summarize git commits and PRs into a crisp team weekly report.\nversion: 2.1.0\n---\n# Weekly Report\n\nGenerate concise weekly updates.\n\n'
+          + 'Detailed checklist line for remote install size check.\n'.repeat(280),
+        '/obra/superpowers/HEAD/nested/team/standup/SKILL.md':
+          '---\nname: standup\ndescription: Prepare a 2-minute daily standup note from recent work.\n---\n# Standup\n\nSummarize yesterday, today, and blockers.\n'
+      },
+      treeLists: {
+        'obra/superpowers': ['README.md', 'nested/team/standup/SKILL.md']
       },
       skillsSearch: {
         '周报助手': [
@@ -85,6 +96,21 @@ function startMockUpstream() {
         return
       }
 
+      // raw.githubusercontent.com /<owner>/<repo>/HEAD/<path>
+      if (Object.prototype.hasOwnProperty.call(state.rawFiles, url.pathname)) {
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end(state.rawFiles[url.pathname])
+        return
+      }
+
+      // github.com /<owner>/<repo>/tree-list/HEAD
+      const treeMatch = /^\/([^/]+\/[^/]+)\/tree-list\/HEAD$/.exec(url.pathname)
+      if (treeMatch && state.treeLists[treeMatch[1]]) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ paths: state.treeLists[treeMatch[1]] }))
+        return
+      }
+
       // github.com /<owner>/<repo> HTML
       const match = /^\/([^/]+\/[^/]+)$/.exec(url.pathname)
       if (match) {
@@ -98,6 +124,7 @@ function startMockUpstream() {
           const payload = {
             payload: {
               sidebarAbout: {
+                description: entry.description ?? '',
                 stargazerCount: entry.stargazerCount,
                 stargazersPath: `/${match[1]}/stargazers`,
                 repo: { isArchived: entry.isArchived }
@@ -159,7 +186,7 @@ test('S-10, R-14, A-35..A-38 / auto Star via github.com, auto similar skills via
   const own = await begin(t, {
     extra: {
       HOME: home,
-      LONGE_DEV_ORIGIN_MAP: `https://github.com=${mock.origin};https://skills.sh=${mock.origin}`
+      LONGE_DEV_ORIGIN_MAP: `https://github.com=${mock.origin};https://raw.githubusercontent.com=${mock.origin};https://skills.sh=${mock.origin}`
     },
     samples: false
   })
@@ -190,12 +217,19 @@ test('S-10, R-14, A-35..A-38 / auto Star via github.com, auto similar skills via
   await similarBox(page).filter({ hasText: '非公开仓库默认不自动外发技能名' }).waitFor()
   assert.equal(mock.requests.length, 0, 'List scan and private skill detail must send zero outbound requests')
 
-  // A-35 & A-38: Opening 周报助手 auto-fetches its own Star AND auto-discovers similar skills via skills.sh + GitHub Stars!
+  // A-35 & A-38: Opening 周报助手 auto-fetches its own Star AND auto-discovers similar skills in the right companion pane!
   await pick(page, '周报助手')
   await fact(page, 'GitHub 仓库').filter({ hasText: '★ 1,234' }).waitFor()
   await similarBox(page).filter({ hasText: 'weekly-report' }).waitFor()
   await similarBox(page).filter({ hasText: '★ 214,145' }).waitFor()
   await similarBox(page).filter({ hasText: '★ 98,500' }).waitFor()
+  await similarBox(page).filter({ hasText: 'Summarize git commits and PRs into a crisp team weekly report.' }).waitFor()
+  await similarBox(page).filter({ hasText: 'Curated workflow skills for daily engineering standups.' }).waitFor()
+  // Verify side-by-side layout on wide desktop viewport (#similarPane sits to the right of #sheet)
+  const sheetRect = await lib(page).locator('#sheet').boundingBox()
+  const paneRect = await similarBox(page).boundingBox()
+  assert.ok(sheetRect && paneRect, 'Both #sheet and #similarPane should have layout boxes')
+  assert.ok(paneRect.x >= sheetRect.x + sheetRect.width - 2, `Expected #similarPane beside #sheet (sheet right=${sheetRect.x + sheetRect.width}, pane x=${paneRect.x})`)
   const similarText = await similarBox(page).innerText()
   assert.ok(similarText.includes('260.9k 安装'), 'Should show compact install count from skills.sh')
   assert.ok(similarText.includes('lark-weekly'), 'Should include non-GitHub skill entry safely')
@@ -206,6 +240,33 @@ test('S-10, R-14, A-35..A-38 / auto Star via github.com, auto similar skills via
   assert.equal(firstGh.headers['user-agent'], 'http-client/1.0')
   assert.equal(firstGh.headers.cookie, undefined)
   assert.ok(!mock.requests.some(r => r.url.includes('open.feishu.cn')), 'Must never request non-GitHub domain on github destination')
+
+  // A-38: Clicking 「安装」 on standup (non-standard nested path) uses tree-list/HEAD fallback to preview, and 「返回」 cancels without writing
+  const standupRow = similarBox(page).locator('.similarRow').filter({ hasText: 'standup' })
+  await press(page, standupRow.getByRole('button', { name: '安装', exact: true }))
+  await lib(page).locator('#sheet h2').filter({ hasText: /^standup$/ }).waitFor()
+  await fact(page, 'GitHub 仓库').filter({ hasText: 'obra/superpowers / nested/team/standup/SKILL.md' }).waitFor()
+  assert.ok(mock.requests.some(r => r.url === '/obra/superpowers/tree-list/HEAD'))
+  await press(page, lib(page).locator('#bar').getByRole('button', { name: '返回', exact: true }))
+  await lib(page).locator('#sheet h2').filter({ hasText: /^周报助手$/ }).waitFor()
+  await lib(page).locator('#count').filter({ hasText: /^0$/ }).waitFor()
+
+  // A-38: Clicking 「安装」 on weekly-report (> 14 KiB) previews SKILL.md, confirms install, switches to 技能库, and auto-binds anthropics/skills
+  const weeklyRow = similarBox(page).locator('.similarRow').filter({ hasText: 'weekly-report' })
+  await press(page, weeklyRow.getByRole('button', { name: '安装', exact: true }))
+  await lib(page).locator('#sheet h2').filter({ hasText: /^weekly-report$/ }).waitFor()
+  await fact(page, 'GitHub 仓库').filter({ hasText: 'anthropics/skills / skills/weekly-report/SKILL.md' }).waitFor()
+  await press(page, lib(page).locator('#bar').getByRole('button', { name: '确认安装', exact: true }))
+  await lib(page).locator('#count').filter({ hasText: /^1$/ }).waitFor()
+  await lib(page).locator('#sheet h2').filter({ hasText: /^weekly-report$/ }).waitFor()
+  await fact(page, 'GitHub 仓库').filter({ hasText: 'anthropics/skills' }).waitFor()
+  await fact(page, 'GitHub 仓库').filter({ hasText: '★ 214,145' }).waitFor()
+
+  // Switch back to 发现 tab for remaining checks
+  await press(page, lib(page).locator('#tabDiscover'))
+  await line(page, '周报助手').waitFor()
+  await pick(page, '周报助手')
+  await similarBox(page).locator('.similarRow').filter({ hasText: 'weekly-report' }).getByRole('button', { name: '查看已装', exact: true }).waitFor()
 
   // A-38: Opening PDF 工具 when skills.sh returns 0 matches automatically falls back to github.com/search!
   await pick(page, 'PDF 工具')
@@ -246,7 +307,7 @@ test('S-10, R-14, A-35..A-38 / auto Star via github.com, auto similar skills via
   assert.ok((await fact(page, 'GitHub 仓库').innerText()).includes('已保留上次缓存'))
   await press(page, lib(page).locator('#bar').getByRole('button', { name: '导入', exact: true }))
   await lib(page).locator('#note').filter({ hasText: '已收进技能库' }).waitFor()
-  await lib(page).locator('#count').filter({ hasText: /^1$/ }).waitFor()
+  await lib(page).locator('#count').filter({ hasText: /^2$/ }).waitFor()
 
   // A-37: Manual binding rejects invalid URL, accepts valid https://github.com/<owner>/<repo>, AUTO-fetches Star, and unbind clears cache
   mock.state.githubMode = 'ok'

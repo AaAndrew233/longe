@@ -308,10 +308,12 @@ function drawDetail() {
     view = null
     document.body.classList.remove('reading')
     fill($('bar'))
+    drawSimilarPane()
     return fill($('sheet'),failed || !library ? [] : el('div',{ class:'hint' },el('p',null,tab === 'library' ? '选一份技能，在这里看全文、版本和来源。' : '选一份技能，先在这里看全文再导入。导入只是复制一份，原来的文件夹不会变。')))
   }
-  fill($('sheet'),view.kind === 'draft' ? draftSheet() : skill ? keptSheet(skill) : bundled ? bundledSheet(bundled) : foundSheet())
-  fill($('bar'),view.kind === 'draft' ? draftBar() : skill ? keptBar(skill) : bundled ? [el('p',null,'随附技能可随时启用或停用。'),installButton(bundled)] : foundBar())
+  fill($('sheet'),view.kind === 'draft' ? draftSheet() : view.kind === 'remote' ? remoteSheet() : skill ? keptSheet(skill) : bundled ? bundledSheet(bundled) : foundSheet())
+  fill($('bar'),view.kind === 'draft' ? draftBar() : view.kind === 'remote' ? remoteBar() : skill ? keptBar(skill) : bundled ? [el('p',null,'随附技能可随时启用或停用。'),installButton(bundled)] : foundBar())
+  drawSimilarPane()
 }
 
 function bundledSheet(skill) {
@@ -365,7 +367,6 @@ function keptSheet(skill) {
       ...fact('当前版',version(skill,skill.acquired),short(skill.digest)),
       ...fact('上一版',skill.previous && version(skill.previous,skill.previous.acquired),skill.previous && short(skill.previous.digest),skill.previous?.broken && ' · 内容坏了'),
       ...fact('文件',!skill.broken && others(skill.others))),
-    similarSection(view),
     ...contents()
   ]
 }
@@ -403,7 +404,6 @@ function foundSheet() {
       ...fact('摘要',short(seen.digest)),
       ...fact('文件',others(seen.others,seen.size))),
     installedAt(hint,seen),
-    similarSection(view),
     ...contents()
   ]
 }
@@ -455,9 +455,11 @@ function show(next,picked) {
   chosen[tab] = next.id ?? next.path
   document.body.classList.toggle('reading',picked || document.body.classList.contains('reading') && !wide.matches)
   $('sheet').scrollTop = 0
+  $('detailStage').scrollTop = 0
   drawRows()
   drawDetail()
   $('sheet').scrollTop = 0
+  $('detailStage').scrollTop = 0
   // On a narrow window the list is gone now.
   if (picked && !wide.matches) $('sheet').querySelector('h2')?.focus({ preventScroll:true })
 }

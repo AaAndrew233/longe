@@ -31,7 +31,14 @@ async function start(t,fill = () => {}) {
     return dirname(file)
   }
   fill(put,home)
-  const own = await begin(t,{ extra:{ HOME:home },samples:false })
+  // Keep offline local-library regression tests isolated from live external skills.sh / github.com latency.
+  const own = await begin(t,{
+    extra:{
+      HOME:home,
+      LONGE_DEV_ORIGIN_MAP:'https://skills.sh=http://127.0.0.1:1;https://github.com=http://127.0.0.1:1;https://raw.githubusercontent.com=http://127.0.0.1:1'
+    },
+    samples:false
+  })
   await own.page.locator('#firstBundled').click()
   await bench(own.page).locator('#input').waitFor({ timeout:60000 })
   await open(own.page)

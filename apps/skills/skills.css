@@ -88,8 +88,8 @@ button.check:not(:disabled):hover{background:none}
 #rescan[aria-busy=true] svg{animation:turn .9s linear infinite}
 @keyframes turn{to{rotate:360deg}}
 
-main{display:grid;grid-template-columns:minmax(300px,38%) minmax(0,1fr);min-height:0}
-@media (min-width:1080px){main{grid-template-columns:400px minmax(0,1fr)}}
+main{display:grid;grid-template-columns:minmax(220px,36%) minmax(0,1fr);min-height:0}
+@media (min-width:820px){main{grid-template-columns:clamp(210px,24%,300px) minmax(0,1fr)}}
 #side{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
 #field{position:relative;flex:none;padding:12px 20px 8px}
 #field svg{position:absolute;left:32px;top:24px;color:var(--muted);pointer-events:none}
@@ -121,9 +121,16 @@ code,.path{font-family:var(--font-mono);font-size:0.92em;overflow-wrap:anywhere}
 .path{display:block}
 
 #detail{display:flex;flex-direction:column;min-height:0;background:var(--paper)}
-#sheet{flex:1;display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain}
+#detailStage{flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain}
+#sheet{flex:1 0 auto;display:flex;flex-direction:column;min-width:0}
 #sheet>*{flex:none}
 #sheet>:is(.text,.lines,.hint){flex:1 0 auto}
+#similarPane{flex:none;border-top:1px solid var(--line);background:var(--paper)}
+@media (min-width:820px){
+  #detailStage{flex-direction:row;overflow:hidden}
+  #sheet{flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain}
+  #similarPane{width:clamp(232px,28%,308px);min-height:0;overflow:auto;overscroll-behavior:contain;border-top:0;border-left:1px solid var(--line)}
+}
 #sheet>header{display:grid;gap:8px;padding:20px 24px 16px}
 #sheet>header p{max-width:42em;color:var(--muted);overflow-wrap:anywhere;text-wrap:pretty}
 .title{display:flex;align-items:flex-start;gap:16px;justify-content:space-between}
@@ -140,22 +147,24 @@ code,.path{font-family:var(--font-mono);font-size:0.92em;overflow-wrap:anywhere}
 .repoMeta{color:var(--muted);font-size:var(--text-xs);font-variant-numeric:tabular-nums}
 .repoError{color:var(--danger);font-size:var(--text-xs)}
 button.repoBtn{padding:0 12px;font-size:var(--text-xs)}
-.similar{display:grid;gap:10px;padding:0 24px 18px}
-.similarHead{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.similar{display:grid;gap:10px;padding:16px 14px 24px}
+.similarHead{display:grid;gap:4px}
+.similarHeadRow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 8px}
 .similarHead h3{font-size:var(--text-sm);font-weight:var(--weight-semibold);color:var(--ink)}
-.similarVia{margin-left:auto}
-.similarForm{display:flex;align-items:center;gap:8px;min-width:0}
-.similarInput{flex:1 1 120px;min-width:0;height:40px;padding:0 12px;border:1px solid var(--control);border-radius:8px;background:var(--sheet);color:var(--ink);font:inherit;font-size:var(--text-sm)}
+.similarForm{display:flex;align-items:center;gap:6px;min-width:0}
+.similarInput{flex:1 1 100px;min-width:0;height:40px;padding:0 10px;border:1px solid var(--control);border-radius:8px;background:var(--sheet);color:var(--ink);font:inherit;font-size:var(--text-sm)}
 .similarInput:focus{outline:2px solid var(--ink);outline-offset:-1px}
 .similarHint{color:var(--muted);font-size:var(--text-sm);text-wrap:pretty}
 .similarList{display:grid;border-top:1px solid var(--hair)}
-.similarRow{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:6px 12px;padding-block:10px;border-bottom:1px solid var(--hair);font-size:var(--text-sm)}
-.similarInfo{display:grid;flex:1 1 180px;min-width:0;gap:2px;overflow-wrap:anywhere}
+.similarRow{display:grid;gap:6px;padding-block:12px;border-bottom:1px solid var(--hair);font-size:var(--text-sm)}
+.similarInfo{display:grid;min-width:0;gap:2px;overflow-wrap:anywhere}
 .similarTitle{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .similarTitle b{font-weight:var(--weight-medium)}
-.similarInfo code,.similarInfo small{color:var(--muted);font-size:var(--text-xs)}
-.similarInfo small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
-.similarMetrics{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;flex:none;font-variant-numeric:tabular-nums}
+.similarInfo code{color:var(--muted);font-size:var(--text-xs)}
+.similarInfo small{margin-top:2px;color:var(--muted);font-size:var(--text-xs);line-height:var(--leading-ui);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;text-wrap:pretty}
+.similarInfo small[hidden]{display:none}
+.similarFoot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 8px}
+.similarMetrics{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-variant-numeric:tabular-nums}
 .say{display:flex;gap:10px;margin:0 24px 16px;padding:10px 14px;border-radius:8px;background:var(--caution);font-size:var(--text-sm)}
 .say svg{margin-top:2px;color:var(--warning)}
 .hint{display:grid;place-content:center;justify-items:center;gap:8px;min-height:100%;padding:32px;text-align:center;color:var(--muted)}
@@ -262,7 +271,7 @@ button.same{width:100%;border-radius:0;color:var(--muted);font-weight:var(--weig
 
 /* It lies over the text and moves nothing: whatever is under the pointer stays there. */
 #note{position:absolute;z-index:2;inset:auto 0 76px 38%;display:grid;justify-items:center;padding-inline:12px;pointer-events:none}
-@media (min-width:1080px){#note{left:400px}}
+@media (min-width:820px){#note{left:clamp(210px,24%,300px)}}
 #note>div{display:flex;align-items:center;gap:4px;max-width:560px;padding:4px 4px 4px 16px;border-radius:12px;background:var(--sheet);box-shadow:var(--float);
   font-size:var(--text-sm);pointer-events:auto;animation:come .18s cubic-bezier(.16,1,.3,1)}
 #note span{padding-block:8px;overflow-wrap:anywhere;text-wrap:pretty}
@@ -276,7 +285,8 @@ button.same{width:100%;border-radius:0;color:var(--muted);font-weight:var(--weig
   .reading #detail{display:flex}
   .reading #back{display:inline-flex}
   #sheet>header{padding-inline:20px}
-  #sheet dl,.files,.similar{padding-inline:20px}
+  #sheet dl,.files{padding-inline:20px}
+  .similar{padding:16px 20px 24px}
   .say{margin-inline:20px}
   .text{padding-inline:20px}
   #bar{padding-inline:20px}

@@ -51,20 +51,21 @@ internal sealed partial class SkillShelf
         }
     }
 
-    // R-10. Preview is in memory. Only an explicit confirmation from this app may publish
+    // R-10 / R-14. Preview is in memory. Only an explicit confirmation from this app may publish
     // the exact bytes which were shown, under the same library revision as an ordinary import.
-    private static (LocalContentSnapshot Snapshot, Reading Reading) Draft(string markdown)
+    private static (LocalContentSnapshot Snapshot, Reading Reading) Draft(string markdown, bool remote = false)
     {
-        if (Encoding.UTF8.GetByteCount(markdown) > 12 * 1024) throw new Refusal("draftSize");
+        var limit = remote ? 128 * 1024 : 12 * 1024;
+        if (Encoding.UTF8.GetByteCount(markdown) > limit) throw new Refusal(remote ? "long" : "draftSize");
         var content = LocalContentSnapshot.FromFiles([new(Reading.Document,Encoding.UTF8.GetBytes(markdown))]);
         var reading = Reading.Validate(content);
         if (string.IsNullOrWhiteSpace(reading.Body)) throw new Refusal("draftBody");
         return (content,reading);
     }
 
-    private async Task<object> PreviewDraftAsync(string markdown, CancellationToken stop)
+    private async Task<object> PreviewDraftAsync(string markdown, bool remote, CancellationToken stop)
     {
-        var (_,reading) = Draft(markdown);
+        var (_,reading) = Draft(markdown,remote);
         var state = await KeptAsync(stop);
         var known = Known(state,reading.Digest);
         var taken = known == null ? Taken(await NamesAsync(state,stop),reading.Name,null) : null;
@@ -72,9 +73,9 @@ internal sealed partial class SkillShelf
             digest=reading.Digest,size=reading.Bytes,known,taken=taken?.Code,detail=taken?.Detail };
     }
 
-    private async Task<SkillLibrarySnapshot> ImportDraftAsync(SkillLibrarySnapshot state, string markdown, string digest, bool enable, CancellationToken stop)
+    private async Task<SkillLibrarySnapshot> ImportDraftAsync(SkillLibrarySnapshot state, string markdown, string digest, bool enable, bool remote, CancellationToken stop)
     {
-        var (content,reading) = Draft(markdown);
+        var (content,reading) = Draft(markdown,remote);
         if (reading.Digest != digest) throw new Refusal("changed");
         if (Known(state,digest) is { } known) throw new Refusal(known);
         await FreeAsync(state,reading.Name,null,stop);

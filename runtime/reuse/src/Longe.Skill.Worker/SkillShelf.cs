@@ -58,6 +58,7 @@ internal sealed partial class SkillShelf
         var input = request.Input;
         string Text(string field) => input.GetProperty(field).GetString() ?? throw new ArgumentException(field);
         string? OptionalText(string field) => input.TryGetProperty(field,out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        bool OptionalBool(string field) => input.TryGetProperty(field,out var value) && value.ValueKind == JsonValueKind.True;
         long Revision() => input.GetProperty("revision").GetInt64();
         var from = input.TryGetProperty("from",out var at) && at.ValueKind == JsonValueKind.Number ? Math.Max(at.GetInt32(),0) : 0;
         if (request.Interface != null)
@@ -75,8 +76,8 @@ internal sealed partial class SkillShelf
             {
                 "summary" => Summary(await KeptAsync(stop),BundledLibrarySkills.ReadState(home)),
                 "state" => await StateAsync(from,stop),
-                "previewDraft" => await PreviewDraftAsync(Text("markdown"),stop),
-                "importDraft" => await ChangeAsync(Revision(),state => ImportDraftAsync(state,Text("markdown"),Text("digest"),input.GetProperty("enable").GetBoolean(),stop),stop),
+                "previewDraft" => await PreviewDraftAsync(Text("markdown"),OptionalBool("remote"),stop),
+                "importDraft" => await ChangeAsync(Revision(),state => ImportDraftAsync(state,Text("markdown"),Text("digest"),input.GetProperty("enable").GetBoolean(),OptionalBool("remote"),stop),stop),
                 "scan" => await ScanAsync(from,stop),
                 "locations" => await AtLocationsAsync(() => LocationsAsync(from,stop),stop),
                 "install" => await AtLocationsAsync(() => InstallAsync(Text("id"),Text("digest"),Revision(),Text("target"),Text("alias"),stop),stop),
